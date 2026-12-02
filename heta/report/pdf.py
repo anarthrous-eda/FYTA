@@ -1,0 +1,200 @@
+# Copied from TYSA (github.com/anarthrous-eda/TYSA) tysa/report/pdf.py at commit
+# 4999f4b (the styles and table helper); the sections are HETA's.
+# AGPL-3.0-or-later; see NOTICE.
+"""PDF rendering of a :class:`~heta.report.model.Report` (reportlab), with the
+same sections as the HTML version. Table headings repeat across pages."""
+from __future__ import annotations
+
+import io
+from html import escape as esc
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Image,
+    KeepTogether,
+    LongTable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from heta.report.model import FAIL, PASS, UNCHECKED, WARN, Report, severity_of
+
+_SEV_COLOUR = {FAIL: colors.HexColor("#b3261e"), WARN: colors.HexColor("#8a5a00"),
+               PASS: colors.HexColor("#1e6b3a"), UNCHECKED: colors.HexColor("#5f6670")}
+_SEV_BG = {FAIL: colors.HexColor("#fdecea"), WARN: colors.HexColor("#fff4dc"),
+           PASS: colors.HexColor("#e7f5ec"), UNCHECKED: colors.HexColor("#eef0f3")}
+
+
+def _styles():
+    ss = getSampleStyleSheet()
+    body = ParagraphStyle("body", parent=ss["BodyText"], fontSize=8.5, leading=11)
+    return {
+        "h1": ParagraphStyle("h1", parent=ss["Heading1"], fontSize=18, spaceAfter=2),
+        "h2": ParagraphStyle("h2", parent=ss["Heading2"], fontSize=13, spaceBefore=10),
+        "h3": ParagraphStyle("h3", parent=ss["Heading3"], fontSize=10.5),
+        "kicker": ParagraphStyle("k", parent=body, textColor=colors.HexColor("#5f6670"),
+                                 fontSize=8),
+        "body": body,
+        "muted": ParagraphStyle("m", parent=body, textColor=colors.HexColor("#5f6670")),
+        "cell": ParagraphStyle("c", parent=body, fontSize=7.5, leading=9),
+    }
+
+
+def _table(head: list[str], rows: list[list], widths=None, status_col: int | None = None,
+           statuses: list[str] | None = None) -> LongTable:
+    st = _styles()
+    data = [[Paragraph(f"<b>{esc(h)}</b>", st["cell"]) for h in head]]
+    for r in rows:
+        data.append([Paragraph(esc(str(v)), st["cell"]) for v in r])
+    t = LongTable(data, colWidths=widths, repeatRows=1)
+    style = [("LINEBELOW", (0, 0), (-1, 0), 0.8, colors.black),
+             ("LINEBELOW", (0, 1), (-1, -1), 0.25, colors.HexColor("#dde1e6")),
+             ("VALIGN", (0, 0), (-1, -1), "TOP"),
+             ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
+    if status_col is not None and statuses:
+        for i, s in enumerate(statuses, start=1):
+            if s in _SEV_BG and s != PASS:
+                style.append(("BACKGROUND", (status_col, i), (status_col, i), _SEV_BG[s]))
+    t.setStyle(TableStyle(style))
+    return t
+
+
+def _f(v, spec: str = ".1f") -> str:
+    return "-" if v is None else format(v, spec)
+
+
+def render_pdf(r: Report) -> bytes:
+    st = _styles()
+    buf = io.BytesIO()
+    page_w = landscape(A4)[0]
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=14 * mm,
+                            rightMargin=14 * mm, topMargin=14 * mm, bottomMargin=14 * mm,
+                            title=f"{r.project_name} - HETA report", author=r.settings.author)
+    story: list = [Paragraph("HETA · THERMAL ASSESSMENT", st["kicker"]),
+                   Paragraph(esc(r.project_name), st["h1"])]
+    meta = [["Design", r.design_path], ["Tool / variant", f"{r.tool} / {r.variant}"],
+            ["Generated", r.generated], ["HETA", r.heta_version],
+            ["Prepared by", r.settings.author or "-"]]
+    if r.settings.revision:
+        meta.append(["Revision", r.settings.revision])
+    mt = Table([[Paragraph(esc(a), st["muted"]), Paragraph(esc(b), st["body"])]
+                for a, b in meta], colWidths=[35 * mm, 200 * mm])
+    story += [mt, Spacer(1, 4 * mm), Paragraph("1 · Summary", st["h2"])]
+    sev, head, why = r.verdict()
+    banner = Table([[Paragraph(f"<b>{esc(head)}</b><br/>{esc(why)}", st["body"])]],
+                   colWidths=[page_w - 28 * mm])
+    banner.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), _SEV_BG.get(sev, _SEV_BG[UNCHECKED])),
+        ("LINEBEFORE", (0, 0), (0, -1), 4, _SEV_COLOUR.get(sev, _SEV_COLOUR[UNCHECKED])),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    w, h = r.board_size_mm
+    story += [banner, Spacer(1, 3 * mm), Paragraph(
+        f"Hottest point <b>{r.t_max_c:.1f} °C</b> at {r.ambient_c:g} °C ambient; "
+        f"{r.total_power_w:.3g} W in {r.hot_count} part(s). Board {w:.0f} × {h:.0f} mm, "
+        f"{r.layer_count} copper layers, {r.board_thickness_mm:.2f} mm.", st["body"])]
+    for f in r.findings:
+        story.append(Paragraph(f"<b>[{esc(f.severity.lower())}]</b> {esc(f.title)} - "
+                               f"{esc(f.detail)}", st["body"]))
+
+    story.append(Paragraph("2 · Part temperatures and margins", st["h2"]))
+    story.append(Paragraph("Budget used = (Tj - ambient) / (Tj max - ambient); over 100 % "
+                           "fails, 85 % and over warns. FEM: the board model alone; FEM + 2R: "
+                           "with the two-resistor package model.", st["muted"]))
+    if r.parts:
+        rows = [[p["designator"], p["status"],
+                 "-" if p["budget_used"] is None else f"{100 * p['budget_used']:.0f} %",
+                 _f(p["t_junction_c"]), _f(p["tj_max_c"], ".0f"), _f(p["t_case_c"]),
+                 _f(p["t_board_c"]), f"{p['power_w']:.3g}", p["level"], p["footprint"]]
+                for p in r.parts]
+        story.append(_table(["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)",
+                             "T case (°C)", "T board (°C)", "Power (W)", "Model", "Footprint"],
+                            rows, status_col=1,
+                            statuses=[severity_of(p["status"]) for p in r.parts]))
+    else:
+        story.append(Paragraph("No part has a power.", st["muted"]))
+
+    story.append(Paragraph("3 · Part inputs and their sources", st["h2"]))
+    if r.inputs:
+        story.append(_table(
+            ["Part", "Power (W)", "Power from", "Package", "Package from", "θJC (°C/W)",
+             "θJB (°C/W)", "Tj max (°C)", "Library source"],
+            [[i["designator"], f"{i['power_w']:.3g}", i["power_from"], i["package"] or "-",
+              i["package_from"] or "-", _f(i["theta_jc"], ".3g"), _f(i["theta_jb"], ".3g"),
+              _f(i["tj_max_c"], ".0f"), i["library_source"]] for i in r.inputs],
+            widths=[16 * mm, 18 * mm, 30 * mm, 30 * mm, 30 * mm, 18 * mm, 18 * mm, 18 * mm,
+                    None]))
+
+    story.append(Paragraph("4 · Temperature maps", st["h2"]))
+    for f in r.figures:
+        img = Image(io.BytesIO(f.png))
+        scale = min((page_w - 28 * mm) * 0.62 / img.imageWidth, 120 * mm / img.imageHeight)
+        img.drawWidth = img.imageWidth * scale
+        img.drawHeight = img.imageHeight * scale
+        story.append(KeepTogether([img, Paragraph(esc(f.caption), st["muted"]),
+                                   Spacer(1, 3 * mm)]))
+    story.append(_table(["Layer", "T max (°C)", "T mean (°C)", "Hotspot (mm)"],
+                        [[la["name"], f"{la['t_max_c']:.1f}", f"{la['t_mean_c']:.1f}",
+                          f"{la['hotspot_xy_mm'][0]:.1f}, {la['hotspot_xy_mm'][1]:.1f}"]
+                         for la in r.layers]))
+
+    story.append(Paragraph("5 · Where the heat goes", st["h2"]))
+    story.append(_table(["Route", "Power (W)", "Share"],
+                        [[k, f"{v:.3g}", f"{s:.1f} %"] for k, v, s in r.routes]))
+    for c in r.convection:
+        story.append(Paragraph("• " + esc(c), st["body"]))
+    sv = r.solver
+    story.append(Paragraph(
+        f"Mesh {sv['nodes']} nodes × {sv['layers']} layers, {sv['triangles']} triangles, "
+        f"{sv['barrels']} barrels; {sv['unknowns']} unknowns solved in {sv['seconds']:.1f} s "
+        f"({sv['iterations']} iterations, "
+        f"{'converged' if sv['converged'] else 'NOT converged'}); energy balance error "
+        f"{sv['balance_error_w']:.2g} W.", st["muted"]))
+
+    story.append(Paragraph("6 · Conditions and stackup", st["h2"]))
+    story.append(_table(["Condition", "Value"], [list(c) for c in r.conditions],
+                        widths=[45 * mm, 120 * mm]))
+    story.append(Spacer(1, 3 * mm))
+    story.append(_table(["Ply", "Kind", "t (µm)", "Material", "k in-plane", "k through",
+                         "Source"],
+                        [[p.name, p.kind, f"{p.thickness_mm * 1000:.1f}",
+                          p.material + (" (default)" if p.assumed else ""), f"{p.k_xy:g}",
+                          f"{p.k_z:g}", p.source] for p in r.stackup],
+                        widths=[30 * mm, 22 * mm, 16 * mm, 40 * mm, 18 * mm, 18 * mm, None]))
+
+    story.append(Paragraph("7 · Checklist", st["h2"]))
+    if r.gaps:
+        story.append(_table(["Priority", "Item", "Detail"],
+                            [[g["priority"], g["title"] + (" (dismissed)" if g["dismissed"]
+                                                           else ""),
+                              g["detail"] + " " + g["action"]] for g in r.gaps],
+                            widths=[20 * mm, 60 * mm, None]))
+    else:
+        story.append(Paragraph("Nothing open.", st["muted"]))
+
+    story.append(Paragraph("8 · Accuracy, assumptions and limits", st["h2"]))
+    for a in r.accuracy:
+        story.append(Paragraph("• " + esc(a), st["body"]))
+    story.append(Paragraph("Assumptions", st["h3"]))
+    for a in r.assumptions:
+        story.append(Paragraph("• " + esc(a), st["body"]))
+    story.append(Spacer(1, 3 * mm))
+    story.append(Paragraph("HETA is a design-aid tool. Treat its results as guidance and "
+                           "validate against measurement.", st["muted"]))
+
+    def footer(canvas, doc_) -> None:
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(colors.HexColor("#5f6670"))
+        canvas.drawString(14 * mm, 8 * mm, f"{r.project_name} · HETA · {r.generated}")
+        canvas.drawRightString(page_w - 14 * mm, 8 * mm, f"Page {doc_.page}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    return buf.getvalue()

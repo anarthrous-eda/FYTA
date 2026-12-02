@@ -1,0 +1,267 @@
+"""One run of the board thermal analysis: the compute core the GUI, the CLI
+and the report all share, so their numbers cannot differ.
+
+:func:`run_analysis` resolves the parts, builds the model
+(:mod:`heta.thermal.build`), solves it and condenses the answer into rows a
+person reads: each part's temperatures and margin, each layer's hottest
+point, and where the heat goes.
+
+**Margins.** A part's *budget used* is its junction rise over the rise its
+limit allows, ``(Tj - T_ambient) / (Tj_max - T_ambient)``: over 100 % fails,
+:data:`WARN_BUDGET` (85 %) and over warns (PLAN section 6's "3 parts over 85 %
+of rating"). A part with no junction model is judged on the board under it,
+which understates its junction and so is never a pass: it is "unchecked".
+
+**Levels.** Every number says which model produced it (PLAN section 6):
+``FEM`` for the board model, ``FEM + 2R`` for a junction from a two-resistor
+package model. The typical accuracy quoted is the package model's 10-30 %
+(ROHM, "Two-resistor model for thermal simulation"); the board model's
+discretisation error is under 1 % on the closed-form cases in
+docs/validation.md, but its inputs (convection correlations, materials)
+dominate its real accuracy and are not quantified here.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from heta.parts import ResolvedPart, resolve_parts
+from heta.settings import ThermalSettings
+from heta.thermal.build import BuildInfo, build_model
+from heta.thermal.fem import ThermalModel, ThermalResult
+
+log = logging.getLogger(__name__)
+
+WARN_BUDGET = 0.85
+PASS, WARN, FAIL, UNCHECKED = "pass", "warn", "fail", "unchecked"
+LEVEL_BOARD = "FEM"
+LEVEL_2R = "FEM + 2R"
+ACCURACY_2R = "two-resistor package model: typically 10-30 % on the junction rise"
+ACCURACY_BOARD = ("board temperature under the part; its junction is hotter by an "
+                  "unknown amount")
+
+
+class Cancelled(Exception):
+    """The user stopped the run."""
+
+
+@dataclass
+class PartRow:
+    designator: str
+    footprint: str
+    side: str
+    power_w: float
+    level: str
+    t_board_c: float
+    t_case_c: float | None
+    t_junction_c: float | None
+    tj_max_c: float | None
+    budget_used: float | None
+    status: str
+    to_board_w: float
+    to_case_w: float
+    accuracy: str
+    sources: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {k: getattr(self, k) for k in (
+            "designator", "footprint", "side", "power_w", "level", "t_board_c", "t_case_c",
+            "t_junction_c", "tj_max_c", "budget_used", "status", "to_board_w", "to_case_w",
+            "accuracy", "sources")}
+
+
+@dataclass
+class LayerRow:
+    name: str
+    layer_id: int
+    t_max_c: float
+    t_mean_c: float
+    hotspot_xy: tuple[float, float]
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "layer_id": self.layer_id, "t_max_c": self.t_max_c,
+                "t_mean_c": self.t_mean_c, "hotspot_xy_mm": list(self.hotspot_xy)}
+
+
+@dataclass
+class Analysis:
+    settings: ThermalSettings
+    parts: list[ResolvedPart]
+    model: ThermalModel
+    info: BuildInfo
+    result: ThermalResult
+    part_rows: list[PartRow]
+    layer_rows: list[LayerRow]
+    elapsed_s: float
+
+    @property
+    def counts(self) -> dict[str, int]:
+        out = {PASS: 0, WARN: 0, FAIL: 0, UNCHECKED: 0}
+        for r in self.part_rows:
+            out[r.status] += 1
+        return out
+
+    @property
+    def worst(self) -> PartRow | None:
+        rated = [r for r in self.part_rows if r.budget_used is not None]
+        return max(rated, key=lambda r: r.budget_used or 0.0) if rated else None
+
+    def kpis(self) -> list[tuple[str, str, str]]:
+        """``(value, label, status)`` tiles for the top of the results; status
+        ``""`` for a figure that is not a verdict."""
+        c = self.counts
+        r = self.result
+        tiles = [(f"{r.t_max_c:.1f} °C", "hottest point", "")]
+        if c[FAIL]:
+            tiles.append((str(c[FAIL]), "parts over their limit", FAIL))
+        tiles.append((str(c[WARN]), f"parts over {WARN_BUDGET:.0%} of their budget",
+                      WARN if c[WARN] else PASS))
+        if c[UNCHECKED]:
+            tiles.append((str(c[UNCHECKED]), "hot parts with no junction model", WARN))
+        rated = c[PASS] + c[WARN] + c[FAIL]
+        if rated:
+            tiles.append((str(c[PASS]), "parts within budget", PASS))
+        tiles.append((f"{r.power_in_w:.3g} W", "dissipated", ""))
+        return tiles
+
+    def to_dict(self) -> dict:
+        r = self.result
+        return {
+            "ambient_c": r.ambient_c,
+            "t_max_c": r.t_max_c,
+            "power_w": r.power_in_w,
+            "counts": self.counts,
+            "parts": [p.to_dict() for p in self.part_rows],
+            "layers": [la.to_dict() for la in self.layer_rows],
+            "heat_routes_w": dict(r.routes_w),
+            "convection": {k: {"h_w_m2k": v.h, "correlation": v.correlation,
+                               "extrapolated": v.extrapolated,
+                               "radiation_h_mean_w_m2k": r.face_h_rad_mean.get(k)}
+                           for k, v in r.face_h.items()},
+            "solver": {"iterations": r.iterations, "converged": r.converged,
+                       "balance_error_w": r.balance_error_w, "method": r.method,
+                       "seconds": self.elapsed_s, **r.info,
+                       "mesh": self.model.mesh.info},
+            "materials": dict(self.info.materials),
+            "assumptions": self.settings.assumptions(),
+        }
+
+
+def judge(t_junction_c: float, tj_max_c: float | None, ambient_c: float
+          ) -> tuple[float | None, str]:
+    """``(budget used, status)`` of a junction against its limit."""
+    if tj_max_c is None:
+        return None, UNCHECKED
+    allowed = tj_max_c - ambient_c
+    if allowed <= 0:
+        return float("inf"), FAIL
+    used = (t_junction_c - ambient_c) / allowed
+    if used > 1.0:
+        return used, FAIL
+    return used, WARN if used >= WARN_BUDGET else PASS
+
+
+def _part_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[PartRow]:
+    rows = []
+    amb = result.ambient_c
+    for rp in parts:
+        pr = result.parts.get(rp.designator)
+        if pr is None:
+            continue
+        if rp.two_resistor:
+            used, status = judge(pr.t_junction_c, rp.tj_max_c, amb)
+            tj: float | None = pr.t_junction_c
+            level, acc = LEVEL_2R, ACCURACY_2R
+        else:
+            used, status, tj = None, UNCHECKED, None
+            level, acc = LEVEL_BOARD, ACCURACY_BOARD
+        rows.append(PartRow(
+            designator=rp.designator, footprint=rp.footprint, side=rp.side,
+            power_w=float(rp.power_w or 0.0), level=level, t_board_c=pr.t_board_c,
+            t_case_c=pr.t_case_c, t_junction_c=tj, tj_max_c=rp.tj_max_c,
+            budget_used=used, status=status, to_board_w=pr.to_board_w,
+            to_case_w=pr.to_case_w, accuracy=acc,
+            sources={"power": rp.power_from, "package": rp.package_from,
+                     "package_name": rp.package.name if rp.package else "",
+                     "theta_jc": rp.theta_jc_from, "theta_jb": rp.theta_jb_from,
+                     "tj_max": rp.tj_max_from}))
+    order = {FAIL: 0, WARN: 1, UNCHECKED: 2, PASS: 3}
+    rows.sort(key=lambda r: (order[r.status], -(r.budget_used or 0.0), -r.t_board_c))
+    return rows
+
+
+def _layer_rows(model: ThermalModel, result: ThermalResult) -> list[LayerRow]:
+    a = model.mesh.node_area()
+    out = []
+    for li, lay in enumerate(model.layers):
+        t = result.t_nodes[li]
+        k = int(np.argmax(t))
+        out.append(LayerRow(lay.name, lay.layer_id, float(t[k]),
+                            float((t * a).sum() / a.sum()),
+                            (float(model.mesh.xy[k, 0]), float(model.mesh.xy[k, 1]))))
+    return out
+
+
+def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = None
+                  ) -> dict[str, tuple[int, Any, str]]:
+    """The body outline of each part with a power, for pictures:
+    designator -> ``(mounting layer index, polygon, status)`` (status
+    ``unchecked`` before a run)."""
+    from heta.thermal.build import _mount_index, _part_geometry
+    status = {r.designator: r.status for r in analysis.part_rows} if analysis else {}
+    comp_index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
+    layers = board.stackup.copper
+    out: dict[str, tuple[int, Any, str]] = {}
+    for p in parts:
+        ci = comp_index.get(p.designator)
+        if not p.dissipates or ci is None or not layers:
+            continue
+        li = _mount_index(p.side, len(layers))
+        try:
+            _pads, body = _part_geometry(board, ci, layers[li].layer_id, p.body_mm)
+        except Exception:  # noqa: BLE001 - a picture, not a result
+            log.exception("Part outline of %s", p.designator)
+            continue
+        out[p.designator] = (li, body, status.get(p.designator, UNCHECKED))
+    return out
+
+
+def run_analysis(board, shapes: Mapping, project=None, *,
+                 settings: ThermalSettings | None = None,
+                 part_setups: Mapping | None = None,
+                 progress: Callable[[str], None] | None = None,
+                 cancelled: Callable[[], bool] | None = None) -> Analysis:
+    """Build and solve the board model for *board* with *project*'s setup
+    (or explicit *settings* / *part_setups*, which win)."""
+    t0 = time.perf_counter()
+
+    def check() -> None:
+        if cancelled is not None and cancelled():
+            raise Cancelled()
+
+    if settings is None:
+        settings = ThermalSettings.from_dict(project.thermal_settings if project else None)
+    if part_setups is None:
+        part_setups = project.parts if project else {}
+    ply_materials = project.ply_materials if project else {}
+    parts = resolve_parts(board, part_setups)
+    check()
+    model, info = build_model(board, shapes, parts, settings, ply_materials,
+                              progress=progress)
+    check()
+    if progress is not None:
+        progress("Solving…")
+    result = model.solve(settings.ambient_c, tol_k=settings.tolerance_k)
+    check()
+    if not result.converged:
+        log.warning("The convection / radiation iteration did not converge in %d steps.",
+                    result.iterations)
+    return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
+                    part_rows=_part_rows(parts, result),
+                    layer_rows=_layer_rows(model, result),
+                    elapsed_s=time.perf_counter() - t0)

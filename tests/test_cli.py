@@ -1,0 +1,81 @@
+"""The command line on the public sandboxes: output, JSON and exit codes."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from heta.cli import main
+from tests.conftest import KICAD_SANDBOX, SANDBOX
+
+
+def test_missing_design_exits_2(capsys, tmp_path):
+    assert main(["summary", str(tmp_path / "nope.PrjPcb")]) == 2
+    assert "not found" in capsys.readouterr().err
+
+
+def test_bad_arguments_exit_2():
+    with pytest.raises(SystemExit) as e:
+        main(["run"])
+    assert e.value.code == 2
+
+
+def test_summary(capsys):
+    assert main(["summary", str(SANDBOX)]) == 0
+    out = capsys.readouterr().out
+    assert "240.0 x 130.0 mm" in out
+    assert "Copper layers: 4" in out
+
+
+def test_gaps_json_and_fail_exit(capsys):
+    assert main(["gaps", str(SANDBOX), "--json", "--fail-exit"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["command"] == "gaps"
+    assert doc["verdict"] == "FAIL"
+    assert "no-power" in {g["id"] for g in doc["gaps"]}
+
+
+def test_run_json(capsys):
+    code = main(["run", str(KICAD_SANDBOX), "--json", "--power", "U1=500mW",
+                 "--mesh-area", "4", "--fail-exit"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == 0  # U1 has no junction model: unchecked, not a failure
+    assert doc["verdict"] == "WARN"
+    assert doc["power_w"] == pytest.approx(0.5)
+    assert abs(doc["solver"]["balance_error_w"]) < 1e-4
+    (u1,) = [p for p in doc["parts"] if p["designator"] == "U1"]
+    assert u1["status"] == "unchecked" and u1["t_junction_c"] is None
+    assert doc["t_max_c"] > doc["ambient_c"]
+    assert sum(doc["heat_routes_w"].values()) == pytest.approx(0.5, rel=1e-3)
+    assert doc["assumptions"]
+
+
+def test_run_fail_exit_on_hot_part(capsys):
+    # 3 W in a SOT-223 (the library example's Tj max is 150 C): far over its limit.
+    code = main(["run", str(KICAD_SANDBOX), "--power", "U1=3", "--package", "U1=SOT-223",
+                 "--mesh-area", "4", "--fail-exit"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "fail" in out
+
+
+def test_report_html_and_json(tmp_path, capsys):
+    import shutil
+    for f in KICAD_SANDBOX.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, tmp_path / f.name)
+    design = tmp_path / KICAD_SANDBOX.name
+    # The setup comes from the project file beside the design.
+    from heta.project_file import load_beside, save_beside
+    pf = load_beside(design)
+    pf.parts["U1"] = {"power_w": 0.5, "package": "SOT-223"}
+    pf.thermal_settings = {"mesh_max_area_mm2": 4.0}
+    save_beside(pf, design)
+    out = tmp_path / "r.html"
+    assert main(["report", str(design), "-o", str(out), "--json"]) == 0
+    assert "wrote" in capsys.readouterr().out
+    doc = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
+    assert doc["verdict"]["severity"] in ("PASS", "WARN")
+    (u1,) = doc["parts"]
+    assert u1["designator"] == "U1" and u1["level"] == "FEM + 2R"
+    assert "Temperature maps" in out.read_text(encoding="utf-8")

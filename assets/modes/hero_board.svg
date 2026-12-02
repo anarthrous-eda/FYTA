@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="200" viewBox="0 0 480 200">
+  <!-- Board hero: a board's temperature in HETA's thermal ramp, hottest at
+       the regulator, spreading through the copper to a cooler part. -->
+  <defs>
+    <radialGradient id="hot" cx="150" cy="96" r="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e8261b"/>
+      <stop offset="0.14" stop-color="#ff7a1a"/>
+      <stop offset="0.32" stop-color="#ffe14d"/>
+      <stop offset="0.6" stop-color="#00a6d6"/>
+      <stop offset="1" stop-color="#1b2a8c"/>
+    </radialGradient>
+    <radialGradient id="warm" cx="360" cy="122" r="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe14d" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#00a6d6" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#00a6d6" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="pcb"><rect x="24" y="24" width="432" height="152" rx="8"/></clipPath>
+  </defs>
+  <rect width="480" height="200" rx="14" fill="#10141c"/>
+  <rect x="24" y="24" width="432" height="152" rx="8" fill="url(#hot)"/>
+  <rect x="24" y="24" width="432" height="152" rx="8" fill="url(#warm)"/>
+  <g clip-path="url(#pcb)" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="2">
+    <circle cx="150" cy="96" r="27"/><circle cx="150" cy="96" r="61"/><circle cx="150" cy="96" r="114"/>
+    <circle cx="360" cy="122" r="30"/>
+  </g>
+  <rect x="24" y="24" width="432" height="152" rx="8" fill="none" stroke="#3a4558" stroke-width="2"/>
+  <rect x="128" y="74" width="44" height="44" rx="4" fill="#2a2e35" stroke="#000" stroke-width="3"/>
+  <rect x="342" y="108" width="36" height="28" rx="3" fill="#2a2e35" stroke="#000" stroke-width="3"/>
+  <g fill="#b9bfc8" stroke="#000" stroke-width="1.5">
+    <rect x="120" y="80" width="8" height="6"/><rect x="120" y="93" width="8" height="6"/><rect x="120" y="106" width="8" height="6"/>
+    <rect x="172" y="80" width="8" height="6"/><rect x="172" y="93" width="8" height="6"/><rect x="172" y="106" width="8" height="6"/>
+    <rect x="335" y="113" width="7" height="5"/><rect x="335" y="126" width="7" height="5"/>
+    <rect x="378" y="113" width="7" height="5"/><rect x="378" y="126" width="7" height="5"/>
+  </g>
+  <text x="240" y="194" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#c9d6e3">temperature per layer · junction margins · heat routes</text>
+</svg>

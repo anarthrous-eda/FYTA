@@ -1,0 +1,1068 @@
+# The shell (grouped tab strip, sidebar collapse / resize, toasts, design
+# watch, worker-thread loading, launcher return) follows TYSA's
+# tysa/viewer/window.py (github.com/anarthrous-eda/TYSA, commit 4999f4b),
+# itself laid out as FYPA's viewer. The board picture, tabs and analysis are
+# HETA's. AGPL-3.0-or-later; see NOTICE.
+"""The HETA main window: sidebar, thermal board view and tabbed pages.
+
+Tabs, grouped as FYPA's (PLAN section 6): VIEWS (Board), SETUP (Checklist,
+Parts, Stackup, Conditions), RESULTS (Temperatures; the caption says "NOT
+RUN YET" or "OUT OF DATE"), APP (Messages, Settings, Help).
+
+Opening a design reads it and triangulates its copper in a worker thread;
+Run (F5) builds the thermal model and solves it in another, which Stop
+cancels between steps. Every edit is saved straight away to the project
+file beside the design (:func:`heta.project_file.save_beside`).
+
+Hotkeys: Ctrl+O open, F5 run, Home fit board, 2 / 3 2D / 3D view, 0 reset
+the 3D view, B show / hide the sidebar, T cursor tooltip, Esc clear the
+highlighted part.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from heta import __version__
+from heta import analysis as an
+from heta.board import Board, load_board, project_cache_dir
+from heta.copper import BoardCopper, load_or_build_copper
+from heta.importers.design_source import is_design_path
+from heta.parts import ResolvedPart, resolve_parts
+from heta.project_file import ProjectFile, load_beside, save_beside
+from heta.viewer.assets import apply_window_icon
+from heta.viewer.board_view import MODE_COPPER, MODE_TEMPERATURE, MODES, BoardView
+from heta.viewer.checklist_tab import ChecklistTab
+from heta.viewer.colours import THERMAL_CMAP
+from heta.viewer.fypa_copies.scale_controls import ScaleController
+from heta.viewer.fypa_copies.tab_strip import GroupedTabWidget, TabGroup, TabStrip
+from heta.viewer.fypa_copies.theme import _T, apply_app_theme, current_theme_mode, save_theme_mode
+from heta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
+from heta.viewer.prefs import add_recent_design
+from heta.viewer.recent_panel import RecentDialog
+from heta.viewer.results_tab import TemperaturesTab
+from heta.viewer.setup_tabs import ConditionsTab, PartsTab, StackupTab
+
+log = logging.getLogger(__name__)
+
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro);;"
+                 "Altium project or board (*.PrjPcb *.PcbDoc);;"
+                 "KiCad board or project (*.kicad_pcb *.kicad_pro)")
+
+
+# --- workers ------------------------------------------------------------------------
+
+class _Loaded:
+    def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper) -> None:
+        self.board = board
+        self.project = project
+        self.copper = copper
+
+
+class _LoadWorker(QObject):
+    progress = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, path: Path, clean: bool) -> None:
+        super().__init__()
+        self.path = path
+        self.clean = clean
+
+    def run(self) -> None:
+        try:
+            self.progress.emit(f"Reading {self.path.name}…")
+            project = load_beside(self.path)
+            board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
+            board.set_stackup_overrides(project.stackup_overrides)
+            copper = load_or_build_copper(board, project_cache_dir(self.path),
+                                          read_cache=not self.clean,
+                                          progress=self.progress.emit)
+            board.attach_copper(copper.shapes)
+            self.done.emit(_Loaded(board, project, copper))
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("Loading %s failed", self.path)
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class _SolveWorker(QObject):
+    progress = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+    stopped = Signal()
+
+    def __init__(self, board: Board, shapes, project: ProjectFile) -> None:
+        super().__init__()
+        self.board = board
+        self.shapes = shapes
+        # A copy: the user may go on editing while the solve runs.
+        self.project = copy.deepcopy(project)
+        self.cancel = False
+
+    def run(self) -> None:
+        try:
+            a = an.run_analysis(self.board, self.shapes, self.project,
+                                progress=self.progress.emit, cancelled=lambda: self.cancel)
+            self.done.emit(a)
+        except an.Cancelled:
+            self.stopped.emit()
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("The thermal solve failed")
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+# --- the window -------------------------------------------------------------------------
+
+class HetaWindow(QMainWindow):
+    """The main window. ``open_design`` loads a design in the background;
+    ``show_loaded`` puts a loaded design on screen and ``run`` solves it
+    (tests call them directly)."""
+
+    _SIDEBAR_DEFAULT_W = 270
+    _SIDEBAR_MIN_W = 180
+    _SIDEBAR_MAX_W = 520
+    _SIDEBAR_SCROLLBAR_W = 18
+
+    loaded = Signal()
+    solved = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("HETA")
+        self.resize(1400, 900)
+        self.design: Path | None = None
+        self.board: Board | None = None
+        self.project: ProjectFile | None = None
+        self.copper: BoardCopper | None = None
+        self.parts: list[ResolvedPart] = []
+        self.analysis: an.Analysis | None = None
+        self.outline = None
+        self._thread: QThread | None = None
+        self._worker: _LoadWorker | None = None
+        self._solve_thread: QThread | None = None
+        self._solver: _SolveWorker | None = None
+        self._stale = False
+        self.last_report: Path | None = None
+
+        from heta import log_buffer
+        log_buffer.install()
+        if logging.getLogger().level > logging.INFO or logging.getLogger().level == 0:
+            logging.getLogger().setLevel(logging.INFO)
+
+        self._build_menus()
+        self._build_ui()
+        self._install_hotkeys()
+        self._show_empty_state()
+
+    # ======================================================================
+    # Construction
+    # ======================================================================
+
+    def _build_menus(self) -> None:
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        act = QAction("&Open Design…", self)
+        act.setShortcut(QKeySequence.StandardKey.Open)
+        act.triggered.connect(self._on_open)
+        m.addAction(act)
+        act = QAction("Open &Recent…", self)
+        act.triggered.connect(lambda: RecentDialog(self).exec())
+        m.addAction(act)
+        from heta.examples import example_designs
+        examples = example_designs()
+        if examples:
+            ex = m.addMenu("Open &Example")
+            for label, path, desc in examples:
+                act = QAction(label, self)
+                act.setToolTip(desc)
+                act.triggered.connect(lambda _c=False, p=path: self.open_design(p))
+                ex.addAction(act)
+            ex.setToolTipsVisible(True)
+        self.reload_act = QAction("Re&load Design", self)
+        self.reload_act.setToolTip("Read the design again, ignoring the caches")
+        self.reload_act.triggered.connect(lambda: self._reload(clean=True))
+        self.reload_act.setEnabled(False)
+        m.addAction(self.reload_act)
+        m.addSeparator()
+        act = QAction("&Close", self)
+        act.setShortcut(QKeySequence.StandardKey.Close)
+        act.setToolTip("Close this design and go back to the launcher")
+        act.triggered.connect(self.close)
+        m.addAction(act)
+        act = QAction("E&xit", self)
+        act.setShortcut(QKeySequence.StandardKey.Quit)
+        act.triggered.connect(self._quit_app)
+        m.addAction(act)
+
+        v = mb.addMenu("&View")
+        act = QAction("&Fit Board", self)
+        act.setShortcut("Home")
+        act.triggered.connect(lambda: self.view.viewer.fit_to_data())
+        v.addAction(act)
+        self.view3d_act = QAction("&3D View", self)
+        self.view3d_act.setCheckable(True)
+        self.view3d_act.setToolTip("Every layer stacked and pulled apart (keys 2 / 3; 0 resets)")
+        self.view3d_act.toggled.connect(self._on_3d)
+        v.addAction(self.view3d_act)
+        act = QAction("&Reset 3D View", self)
+        act.setShortcut("0")
+        act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
+                              if self.view3d_act.isChecked() else None)
+        v.addAction(act)
+        self.tooltip_act = QAction("Cursor &Tooltip", self)
+        self.tooltip_act.setCheckable(True)
+        self.tooltip_act.setChecked(False)
+        self.tooltip_act.setShortcut("T")
+        self.tooltip_act.setToolTip("Show the readout beside the cursor as well as under the board")
+        v.addAction(self.tooltip_act)
+        act = QAction("Show / Hide &Sidebar", self)
+        act.setShortcut("B")
+        act.triggered.connect(self._toggle_sidebar)
+        v.addAction(act)
+
+        a = mb.addMenu("&Analysis")
+        self.run_act = QAction("&Run", self)
+        self.run_act.setShortcut("F5")
+        self.run_act.triggered.connect(self.run)
+        self.run_act.setEnabled(False)
+        a.addAction(self.run_act)
+        self.stop_act = QAction("&Stop", self)
+        self.stop_act.setShortcut("Shift+F5")
+        self.stop_act.triggered.connect(self.stop)
+        self.stop_act.setEnabled(False)
+        a.addAction(self.stop_act)
+
+        r = mb.addMenu("&Reports")
+        self.report_act = QAction("&Generate Report…", self)
+        self.report_act.setToolTip("Write an HTML or PDF design report")
+        self.report_act.triggered.connect(self._on_report)
+        self.report_act.setEnabled(False)
+        r.addAction(self.report_act)
+
+        h = mb.addMenu("&Help")
+        act = QAction("HETA &Help", self)
+        act.setShortcut("F1")
+        act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
+        h.addAction(act)
+        act = QAction("&About HETA", self)
+        act.triggered.connect(self._on_about)
+        h.addAction(act)
+
+    def _build_ui(self) -> None:
+        shell = QWidget(self)
+        shell_lay = QVBoxLayout(shell)
+        shell_lay.setContentsMargins(0, 0, 0, 0)
+        shell_lay.setSpacing(0)
+        self.tabs = GroupedTabWidget(shell)
+        self._tab_strip = TabStrip(self.tabs, shell)
+        self.tabs.strip = self._tab_strip
+        shell_lay.addWidget(self._tab_strip)
+        shell_lay.addWidget(self.tabs, 1)
+        self.setCentralWidget(shell)
+
+        from heta.viewer.design_watch import DesignWatch
+        self.design_watch = DesignWatch(self, lambda: self._reload(clean=False))
+        self.view = BoardView()
+        self.view.clicked.connect(self._on_board_click)
+        self.view.viewer.mouseHoveredAt.connect(self._on_hover_tip)
+        # Toasts stack from the board view's corner; FYPA's toast bar looks
+        # for this name.
+        self._gl_viewer = self.view.viewer
+        try:
+            from heta.viewer.fypa_copies.spacemouse_nav import SpaceMouseController
+            self.spacemouse = SpaceMouseController(self.view.viewer,
+                                                   on_fit=self.view.viewer.fit_to_data,
+                                                   parent=self)
+        except Exception as e:  # noqa: BLE001 - optional hardware
+            log.info("SpaceMouse: not started (%s)", e)
+            self.spacemouse = None
+
+        self.board_page = QWidget()
+        outer = QHBoxLayout(self.board_page)
+        outer.setContentsMargins(8, 8, 8, 8)
+        side_widget = self._build_sidebar()
+        side_widget.setFixedWidth(self._SIDEBAR_DEFAULT_W)
+        self._sidebar_widget = side_widget
+        self._sidebar_requested_w = self._SIDEBAR_DEFAULT_W
+        self.sidebar = QScrollArea()
+        self.sidebar.setWidget(side_widget)
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.sidebar.setFixedWidth(self._SIDEBAR_DEFAULT_W + self._SIDEBAR_SCROLLBAR_W)
+        self.sidebar.setStyleSheet(f"QScrollArea {{ background-color: {_T()['bg']}; }}")
+        outer.addWidget(self.sidebar)
+        self._sidebar_toggle_btn = SidebarToggleButton()
+        self._sidebar_toggle_btn.setToolTip(
+            "Drag to resize the side panel · Click to collapse / expand (B)")
+        self._sidebar_toggle_btn.clicked.connect(self._toggle_sidebar)
+        self._sidebar_toggle_btn.pressed.connect(
+            lambda: setattr(self, "_sidebar_drag_start_w", self._sidebar_requested_w))
+        self._sidebar_toggle_btn.resizedBy.connect(self._on_sidebar_resized_by)
+        outer.addWidget(self._sidebar_toggle_btn)
+        outer.addWidget(self.view, 1)
+
+        notify = self.statusBar().showMessage
+        self._tab_board = self.tabs.addTab(self.board_page, "Board")
+        self.checklist = ChecklistTab(self)
+        self.checklist.goTo.connect(self._go_to_tab)
+        self.checklist.dismissedChanged.connect(self._on_dismissed)
+        self.checklist.counted.connect(self._on_checklist_count)
+        self._tab_checklist = self.tabs.addTab(self.checklist, "Checklist")
+        self.parts_tab = PartsTab(self, lambda m: notify(m, 6000))
+        self.parts_tab.changed.connect(self._on_parts_changed)
+        self.parts_tab.partPicked.connect(self.show_part)
+        self._tab_parts = self.tabs.addTab(self.parts_tab, "Parts")
+        self.stackup_tab = StackupTab(self, lambda m: notify(m, 6000))
+        self.stackup_tab.changed.connect(self._on_stackup_changed)
+        self._tab_stackup = self.tabs.addTab(self.stackup_tab, "Stackup")
+        self.conditions_tab = ConditionsTab(self)
+        self.conditions_tab.changed.connect(self._on_conditions_changed)
+        self._tab_conditions = self.tabs.addTab(self.conditions_tab, "Conditions")
+        self.temps_tab = TemperaturesTab(self, lambda m: notify(m, 6000))
+        self.temps_tab.partPicked.connect(self.show_part)
+        self.temps_tab.layerPicked.connect(self._on_layer_picked)
+        self._tab_temps = self.tabs.addTab(self.temps_tab, "Temperatures")
+        from heta.viewer.messages_tab import MessagesTab
+        self.messages = MessagesTab(
+            self, live=True, notify=lambda m: notify(m, 6000),
+            file_stem=lambda: self.design.stem if self.design else "design",
+            start_dir=lambda: str(self.design.parent) if self.design else "")
+        self._tab_messages = self.tabs.addTab(self.messages, "Messages")
+        self._tab_settings = self.tabs.addTab(self._build_settings_tab(), "Settings")
+        from heta.viewer.help_tab import HelpTab
+        self.help_tab = HelpTab()
+        self._tab_help = self.tabs.addTab(self.help_tab, "Help")
+        self._tab_strip.rebuild([
+            TabGroup([self._tab_board], caption="VIEWS", key="views", tone="accent",
+                     tone_end="dim"),
+            TabGroup([self._tab_checklist, self._tab_parts, self._tab_stackup,
+                      self._tab_conditions], caption="SETUP", key="setup", tone="accent"),
+            TabGroup([self._tab_temps], caption="RESULTS", key="results", tone="dim"),
+            TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
+                     key="app", tone="neutral"),
+        ])
+        self._refresh_tab_strip_state()
+        self._checklist_timer = QTimer(self)
+        self._checklist_timer.setSingleShot(True)
+        self._checklist_timer.setInterval(150)
+        self._checklist_timer.timeout.connect(self.checklist.refresh)
+
+    @staticmethod
+    def _section_header(title: str, help_text: str) -> QHBoxLayout:
+        """Bold sidebar section title with an "ⓘ" help badge (FYPA's)."""
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 6, 0)
+        head.setSpacing(3)
+        label = QLabel(f"<b>{title}</b>")
+        head.addWidget(label, 0, Qt.AlignmentFlag.AlignBottom)
+        head.addStretch(1)
+        badge = HelpBadge(help_text)
+        bold = QFont(label.font())
+        bold.setBold(True)
+        badge.set_baseline_lift(QFontMetrics(bold).descent() + 1)
+        head.addWidget(badge, 0, Qt.AlignmentFlag.AlignBottom)
+        return head
+
+    @staticmethod
+    def _style_list(lw: QListWidget) -> None:
+        t = _T()
+        lw.setAlternatingRowColors(True)
+        lw.setStyleSheet(f"QListWidget {{ border: 1px solid {t['border']}; }}")
+
+    def _build_sidebar(self) -> QWidget:
+        w = QWidget()
+        side = QVBoxLayout(w)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(6)
+
+        side.addLayout(self._section_header(
+            "Analysis",
+            "Run builds the thermal model of the board (copper, laminate, vias, parts) and "
+            "solves it for the steady state with the Conditions tab's air and radiation. "
+            "Stop abandons a run. The results go out of date when the setup changes."))
+        row = QHBoxLayout()
+        self.run_btn = QPushButton("Run")
+        self.run_btn.setToolTip("Solve the board (F5)")
+        self.run_btn.clicked.connect(self.run)
+        self.run_btn.setEnabled(False)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setToolTip("Stop the run (Shift+F5)")
+        self.stop_btn.clicked.connect(self.stop)
+        self.stop_btn.setEnabled(False)
+        row.addWidget(self.run_btn)
+        row.addWidget(self.stop_btn)
+        side.addLayout(row)
+        self.run_label = QLabel("Open a design.")
+        self.run_label.setWordWrap(True)
+        side.addWidget(self.run_label)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Physical layers",
+            "The copper layer shown on the board (2D). In 3D every layer shows, stacked; "
+            "the chosen one carries the outlines and the hotspot."))
+        self.layer_list = QListWidget()
+        self._style_list(self.layer_list)
+        self.layer_list.setMaximumHeight(150)
+        self.layer_list.currentRowChanged.connect(self._on_layer)
+        side.addWidget(self.layer_list)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Display",
+            "What the colours show. Temperature (°C); Heat flow, the in-plane heat flow per "
+            "unit width (W/m), which shows the paths heat takes; Power density, where heat "
+            "enters the layer (W/m²); Copper, the layer's copper as meshed. Copper only hides "
+            "the board between the copper."))
+        self.mode_combo = QComboBox()
+        for key, label, _title, _unit in MODES:
+            self.mode_combo.addItem(label, key)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode)
+        side.addWidget(self.mode_combo)
+        self.copper_only = QCheckBox("Copper only")
+        self.copper_only.toggled.connect(self._on_copper_only)
+        side.addWidget(self.copper_only)
+
+        side.addSpacing(8)
+        self.scale = ScaleController()
+        self.scale.setLogVisible(False)
+        self.scale.setColormap(THERMAL_CMAP)
+        self.scale.rangeChanged.connect(self._on_scale_range)
+        self.scale.colormapChanged.connect(self._on_cmap)
+        side.addWidget(self.scale)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Hot parts",
+            "The parts with a power, worst first once solved: junction temperature and the "
+            "share of its budget used (Tj - ambient over Tj max - ambient). Click one to find "
+            "it on the board. Red: over its limit; amber: over 85 %; green: within; grey: no "
+            "junction model (the board temperature under it is shown)."))
+        self.part_list = QListWidget()
+        self._style_list(self.part_list)
+        self.part_list.setMinimumHeight(160)
+        self.part_list.currentItemChanged.connect(self._on_part_list)
+        side.addWidget(self.part_list, 1)
+        return w
+
+    def _build_settings_tab(self) -> QWidget:
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        g = QGroupBox("Appearance")
+        f = QFormLayout(g)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(["Dark", "Light"])
+        self.theme_combo.setCurrentIndex(0 if current_theme_mode() == "dark" else 1)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme)
+        f.addRow("Theme", self.theme_combo)
+        outer.addWidget(g)
+        g = QGroupBox("Assembly variant")
+        f = QFormLayout(g)
+        self.variant_combo = QComboBox()
+        self.variant_combo.activated.connect(self._on_variant)
+        f.addRow("Variant", self.variant_combo)
+        outer.addWidget(g)
+        outer.addStretch(1)
+        return w
+
+    def _install_hotkeys(self) -> None:
+        self._shortcuts = []
+        for key, slot in (("2", lambda: self.view3d_act.setChecked(False)),
+                          ("3", lambda: self.view3d_act.setChecked(True)),
+                          ("Escape", lambda: self.show_part(None))):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(slot)
+            self._shortcuts.append(sc)
+
+    # --- sidebar collapse / resize (FYPA's) -------------------------------------------
+
+    def _toggle_sidebar(self) -> None:
+        was_visible = self.sidebar.isVisible()
+        self.sidebar.setVisible(not was_visible)
+        self._sidebar_toggle_btn.setCollapsed(was_visible)
+
+    def _on_sidebar_resized_by(self, delta_px: int) -> None:
+        start = getattr(self, "_sidebar_drag_start_w", self._SIDEBAR_DEFAULT_W)
+        w = max(self._SIDEBAR_MIN_W, min(self._SIDEBAR_MAX_W, start + int(delta_px)))
+        self._sidebar_requested_w = w
+        self._sidebar_widget.setFixedWidth(w)
+        self.sidebar.setFixedWidth(w + self._SIDEBAR_SCROLLBAR_W)
+
+    # --- tab strip state ----------------------------------------------------------------
+
+    def _refresh_tab_strip_state(self) -> None:
+        strip = getattr(self, "_tab_strip", None)
+        if strip is None:
+            return
+        if self.analysis is None:
+            caption = ("RESULTS - NOT RUN YET", "dim")
+        elif self._stale:
+            caption = ("RESULTS - OUT OF DATE", "warn")
+        else:
+            caption = ("RESULTS", "ok")
+        strip.set_group_caption("results", *caption)
+        strip.set_group_caption("views", "VIEWS", "accent", caption[1])
+        strip.set_tab_pending(self._tab_temps, self.analysis is None)
+        if self.analysis is None:
+            strip.set_tab_state(self._tab_temps, "", "Not run yet: press Run (F5).")
+        elif self._stale:
+            strip.set_tab_state(self._tab_temps, "stale", "Shows results from before a setup "
+                                "change (parts, stackup or conditions): run again.")
+        else:
+            strip.set_tab_state(self._tab_temps, "")
+
+    def _mark_stale(self) -> None:
+        if self.analysis is not None:
+            self._stale = True
+            self.run_label.setText("The setup changed: the results are out of date. Run "
+                                   "again (F5).")
+        self._refresh_tab_strip_state()
+        self._checklist_timer.start()
+
+    def _on_checklist_count(self, n: int) -> None:
+        self.tabs.setTabText(self._tab_checklist, f"Checklist ({n})" if n else "Checklist")
+        self._tab_strip.set_tab_state(
+            self._tab_checklist, "",
+            f"{n} item(s) of high or medium priority open: results rest on defaults until "
+            "they are set." if n else "Every result has what it needs.")
+
+    def _go_to_tab(self, name: str) -> None:
+        pages = {"Board": self.board_page, "Parts": self.parts_tab,
+                 "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
+                 "Temperatures": self.temps_tab}
+        page = pages.get(name)
+        if page is not None:
+            self.tabs.setCurrentWidget(page)
+
+    # ======================================================================
+    # Opening a design
+    # ======================================================================
+
+    def _show_empty_state(self) -> None:
+        self.view.viewer.set_overlay_top_left(
+            "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
+            ".PcbDoc or a KiCad .kicad_pcb.")
+
+    def _on_open(self) -> None:
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Open Design", start, DESIGN_FILTER)
+        if path:
+            self.open_design(Path(path))
+
+    def _reload(self, clean: bool) -> None:
+        if self.design is not None:
+            self.open_design(self.design, clean=clean)
+
+    def _quit_app(self) -> None:
+        from heta.viewer.launcher import quit_app
+        quit_app()
+
+    def open_design(self, path: Path, clean: bool = False) -> None:
+        if not is_design_path(path) or not path.exists():
+            QMessageBox.warning(self, "HETA", f"Not a design HETA can open:\n{path}")
+            return
+        if self._thread is not None:
+            self.statusBar().showMessage("Still loading the previous design…", 4000)
+            return
+        self.stop()
+        self.view.viewer.set_overlay_top_left(f"Loading {path.name}…")
+        self.statusBar().showMessage(f"Loading {path.name}…")
+        thread = QThread(self)
+        worker = _LoadWorker(path, clean)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_progress)
+        worker.done.connect(self._on_load_done)
+        worker.failed.connect(self._on_load_failed)
+        worker.done.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._on_load_thread_finished)
+        self._thread, self._worker = thread, worker
+        self._pending_path = path
+        thread.start()
+
+    def wait_loaded(self, timeout_ms: int = 300000) -> bool:
+        """Block (processing events) until a load finishes. For tests."""
+        return self._wait(lambda: self._thread is None, timeout_ms)
+
+    def wait_solved(self, timeout_ms: int = 300000) -> bool:
+        """Block (processing events) until a run finishes. For tests."""
+        return self._wait(lambda: self._solve_thread is None, timeout_ms)
+
+    @staticmethod
+    def _wait(done, timeout_ms: int) -> bool:
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while not done() and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return done()
+
+    def _on_progress(self, msg: str) -> None:
+        self.view.viewer.set_overlay_top_left(msg)
+        self.statusBar().showMessage(msg)
+
+    def _on_load_thread_finished(self) -> None:
+        if self._thread is not None:
+            self._thread.deleteLater()
+        if self._worker is not None:
+            self._worker.deleteLater()
+        self._thread = None
+        self._worker = None
+
+    def _on_load_failed(self, msg: str) -> None:
+        self.view.viewer.set_overlay_top_left(f"Could not open the design. {msg}")
+        self.statusBar().showMessage("Could not open the design.", 8000)
+        log.error("Could not open %s: %s", getattr(self, "_pending_path", "?"), msg)
+
+    def _on_load_done(self, res: _Loaded) -> None:
+        self.show_loaded(self._pending_path, res.board, res.project, res.copper)
+
+    def show_loaded(self, path: Path, board: Board, project: ProjectFile,
+                    copper: BoardCopper) -> None:
+        from heta.thermal.build import board_outline
+        self.design = path
+        self.board = board
+        self.project = project
+        self.copper = copper
+        board.attach_copper(copper.shapes)
+        self.analysis = None
+        self._stale = False
+        self.setWindowTitle(f"HETA -- {path.stem}")
+        self.reload_act.setEnabled(True)
+        self.report_act.setEnabled(True)
+        self.run_act.setEnabled(True)
+        self.run_btn.setEnabled(True)
+        self.design_watch.record(path)
+        add_recent_design(str(path.resolve()))
+        try:
+            self.outline = board_outline(board)
+        except ValueError as e:
+            self.outline = None
+            log.warning("%s", e)
+        layers = [(c.layer_id, c.name) for c in board.stackup.copper]
+        self.layer_list.blockSignals(True)
+        self.layer_list.clear()
+        for _lid, name in layers:
+            self.layer_list.addItem(name)
+        self.layer_list.setCurrentRow(0)
+        self.layer_list.blockSignals(False)
+        self.view.layer_index = 0
+        self.view.set_board(board, copper.shapes, self.outline, layers)
+        self.temps_tab.clear()
+        self._update_scale(reset=True)
+        self._resolve_parts()
+        self.stackup_tab.fill()
+        self.conditions_tab.fill()
+        self._fill_variants()
+        self._refresh_tab_strip_state()
+        hot = [p for p in self.parts if p.dissipates]
+        self.run_label.setText(f"Not run yet. {len(hot)} part(s) with a power. Press Run "
+                               "(F5).")
+        msg = (f"Opened {path.name}: {len(board.stackup.copper)} layers, "
+               f"{len(board.components)} parts, {len(hot)} with a power")
+        if board.variant is not None and board.variant.variant is not None:
+            msg += f", variant {board.variant.label}"
+        log.info(msg)
+        self.statusBar().showMessage(msg, 8000)
+        for note in board.stackup.notes:
+            log.warning("Stackup: %s", note)
+        self.checklist.refresh()
+        n = self.checklist.open_count()
+        if n:
+            self.notify(f"Checklist: {n} item(s) to set before the results mean much "
+                        "(Checklist tab).", 12000)
+        self.loaded.emit()
+
+    # ======================================================================
+    # Setup changes
+    # ======================================================================
+
+    def _save_project(self) -> None:
+        if self.project is None or self.design is None:
+            return
+        try:
+            save_beside(self.project, self.design)
+        except OSError as e:
+            log.error("Could not save the project file: %s", e)
+            self.statusBar().showMessage(f"Could not save the project file: {e}", 8000)
+
+    def _resolve_parts(self) -> None:
+        if self.board is None or self.project is None:
+            self.parts = []
+            return
+        self.parts = resolve_parts(self.board, self.project.parts)
+        self.parts_tab.fill(self.parts)
+        self._update_part_bodies()
+        self._fill_part_list()
+
+    def _on_parts_changed(self) -> None:
+        self._save_project()
+        self._resolve_parts()
+        self._mark_stale()
+
+    def _on_stackup_changed(self) -> None:
+        self._save_project()
+        self.stackup_tab.fill()
+        self._mark_stale()
+
+    def _on_conditions_changed(self) -> None:
+        self._save_project()
+        self.stackup_tab.fill()     # the default dielectric and copper show there
+        self._mark_stale()
+
+    def _on_dismissed(self) -> None:
+        if self.project is not None:
+            self.project.dismissed_gaps = [g.id for g in self.checklist.gaps if g.dismissed]
+        self._save_project()
+
+    def _fill_variants(self) -> None:
+        self.variant_combo.clear()
+        if self.design is None or self.project is None:
+            return
+        from heta.importers.altium.variants import read_variants
+        pv = read_variants(self.design)
+        tool = "KiCad" if self.board is not None and self.board.kind == "kicad" else "Altium"
+        self.variant_combo.addItem(f"{tool} default: {pv.current or '[No Variations]'}", None)
+        self.variant_combo.addItem("[No Variations]", "")
+        for name in pv.names:
+            self.variant_combo.addItem(name, name)
+        idx = self.variant_combo.findData(self.project.variant)
+        self.variant_combo.setCurrentIndex(max(idx, 0) if self.project.variant is not None
+                                           else 0)
+
+    def _on_variant(self, index: int) -> None:
+        if self.project is None:
+            return
+        value = self.variant_combo.itemData(index)
+        if value == self.project.variant:
+            return
+        self.project.variant = value
+        self._save_project()
+        self._reload(clean=False)
+
+    def _on_theme(self, index: int) -> None:
+        mode = "dark" if index == 0 else "light"
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_app_theme(app, mode)
+        save_theme_mode(mode)
+
+    # ======================================================================
+    # Running
+    # ======================================================================
+
+    def run(self) -> None:
+        if self.board is None or self.project is None or self.copper is None:
+            return
+        if self._solve_thread is not None:
+            self.statusBar().showMessage("Already running…", 3000)
+            return
+        if not any(p.dissipates for p in self.parts):
+            QMessageBox.information(
+                self, "Run", "No part has a power yet. Enter the power of the parts that get "
+                "warm on the Parts tab (or give them a HETA_POWER parameter in the design).")
+            self.tabs.setCurrentWidget(self.parts_tab)
+            return
+        thread = QThread(self)
+        worker = _SolveWorker(self.board, self.copper.shapes, self.project)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_solve_progress)
+        worker.done.connect(self._on_solved)
+        worker.failed.connect(self._on_solve_failed)
+        worker.stopped.connect(self._on_solve_stopped)
+        for sig in (worker.done, worker.failed, worker.stopped):
+            sig.connect(thread.quit)
+        thread.finished.connect(self._on_solve_thread_finished)
+        self._solve_thread, self._solver = thread, worker
+        self._stale_at_start = False
+        self.run_btn.setEnabled(False)
+        self.run_act.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.stop_act.setEnabled(True)
+        self.run_label.setText("Building the model…")
+        thread.start()
+
+    def stop(self) -> None:
+        if self._solver is not None:
+            self._solver.cancel = True
+            self.run_label.setText("Stopping after this step…")
+
+    def _on_solve_progress(self, msg: str) -> None:
+        self.run_label.setText(msg)
+        self.statusBar().showMessage(msg)
+
+    def _on_solve_thread_finished(self) -> None:
+        if self._solve_thread is not None:
+            self._solve_thread.deleteLater()
+        if self._solver is not None:
+            self._solver.deleteLater()
+        self._solve_thread = None
+        self._solver = None
+        self.run_btn.setEnabled(self.board is not None)
+        self.run_act.setEnabled(self.board is not None)
+        self.stop_btn.setEnabled(False)
+        self.stop_act.setEnabled(False)
+
+    def _on_solve_failed(self, msg: str) -> None:
+        self.run_label.setText(f"The run failed: {msg}")
+        self.notify(f"The run failed: {msg}", 15000)
+
+    def _on_solve_stopped(self) -> None:
+        self.run_label.setText("Stopped." + (" The results shown are older." if self.analysis
+                                             else ""))
+
+    def _on_solved(self, a: an.Analysis) -> None:
+        self.analysis = a
+        self._stale = False
+        r = a.result
+        c = a.counts
+        self.run_label.setText(
+            f"Solved in {a.elapsed_s:.1f} s. Hottest {r.t_max_c:.1f} °C; "
+            f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, {c[an.UNCHECKED]} unchecked.")
+        if not r.converged:
+            self.notify("The convection / radiation iteration did not converge: the results "
+                        "are approximate (see Messages).", 15000)
+        self.view.set_analysis(a)
+        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
+        self._update_scale(reset=True)
+        self.temps_tab.show_analysis(a)
+        self._update_part_bodies()
+        self._fill_part_list()
+        self._refresh_tab_strip_state()
+        self.checklist.refresh()
+        self.statusBar().showMessage(
+            f"Solved: hottest point {r.t_max_c:.1f} °C ({a.elapsed_s:.1f} s)", 8000)
+        self.solved.emit()
+
+    # ======================================================================
+    # Board view
+    # ======================================================================
+
+    def _update_part_bodies(self) -> None:
+        if self.board is not None:
+            self.view.set_parts(an.part_outlines(self.board, self.parts, self.analysis))
+
+    def _fill_part_list(self) -> None:
+        self.part_list.blockSignals(True)
+        self.part_list.clear()
+        rows = {r.designator: r for r in self.analysis.part_rows} if self.analysis else {}
+        order = list(rows) + [p.designator for p in self.parts
+                              if p.dissipates and p.designator not in rows]
+        power = {p.designator: p.power_w for p in self.parts}
+        for des in order:
+            r = rows.get(des)
+            if r is None:
+                text = f"{des}   {power.get(des) or 0:.3g} W"
+                colour = self.view.status_colour(an.UNCHECKED)
+            elif r.t_junction_c is not None and r.budget_used is not None:
+                text = f"{des}   Tj {r.t_junction_c:.1f} °C   {100 * r.budget_used:.0f} %"
+                colour = self.view.status_colour(r.status)
+            else:
+                text = f"{des}   board {r.t_board_c:.1f} °C   (no Tj)"
+                colour = self.view.status_colour(r.status)
+            it = QListWidgetItem(f"●  {text}")
+            it.setData(Qt.ItemDataRole.UserRole, des)
+            it.setForeground(QColor(colour))
+            self.part_list.addItem(it)
+        self.part_list.blockSignals(False)
+
+    def _on_part_list(self, cur: QListWidgetItem | None, _prev=None) -> None:
+        if cur is not None:
+            self.show_part(str(cur.data(Qt.ItemDataRole.UserRole)), switch=False)
+
+    def show_part(self, designator: str | None, switch: bool = True) -> None:
+        """Highlight a part on the board (None clears) and frame it."""
+        self.view.highlight = designator
+        body = self.view.part_bodies.get(designator) if designator else None
+        if body is not None:
+            li, geom, _s = body
+            if li != self.view.layer_index:
+                self.layer_list.setCurrentRow(li)
+            self.view.redraw()
+            if not self.view3d_act.isChecked():
+                self.view.zoom_to(geom, margin=max(5.0, 2 * max(
+                    geom.bounds[2] - geom.bounds[0], geom.bounds[3] - geom.bounds[1])))
+            if switch:
+                self.tabs.setCurrentWidget(self.board_page)
+        else:
+            self.view.redraw()
+
+    def _on_layer(self, row: int) -> None:
+        if row < 0:
+            return
+        self.view.layer_index = row
+        self.view.levels = None
+        self.view.redraw()
+        self._update_scale(reset=True)
+
+    def _on_layer_picked(self, row: int) -> None:
+        self.layer_list.setCurrentRow(row)
+        self.tabs.setCurrentWidget(self.board_page)
+
+    def _on_mode(self, _index: int) -> None:
+        self.view.mode = str(self.mode_combo.currentData())
+        self.view.levels = None
+        self.view.redraw()
+        self._update_scale(reset=True)
+
+    def _on_copper_only(self, on: bool) -> None:
+        self.view.copper_only = on
+        self.view.redraw()
+
+    def _on_3d(self, on: bool) -> None:
+        self.view.three_d = on
+        self.view.levels = None
+        self.view.redraw()
+        self.view.viewer.set_view_mode("3d" if on else "2d")
+        self._update_scale(reset=True)
+
+    def _update_scale(self, reset: bool = False) -> None:
+        mode = self.view.mode
+        title = next((t for k, _m, t, _u in MODES if k == mode), "")
+        unit = next((u for k, _m, _t, u in MODES if k == mode), "")
+        self.scale.setLabelUnit(title, unit)
+        self.scale.setVisible(self.analysis is not None and mode != MODE_COPPER)
+        if self.analysis is None or mode == MODE_COPPER:
+            return
+        lo, hi = self.view.data_range()
+        hi = hi if hi > lo else lo + 1e-9
+        sel_hi = hi
+        if mode != MODE_TEMPERATURE:
+            # Heat flow and power density span decades, peaking in a few
+            # triangles: start the scale at the 99th percentile (FYPA's
+            # outlier window); the slider still reaches the peak.
+            sel_hi = min(hi, max(self.view.percentile(99.0), lo + 1e-9))
+        self.scale.setRange(lo, hi, sel_min=lo, sel_max=sel_hi, reset_selection=reset)
+        if reset:
+            self._on_scale_range(*self.scale.selectedRange())
+
+    def _on_scale_range(self, lo: float, hi: float) -> None:
+        self.view.levels = (lo, hi)
+        self.view.viewer.set_levels(lo, hi if hi > lo else lo + 1e-9)
+
+    def _on_cmap(self, name: str) -> None:
+        self.view.cmap = name
+        self.view.redraw()
+
+    def _on_board_click(self, x: float, y: float) -> None:
+        des = self.view.part_at(x, y)
+        if des is not None:
+            self.show_part(des, switch=False)
+            items = self.part_list.findItems(des, Qt.MatchFlag.MatchContains)
+            if items:
+                self.part_list.blockSignals(True)
+                self.part_list.setCurrentItem(items[0])
+                self.part_list.blockSignals(False)
+
+    def _on_hover_tip(self, _x: float, _y: float, inside: bool) -> None:
+        if not self.tooltip_act.isChecked() or not inside:
+            QToolTip.hideText()
+            return
+        from PySide6.QtGui import QCursor
+        QToolTip.showText(QCursor.pos(), self.view.readout.text().replace("   ·   ", "\n"),
+                          self.view.viewer)
+
+    # ======================================================================
+    # Reports, about, window events
+    # ======================================================================
+
+    def _on_report(self) -> None:
+        if self.board is None or self.project is None:
+            return
+        start = str(self.design.with_suffix(".html")) if self.design else ""
+        path, _ = QFileDialog.getSaveFileName(self, "Generate Report", start,
+                                              "HTML report (*.html);;PDF report (*.pdf)")
+        if not path:
+            return
+        from heta.report import build_report, write_report
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            fresh = self.analysis if not self._stale else None
+            report = build_report(self.board, self.project, analysis=fresh,
+                                  shapes=self.copper.shapes if self.copper else None)
+            written = write_report(report, Path(path))
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("Report failed")
+            QMessageBox.warning(self, "Generate Report", f"The report failed: {e}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.last_report = written[0] if written else None
+        extra = "" if fresh is not None else (" (solved afresh: the results on screen were "
+                                              "missing or out of date)")
+        self.notify("Wrote " + ", ".join(p.name for p in written) + extra, 10000)
+
+    def _on_about(self) -> None:
+        QMessageBox.about(
+            self, "About HETA",
+            f"<b>HETA</b> {__version__} - Hotspot &amp; Electro-Thermal Analyser<br>"
+            "PCB thermal analysis for Altium and KiCad designs.<br><br>"
+            "Free software under the GNU AGPL v3 or later. Contains code from FYPA and "
+            "TYSA; see NOTICE.")
+
+    def showEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(ev)
+        if not getattr(self, "_icon_applied", False):
+            self._icon_applied = True
+            apply_window_icon(self)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(ev)
+        watch = getattr(self, "design_watch", None)
+        if watch is not None:
+            watch.position()
+
+    def statusBar(self):  # noqa: N802 (Qt override)
+        """Messages show as toasts (FYPA's :mod:`toast`), not a status bar."""
+        bar = getattr(self, "_toast_bar", None)
+        if bar is None:
+            from heta.viewer.fypa_copies.toast import ToastBar
+            bar = self._toast_bar = ToastBar(self)
+        return bar
+
+    def notify(self, text: str, timeout_ms: int = 15000) -> None:
+        self.statusBar().notify(text, timeout_ms)
+
+    def closeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        if self.spacemouse is not None:
+            self.spacemouse.shutdown()
+        self.stop()
+        for th in (self._thread, self._solve_thread):
+            if th is not None:
+                th.quit()
+                th.wait(5000)
+        super().closeEvent(ev)
+        if ev.isAccepted():
+            from heta.viewer.launcher import return_to_launcher
+            return_to_launcher(self)
+
+
+__all__ = ["DESIGN_FILTER", "HetaWindow"]

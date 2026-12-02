@@ -1,0 +1,181 @@
+# Developer guide
+
+Building the Windows executable and publishing a release, as FYPA does. To
+run HETA from source, see [Running from source](../README.md#running-from-source)
+in the README.
+
+## Building a standalone executable
+
+The project can be packaged into a self-contained Windows folder using
+[PyInstaller](https://pyinstaller.org). The recipient needs no Python
+installation - they just extract a zip and double-click the `.exe`.
+
+### Prerequisites
+
+PyInstaller is in the opt-in `build` dependency group (not installed by
+default `uv sync`) because it is only needed by whoever is doing the build,
+not by users of the tool. Pull it in once:
+
+```sh
+uv sync --group build --extra spacemouse
+```
+
+### Building
+
+From the project root, double-click **`packaging\build_dist.bat`** (or run
+it from a terminal). It will:
+
+1. Sync the venv with the `build` group and the `spacemouse` extra
+2. Wipe any previous `build/` and `dist/` folders
+3. Run `pyinstaller packaging\HETA.spec`
+4. Copy `README.md` into the staged output so it travels with the bundle
+5. Delete the intermediate `build/` folder
+6. Zip the staged `dist\HETA\` folder into a single distributable archive
+7. Delete the unzipped staging folder so only the zip remains in `dist\`
+
+The first build takes about 5 minutes while PyInstaller scans all packages.
+Subsequent builds are quicker. The final artefact is:
+
+```
+dist\
+  HETA.zip          ← share this single file
+```
+
+Inside the zip:
+
+```
+HETA\
+  HETA.exe
+  README.md
+  _internal\
+    [DLLs, .pyd files, Python runtime, ...]
+    assets\
+```
+
+### Distributing
+
+The standard distribution channel is **GitHub Releases**, and publishing one
+is automated - pushing a version tag runs
+[`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
+type-checks, tests, stamps the tag into `__version__` (`heta/__init__.py`),
+builds the PyInstaller bundle, and uploads `HETA_v<version>.zip` with
+auto-generated release notes:
+
+```
+git tag -a v0.1.0 -m "HETA v0.1.0"
+git push origin v0.1.0
+```
+
+Run `uv run ruff check .`, `uv run ty check` and `uv run pytest` **before**
+tagging - the workflow runs the same gate, and a failure there means no
+release is created and the tag has to be deleted locally and on GitHub
+before the version number can be reused:
+
+```
+git tag -d v0.1.0
+git push origin :refs/tags/v0.1.0
+```
+
+Everything in the release must already be on `main`; the tag is only a
+pointer to a commit. The release publishes live immediately (add `--draft`
+to the `gh release create` step if you'd rather review first). The run is
+under the repository's **Actions** tab on GitHub.
+
+Users follow the [Download](../README.md#download) instructions in the
+README.
+
+To build and share a zip without publishing a release, run
+`packaging\build_dist.bat` and send `dist\HETA.zip` directly.
+
+The extract caches (`.cache\`) are written next to `HETA.exe`, so they
+survive re-extracting a new build over the old folder; a new release's
+version is part of each cache's fingerprint, so a cache from an older
+release is rebuilt rather than reused.
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same lint,
+type check and tests on every push to `main` and every pull request. Tests
+marked `private` need a design that is not in the repository and skip
+themselves there.
+
+### Customising the build
+
+All PyInstaller settings live in **`packaging\HETA.spec`**. Notable options:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Set to `True` for a build whose console shows errors on a crash. |
+| `datas` | `assets/icon.ico`, the three `assets/logo/heta_*.svg` files, `assets/modes/*.svg`, `heta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
+| `binaries` | Intel MKL's DLLs (`collect_dynamic_libs('mkl')`) | pypardiso loads MKL through ctypes. Without them the solver falls back to SciPy's SuperLU: correct, several times slower. |
+| `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
+| `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by HETA) and QML/PDF Qt modules. |
+
+After editing the spec, re-run `packaging\build_dist.bat` to rebuild.
+
+> HETA has not yet been packaged: the spec follows TYSA's, which is built
+> and released, with HETA's data files and solver libraries added, but it
+> has not been run. Check a first build on a machine without Python
+> (open the Sandbox, Run, and look in Messages for "pardiso").
+
+## Architecture
+
+```
+HETA.py                 thin entry point -> heta.cli.main
+heta/
+  cli.py, cli_json.py   command line; JSON documents for --json
+  analysis.py           the compute core: resolve parts, build, solve, rows, margins
+  checklist.py          what the design still needs (the Checklist tab, `HETA gaps`)
+  parts.py              each part's power / package / theta values and their origin
+  settings.py           operating conditions (ambient, airflow, radiation, mesh)
+  project_file.py       <design>.heta beside the design (setup, never results)
+  board.py, stackup.py  the design as read (from TYSA)
+  copper.py             per-(layer, net) copper polygons, cached (from TYSA)
+  importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via TYSA)
+  thermal/
+    mesh.py             one Triangle mesh conforming to every layer's copper
+    fem.py              the layered P1 model, faces, barrels, 2R parts, solver
+    build.py            board + parts + settings -> ThermalModel
+    convection.py, air.py  correlations and air properties (Incropera)
+    materials.py        the material and package libraries (heta/data/*.json)
+    closed_form.py      reference solutions for the tests
+    fypa_grid.py        FYPA's grid solver, for the cross-check test only
+  report/               HTML / PDF report (collect -> model -> html / pdf)
+  viewer/               the Qt application (window, board view, tabs, launcher)
+    fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
+```
+
+**One compute core.** The window, `HETA run` and the report all call
+`heta.analysis.run_analysis`, so their numbers cannot differ.
+
+**The model.** `thermal/mesh.py` meshes the board outline once, with every
+copper edge of every layer as a constraint (so a triangle is either copper
+or not on each layer) and every barrel's centre as a node. `thermal/fem.py` assembles
+one sheet per copper layer (copper plus half of each neighbouring ply in the
+plane), couples neighbouring layers node by node through the plies, adds
+barrels and the two-resistor part nodes, and solves for the rise over
+ambient. The convection and radiation coefficients depend on the face
+temperature, so the solve repeats: the first two steps factorise the matrix
+(MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
+conjugate gradients preconditioned by that factorisation. The tolerance is
+1 mK. `docs/validation.md` has the checks.
+
+**Sources.** Every material and package value cites its source beside it in
+`heta/data/*.json`, and values HETA assumes say so (`assumption`). The
+correlations cite Incropera's equation numbers in `thermal/convection.py`.
+Keep it that way: a number without a source is a bug.
+
+**Threads.** OpenBLAS is held to one thread (`heta/__init__.py`), as FYPA
+does; MKL is left to choose. Loading and solving run in worker threads; the
+window stays live and Stop cancels between steps.
+
+**Caches.** The extract and copper caches live in `.cache\<design>_<hash>\`
+in HETA's own folder (beside `HETA.py` or `HETA.exe`), or under
+`%LOCALAPPDATA%\HETA\cache` when that folder is read-only. Each is
+fingerprinted with HETA's version, the code that builds it and the design
+files' size and time, so a stale cache is rebuilt rather than reused.
+
+**Tests.** `uv run pytest` runs everything on the public sandboxes and on
+synthetic cases (about 15 s). The GUI tests run off screen
+(`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad sandbox, so no
+project file is written into the repository.

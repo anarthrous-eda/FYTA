@@ -1,0 +1,247 @@
+"""The Temperatures tab (RESULTS): tiles, each part's margin, each layer's
+hottest point and where the heat goes, from one :class:`heta.analysis.Analysis`.
+
+Every number says which model produced it ("FEM" for the board model, "FEM
++ 2R" for a junction from a two-resistor package model) and the part table's
+tooltips give the inputs' sources, as PLAN section 6 asks.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from heta import analysis as an
+from heta.viewer import kpi
+from heta.viewer.fypa_copies.table_export import TableCsvExport
+from heta.viewer.fypa_copies.table_filter import TableColumnFilter
+from heta.viewer.fypa_copies.theme import _T
+
+_STATUS = {an.PASS: kpi.PASS, an.WARN: kpi.WARN, an.FAIL: kpi.FAIL,
+           an.UNCHECKED: kpi.UNCHECKED}
+_TONE = {an.PASS: "pass", an.WARN: "warn", an.FAIL: "fail"}
+
+
+def _num(text: str, value: float | None) -> QTableWidgetItem:
+    it = QTableWidgetItem(text)
+    if value is not None:
+        it.setData(Qt.ItemDataRole.UserRole, float(value))
+    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    return it
+
+
+def _txt(text: str) -> QTableWidgetItem:
+    it = QTableWidgetItem(text)
+    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+    return it
+
+
+def _f(v: float | None, spec: str = ".1f") -> str:
+    return "" if v is None else format(v, spec)
+
+
+def _table(cols: list[str]) -> QTableWidget:
+    t = QTableWidget(0, len(cols))
+    t.setHorizontalHeaderLabels(cols)
+    t.verticalHeader().setVisible(False)
+    t.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+    return t
+
+
+class TemperaturesTab(QWidget):
+    #: A part row was double-clicked: show it on the board.
+    partPicked = Signal(str)
+    #: A layer row was double-clicked: show that layer's hotspot.
+    layerPicked = Signal(int)
+
+    PART_COLS = ["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)", "T case (°C)",
+                 "T board (°C)", "Power (W)", "To board (W)", "To case (W)", "Model",
+                 "Footprint", "Side"]
+    LAYER_COLS = ["Layer", "T max (°C)", "T mean (°C)", "Hotspot x (mm)", "Hotspot y (mm)"]
+    ROUTE_COLS = ["Heat leaves by", "Power (W)", "Share"]
+
+    def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
+        super().__init__(parent)
+        self.main = window
+        self.analysis: an.Analysis | None = None
+        lay = QVBoxLayout(self)
+        self.headline = QLabel("Not run yet. Press Run on the Board tab (F5).")
+        self.headline.setWordWrap(True)
+        lay.addWidget(self.headline)
+        self.kpi = kpi.KpiStrip()
+        lay.addWidget(self.kpi)
+
+        def stem() -> str:
+            return window.design.stem if window.design else "design"
+
+        def start() -> str:
+            return str(window.design.parent) if window.design else ""
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(QLabel("<b>Parts</b> - sorted worst first. Budget used = (Tj - "
+                            "ambient) / (Tj max - ambient); over 85 % warns."))
+        self.parts = _table(self.PART_COLS)
+        self.parts_filter = TableColumnFilter(self.parts, numeric_cols=(2, 3, 4, 5, 6, 7, 8, 9))
+        self.parts_filter.changed.connect(self._apply_filter)
+        self.parts.cellDoubleClicked.connect(self._on_part_double)
+        tl.addWidget(self.parts, 1)
+        row = QHBoxLayout()
+        row.addWidget(self.parts_filter.make_clear_button())
+        row.addStretch(1)
+        self.parts_export = TableCsvExport(self.parts, name="Part temperatures",
+                                           numeric_cols=(2, 3, 4, 5, 6, 7, 8, 9),
+                                           file_stem=stem, start_dir=start, notify=notify)
+        row.addWidget(self.parts_export.make_button())
+        tl.addLayout(row)
+        split.addWidget(top)
+
+        bottom = QWidget()
+        bl = QHBoxLayout(bottom)
+        bl.setContentsMargins(0, 0, 0, 0)
+        col = QVBoxLayout()
+        col.addWidget(QLabel("<b>Layers</b>"))
+        self.layers = _table(self.LAYER_COLS)
+        self.layers.cellDoubleClicked.connect(lambda r, _c: self.layerPicked.emit(r))
+        col.addWidget(self.layers, 1)
+        self.layers_export = TableCsvExport(self.layers, name="Layer temperatures",
+                                            numeric_cols=(1, 2, 3, 4), file_stem=stem,
+                                            start_dir=start, notify=notify)
+        col.addWidget(self.layers_export.make_button(), 0, Qt.AlignmentFlag.AlignRight)
+        bl.addLayout(col, 3)
+        col = QVBoxLayout()
+        col.addWidget(QLabel("<b>Where the heat goes</b>"))
+        self.routes = _table(self.ROUTE_COLS)
+        col.addWidget(self.routes, 1)
+        bl.addLayout(col, 2)
+        col = QVBoxLayout()
+        col.addWidget(QLabel("<b>Model</b>"))
+        self.model_info = QLabel("")
+        self.model_info.setWordWrap(True)
+        self.model_info.setTextFormat(Qt.TextFormat.RichText)
+        self.model_info.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.model_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        t = _T()
+        self.model_info.setStyleSheet(f"QLabel {{ background-color: {t['bg_alt']}; border: "
+                                      f"1px solid {t['border']}; border-radius: 4px; "
+                                      "padding: 6px; }")
+        col.addWidget(self.model_info, 1)
+        bl.addLayout(col, 3)
+        split.addWidget(bottom)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        lay.addWidget(split, 1)
+
+    def clear(self) -> None:
+        self.analysis = None
+        self.headline.setText("Not run yet. Press Run on the Board tab (F5).")
+        self.kpi.clear()
+        for t in (self.parts, self.layers, self.routes):
+            t.setRowCount(0)
+        self.model_info.setText("")
+
+    def show_analysis(self, a: an.Analysis) -> None:
+        self.analysis = a
+        r = a.result
+        c = a.counts
+        self.headline.setText(
+            f"Hottest point <b>{r.t_max_c:.1f} °C</b> with {r.power_in_w:.3g} W in "
+            f"{r.ambient_c:g} °C air. {c[an.FAIL]} part(s) over their limit, {c[an.WARN]} "
+            f"over {an.WARN_BUDGET:.0%} of their budget, {c[an.UNCHECKED]} without a "
+            "junction model.")
+        self.headline.setTextFormat(Qt.TextFormat.RichText)
+        self.kpi.set_tiles([(v, label, _TONE.get(s, "")) for v, label, s in a.kpis()])
+        t = self.parts
+        t.setSortingEnabled(False)
+        t.setRowCount(len(a.part_rows))
+        for i, p in enumerate(a.part_rows):
+            t.setItem(i, 0, _txt(p.designator))
+            st = kpi.status_item(_STATUS[p.status])
+            st.setToolTip(p.accuracy)
+            t.setItem(i, 1, st)
+            t.setItem(i, 2, _num("" if p.budget_used is None else
+                                 f"{100 * p.budget_used:.0f} %",
+                                 None if p.budget_used is None else 100 * p.budget_used))
+            t.setItem(i, 3, _num(_f(p.t_junction_c), p.t_junction_c))
+            tj = _num(_f(p.tj_max_c, ".0f"), p.tj_max_c)
+            tj.setToolTip(f"From the {p.sources.get('tj_max') or 'nowhere'}")
+            t.setItem(i, 4, tj)
+            t.setItem(i, 5, _num(_f(p.t_case_c), p.t_case_c))
+            t.setItem(i, 6, _num(_f(p.t_board_c), p.t_board_c))
+            pw = _num(f"{p.power_w:.3g}", p.power_w)
+            pw.setToolTip(f"From the {p.sources.get('power') or 'nowhere'}")
+            t.setItem(i, 7, pw)
+            t.setItem(i, 8, _num(f"{p.to_board_w:.3g}", p.to_board_w))
+            t.setItem(i, 9, _num(f"{p.to_case_w:.3g}", p.to_case_w))
+            m = _txt(p.level)
+            pkg = p.sources.get("package_name")
+            m.setToolTip(p.accuracy + (f"\nPackage: {pkg} (from the "
+                                       f"{p.sources.get('package')})" if pkg else ""))
+            t.setItem(i, 10, m)
+            t.setItem(i, 11, _txt(p.footprint))
+            t.setItem(i, 12, _txt(p.side))
+        t.resizeColumnsToContents()
+        self._apply_filter()
+
+        lt = self.layers
+        lt.setRowCount(len(a.layer_rows))
+        for i, la in enumerate(a.layer_rows):
+            lt.setItem(i, 0, _txt(la.name))
+            lt.setItem(i, 1, _num(f"{la.t_max_c:.1f}", la.t_max_c))
+            lt.setItem(i, 2, _num(f"{la.t_mean_c:.1f}", la.t_mean_c))
+            lt.setItem(i, 3, _num(f"{la.hotspot_xy[0]:.2f}", la.hotspot_xy[0]))
+            lt.setItem(i, 4, _num(f"{la.hotspot_xy[1]:.2f}", la.hotspot_xy[1]))
+        lt.resizeColumnsToContents()
+
+        rt = self.routes
+        routes = [(k, v) for k, v in r.routes_w.items() if abs(v) > 1e-12]
+        rt.setRowCount(len(routes))
+        for i, (k, v) in enumerate(routes):
+            rt.setItem(i, 0, _txt(k))
+            rt.setItem(i, 1, _num(f"{v:.3g}", v))
+            share = 100 * v / r.power_in_w if r.power_in_w else 0.0
+            rt.setItem(i, 2, _num(f"{share:.1f} %", share))
+        rt.resizeColumnsToContents()
+        rt.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+
+        lines = []
+        for name, fh in r.face_h.items():
+            lines.append(f"<b>{name} face</b>: convection {fh.h:.2f} W/m²K "
+                         f"({fh.correlation}{', outside its range' if fh.extrapolated else ''}"
+                         f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K")
+        info = r.info
+        mesh = a.model.mesh
+        lines.append(f"<b>Mesh</b>: {mesh.n_nodes} nodes × {len(a.model.layers)} layers, "
+                     f"{mesh.n_tris} triangles; {a.info.n_barrels} barrels.")
+        lines.append(f"<b>Solver</b>: {info.get('unknowns', '?')} unknowns, {r.iterations} "
+                     f"iterations ({'converged' if r.converged else 'NOT converged'}), "
+                     f"{r.method}, {a.elapsed_s:.1f} s; energy balance error "
+                     f"{r.balance_error_w:.2g} W.")
+        lines.append("<b>Assumptions</b>:<ul>" + "".join(
+            f"<li>{x}</li>" for x in a.settings.assumptions()) + "</ul>")
+        if a.info.notes:
+            lines.append("<b>Notes</b>:<ul>" + "".join(f"<li>{x}</li>" for x in a.info.notes)
+                         + "</ul>")
+        self.model_info.setText("<br>".join(lines))
+
+    def _on_part_double(self, row: int, _col: int) -> None:
+        it = self.parts.item(row, 0)
+        if it is not None:
+            self.partPicked.emit(it.text())
+
+    def _apply_filter(self) -> None:
+        for r in range(self.parts.rowCount()):
+            self.parts.setRowHidden(r, not self.parts_filter.accepts(r))

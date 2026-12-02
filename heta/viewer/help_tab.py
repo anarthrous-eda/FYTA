@@ -1,0 +1,231 @@
+# Copied from TYSA (github.com/anarthrous-eda/TYSA) tysa/viewer/help_tab.py at commit
+# 4999f4b, with HETA's own help text. AGPL-3.0-or-later; see NOTICE.
+"""The Help tab: a reference with one collapsible section per tab.
+
+The layout and styling are FYPA's (``fypa/viewer/tabs/help.py`` at commit
+9a991e6, AGPL-3.0-or-later; see NOTICE): a theme-aware style block and a
+heading per section that expands or collapses when clicked. The content is
+HETA's.
+"""
+from __future__ import annotations
+
+from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
+
+from heta.viewer.fypa_copies.theme import _T
+
+
+def _style() -> str:
+    t = _T()
+    return (
+        "<style>"
+        f"  body {{ font-family: Segoe UI, sans-serif; font-size: 11pt;"
+        f"         color: {t['fg']}; background-color: {t['bg']}; }}"
+        f"  h2 {{ margin-top: 18px; color: {t['fg_strong']};"
+        f"       border-bottom: 1px solid {t['border']}; padding-bottom: 2px; }}"
+        f"  h3 {{ margin-top: 14px; color: {t['accent']}; }}"
+        f"  p, li {{ color: {t['fg']}; }}"
+        f"  table {{ border-collapse: collapse; margin: 6px 0;"
+        f"          color: {t['fg']}; background-color: {t['bg']}; }}"
+        f"  th, td {{ border: 1px solid {t['border']}; padding: 4px 10px;"
+        f"           text-align: left; vertical-align: top; }}"
+        f"  th {{ background-color: {t['bg_header']}; color: {t['fg_strong']};"
+        f"       font-weight: 600; }}"
+        f"  kbd {{ background-color: {t['bg_input']}; color: {t['code']};"
+        f"        border: 1px solid {t['border']}; border-radius: 3px;"
+        f"        padding: 1px 6px; font-family: Consolas, monospace; font-size: 10pt; }}"
+        f"  .muted {{ color: {t['fg_dim']}; }}"
+        "</style>"
+    )
+
+
+#: One section per tab, in tab-strip order, then the menus and the command line.
+SECTIONS: tuple[tuple[str, str], ...] = (
+    ("Getting started", """
+<p>HETA computes the steady-state temperature of a printed circuit board from its
+design: the copper of every layer, the laminate between them, the vias, and the power
+each part dissipates. From the board temperature under each part and the part's
+package model it estimates the junction temperature and how much of its thermal budget
+it uses.</p>
+<ol>
+<li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc
+or a KiCad .kicad_pcb / .kicad_pro.</li>
+<li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
+their package so HETA can model the junction. A design parameter <kbd>HETA_POWER</kbd>
+(and <kbd>HETA_THETA_JC</kbd>, <kbd>HETA_THETA_JB</kbd>, <kbd>HETA_TJ_MAX</kbd>,
+<kbd>HETA_PACKAGE</kbd>) is read too.</li>
+<li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
+still or moving air, radiation.</li>
+<li><b>Run</b> (F5). The board shows the temperature; the <i>Temperatures</i> tab lists
+every part's margin, each layer's hottest point and where the heat goes.</li>
+</ol>
+<p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
+in a project file beside the design (<kbd>&lt;design&gt;.heta</kbd>).</p>
+"""),
+    ("Board", """
+<p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
+outline; after a run it is coloured by the <b>Display</b> quantity:</p>
+<table>
+<tr><th>Display</th><th>Meaning</th></tr>
+<tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
+<tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
+times the temperature gradient: it shows the paths heat takes.</td></tr>
+<tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
+<tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
+</table>
+<p>The star marks the layer's hottest point. The outlines of parts with a power are
+coloured by their status: red over the limit, amber over 85 % of the budget, green
+within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
+to find it.</p>
+<p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
+3D, <kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip, <kbd>F5</kbd> run,
+<kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
+not to scale.</p>
+"""),
+    ("Checklist", """
+<p>What the design still needs before its results mean much: parts with no power, hot
+parts with no package model, packages guessed from footprint names, junction limits
+taken from the library's example parts, laminate materials assumed, conditions left at
+their defaults, via plating assumed. <b>High</b>: no meaningful result until it is
+done. <b>Medium</b>: computed on a default that often matters. <b>Low</b>: a refinement.
+<i>Fix on</i> opens the tab where it is set; an item you accept can be dismissed.</p>
+"""),
+    ("Parts", """
+<p>One row per part. Type the power (W; <kbd>500mW</kbd> works), pick a package from the
+library, or enter θJC, θJB and Tj max from the data sheet. A value in grey italics comes
+from the design or the library: hover it for its source; typing over it makes it yours
+and clearing the cell gives it back.</p>
+<p><b>Package models.</b> A part with θJC and θJB is a two-resistor model (JEDEC
+JESD15-3): a junction node joined to the board under its pads through θJB and to its
+top surface through θJC, which convects and radiates. Without them the part's heat goes
+straight into the board under its pads and only the board temperature is known.</p>
+<p>The library holds one example part per package, each value taken from that part's
+data sheet (the source is in the tooltip and in <kbd>heta/data/packages.json</kbd>). A
+different part in the same package can differ widely: prefer your part's own data sheet.
+Data-sheet θJB and θJC are measured on JEDEC test boards; on your board the real values
+differ, which is why the two-resistor model is typically good to 10-30 %.</p>
+"""),
+    ("Stackup", """
+<p>Every ply of the stackup with its thermal conductivity in the plane of the board and
+through it. Copper uses the conductor of the Conditions tab; laminate and soldermask
+plies use the material you choose, or the default dielectric. The published FR-4
+values in HETA's library conduct about three times better in-plane than through the
+thickness (0.81 / 0.29 and 1.06 / 0.34 W/(m·K)), and they differ from each other: choose
+the laminate maker's value where you know it. A thickness
+can be overridden (✎).</p>
+"""),
+    ("Conditions", """
+<p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
+(Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
+hot-face-up and hot-face-down plate correlations with the length scale area / perimeter,
+for a vertical board Churchill and Chu's correlation. <b>Forced</b> uses the flat-plate
+correlation with the air speed along the board. <b>Fixed</b> uses your coefficients.
+These correlations are empirical fits for isolated flat plates; their error on a
+real board (in an enclosure, near other boards, with components in the air flow) is
+not quantified by HETA and can be tens of percent.</p>
+<p><b>Radiation</b> is to surroundings at ambient, as a black enclosure; emissivity 0.9
+suits soldermask and laminate. It is often as large as natural convection.</p>
+<p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
+assumed unless you set it). The <b>mesh</b> follows every copper edge; a smaller largest
+triangle refines it.</p>
+"""),
+    ("Temperatures", """
+<p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
+over the rise its limit allows, (Tj - ambient) / (Tj max - ambient): over 100 % fails,
+85 % and over warns. <b>Model</b> says what produced the number: <i>FEM</i> the board
+model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
+<p><b>Where the heat goes</b> splits the power between convection and radiation from each
+face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
+mesh and solver, and every assumption the numbers rest on.</p>
+<p>When the setup changes the results stay on screen marked <i>out of date</i> until you
+run again.</p>
+"""),
+    ("Accuracy", """
+<p>The board model is a finite-element model of the copper layers as conducting sheets
+joined through the laminate and the vias. On closed-form cases (a slab, a fin, an
+annular fin, a convecting and radiating plate) it agrees to better than 0.2 %, and with
+FYPA's thermal solver to 0.04 % on a shared case: see <kbd>docs/validation.md</kbd>.</p>
+<p>The answer is only as good as its inputs: the convection coefficients (empirical
+correlations, error not quantified here), the laminate's conductivity, the package model
+(typically 10-30 %, ROHM), and the power you enter. HETA is a design-aid tool: treat its results as guidance and validate against
+measurement.</p>
+"""),
+    ("Command line", """
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><kbd>HETA.py summary &lt;design&gt;</kbd></td><td>Layers, stackup, parts and
+outline</td></tr>
+<tr><td><kbd>HETA.py stackup &lt;design&gt;</kbd></td><td>Plies and their thermal
+materials</td></tr>
+<tr><td><kbd>HETA.py parts &lt;design&gt;</kbd></td><td>Each part's power and package
+model, with their sources</td></tr>
+<tr><td><kbd>HETA.py gaps &lt;design&gt;</kbd></td><td>The Checklist</td></tr>
+<tr><td><kbd>HETA.py run &lt;design&gt; [--power U1=0.8] [--ambient 40]</kbd></td>
+<td>Solve: temperatures and margins</td></tr>
+<tr><td><kbd>HETA.py report &lt;design&gt; -o report.html|.pdf</kbd></td><td>The
+report</td></tr>
+<tr><td><kbd>HETA.py gui [&lt;design&gt;]</kbd></td><td>This window</td></tr>
+</table>
+<p><kbd>run</kbd> and <kbd>gaps</kbd> take <kbd>--json</kbd>: the whole result as one
+JSON document on standard output (progress on standard error). With
+<kbd>--fail-exit</kbd> <kbd>run</kbd> exits with status 1 when a part is over its limit
+(<kbd>--fail-on-warn</kbd>: also over 85 % or unmodelled), for scripts and CI. A missing
+design exits with 2.</p>
+"""),
+)
+
+
+def help_html(expanded: set[str], sections=None) -> str:
+    """The page: only the titles in *expanded* show their body; each heading
+    is a ``toggle:<title>`` link (``toggle:*`` all, ``toggle:-`` none).
+    *sections* defaults to HETA's."""
+    sections = SECTIONS if sections is None else sections
+    t = _T()
+    link = f"color:{t['accent']}; text-decoration:none;"
+    parts = [_style(),
+             f"<p class='muted'><a href='toggle:*' style='{link}'>Expand all</a> "
+             f"&nbsp;&middot;&nbsp; <a href='toggle:-' style='{link}'>Collapse all</a></p>"]
+    for title, body in sections:
+        is_open = title in expanded
+        arrow = "&#9662;" if is_open else "&#9656;"
+        parts.append(f"<h2><a href='toggle:{title}' style='color:{t['fg_strong']};"
+                     f" text-decoration:none;'>{arrow} {title}</a></h2>")
+        if is_open:
+            parts.append(body)
+    return "".join(parts)
+
+
+class HelpTab(QWidget):
+    """Collapsible help sections (*sections* as ``(title, html)``);
+    *expanded* opens to start."""
+
+    def __init__(self, parent=None, *, sections=None, expanded: set[str] | None = None) -> None:
+        super().__init__(parent)
+        self.sections = SECTIONS if sections is None else sections
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        self.expanded: set[str] = set(expanded) if expanded is not None else {"Getting started"}
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(False)
+        self.browser.setOpenLinks(False)
+        self.browser.anchorClicked.connect(self._on_anchor)
+        t = _T()
+        self.browser.setStyleSheet(
+            f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; }}")
+        self.browser.setHtml(help_html(self.expanded, self.sections))
+        lay.addWidget(self.browser)
+
+    def _on_anchor(self, url) -> None:
+        href = url.toString()
+        if not href.startswith("toggle:"):
+            return
+        key = href[len("toggle:"):]
+        if key == "*":
+            self.expanded = {title for title, _ in self.sections}
+        elif key == "-":
+            self.expanded = set()
+        else:
+            self.expanded ^= {key}
+        bar = self.browser.verticalScrollBar()
+        pos = bar.value()
+        self.browser.setHtml(help_html(self.expanded, self.sections))
+        bar.setValue(pos)

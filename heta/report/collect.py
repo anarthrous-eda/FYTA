@@ -1,0 +1,155 @@
+"""Gather a :class:`~heta.report.model.Report` from a board and its project:
+the same compute core as the GUI and the CLI (:mod:`heta.analysis`), so the
+report's numbers are theirs."""
+from __future__ import annotations
+
+import datetime as _dt
+from pathlib import Path
+
+from heta import analysis as an
+from heta.report.model import (
+    FAIL,
+    INFO,
+    WARN,
+    Figure,
+    Finding,
+    PlyRow,
+    Report,
+    ReportSettings,
+)
+
+_ACCURACY = [
+    "Board model (FEM): on the closed-form cases in docs/validation.md (slab, fin, "
+    "annular fin, convection and radiation from a plate) the discretisation error is "
+    "under 0.2 %; it agrees with FYPA's grid solver to 0.04 % on a shared case. Its "
+    "real accuracy is set by its inputs - the convection correlations (empirical fits "
+    "for isolated plates) and the laminate's conductivity - which are not quantified "
+    "here.",
+    "Junction temperatures (FEM + 2R): JEDEC's two-resistor package model is typically "
+    "within 10-30 % of a detailed package model on the junction rise (ROHM, 'Two-resistor "
+    "model for thermal simulation'); it depends on the board the data-sheet values were "
+    "measured on.",
+    "Parts without θJC and θJB are reported at the board temperature under them; their "
+    "junction is hotter by an amount HETA does not know.",
+]
+
+
+def _findings(a: an.Analysis, gaps) -> list[Finding]:
+    out: list[Finding] = []
+    for r in a.part_rows:
+        if r.status == an.FAIL:
+            out.append(Finding(FAIL, f"{r.designator}: junction {r.t_junction_c:.1f} °C, over "
+                               f"its {r.tj_max_c:.0f} °C limit",
+                               f"{r.power_w:.3g} W; budget used {100 * (r.budget_used or 0):.0f}"
+                               " %. Spread the heat (copper, vias, a heatsink) or lower the "
+                               "power."))
+        elif r.status == an.WARN:
+            out.append(Finding(WARN, f"{r.designator}: {100 * (r.budget_used or 0):.0f} % of its "
+                               "thermal budget used",
+                               f"Junction {r.t_junction_c:.1f} °C against {r.tj_max_c:.0f} °C."))
+    unchecked = [r.designator for r in a.part_rows if r.status == an.UNCHECKED]
+    if unchecked:
+        out.append(Finding(WARN, f"{len(unchecked)} hot part(s) without a junction model",
+                           ", ".join(unchecked[:12]) + (" …" if len(unchecked) > 12 else "")
+                           + ": only the board under them is known."))
+    if not a.result.converged:
+        out.append(Finding(WARN, "The convection / radiation iteration did not converge",
+                           "The temperatures are approximate."))
+    from heta.checklist import HIGH, MEDIUM, open_gaps
+    for g in open_gaps(gaps):
+        if g.priority in (HIGH, MEDIUM):
+            out.append(Finding(INFO, f"Checklist: {g.title}", g.detail))
+    return out
+
+
+def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=None,
+                 settings: ReportSettings | None = None, progress=None) -> Report:
+    """The report of *board* with *project*'s setup. Solves the board unless
+    a current *analysis* is given."""
+    from heta import __version__
+    from heta.checklist import find_gaps
+    from heta.importers.altium.extract import STACK_PLY_COPPER
+    from heta.settings import ThermalSettings
+    from heta.thermal import materials as mt
+    from heta.thermal.build import board_outline, ply_material
+
+    if settings is None:
+        settings = ReportSettings.from_dict(getattr(project, "report_settings", None))
+    if analysis is None:
+        if shapes is None:
+            from heta.board import project_cache_dir
+            from heta.copper import load_or_build_copper
+            shapes = load_or_build_copper(board, project_cache_dir(board.path),
+                                          progress=progress).shapes
+        analysis = an.run_analysis(board, shapes, project, progress=progress)
+    a = analysis
+    ts: ThermalSettings = a.settings
+    outline = board_outline(board)
+    x0, y0, x1, y1 = outline.bounds
+    gaps = find_gaps(board, project, a.parts)
+    r = a.result
+    cu = mt.conductors().get(ts.conductor) or mt.conductors()[mt.DEFAULT_CONDUCTOR]
+    plies = []
+    for p in board.stackup.plies:
+        if p.kind == STACK_PLY_COPPER:
+            plies.append(PlyRow(p.name, p.kind, p.thickness_mm, cu.name, cu.k, cu.k, False,
+                                cu.source))
+        else:
+            m, assumed = ply_material(p, ts, project.ply_materials if project else {})
+            plies.append(PlyRow(p.name, p.kind, p.thickness_mm, m.name, m.k_xy, m.k_z,
+                                assumed, m.source))
+    inputs = []
+    for p in a.parts:
+        if not p.dissipates:
+            continue
+        inputs.append({"designator": p.designator, "footprint": p.footprint,
+                       "power_w": p.power_w, "power_from": p.power_from,
+                       "package": p.package.name if p.package else "",
+                       "package_from": p.package_from, "theta_jc": p.theta_jc,
+                       "theta_jb": p.theta_jb, "theta_from": p.theta_jb_from,
+                       "tj_max_c": p.tj_max_c, "tj_max_from": p.tj_max_from,
+                       "library_source": p.package.source if p.package else ""})
+    conditions = [
+        ("Ambient", f"{ts.ambient_c:g} °C"),
+        ("Orientation", ts.orientation),
+        ("Convection", {"natural": "natural (still air)",
+                        "forced": f"forced, {ts.air_speed_m_s:g} m/s",
+                        "fixed": f"fixed, h {ts.h_top:g} / {ts.h_bottom:g} W/m²K"}[ts.h_mode]),
+        ("Radiation", f"emissivity {ts.emissivity:g}" if ts.radiation else "off"),
+        ("Via plating", f"{ts.via_plating_mm * 1000:g} µm" if ts.include_vias
+         else "vias not modelled"),
+    ]
+    convection = [f"{name} face: convection {fh.h:.2f} W/m²K ({fh.correlation}"
+                  f"{', outside its range' if fh.extrapolated else ''}), radiation "
+                  f"{r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K"
+                  for name, fh in r.face_h.items()]
+    figures: list[Figure] = []
+    if settings.figures:
+        bodies = an.part_outlines(board, a.parts, a)
+        from heta.report.figures import layer_maps
+        figures = [Figure(c, png) for c, png in layer_maps(a, outline, bodies)]
+    variant = board.variant.label if board.variant is not None and board.variant.label else \
+        "[No Variations]"
+    path = Path(board.path)
+    return Report(
+        project_name=path.stem, design_path=str(path), tool=board.kind.capitalize(),
+        variant=variant, generated=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        heta_version=__version__, settings=settings,
+        board_size_mm=(x1 - x0, y1 - y0), board_area_cm2=outline.area / 100,
+        board_thickness_mm=board.stackup.total_thickness_mm,
+        layer_count=len(board.stackup.copper), part_count=len(board.components),
+        hot_count=sum(1 for p in a.parts if p.dissipates), total_power_w=r.power_in_w,
+        ambient_c=r.ambient_c, t_max_c=r.t_max_c, counts=a.counts,
+        parts=[p.to_dict() for p in a.part_rows], inputs=inputs,
+        layers=[la.to_dict() for la in a.layer_rows],
+        routes=[(k, v, 100 * v / r.power_in_w if r.power_in_w else 0.0)
+                for k, v in r.routes_w.items() if abs(v) > 1e-12],
+        convection=convection,
+        solver={"unknowns": r.info.get("unknowns"), "nodes": a.model.mesh.n_nodes,
+                "triangles": a.model.mesh.n_tris, "layers": len(a.model.layers),
+                "barrels": a.info.n_barrels, "iterations": r.iterations,
+                "converged": r.converged, "method": r.method,
+                "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s},
+        conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
+        findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
+        accuracy=list(_ACCURACY), figures=figures)

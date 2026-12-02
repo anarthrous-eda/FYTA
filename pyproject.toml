@@ -1,0 +1,119 @@
+# Project + tooling configuration for HETA, set up the way FYPA's is.
+#
+# HETA is run from the working copy (HETA.py + the heta/ package) rather than
+# installed. `[project]` exists so uv can resolve the dependency tree;
+# `[tool.uv] package = false` tells uv not to build HETA itself as a wheel.
+#
+# Day-to-day commands:
+#   uv sync                  # runtime + dev deps (default)
+#   uv run pytest
+#   uv run ruff check .
+#   uv run ty check
+#
+# Dependencies are added when a phase needs them, at the same pins FYPA uses.
+
+[project]
+name = "heta"
+version = "0.0.0"
+description = "Hotspot & Electro-Thermal Analyser - PCB thermal analysis for Altium and KiCad designs."
+license = "AGPL-3.0-or-later"
+# altium_monkey pins `>=3.12,<3.13`; HETA tracks the same window (as FYPA).
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # --- Altium project parser (same release as FYPA) ---
+    "altium-monkey==2026.8.1",
+    # --- Geometry tests in the KiCad reader (via-layer and pad-touch checks) ---
+    "shapely==2.1.2",
+    # shapely's array dependency, pinned to FYPA's version.
+    "numpy==2.2.3",
+    # --- Per-(layer, net) copper polygons (heta/geometry, from FYPA) ---
+    # In-process Clipper2 union, the fast path of the copper fuse; shapely
+    # is the fallback.
+    "pyclipr==0.1.8",
+    # --- Thermal FEM (heta/thermal): mesher and sparse solve, FYPA's pins ---
+    "triangle==20250106",
+    "scipy==1.17.1",
+    # Fast direct sparse solver (MKL PARDISO), as FYPA. Optional at run time:
+    # heta.thermal.solve falls back to scipy when it is absent.
+    "pypardiso==0.4.7",
+    # --- Design report PDF (Reports > Generate Report..., and `HETA report`) ---
+    "reportlab==4.4.4",
+    # --- Qt + GUI (same releases as FYPA) ---
+    "PySide6==6.11.1",
+    # --- OpenGL board canvas ---
+    "PyOpenGL==3.1.10",
+    "PyOpenGL_accelerate==3.1.10",
+    # Colour ramps, the hover-probe interpolator and the report's charts
+    # (pulls Pillow, which FYPA's grid model rasterises coverage with).
+    "matplotlib==3.10.9",
+]
+
+[project.optional-dependencies]
+# 3Dconnexion SpaceMouse - official NavLib on Windows/macOS (requires 3DxWare),
+# as FYPA. Linux uses system libspnav/spacenavd; no pip package needed.
+spacemouse = [
+    "pynavlib==0.9.4; sys_platform == 'win32' or sys_platform == 'darwin'",
+]
+
+[dependency-groups]
+# Installed by default with `uv sync`. Test + lint tooling, FYPA's pins.
+dev = [
+    "pytest==9.0.3",
+    "ruff==0.15.13",
+    "ty==0.0.79",
+]
+# Opt-in via `uv sync --group build`. Only needed by whoever is producing
+# the PyInstaller bundle (packaging/build_dist.bat, the release workflow),
+# not by end users. As FYPA.
+build = [
+    "pyinstaller",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+# Tests import `heta` and shell out to HETA.py, so the repo root must be on
+# sys.path.
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = ["default"]
+markers = [
+    "private: needs a design that is not shipped (skipped when absent)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+# FYPA's rule set (bug-class checks plus comprehension / upgrade hygiene),
+# with flake8-bugbear on from the start since HETA has no legacy code of its
+# own to clean up.
+select = ["F", "E4", "E9", "C4", "UP", "PIE", "B"]
+ignore = [
+    # Lazy / conditional imports mid-file are deliberate (as in FYPA).
+    "E402",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Modules copied from FYPA / TYSA: kept close to their originals so they can
+# be diffed against them. Lint them with FYPA's rules, not HETA's extras.
+"heta/importers/altium/extract.py" = ["B"]
+"heta/importers/kicad/*.py" = ["B"]
+"heta/units.py" = ["B"]
+"heta/geometry/*.py" = ["B"]
+"heta/viewer/fypa_copies/*.py" = ["B"]
+"heta/thermal/fypa_grid.py" = ["B"]
+
+[tool.ty.src]
+# FYPA excludes its importers and geometry from ty too (pre-typed code), and
+# its Qt modules (enum stubs). HETA's own modules are checked.
+exclude = [
+    "heta/importers/altium/extract.py",
+    "heta/geometry/altium_geometry.py",
+    "heta/viewer/fypa_copies/**",
+    "heta/viewer/recent_panel.py",   # adapted FYPA copy (short Qt enum names)
+    "tests/**",
+]

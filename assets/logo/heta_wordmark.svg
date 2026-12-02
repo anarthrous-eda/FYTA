@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- HETA wordmark (chosen 2 Dec 2026, option h3). Heavy geometric letters;
+     the E's three arms are heat-shimmer fins outlined in black, each cooling
+     from the spine (orange) to the tip (blue). Monochrome version:
+     heta_wordmark_mono.svg. Letters are strokes: use Inkscape Path > Stroke to
+     Path before final use. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="916" height="260" viewBox="-10 -12 916 260">
+  <defs><linearGradient id="f" x1="272" y1="0" x2="416" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e8261b"/><stop offset="0.3" stop-color="#ff7a1a"/><stop offset="0.55" stop-color="#ffe14d"/><stop offset="0.8" stop-color="#00a6d6"/><stop offset="1" stop-color="#1b2a8c"/></linearGradient></defs>
+  <g fill="none" stroke="#000" stroke-width="46">
+    <path d="M23,0 V230"/><path d="M167,0 V230"/><path d="M23,115 H167"/>
+    <path d="M452,23 H642"/><path d="M547,23 V230"/>
+    <path d="M717,230 V53 Q717,23 747,23 H831 Q861,23 861,53 V230"/><path d="M717,140 H861"/>
+  </g>
+  <path d="M272,18 C296,18 296,36 320,36 C344,36 344,18 368,18 C392,18 392,36 416,36" fill="none" stroke="#000" stroke-width="36"/>
+  <path d="M272,106 C296,106 296,124 320,124 C344,124 344,106 368,106" fill="none" stroke="#000" stroke-width="36"/>
+  <path d="M272,194 C296,194 296,212 320,212 C344,212 344,194 368,194 C392,194 392,212 416,212" fill="none" stroke="#000" stroke-width="36"/>
+  <path d="M272,0 V230" fill="none" stroke="#000" stroke-width="46"/>
+  <path d="M272,18 C296,18 296,36 320,36 C344,36 344,18 368,18 C392,18 392,36 409,36" fill="none" stroke="url(#f)" stroke-width="22"/>
+  <path d="M272,106 C296,106 296,124 320,124 C344,124 344,106 361,106" fill="none" stroke="url(#f)" stroke-width="22"/>
+  <path d="M272,194 C296,194 296,212 320,212 C344,212 344,194 368,194 C392,194 392,212 409,212" fill="none" stroke="url(#f)" stroke-width="22"/>
+  <path d="M272,0 V230" fill="none" stroke="#000" stroke-width="46"/>
+</svg>

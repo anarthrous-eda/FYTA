@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build / packaging artefacts
+build/
+dist/
+*.so
+*.pyd
+
+# Local dev / debug junk
+*.log
+
+# Solve cache and solution outputs
+.cache/
+*.pkl
+
+# Example designs: ignored by default so customer boards never get committed.
+# Add explicit exceptions for any sanitised example you want to ship.
+ExampleDesigns/*
+ExampleProjects/
+
+# ...except FYPA's two shipped sandboxes (copied from FYPA; source files only)
+!ExampleDesigns/Sandbox/
+ExampleDesigns/Sandbox/*
+!ExampleDesigns/Sandbox/*.SchDoc
+!ExampleDesigns/Sandbox/*.SchLib
+!ExampleDesigns/Sandbox/*.PcbDoc
+!ExampleDesigns/Sandbox/*.PcbLib
+!ExampleDesigns/Sandbox/*.PrjPcb
+!ExampleDesigns/Sandbox/*.PrjPcbStructure
+!ExampleDesigns/KiCad_Sandbox/
+ExampleDesigns/KiCad_Sandbox/*
+!ExampleDesigns/KiCad_Sandbox/*.kicad_pcb
+!ExampleDesigns/KiCad_Sandbox/*.kicad_sch
+!ExampleDesigns/KiCad_Sandbox/*.kicad_pro
+
+# Editor metadata
+.vscode/
+.idea/
+*.swp
+
+# Claude Code local settings (personal, not shared)
+.claude/settings.local.json

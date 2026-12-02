@@ -1,0 +1,171 @@
+# HETA - Hotspot & Electro-Thermal Analyser
+
+**Free, open-source thermal analysis for PCBs.** HETA reads an Altium or
+KiCad design directly and shows you how hot the board gets, where, and how
+much margin each part's junction has, in still or moving air.
+
+![HETA board view](screenshots/viewer.png)
+
+> **Disclaimer:** HETA is a design-aid tool. Treat its results as guidance
+> and validate against measurement. See [Validation](docs/validation.md) for
+> how the solver compares with closed-form answers, and what has not been
+> validated yet.
+
+## What it does
+
+- **Board temperatures**: a steady-state finite-element model of every copper
+  layer as it is drawn (traces, pours, planes), the laminate between them and
+  the vias, cooled by natural or forced convection and by radiation. Shown as
+  a GPU heatmap per layer you can pan, zoom, probe and stack in 3D.
+- **Heat flow and power density** views that show the paths the heat takes.
+- **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
+  HETA estimates its junction temperature and the share of its thermal budget
+  it uses, and flags parts over their limit or over 85 % of it.
+- **A package library** of common packages, each value taken from a named
+  manufacturer data sheet (cited in the library), and a material library of
+  laminates, copper and emissivities with their sources.
+- **A Checklist** of what the design still leaves to defaults: parts without
+  a power or a package model, assumed laminates, conditions not set.
+- **A design report** (HTML or PDF) with temperature maps, margins, inputs and
+  their sources, and every assumption, and a **command line** with JSON output
+  and exit codes for CI.
+
+Every number says which model produced it: *FEM* (the board model) or
+*FEM + 2R* (with the part's package model).
+
+HETA is the third tool in a family with
+[FYPA](https://github.com/anarthrous-eda/FYPA) (power integrity) and
+[TYSA](https://github.com/anarthrous-eda/TYSA) (signal integrity), and looks
+and works like them. It is standalone: it reads designs itself and needs
+neither installed. It uses
+[altium_monkey](https://github.com/wavenumber-eng/altium_monkey) to read
+Altium project files.
+
+## Download
+
+HETA has no release yet. Run it from source (below).
+
+When there is one, it will be a Windows zip, `HETA_v<version>.zip`, on the
+[releases page](https://github.com/anarthrous-eda/HETA/releases): extract it
+somewhere permanent and double-click `HETA.exe`.
+
+## Quick start
+
+1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
+   `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`.
+2. **Say which parts get warm.** On the *Parts* tab, type each one's power
+   (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
+   its data sheet.
+3. **Set the conditions** on the *Conditions* tab: ambient, board orientation,
+   still or moving air, radiation.
+4. **Press Run** (`F5`). Read the heatmap, then the *Temperatures* tab for
+   each part's margin, each layer's hotspot and where the heat goes.
+
+The *Checklist* tab lists what is still assumed. Everything you enter is saved
+in `<design>.heta` beside the design; your design files are never changed.
+
+To try it without your own board, open *File > Open Example* (the public
+Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).
+
+## Documentation
+
+| | |
+|---|---|
+| [Validation](docs/validation.md) | HETA against closed-form answers and FYPA's grid solver; what is not validated yet |
+| [Developer guide](docs/developer-guide.md) | Architecture, building the executable, releases |
+| Help tab | In the application: every tab, the model and its accuracy |
+
+## Setting up in the schematic instead
+
+Instead of the Parts tab, give a part these parameters in the schematic;
+HETA reads them on every load, and an entry on the Parts tab overrides them:
+
+| Parameter | Example | Meaning |
+|---|---|---|
+| `HETA_POWER` | `0.75W`, `750mW` | Power the part dissipates |
+| `HETA_PACKAGE` | `SOT-223` | A package from the library |
+| `HETA_THETA_JC` | `15 C/W` | Junction to the top of the case |
+| `HETA_THETA_JB` | `22 C/W` | Junction to the board |
+| `HETA_TJ_MAX` | `125C` | Maximum junction temperature |
+
+A generic `Power` parameter is deliberately not read: it often means
+something else (a rating, a supply).
+
+## How it models the board
+
+Each copper layer is a conducting sheet on one triangle mesh that follows
+every copper edge on every layer, so a 0.2 mm trace is a 0.2 mm strip of
+copper. Neighbouring layers are joined through the laminate between them,
+and plated vias and through-hole pads join the layers they span. The faces
+lose heat by convection, from textbook correlations at the face temperature
+(Incropera; natural or forced air) or from a coefficient you give, and by
+radiation to the room. A part with θJC and θJB becomes a junction node joined
+to the board under its pads and to its own top surface.
+
+Laminate conductivity, the convection coefficient and the package model
+dominate the accuracy. HETA says which values it assumed, and the report
+lists them.
+
+## Running from source
+
+HETA uses [uv](https://docs.astral.sh/uv/) for dependency and Python-version
+management. Install uv once (Windows):
+
+```sh
+winget install astral-sh.uv          # or: pip install uv
+```
+
+> **First-time install: restart your terminal** so it sees `uv` on the
+> `PATH` (in VS Code, restart VS Code itself). `uv --version` should then
+> work.
+
+Then clone and sync:
+
+```sh
+git clone git@github.com:anarthrous-eda/HETA.git
+cd HETA
+uv sync
+```
+
+`uv sync` reads `pyproject.toml` + `uv.lock`, fetches Python 3.12 if needed
+(pinned in `.python-version`), creates `.venv\` and installs everything.
+
+> **Python version: 3.12 only.** `altium_monkey` pins
+> `requires-python = ">=3.12,<3.13"`.
+
+Day-to-day commands:
+
+```sh
+uv run python HETA.py                                 # the launcher
+uv run python HETA.py gui path\to\YourBoard.PrjPcb   # open a design
+uv run pytest                                         # tests
+uv run ruff check .                                   # lint
+uv run ty check                                       # type check
+```
+
+## Command line
+
+```sh
+python HETA.py summary YourBoard.PrjPcb     # layers, stackup, parts, outline
+python HETA.py stackup YourBoard.PrjPcb     # plies and their thermal materials
+python HETA.py parts   YourBoard.PrjPcb     # each part's power and package model, with sources
+python HETA.py gaps    YourBoard.PrjPcb     # the Checklist
+python HETA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
+python HETA.py report  YourBoard.PrjPcb -o report.html   # or .pdf
+python HETA.py gui     [YourBoard.PrjPcb]   # the viewer
+```
+
+`run` uses the setup saved beside the design and takes overrides for one
+run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
+`--orientation vertical`, `--h-mode forced --air-speed 2`, `--no-radiation`,
+`--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
+assumptions, as one JSON document on stdout; progress on stderr). With
+`--fail-exit`, `run` exits with status 1 when a part is over its limit
+(`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`
+when a high-priority item is open. A missing design or bad arguments exit
+with 2.
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the code
+HETA copies from FYPA and TYSA and the sources of its data.

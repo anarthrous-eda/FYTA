@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- HETA wordmark (draft). Heavy geometric lettering to sit beside FYPA and
+     TYSA. The E's three arms are rising-heat shimmer lines. No markers (see
+     heta_wordmark_markers.svg for the variant with source / sink triangles). Letters are strokes: use Inkscape Path > Stroke to Path
+     before final use. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="916" height="260" viewBox="-10 -12 916 260">
+  <g fill="none" stroke="#000" stroke-width="46">
+    <!-- H -->
+    <path d="M23,0 V230"/>
+    <path d="M167,0 V230"/>
+    <path d="M23,115 H167"/>
+    <!-- E: a straight spine, the three arms as heat shimmer -->
+    <path d="M272,0 V230"/>
+  </g>
+  <g fill="none" stroke="#000" stroke-width="36" stroke-linecap="butt">
+    <path d="M272,18 C296,18 296,36 320,36 C344,36 344,18 368,18 C392,18 392,36 416,36"/>
+    <path d="M272,106 C296,106 296,124 320,124 C344,124 344,106 368,106"/>
+    <path d="M272,194 C296,194 296,212 320,212 C344,212 344,194 368,194 C392,194 392,212 416,212"/>
+  </g>
+  <g fill="none" stroke="#000" stroke-width="46">
+    <!-- T -->
+    <path d="M452,23 H642"/>
+    <path d="M547,23 V230"/>
+    <!-- A -->
+    <path d="M717,230 V53 Q717,23 747,23 H831 Q861,23 861,53 V230"/>
+    <path d="M717,140 H861"/>
+  </g>
+
+</svg>

@@ -1,0 +1,179 @@
+# The Gap model, priorities and the readiness / summary helpers follow TYSA's
+# tysa/readiness.py (github.com/anarthrous-eda/TYSA, commit 4999f4b); the gaps
+# are HETA's. AGPL-3.0-or-later; see NOTICE.
+"""What a design still needs before its results mean much: the Checklist.
+
+HETA runs on a board as it is opened, filling what the design does not say
+with defaults. This module lists those defaults as **gaps**: what is missing
+or assumed, how much it matters, which results it affects and where to fix
+it (PLAN section 6: "parts with no power, packages with no theta values,
+assumed materials, unset h"). The viewer shows them on the Checklist tab,
+``HETA gaps`` prints them, and the report lists them.
+
+Priorities: ``high`` (no result, or a meaningless one, until it is done);
+``medium`` (computed, but on a default that often matters); ``low`` (a
+refinement). A result is **ready** when no open high or medium gap affects
+it. A gap the user accepts can be dismissed (kept in the project file).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+
+from heta.parts import FROM_GUESS, FROM_LIBRARY, ResolvedPart, resolve_parts
+from heta.settings import ThermalSettings
+
+HIGH = "high"
+MEDIUM = "medium"
+LOW = "low"
+PRIORITIES = (HIGH, MEDIUM, LOW)
+
+BOARD = "board"
+JUNCTIONS = "junctions"
+ANALYSES = (BOARD, JUNCTIONS)
+ANALYSIS_LABEL = {BOARD: "Board temperatures", JUNCTIONS: "Part margins"}
+
+TAB_PARTS = "Parts"
+TAB_STACKUP = "Stackup"
+TAB_CONDITIONS = "Conditions"
+
+
+@dataclass(frozen=True)
+class Gap:
+    id: str
+    priority: str
+    title: str
+    #: What is missing and what HETA uses instead.
+    detail: str
+    affects: tuple[str, ...]
+    #: Where to set it (a tab) and what to do there.
+    tab: str
+    action: str
+    #: The parts or plies concerned (a few, for display).
+    items: tuple[str, ...] = ()
+    dismissed: bool = False
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "priority": self.priority, "title": self.title,
+                "detail": self.detail, "affects": list(self.affects), "tab": self.tab,
+                "action": self.action, "items": list(self.items),
+                "dismissed": self.dismissed}
+
+
+def _few(names: Iterable[str], n: int = 8) -> tuple[str, ...]:
+    names = list(dict.fromkeys(names))
+    return tuple(names[:n] + ([f"and {len(names) - n} more"] if len(names) > n else []))
+
+
+def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[Gap]:
+    """The open questions of *board* with *project*'s setup."""
+    settings = ThermalSettings.from_dict(project.thermal_settings if project else None)
+    if parts is None:
+        parts = resolve_parts(board, project.parts if project else None)
+    out: list[Gap] = []
+    if len(board.extract.board_outline) < 3:
+        out.append(Gap("no-outline", HIGH, "The design has no board outline",
+                       "HETA meshes the board inside its outline; without one there is no "
+                       "board to solve.", (BOARD, JUNCTIONS), TAB_PARTS,
+                       "Define the board shape in the design and reload."))
+    hot = [p for p in parts if p.dissipates]
+    if not hot:
+        out.append(Gap("no-power", HIGH, "No part has a power set",
+                       "Every part dissipates nothing, so the board stays at ambient. Enter "
+                       "each hot part's power on the Parts tab, or give it a HETA_POWER "
+                       "parameter in the design.", (BOARD, JUNCTIONS), TAB_PARTS,
+                       "Enter the power of the parts that get warm."))
+    no_model = [p.designator for p in hot if not p.two_resistor]
+    if no_model:
+        out.append(Gap("no-package-model", MEDIUM, "Hot parts without a package model",
+                       "Without theta_JC and theta_JB a part's heat goes straight into the "
+                       "board under its pads: HETA reports the board temperature there, not "
+                       "a junction temperature.", (JUNCTIONS,), TAB_PARTS,
+                       "Pick the package from the library or enter theta_JC and theta_JB "
+                       "from the part's data sheet.", _few(no_model)))
+    guessed = [p.designator for p in hot if p.package_from == FROM_GUESS]
+    if guessed:
+        out.append(Gap("package-guessed", MEDIUM, "Packages guessed from footprint names",
+                       "The package library holds one example part per package; its theta "
+                       "values and junction limit are another part's numbers, matched by "
+                       "footprint name.", (JUNCTIONS,), TAB_PARTS,
+                       "Confirm the package, or enter the part's own data-sheet values.",
+                       _few(guessed)))
+    lib_tj = [p.designator for p in hot if p.two_resistor and p.tj_max_from in
+              (FROM_LIBRARY, FROM_GUESS)]
+    if lib_tj:
+        out.append(Gap("tj-from-library", LOW, "Junction limits from the library's example "
+                       "parts", "The margin is judged against the library example part's "
+                       "maximum junction temperature, which may not be this part's.",
+                       (JUNCTIONS,), TAB_PARTS, "Enter the part's own Tj max.", _few(lib_tj)))
+    no_tj = [p.designator for p in hot if p.two_resistor and p.tj_max_c is None]
+    if no_tj:
+        out.append(Gap("no-tj-max", MEDIUM, "Parts with no junction limit",
+                       "Their junction temperature is computed but cannot be judged.",
+                       (JUNCTIONS,), TAB_PARTS, "Enter Tj max from the data sheet.",
+                       _few(no_tj)))
+    notes = [f"{p.designator}: {n}" for p in parts for n in p.notes]
+    if notes:
+        out.append(Gap("bad-parameters", MEDIUM, "Part parameters HETA could not read",
+                       "These HETA_* parameters or package names were ignored.",
+                       (BOARD, JUNCTIONS), TAB_PARTS, "Fix them in the design or enter "
+                       "the values on the Parts tab.", _few(notes)))
+    from heta.importers.altium.extract import STACK_PLY_COPPER
+    chosen = project.ply_materials if project else {}
+    assumed = [p.name for p in board.stackup.plies
+               if p.kind != STACK_PLY_COPPER and p.name not in chosen]
+    if assumed:
+        out.append(Gap("materials-assumed", MEDIUM, "Laminate materials assumed",
+                       f"No material is chosen for these plies; HETA uses "
+                       f"{settings.dielectric} (dielectrics) and LPI soldermask. FR-4 "
+                       "conductivity varies by resin and glass (in-plane 0.4 - 1.06 "
+                       "W/(m K) in published values).", (BOARD, JUNCTIONS), TAB_STACKUP,
+                       "Choose each ply's laminate on the Stackup tab.", _few(assumed)))
+    ts = project.thermal_settings if project else {}
+    if not ts:
+        out.append(Gap("conditions-default", MEDIUM, "Operating conditions not set",
+                       "HETA assumes a horizontal board in still 25 C air with radiation "
+                       "to a room at the same temperature. Orientation, airflow and "
+                       "ambient move every temperature.", (BOARD, JUNCTIONS),
+                       TAB_CONDITIONS, "Set ambient, orientation and airflow on the "
+                       "Conditions tab (changing any setting clears this)."))
+    if settings.include_vias and (board.extract.vias or any(
+            p.is_through_hole for p in board.extract.pads)):
+        out.append(Gap("plating-assumed", LOW, "Via plating thickness assumed",
+                       f"Barrels are modelled with {settings.via_plating_mm * 1000:g} um "
+                       "copper walls; the design does not say.", (BOARD, JUNCTIONS),
+                       TAB_CONDITIONS, "Set the fabrication's plating on the Conditions tab."))
+    dismissed = set(project.dismissed_gaps) if project else set()
+    out = [replace(g, dismissed=g.id in dismissed) for g in out]
+    order = {HIGH: 0, MEDIUM: 1, LOW: 2}
+    out.sort(key=lambda g: (g.dismissed, order[g.priority]))
+    return out
+
+
+def open_gaps(gaps: Iterable[Gap]) -> list[Gap]:
+    return [g for g in gaps if not g.dismissed]
+
+
+def readiness(gaps: Iterable[Gap]) -> dict[str, tuple[bool, int]]:
+    """Per result: ``(ready, open gap count)``. Ready means no open high or
+    medium gap affects it."""
+    gaps = open_gaps(gaps)
+    out = {}
+    for a in ANALYSES:
+        mine = [g for g in gaps if a in g.affects]
+        out[a] = (not any(g.priority in (HIGH, MEDIUM) for g in mine), len(mine))
+    return out
+
+
+def summary_text(gaps: Iterable[Gap]) -> str:
+    gaps = list(gaps)
+    counts = {p: sum(1 for g in open_gaps(gaps) if g.priority == p) for p in PRIORITIES}
+    if not any(counts.values()):
+        return "Nothing open: every result has what it needs"
+    return ", ".join(f"{n} {p}" for p, n in counts.items() if n) + " priority open"
+
+
+def gaps_to_dict(gaps: Iterable[Gap]) -> dict:
+    gaps = list(gaps)
+    return {"gaps": [g.to_dict() for g in gaps],
+            "ready": {a: {"ready": ok, "open": n} for a, (ok, n) in readiness(gaps).items()}}
