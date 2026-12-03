@@ -98,8 +98,22 @@ def test_enter_power_and_run(window, design):
     la = a.layer_rows[0]
     v = w.view.value_at(*la.hotspot_xy)
     assert v == pytest.approx(la.t_max_c, abs=1e-6)
+    # The colour strip sits on the board (bottom-left, as in FYPA), with a
+    # legend top-right whose rows hide what they stand for when clicked.
+    bar = w.scale.bar
+    assert bar.parent() is w.view.viewer and bar.isVisible()
+    assert bar.y() + bar.height() <= w.view.viewer.height()
+    rows = w.view.legend_rows()
+    assert [r.key for r in rows][:1] == ["star"] and len(rows) == 2
+    w.view.viewer.legendRowClicked.emit("star")
+    assert "star" in w.view.hidden_legend and w.view.legend_rows()[0].hidden
+    w.view.viewer.legendRowClicked.emit("star")
+    assert not w.view.hidden_legend
     for i in range(w.mode_combo.count()):
         w.mode_combo.setCurrentIndex(i)
+    assert not bar.isVisible()          # Copper (the last mode) has no scale
+    w.mode_combo.setCurrentIndex(0)
+    assert bar.isVisible()
     w.view3d_act.setChecked(True)
     w.view3d_act.setChecked(False)
 

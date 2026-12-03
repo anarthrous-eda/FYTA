@@ -25,7 +25,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from heta.viewer.colours import THERMAL_CMAP, cmap_lut
-from heta.viewer.fypa_copies.gl_mesh_viewer import GLMeshViewer, MarkerGroup
+from heta.viewer.fypa_copies.gl_mesh_viewer import GLMeshViewer, LegendRow, MarkerGroup
 from heta.viewer.fypa_copies.theme import _T
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,10 @@ _MODE_LABEL = MODE_LABEL
 _BOARD_RGB = "#2a2e35"     # the logo's package-body grey
 _COPPER_RGB = "#c87533"
 STATUS_RGB = {"fail": "#d9443a", "warn": "#d99a1c", "pass": "#2e9e5b", "unchecked": "#9aa0a6"}
+#: The legend's words for the part-outline colours, in the legend's order.
+STATUS_LEGEND = (("fail", "Over the limit"), ("warn", "Over 85 % of budget"),
+                 ("pass", "Within the limit"), ("unchecked", "No junction model"))
+LEGEND_STAR = "star"
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -140,6 +144,7 @@ class BoardView(QWidget):
         self.viewer._CAM_DEFAULT_YAW_DEG = DEFAULT_3D_YAW_DEG
         self.viewer.mouseHoveredAt.connect(self._on_hover)
         self.viewer.clicked.connect(self.clicked.emit)
+        self.viewer.legendRowClicked.connect(self._on_legend_row)
         lay.addWidget(self.viewer, 1)
         self.readout = QLabel("Open a design to see the board.")
         t = _T()
@@ -167,6 +172,9 @@ class BoardView(QWidget):
         #: designator -> (mount layer index, body polygon, status)
         self.part_bodies: dict[str, tuple[int, Any, str]] = {}
         self.highlight: str | None = None
+        #: Legend rows switched off by a click (as in FYPA's legend chip):
+        #: LEGEND_STAR or a status ("fail", ...).
+        self.hidden_legend: set[str] = set()
         self._fields: dict[str, np.ndarray] = {}
         self._trifinder = None
         self._layer_segments: dict[int, np.ndarray] = {}
@@ -301,6 +309,7 @@ class BoardView(QWidget):
             v.clear_mesh()
             v.clear_outlines()
             v.set_overlay_top_left("")
+            v.set_overlay_top_right_legend([])
             return
         x0, y0, x1, y1 = self.outline.bounds
         bounds = (x0, x1, y0, y1)
@@ -318,6 +327,7 @@ class BoardView(QWidget):
                 v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
                 v.set_levels(0.0, 1.0)
             self._shown_values = None
+            v.set_overlay_top_right_legend([])
             v.set_overlay_top_left(f"<b>{name}</b><br>Copper outline. Not run yet: F5 "
                                    "runs.")
             self._draw_outlines(0.0, copper=True)
@@ -372,14 +382,34 @@ class BoardView(QWidget):
             txt += "<br><i>3D: layers pulled apart, not to scale</i>"
         v.set_overlay_top_left(txt)
         self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
+        v.set_overlay_top_right_legend(self.legend_rows())
         markers = []
-        if self.mode != MODE_COPPER:
+        if self.mode != MODE_COPPER and LEGEND_STAR not in self.hidden_legend:
             markers.append(MarkerGroup(xs=np.array([hx]), ys=np.array([hy]), color="#ffffff",
                                        symbol="star", size=16, zs=np.array([z_here]),
                                        occludable=False))
         v.set_markers(markers)
         if fit:
             v.fit_to_data()
+
+    def legend_rows(self) -> list[LegendRow]:
+        """The top-right legend: the star, then the outline colours in use."""
+        rows: list[LegendRow] = []
+        if self.mode != MODE_COPPER:
+            rows.append(LegendRow(key=LEGEND_STAR, glyph="★", color="#ffffff",
+                                  label="Largest change" if self.mode == MODE_CHANGE
+                                  else "Hottest point",
+                                  hidden=LEGEND_STAR in self.hidden_legend))
+        used = {status for _li, _body, status in self.part_bodies.values()}
+        rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
+                           hidden=k in self.hidden_legend)
+                 for k, label in STATUS_LEGEND if k in used]
+        return rows
+
+    def _on_legend_row(self, key: str) -> None:
+        """A legend row was clicked: hide or show what it stands for."""
+        self.hidden_legend ^= {key}
+        self.redraw()
 
     def data_range(self) -> tuple[float, float]:
         values = self.field(self.mode)
@@ -409,6 +439,8 @@ class BoardView(QWidget):
             parts.append((self._copper_segments(self.layer_index), (0.08, 0.08, 0.08)))
         for des, (li, body, status) in self.part_bodies.items():
             if li != self.layer_index:
+                continue
+            if status in self.hidden_legend and des != self.highlight:
                 continue
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
             parts.append((ring_segments(body), _rgb(colour)))
@@ -513,5 +545,5 @@ class BoardView(QWidget):
 
 
 __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
-           "MODE_HEAT_FLOW", "MODE_LABEL", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
+           "MODE_HEAT_FLOW", "MODE_LABEL", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]

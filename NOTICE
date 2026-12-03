@@ -110,6 +110,11 @@ pin-name join in heta/autosetup/design.py. The thermal table, junction limit
 and supply-current parsers, the sinks and regulator-loss rules and the
 review dialog are HETA's.
 
+The colour-scale strip pinned to the board view's corner and the legend
+chip's use in heta/viewer/window.py and heta/viewer/board_view.py follow
+FYPA's fypa/viewer/ui_build.py and probes.py (_position_scale_overlay) at
+e37b443.
+
 The Run and Stop icons in heta/viewer/logo.py (_shape_icon, run_icon,
 stop_icon) are copied from TYSA's tysa/prelayout/window.py.
 

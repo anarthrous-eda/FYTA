@@ -80,6 +80,10 @@ and <i>Hot parts</i> then follow that scenario; the <i>Temperatures</i> tab stay
 design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
+<p>The colour scale sits on the board's bottom-left corner; drag its end handles to
+narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
+exact values). The legend at the top right names the star and the outline colours in
+use; click a row to hide or show those marks.</p>
 <p>The star marks the layer's hottest point (in the change view, the largest change). The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)

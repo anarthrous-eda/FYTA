@@ -24,7 +24,7 @@ import copy
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -324,6 +324,16 @@ class HetaWindow(QMainWindow):
         outer = QHBoxLayout(self.board_page)
         outer.setContentsMargins(8, 8, 8, 8)
         side_widget = self._build_sidebar()
+        # The colour-scale strip sits on the board view's bottom-left
+        # corner, as in FYPA (fypa/viewer/ui_build.py, e37b443): a live child
+        # widget, so its Min/Max handles stay draggable. The ScaleController
+        # in the sidebar still owns it (scheme, Min/Max boxes, range);
+        # _position_scale_overlay keeps it pinned on every resize.
+        self._scale_overlay = self.scale.bar
+        self._scale_overlay.setParent(self.view.viewer)
+        self._scale_overlay.setVisible(False)
+        self.view.viewer.installEventFilter(self)
+        self._position_scale_overlay()
         side_widget.setFixedWidth(self._SIDEBAR_DEFAULT_W)
         self._sidebar_widget = side_widget
         self._sidebar_requested_w = self._SIDEBAR_DEFAULT_W
@@ -1087,12 +1097,32 @@ class HetaWindow(QMainWindow):
             self.view.viewer.fit_3d_view()
         self._update_scale(reset=True)
 
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        if obj is self.view.viewer and event.type() == QEvent.Type.Resize:
+            self._position_scale_overlay()
+        return super().eventFilter(obj, event)
+
+    def _position_scale_overlay(self) -> None:
+        """Pin the colour-scale strip to the board view's bottom-left corner
+        (FYPA's ``_position_scale_overlay``, fypa/viewer/probes.py)."""
+        bar = getattr(self, "_scale_overlay", None)
+        if bar is None:
+            return
+        gl = self.view.viewer
+        margin = 12
+        bar.move(margin, max(margin, gl.height() - bar.height() - margin))
+        bar.raise_()
+
     def _update_scale(self, reset: bool = False) -> None:
         mode = self.view.mode
         title, unit = MODE_LABEL.get(mode, ("", ""))
         self.scale.setLabelUnit(title, unit)
-        self.scale.setVisible(self.analysis is not None and mode != MODE_COPPER)
-        if self.analysis is None or mode == MODE_COPPER:
+        shown = self.view.analysis is not None and mode != MODE_COPPER
+        self.scale.setVisible(shown)
+        self._scale_overlay.setVisible(shown)
+        if shown:
+            self._position_scale_overlay()
+        if not shown:
             return
         lo, hi = self.view.data_range()
         hi = hi if hi > lo else lo + 1e-9
