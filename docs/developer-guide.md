@@ -177,6 +177,15 @@ adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
 
+**Board view.** `viewer/board_view.py` drives FYPA's GL viewer
+(`viewer/fypa_copies/gl_mesh_viewer.py`), whose shaders draw the heatmap and,
+in 3D, the relief: each vertex is raised by its place on the colour scale.
+The CPU side mirrors that lift wherever it must agree with the drawn surface:
+the star (`relief_surface_z`), the outlines (mesh edges with the node values,
+part bodies cut short and sampled) and the hover pick (a ray march, FYPA's
+`_relief_ray_hit`). The colour strip is the sidebar's `ScaleController`'s
+own bar, moved onto the view's corner as FYPA does.
+
 **Supply sinks and Auto Setup.** `PartSetup.sinks` (`heta/parts.py`) holds a
 part's rails; `power_mode` switches between them and the single `power_w`,
 and `sinks_power` sums |V| × I with outputs subtracted. `PartSetup.auto` marks

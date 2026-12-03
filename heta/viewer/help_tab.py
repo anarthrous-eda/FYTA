@@ -88,9 +88,18 @@ use; click a row to hide or show those marks.</p>
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
 to find it.</p>
+<p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
+each point of the board is raised by its value on the colour scale, so a hotspot is a
+peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
+its own plane; <i>Ignoring layers</i> raises every layer from one base, so height is the
+value alone, and <i>Show relief axis</i> stands a ruler beside the board that reads a
+height as a value. The height follows the colour scale (narrowing Min / Max clips the
+peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
+board's larger side. In the change view no change is half way up. Hovering reads the
+surface under the cursor. As in FYPA, which the relief view comes from.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
-3D, <kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip, <kbd>F5</kbd> run,
-<kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
+3D, <kbd>Z</kbd> relief, <kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip,
+<kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
 not to scale.</p>
 """),
     ("Checklist", """

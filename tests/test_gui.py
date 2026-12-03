@@ -114,8 +114,32 @@ def test_enter_power_and_run(window, design):
     assert not bar.isVisible()          # Copper (the last mode) has no scale
     w.mode_combo.setCurrentIndex(0)
     assert bar.isVisible()
+    # Relief (FYPA's): Z from 2D goes to 3D with per-layer relief; the star
+    # sits on the surface at the top of the colour scale.
+    gl = w.view.viewer
+    assert not w.relief_row.isVisible()
+    w._hotkey_toggle_relief()
+    assert w.view3d_act.isChecked() and w.relief_combo.currentIndex() == 1
+    assert w.relief_row.isVisible() and w.relief_height_slider.isVisible()
+    span = gl.relief_z_span()
+    assert span > 0.0 and w.view.relief_active()
+    x0, y0, x1, y1 = w.view.outline.bounds
+    assert span == pytest.approx(0.25 * max(x1 - x0, y1 - y0))
+    star_z = float(gl._markers[0].zs[0])
+    assert star_z == pytest.approx(span)          # top layer, hottest = scale top
+    w.relief_height_slider.setValue(50)
+    assert gl.relief_z_span() == pytest.approx(2 * span)
+    # Ignoring layers: one base, the ruler beside the board when ticked.
+    w._hotkey_toggle_relief()
+    assert gl.relief_ignores_layers() and w.relief_axis_box.isVisible()
+    w.relief_axis_box.setChecked(True)
+    assert gl.relief_axis_world() is not None
+    w.relief_axis_box.setChecked(False)
+    w._hotkey_toggle_relief()                     # -> off
+    assert gl.relief_z_span() == 0.0 and not w.relief_height_slider.isVisible()
     w.view3d_act.setChecked(True)
     w.view3d_act.setChecked(False)
+    assert gl.relief_z_span() == 0.0 and not w.relief_row.isVisible()
 
 
 def test_setup_change_marks_results_stale(window):

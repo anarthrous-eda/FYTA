@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSlider,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -237,6 +238,21 @@ class HetaWindow(QMainWindow):
         self.view3d_act.setToolTip("Every layer stacked and pulled apart (keys 2 / 3; 0 resets)")
         self.view3d_act.toggled.connect(self._on_3d)
         v.addAction(self.view3d_act)
+        # FYPA's relief entries (fypa/viewer/file_menu.py, e37b443); their
+        # text says the current state (_refresh_relief_labels).
+        self.relief_act = QAction("Relief View [off] (Z)", self)
+        self.relief_act.setToolTip(
+            "3D: raise the board by its heatmap value, so a hotspot is a peak. Cycles Off, "
+            "Per layer, Ignoring layers. From 2D, switches to 3D with per-layer relief.")
+        self.relief_act.triggered.connect(self._hotkey_toggle_relief)
+        v.addAction(self.relief_act)
+        self.relief_axis_act = QAction("Relief Axis [hidden]", self)
+        self.relief_axis_act.setToolTip(
+            "Ignoring-layers relief: a ruler beside the board reading each height as a "
+            "value, from the colour scale's Min to its Max. Remembered.")
+        self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
+        self.relief_axis_act.setEnabled(False)
+        v.addAction(self.relief_axis_act)
         act = QAction("&Reset 3D View", self)
         act.setShortcut("0")
         act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
@@ -497,6 +513,56 @@ class HetaWindow(QMainWindow):
         self.copper_only = QCheckBox("Copper only")
         self.copper_only.toggled.connect(self._on_copper_only)
         side.addWidget(self.copper_only)
+        # Relief view (FYPA's fypa/viewer/ui_build.py, e37b443): 3D only; the
+        # height slider only while a relief is on, the axis box only in the
+        # ignoring-layers relief.
+        self.relief_row = QWidget()
+        rl = QHBoxLayout(self.relief_row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Relief (Z):"))
+        self.relief_combo = QComboBox()
+        self.relief_combo.addItems(["Off", "Per layer", "Ignoring layers"])
+        self.relief_combo.setItemData(
+            1, "Each layer is raised from its own plane by its value, so the layers keep "
+            "their stackup order.", Qt.ItemDataRole.ToolTipRole)
+        self.relief_combo.setItemData(
+            2, "Every layer is raised from the same base, so a hotter point is always "
+            "drawn higher whatever layer it is on.", Qt.ItemDataRole.ToolTipRole)
+        self.relief_combo.setToolTip(
+            "3D only. Raise each point of the board by its value on the colour scale, so "
+            "a hotspot is a peak and the slopes show how fast heat spreads. Height follows "
+            "the colour bar: values clamped by the scale's Min / Max clamp the height "
+            "too.\n\nPer layer: each layer rises from its own plane.\nIgnoring layers: all "
+            "layers rise from one base, so height is the value alone.")
+        self.relief_combo.currentIndexChanged.connect(self._on_relief_mode)
+        rl.addWidget(self.relief_combo, 1)
+        side.addWidget(self.relief_row)
+        self.relief_height_label = QLabel(f"Relief height: {self.view.relief_pct}%")
+        side.addWidget(self.relief_height_label)
+        self.relief_height_slider = QSlider(Qt.Orientation.Horizontal)
+        self.relief_height_slider.setRange(1, 100)
+        self.relief_height_slider.setValue(self.view.relief_pct)
+        self.relief_height_slider.setToolTip(
+            "Height of the top of the colour scale above the bottom, as a percentage of "
+            "the board's larger side.")
+        self.relief_height_slider.valueChanged.connect(self._on_relief_height)
+        side.addWidget(self.relief_height_slider)
+        from heta.viewer.prefs import load_show_relief_axis
+        self.relief_axis_box = QCheckBox("Show relief axis")
+        self.relief_axis_box.setChecked(load_show_relief_axis())
+        self.view.relief_axis_on = self.relief_axis_box.isChecked()
+        self.relief_axis_box.setToolTip(
+            "Stand a ruler beside the board that shows what value each height is. It runs "
+            "from the colour scale's Min to its Max in the colour bar's unit, and moves to "
+            "whichever corner keeps it clear of the board as you turn it. Ignoring layers "
+            "relief only. Remembered across launches.")
+        self.relief_axis_box.toggled.connect(self._on_relief_axis)
+        side.addWidget(self.relief_axis_box)
+        self._marker_timer = QTimer(self)
+        self._marker_timer.setSingleShot(True)
+        self._marker_timer.setInterval(120)
+        self._marker_timer.timeout.connect(self.view.push_markers)
+        self._sync_relief_controls()
 
         side.addSpacing(8)
         self.scale = ScaleController()
@@ -544,6 +610,7 @@ class HetaWindow(QMainWindow):
         self._shortcuts = []
         for key, slot in (("2", lambda: self.view3d_act.setChecked(False)),
                           ("3", lambda: self.view3d_act.setChecked(True)),
+                          ("Z", self._hotkey_toggle_relief),
                           ("Escape", lambda: self.show_part(None))):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
@@ -1089,13 +1156,62 @@ class HetaWindow(QMainWindow):
     def _on_3d(self, on: bool) -> None:
         self.view.three_d = on
         self.view.levels = None
-        self.view.redraw()
+        # The view mode first: the relief (and the star on it) is only in 3D.
         self.view.viewer.set_view_mode("3d" if on else "2d")
+        self.view.redraw()
         if on:
             # Open at the board view's tilted default (BoardView), not
             # looking straight down; 0 resets to the same pose.
             self.view.viewer.fit_3d_view()
+        self._sync_relief_controls()
         self._update_scale(reset=True)
+
+    # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ------------------------
+
+    def _sync_relief_controls(self) -> None:
+        """Relief list in 3D only; the height slider while a relief is on;
+        the axis box in the ignoring-layers relief only."""
+        in_3d = self.view3d_act.isChecked()
+        mode = self.relief_combo.currentIndex() if in_3d else 0
+        self.relief_row.setVisible(in_3d)
+        self.relief_height_label.setVisible(mode != 0)
+        self.relief_height_slider.setVisible(mode != 0)
+        self.relief_axis_box.setVisible(mode == 2)
+        self.relief_act.setText(f"Relief View [{('off', 'per layer', 'ignoring layers')[mode]}] (Z)")
+        self.relief_axis_act.setText("Relief Axis [shown]" if self.relief_axis_box.isChecked()
+                                     else "Relief Axis [hidden]")
+        self.relief_axis_act.setEnabled(mode == 2)
+
+    def _on_relief_mode(self, index: int) -> None:
+        self.view.relief_mode = index
+        self._sync_relief_controls()
+        if self.view3d_act.isChecked():
+            self.view.redraw()
+
+    def _on_relief_height(self, value: int) -> None:
+        """Live drag: one uniform for the mesh; the star (which carries its
+        own z) is re-seated once the drag settles."""
+        self.relief_height_label.setText(f"Relief height: {value}%")
+        self.view.relief_pct = value
+        if self.view.relief_active():
+            self.view.apply_relief()
+            self._marker_timer.start()
+
+    def _on_relief_axis(self, on: bool) -> None:
+        from heta.viewer.prefs import save_show_relief_axis
+        save_show_relief_axis(on)
+        self.view.relief_axis_on = on
+        self.view.push_relief_axis()
+        self._sync_relief_controls()
+
+    def _hotkey_toggle_relief(self) -> None:
+        """Z / View menu: cycle Off, Per layer, Ignoring layers. From 2D it
+        switches to 3D with per-layer relief (FYPA's)."""
+        if not self.view3d_act.isChecked():
+            self.relief_combo.setCurrentIndex(1)
+            self.view3d_act.setChecked(True)
+            return
+        self.relief_combo.setCurrentIndex((self.relief_combo.currentIndex() + 1) % 3)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
         if obj is self.view.viewer and event.type() == QEvent.Type.Resize:
@@ -1139,6 +1255,7 @@ class HetaWindow(QMainWindow):
     def _on_scale_range(self, lo: float, hi: float) -> None:
         self.view.levels = (lo, hi)
         self.view.viewer.set_levels(lo, hi if hi > lo else lo + 1e-9)
+        self.view.levels_changed()
 
     def _on_cmap(self, name: str) -> None:
         self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"] = name

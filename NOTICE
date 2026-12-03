@@ -21,6 +21,7 @@ Copied directly from FYPA at commit e37b443:
 
   heta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py
   heta/viewer/fypa_copies/scale_controls.py <- fypa/viewer/scale_controls.py
+  heta/viewer/fypa_copies/relief_axis.py   <- fypa/viewer/relief_axis.py
   heta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
                                               a cross-check in the tests)
 
@@ -113,7 +114,11 @@ review dialog are HETA's.
 The colour-scale strip pinned to the board view's corner and the legend
 chip's use in heta/viewer/window.py and heta/viewer/board_view.py follow
 FYPA's fypa/viewer/ui_build.py and probes.py (_position_scale_overlay) at
-e37b443.
+e37b443. The relief view's controls, its outline and star placement and
+its hover ray pick (heta/viewer/window.py, heta/viewer/board_view.py)
+follow FYPA's fypa/viewer/ui_build.py, file_menu.py, viewport.py,
+render.py (_layer_boundary_edges) and probes.py (_relief_ray_hit) at
+e37b443; the relief preference follows fypa/viewer/prefs.py.
 
 The Run and Stop icons in heta/viewer/logo.py (_shape_icon, run_icon,
 stop_icon) are copied from TYSA's tysa/prelayout/window.py.

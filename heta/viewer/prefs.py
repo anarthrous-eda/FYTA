@@ -17,6 +17,7 @@ _THEME_QS_KEY = "ui/theme"
 
 _TABLE_EXPORT_PLAIN_QS_KEY = "ui/table_export_plain_numbers"
 _TABLE_EXPORT_EXCEL_QS_KEY = "ui/table_export_excel_text"
+_SHOW_RELIEF_AXIS_QS_KEY = "ui/show_relief_axis"
 _RECENT_QS_KEY = "files/recent_designs"
 RECENT_MAX = 10
 
@@ -69,6 +70,16 @@ def load_table_export_excel_text() -> bool:
 
 def save_table_export_excel_text(enabled: bool) -> None:
     _save(_TABLE_EXPORT_EXCEL_QS_KEY, bool(enabled))
+
+
+def load_show_relief_axis() -> bool:
+    """Whether the ignoring-layers relief view shows its axis (the ruler
+    beside the board), as FYPA's ``load_show_relief_axis``. Default: no."""
+    return _load_bool(_SHOW_RELIEF_AXIS_QS_KEY, False)
+
+
+def save_show_relief_axis(enabled: bool) -> None:
+    _save(_SHOW_RELIEF_AXIS_QS_KEY, bool(enabled))
 
 
 # --- recent designs ------------------------------------------------------------

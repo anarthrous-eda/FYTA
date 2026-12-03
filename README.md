@@ -16,7 +16,8 @@ much margin each part's junction has, in still or moving air.
 - **Board temperatures**: a steady-state finite-element model of every copper
   layer as it is drawn (traces, pours, planes), the laminate between them and
   the vias, cooled by natural or forced convection and by radiation. Shown as
-  a GPU heatmap per layer you can pan, zoom, probe and stack in 3D.
+  a GPU heatmap per layer you can pan, zoom, probe and stack in 3D, or raise
+  into a relief where each hotspot is a peak.
 - **Heat flow and power density** views that show the paths the heat takes.
 - **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
   HETA estimates its junction temperature and the share of its thermal budget

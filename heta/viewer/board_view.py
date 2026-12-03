@@ -14,6 +14,12 @@ Display modes (PLAN section 6):
 * **Copper** - the copper of the layer as meshed (1 = copper).
 * **Change from design** (K) - only while a scenario is shown: the
   scenario's temperature less the design's at the same point.
+
+Relief view (3D only, as FYPA's): every point is raised by its value on the
+colour scale, per layer (each layer from its own plane) or ignoring layers
+(every layer from one base, with an optional value ruler beside the board).
+The lift itself is FYPA's GL viewer's (its vertex shaders); this module
+sets it and keeps the outlines, the star and the hover pick on the surface.
 """
 from __future__ import annotations
 
@@ -53,6 +59,14 @@ STATUS_RGB = {"fail": "#d9443a", "warn": "#d99a1c", "pass": "#2e9e5b", "unchecke
 STATUS_LEGEND = (("fail", "Over the limit"), ("warn", "Over 85 % of budget"),
                  ("pass", "Within the limit"), ("unchecked", "No junction model"))
 LEGEND_STAR = "star"
+
+#: Relief modes, in the order of the sidebar's Relief list (FYPA's order).
+RELIEF_OFF = 0
+RELIEF_PER_LAYER = 1
+RELIEF_IGNORE_LAYERS = 2
+RELIEF_NAMES = ("off", "per layer", "ignoring layers")
+#: FYPA's default relief height: 25 % of the board's larger side.
+RELIEF_DEFAULT_PCT = 25
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -143,7 +157,7 @@ class BoardView(QWidget):
         self.viewer._CAM_DEFAULT_PITCH_DEG = DEFAULT_3D_PITCH_DEG
         self.viewer._CAM_DEFAULT_YAW_DEG = DEFAULT_3D_YAW_DEG
         self.viewer.mouseHoveredAt.connect(self._on_hover)
-        self.viewer.clicked.connect(self.clicked.emit)
+        self.viewer.clicked.connect(self._on_click)
         self.viewer.legendRowClicked.connect(self._on_legend_row)
         lay.addWidget(self.viewer, 1)
         self.readout = QLabel("Open a design to see the board.")
@@ -175,9 +189,19 @@ class BoardView(QWidget):
         #: Legend rows switched off by a click (as in FYPA's legend chip):
         #: LEGEND_STAR or a status ("fail", ...).
         self.hidden_legend: set[str] = set()
+        #: Relief view (3D only): RELIEF_*, the height as a percentage of the
+        #: board's larger side, and whether the ignoring-layers relief stands
+        #: its value ruler beside the board.
+        self.relief_mode = RELIEF_OFF
+        self.relief_pct = RELIEF_DEFAULT_PCT
+        self.relief_axis_on = False
+        self._star: tuple[float, float, float, float] | None = None   # x, y, value, z
+        self._last_pick: tuple[float, float] | None = None
+        self._interp = None
         self._fields: dict[str, np.ndarray] = {}
         self._trifinder = None
         self._layer_segments: dict[int, np.ndarray] = {}
+        self._mesh_edge_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._shown_values: np.ndarray | None = None
         self._net_index: dict[int, tuple] = {}
 
@@ -198,6 +222,8 @@ class BoardView(QWidget):
         self.highlight = None
         self._fields = {}
         self._trifinder = None
+        self._interp = None
+        self._mesh_edge_cache = {}
         self._layer_segments = {}
         self._net_index = {}
         self._preview_mesh = self._outline_mesh(outline)
@@ -218,6 +244,8 @@ class BoardView(QWidget):
             self.mode = MODE_TEMPERATURE
         self._fields = {}
         self._trifinder = None
+        self._interp = None
+        self._mesh_edge_cache = {}
         if analysis is not None:
             self._fields[MODE_TEMPERATURE] = analysis.result.t_nodes
         self.levels = None
@@ -310,6 +338,8 @@ class BoardView(QWidget):
             v.clear_outlines()
             v.set_overlay_top_left("")
             v.set_overlay_top_right_legend([])
+            v.set_relief_height(0.0)
+            v.clear_relief_axis()
             return
         x0, y0, x1, y1 = self.outline.bounds
         bounds = (x0, x1, y0, y1)
@@ -327,6 +357,10 @@ class BoardView(QWidget):
                 v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
                 v.set_levels(0.0, 1.0)
             self._shown_values = None
+            self._interp = None
+            self._star = None
+            v.set_relief_height(0.0)
+            v.clear_relief_axis()
             v.set_overlay_top_right_legend([])
             v.set_overlay_top_left(f"<b>{name}</b><br>Copper outline. Not run yet: F5 "
                                    "runs.")
@@ -357,6 +391,8 @@ class BoardView(QWidget):
             v.set_mesh(mesh.xy[:, 0], mesh.xy[:, 1], t, data_bounds=bounds)
             shown = values[li]
             z_here = 0.0
+        if self._shown_values is not values[li]:
+            self._interp = None
         self._shown_values = values[li]
         v.set_values(shown.astype(np.float32))
         if self.mode == MODE_COPPER:
@@ -366,6 +402,7 @@ class BoardView(QWidget):
             v.set_colormap(cmap_lut(self.cmap))
             lo, hi = self.levels if self.levels is not None else self.data_range()
             v.set_levels(lo, hi if hi > lo else lo + 1e-9)
+        self.apply_relief()
         title, unit = _MODE_LABEL[self.mode]
         change = self.mode == MODE_CHANGE
         k = int(np.argmax(np.abs(values[li]) if change else values[li]))
@@ -380,17 +417,103 @@ class BoardView(QWidget):
             txt = f"<b>{self.source_label}</b><br>" + txt
         if self.three_d:
             txt += "<br><i>3D: layers pulled apart, not to scale</i>"
+            if self.relief_active():
+                txt += (f"<br><i>Relief, {RELIEF_NAMES[self.relief_mode]}: height is the "
+                        "value on the colour scale</i>")
         v.set_overlay_top_left(txt)
         self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
         v.set_overlay_top_right_legend(self.legend_rows())
-        markers = []
-        if self.mode != MODE_COPPER and LEGEND_STAR not in self.hidden_legend:
-            markers.append(MarkerGroup(xs=np.array([hx]), ys=np.array([hy]), color="#ffffff",
-                                       symbol="star", size=16, zs=np.array([z_here]),
-                                       occludable=False))
-        v.set_markers(markers)
+        self._star = (float(hx), float(hy), float(peak), z_here)
+        self.push_markers()
+        self.push_relief_axis()
         if fit:
             v.fit_to_data()
+
+    def push_markers(self) -> None:
+        """The star, on the relief surface when the relief is on (markers
+        carry their z, so this re-runs when the colour window moves)."""
+        st = self._star
+        if (st is None or self.mode == MODE_COPPER or self.analysis is None
+                or LEGEND_STAR in self.hidden_legend):
+            self.viewer.set_markers([])
+            return
+        x, y, val, z = st
+        z = self.relief_surface_z(z, val)
+        self.viewer.set_markers([MarkerGroup(xs=np.array([x]), ys=np.array([y]),
+                                             color="#ffffff", symbol="star", size=16,
+                                             zs=np.array([z]), occludable=False)])
+
+    # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ----------------------
+
+    def relief_active(self) -> bool:
+        """Relief asked for and meaningful: 3D, solved, not the Copper view."""
+        return (self.three_d and self.relief_mode != RELIEF_OFF
+                and self.analysis is not None and self.mode != MODE_COPPER)
+
+    def relief_height_mm(self) -> float:
+        """Full-scale lift (mm): the slider's share of the board's larger side."""
+        if not self.relief_active() or self.outline is None:
+            return 0.0
+        x0, y0, x1, y1 = self.outline.bounds
+        return max(x1 - x0, y1 - y0) * self.relief_pct / 100.0
+
+    def apply_relief(self) -> None:
+        """Push the relief variant and height to the GL viewer. In the
+        ignoring-layers relief the common base is the top copper layer (z
+        0), so the surface rises above the board."""
+        v = self.viewer
+        n = len(self.analysis.model.layers) if self.analysis is not None else 1
+        if self.relief_active() and self.relief_mode == RELIEF_IGNORE_LAYERS:
+            v.set_relief_layers_ignored(True, pivot_z=0.0,
+                                        stack_depth=(n - 1) * self._z_spacing())
+        else:
+            v.set_relief_layers_ignored(False)
+        v.set_relief_height(self.relief_height_mm())
+
+    def _levels_now(self) -> tuple[float, float]:
+        lo, hi = self.levels if self.levels is not None else self.data_range()
+        return lo, (hi if hi > lo else lo + 1e-9)
+
+    def relief_fraction(self, value: float | None) -> float:
+        """0..1 position of *value* in the colour window: what it lifts by."""
+        if value is None or not np.isfinite(value):
+            return 0.0
+        lo, hi = self._levels_now()
+        return min(1.0, max(0.0, (float(value) - lo) / (hi - lo)))
+
+    def relief_surface_z(self, layer_z: float, value: float) -> float:
+        """z of the drawn surface of a layer at *layer_z* where it shows
+        *value* (the layer plane when the relief is off): the CPU mirror of
+        the viewer's vertex shader."""
+        span = self.viewer.relief_z_span()
+        if span <= 0.0:
+            return layer_z
+        return self.viewer.relief_layer_z(layer_z) + span * self.relief_fraction(value)
+
+    def push_relief_axis(self) -> None:
+        """The ruler beside the board (ignoring-layers relief, when ticked):
+        round values from the colour scale's Min to its Max."""
+        v = self.viewer
+        v.set_relief_axis_visible(self.relief_axis_on)
+        if (not self.relief_axis_on or not self.relief_active()
+                or self.relief_mode != RELIEF_IGNORE_LAYERS or self.outline is None):
+            v.clear_relief_axis()
+            return
+        from heta.viewer.fypa_copies.relief_axis import relief_axis_ticks
+        from heta.viewer.fypa_copies.scale_controls import _GradientBar
+        lo, hi = self._levels_now()
+        unit = MODE_LABEL[self.mode][1]
+        divisor, prefix = _GradientBar._si_scale(lo, hi, unit)
+        x0, y0, x1, y1 = self.outline.bounds
+        v.set_relief_axis(relief_axis_ticks(lo, hi, divisor=divisor), prefix + unit,
+                          (x0, x1, y0, y1))
+
+    def levels_changed(self) -> None:
+        """The colour window moved: the mesh and outlines follow in the
+        shader; the star and the ruler carry their own values."""
+        if self.relief_active():
+            self.push_markers()
+            self.push_relief_axis()
 
     def legend_rows(self) -> list[LegendRow]:
         """The top-right legend: the star, then the outline colours in use."""
@@ -430,20 +553,77 @@ class BoardView(QWidget):
         row = values.ravel() if self.three_d else values[self.layer_index]
         return float(np.percentile(row, q))
 
+    def _mesh_edges(self, li: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(board edge, copper edge)`` of layer *li* as GL_LINES vertex
+        pairs taken from the mesh itself: the edges used by one triangle,
+        and the edges with copper on one side only. The relief view draws
+        these instead of the drawn outlines (FYPA's
+        ``_layer_boundary_edges``, fypa/viewer/render.py at e37b443): each
+        end is a mesh node, so the line follows the surface exactly. HETA's
+        mesh follows every copper edge, so the two are the same lines."""
+        cached = self._mesh_edge_cache.get(li)
+        if cached is not None:
+            return cached
+        a = self.analysis
+        assert a is not None
+        mesh = a.model.mesh
+        tris = np.asarray(mesh.tris, np.int64)
+        cu = np.asarray(mesh.copper[li], bool)
+        e = np.concatenate((tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]))
+        e.sort(axis=1)
+        cu3 = np.tile(cu, 3)
+        key_e = e[:, 0] * (int(tris.max()) + 1) + e[:, 1]
+        _u, first, inv, counts = np.unique(key_e, return_index=True, return_inverse=True,
+                                           return_counts=True)
+        n_cu = np.bincount(inv, weights=cu3.astype(float))
+        edges = e[first]
+        board = edges[counts == 1]
+        copper = edges[n_cu == 1]
+        xy = mesh.xy.astype(np.float32)
+        out = (xy[board.ravel()], xy[copper.ravel()])
+        self._mesh_edge_cache[li] = out
+        return out
+
+    @staticmethod
+    def _densify(segs: np.ndarray, step: float) -> np.ndarray:
+        """GL_LINES pairs cut into pieces no longer than *step* mm, so a
+        line lifted by the relief bends with the surface under it."""
+        if not len(segs):
+            return segs
+        a, b = segs[0::2].astype(float), segs[1::2].astype(float)
+        n = np.maximum(1, np.ceil(np.hypot(*(b - a).T) / step).astype(int))
+        out = []
+        for p, q, k in zip(a, b, n, strict=True):
+            t = np.linspace(0.0, 1.0, k + 1)[:, None]
+            pts = p + (q - p) * t
+            seg = np.empty((2 * k, 2))
+            seg[0::2], seg[1::2] = pts[:-1], pts[1:]
+            out.append(seg)
+        return np.concatenate(out).astype(np.float32)
+
     def _draw_outlines(self, z: float, *, copper: bool) -> None:
         parts: list[tuple[np.ndarray, tuple[float, float, float]]] = []
-        parts.append((ring_segments(self.outline), _rgb("#e6e6e6")))
-        if copper or self.analysis is None:
-            parts.append((self._copper_segments(self.layer_index), _rgb(_COPPER_RGB)))
+        relief_on = self.relief_active() and self._shown_values is not None
+        if relief_on:
+            board_e, copper_e = self._mesh_edges(self.layer_index)
+            step = self._z_spacing() / 40.0          # ~0.5 mm on a 250 mm board
         else:
-            parts.append((self._copper_segments(self.layer_index), (0.08, 0.08, 0.08)))
+            board_e, copper_e = (ring_segments(self.outline),
+                                 self._copper_segments(self.layer_index))
+            step = 0.0
+        parts.append((board_e, _rgb("#e6e6e6")))
+        if copper or self.analysis is None:
+            parts.append((copper_e, _rgb(_COPPER_RGB)))
+        else:
+            parts.append((copper_e, (0.08, 0.08, 0.08)))
         for des, (li, body, status) in self.part_bodies.items():
             if li != self.layer_index:
                 continue
             if status in self.hidden_legend and des != self.highlight:
                 continue
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
-            parts.append((ring_segments(body), _rgb(colour)))
+            segs = ring_segments(body)
+            parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
         pos = [p for p, _c in parts if len(p)]
         if not pos:
             self.viewer.clear_outlines()
@@ -452,9 +632,107 @@ class BoardView(QWidget):
         xyz = np.concatenate([xy, np.full((len(xy), 1), z, np.float32)], axis=1)
         col = np.concatenate([np.tile(np.asarray(c, np.float32), (len(p), 1))
                               for p, c in parts if len(p)])
-        self.viewer.set_outlines(xyz.astype(np.float32), col.astype(np.float32))
+        relief = None
+        if self.relief_active() and self._shown_values is not None:
+            # Each vertex carries the value under it, so the shader lifts
+            # it with the copper (FYPA's (value, weight) pairs); off the
+            # mesh it stays on the base.
+            vals = self._sample(xy[:, 0], xy[:, 1])
+            ok = np.isfinite(vals)
+            relief = np.stack([np.where(ok, vals, 0.0), ok.astype(float)],
+                              axis=1).astype(np.float32)
+        self.viewer.set_outlines(xyz.astype(np.float32), col.astype(np.float32),
+                                 relief=relief)
 
     # --- reading the board -----------------------------------------------------------
+
+    def _ensure_trifinder(self) -> None:
+        if self._trifinder is None and self.analysis is not None:
+            from matplotlib.tri import Triangulation
+            mesh = self.analysis.model.mesh
+            self._tri = Triangulation(mesh.xy[:, 0], mesh.xy[:, 1], mesh.tris)
+            self._trifinder = self._tri.get_trifinder()
+
+    def _sample(self, xs, ys) -> np.ndarray:
+        """The shown layer's values at many points (NaN off the mesh)."""
+        if self._shown_values is None:
+            return np.full(np.shape(xs), np.nan)
+        self._ensure_trifinder()
+        if self._interp is None:
+            from matplotlib.tri import LinearTriInterpolator
+            self._interp = LinearTriInterpolator(self._tri, self._shown_values,
+                                                 trifinder=self._trifinder)
+        z = self._interp(np.asarray(xs, float), np.asarray(ys, float))
+        return np.ma.filled(np.ma.asarray(z, dtype=float), np.nan)
+
+    # Ray march for the relief hover pick (FYPA's _relief_ray_hit,
+    # fypa/viewer/probes.py at e37b443): steps down the relief's z range,
+    # then bisection on the bracketing step.
+    _RELIEF_PICK_STEPS = 32
+    _RELIEF_PICK_BISECT = 12
+    _RELIEF_PICK_MAX_XY_STEP_MM = 0.05
+    _RELIEF_PICK_MAX_STEPS = 600
+
+    def _relief_ray_hit(self, x_px: float, y_px: float, z_base: float,
+                        span: float) -> tuple[float, float] | None:
+        """Where the cursor ray first meets the shown layer's relief surface
+        ``z = z_base + span * t(value)``, marching down from its top so a
+        ridge in front hides the slope behind. (x, y) or None off the mesh."""
+        gl = self.viewer
+
+        def gap(z: float):
+            wx, wy = gl.screen_to_world_at_z(x_px, y_px, z)
+            v = self.value_at(wx, wy)
+            if v is None:
+                return None, wx, wy
+            return z - (z_base + span * self.relief_fraction(v)), wx, wy
+
+        z_hi = z_base + span
+        xt, yt = gl.screen_to_world_at_z(x_px, y_px, z_hi)
+        xb, yb = gl.screen_to_world_at_z(x_px, y_px, z_base)
+        travel = float(np.hypot(xt - xb, yt - yb))
+        steps = self._RELIEF_PICK_STEPS
+        if np.isfinite(travel):
+            steps = max(steps, min(self._RELIEF_PICK_MAX_STEPS,
+                                   int(np.ceil(travel / self._RELIEF_PICK_MAX_XY_STEP_MM))))
+        prev_z = z_hi
+        for i in range(steps + 1):
+            z = z_hi - span * i / steps
+            g, wx, wy = gap(z)
+            if g is None or g > 0.0:
+                prev_z = z
+                continue
+            lo_z, hi_z, best = z, prev_z, (wx, wy)
+            for _ in range(self._RELIEF_PICK_BISECT):
+                mid = 0.5 * (lo_z + hi_z)
+                gm, mx, my = gap(mid)
+                if gm is not None and gm <= 0.0:
+                    lo_z, best = mid, (mx, my)
+                else:
+                    hi_z = mid
+            return best
+        return None
+
+    def pick(self, x: float, y: float) -> tuple[float, float]:
+        """The board point under the cursor. *x*, *y* are the viewer's own
+        guess (its z = 0 plane); in 3D the ray is cast at the shown layer's
+        plane, or onto its relief surface."""
+        v = self.viewer
+        px = getattr(v, "_last_hover_pixel", None)
+        if not self.three_d or px is None or self.analysis is None:
+            return x, y
+        z_here = -self.layer_index * self._z_spacing()
+        span = v.relief_z_span()
+        if span > 0.0:
+            hit = self._relief_ray_hit(px[0], px[1], v.relief_layer_z(z_here), span)
+            if hit is not None:
+                return hit
+        return v.screen_to_world_at_z(px[0], px[1], z_here)
+
+    def _on_click(self, x: float, y: float) -> None:
+        if self.three_d and self._last_pick is not None:
+            x, y = self._last_pick
+        self.clicked.emit(x, y)
 
     def value_at(self, x: float, y: float) -> float | None:
         """The shown quantity at (x, y) on the shown layer, linear in the
@@ -463,10 +741,8 @@ class BoardView(QWidget):
         if a is None or self._shown_values is None:
             return None
         mesh = a.model.mesh
-        if self._trifinder is None:
-            from matplotlib.tri import Triangulation
-            self._tri = Triangulation(mesh.xy[:, 0], mesh.xy[:, 1], mesh.tris)
-            self._trifinder = self._tri.get_trifinder()
+        self._ensure_trifinder()
+        assert self._trifinder is not None
         t = int(np.asarray(self._trifinder(x, y)).ravel()[0])
         if t < 0:
             return None
@@ -514,6 +790,8 @@ class BoardView(QWidget):
         if not inside:
             self.readout.setText("")
             return
+        x, y = self.pick(x, y)
+        self._last_pick = (x, y)
         bits = [f"x {x:8.2f}  y {y:8.2f} mm"]
         if self.layers:
             bits.append(self.layers[self.layer_index][1])
@@ -545,5 +823,6 @@ class BoardView(QWidget):
 
 
 __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
-           "MODE_HEAT_FLOW", "MODE_LABEL", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
+           "MODE_HEAT_FLOW", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
+           "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]
