@@ -183,6 +183,40 @@ def test_physical_layers_panel(window):
     assert v.layer_index == 0
 
 
+def test_physical_layers_saved_in_project(window, design):
+    """The panel's state goes into the project's viewer settings by layer
+    name, is written to the .heta shortly after, and comes back on load."""
+    from heta.project_file import ProjectFile
+    from heta.viewer.layers_panel import LayersPanel
+    from heta.viewer.window import LAYERS_KEY
+    w = window
+    p = w.layers_panel
+    top, bottom = p.names
+    p.eyes[0].setVisibleState(False)
+    p.transp[1].setStep(4)
+    p.fills[1].setSolid(False)
+    p._on_item_clicked(p.items[1])
+    st = w.project.viewer_settings[LAYERS_KEY]
+    assert st == {"hidden": [top], "steps": {bottom: 4}, "wire": [bottom], "active": bottom}
+    assert w._layers_save_timer.isActive()
+    w._flush_layers_save()
+    assert ProjectFile.load(design.with_suffix(".heta")).viewer_settings[LAYERS_KEY] == st
+    # Restored on a fresh panel; unknown names are ignored.
+    q = LayersPanel()
+    q.set_layers([top, bottom])
+    q.set_state({**st, "hidden": [top, "Gone"]})
+    assert q.visible() == [False, True] and q.solid() == [True, False]
+    assert q.transp[1].step() == 4 and q.active == 1
+    assert q._all_eye.isVisibleState() and not q._all_fill.isSolid()
+    # Back to the default for the tests that follow.
+    p.set_state({"active": top})
+    w._on_layers_changed()
+    w._on_layer(0)
+    w._flush_layers_save()
+    assert w.project.viewer_settings[LAYERS_KEY] == {
+        "hidden": [], "steps": {}, "wire": [], "active": top}
+
+
 def test_setup_change_marks_results_stale(window):
     w = window
     assert w.analysis is not None and not w._stale

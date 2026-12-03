@@ -71,7 +71,7 @@ row's eye shows or hides the layer (Shift+click: only this layer; again: the res
 transparency button fades it a quarter at a click, and the wire-mesh / solid button draws
 it as its copper outline in the layer's colour instead of the filled field. The
 <i>All layers</i> row sets every layer at once. A hidden top or bottom layer hides the
-part bodies standing on it.</p>
+part bodies standing on it. These settings are kept in the project file.</p>
 <table>
 <tr><th>Display</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>

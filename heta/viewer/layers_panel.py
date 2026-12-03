@@ -180,6 +180,40 @@ class LayersPanel(QWidget):
     def solid(self) -> list[bool]:
         return [self.fills[k].isSolid() for k in range(len(self.names))]
 
+    def state(self) -> dict:
+        """The panel as saved in the project's viewer settings, keyed by
+        layer name (TYSA keys by layer id; names survive a stackup edit and
+        read plainly in the file)."""
+        names = self.names
+        return {"hidden": [names[k] for k, on in enumerate(self.visible()) if not on],
+                "steps": {names[k]: t.step() for k, t in self.transp.items() if t.step()},
+                "wire": [names[k] for k, f in self.fills.items() if not f.isSolid()],
+                "active": names[self.active] if names else None}
+
+    def set_state(self, st: dict | None) -> None:
+        """Restore :meth:`state` (no signals). Names the stackup no longer
+        has are ignored."""
+        if not st or not self.names:
+            return
+        index = {n: k for k, n in enumerate(self.names)}
+        hidden = set(st.get("hidden") or ())
+        wire = set(st.get("wire") or ())
+        steps = st.get("steps") or {}
+        for name, k in index.items():
+            self.eyes[k].setVisibleState(name not in hidden, emit=False)
+            self.fills[k].setSolid(name not in wire, emit=False)
+            try:
+                self.transp[k].setStep(int(steps.get(name, 0)), emit=False)
+            except (TypeError, ValueError):
+                pass
+        if st.get("active") in index:
+            self.active = index[st["active"]]
+        if self._all_eye is not None:
+            self._all_eye.setVisibleState(any(self.visible()), emit=False)
+        if self._all_fill is not None:
+            self._all_fill.setSolid(all(self.solid()), emit=False)
+        self._highlight()
+
     # --- handlers ----------------------------------------------------------------
 
     def _sync_all(self) -> None:

@@ -81,6 +81,9 @@ from heta.viewer.setup_tabs import ConditionsTab, PartsTab, StackupTab
 
 log = logging.getLogger(__name__)
 
+#: The Physical layers panel's state in the project's viewer settings.
+LAYERS_KEY = "physical_layers"
+
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
@@ -456,6 +459,12 @@ class HetaWindow(QMainWindow):
         self._checklist_timer.setSingleShot(True)
         self._checklist_timer.setInterval(150)
         self._checklist_timer.timeout.connect(self.checklist.refresh)
+        # The Physical layers panel's state is saved shortly after the last
+        # change, so a run of clicks writes the project file once (TYSA's).
+        self._layers_save_timer = QTimer(self)
+        self._layers_save_timer.setSingleShot(True)
+        self._layers_save_timer.setInterval(500)
+        self._layers_save_timer.timeout.connect(self._save_project)
 
     @staticmethod
     def _section_header(title: str, help_text: str) -> QHBoxLayout:
@@ -745,6 +754,7 @@ class HetaWindow(QMainWindow):
             self.statusBar().showMessage("Still loading the previous design…", 4000)
             return
         self.stop()
+        self._flush_layers_save()
         self.view.viewer.set_overlay_top_left(f"Loading {path.name}…")
         self.statusBar().showMessage(f"Loading {path.name}…")
         thread = QThread(self)
@@ -801,6 +811,7 @@ class HetaWindow(QMainWindow):
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
                     copper: BoardCopper) -> None:
         from heta.thermal.build import board_outline
+        self._flush_layers_save()
         self.design = path
         board.attach_copper(copper.shapes)
         self.design_board = board
@@ -828,7 +839,9 @@ class HetaWindow(QMainWindow):
             log.warning("%s", e)
         layers = [(c.layer_id, c.name) for c in board.stackup.copper]
         self.layers_panel.set_layers([name for _lid, name in layers])
-        self.view.layer_index = 0
+        if self.project is not None:
+            self.layers_panel.set_state(self.project.viewer_settings.get(LAYERS_KEY))
+        self.view.layer_index = self.layers_panel.active
         self._push_layer_style()
         self.view.set_board(board, copper.shapes, self.outline, layers)
         self.temps_tab.clear()
@@ -1258,6 +1271,24 @@ class HetaWindow(QMainWindow):
     def _on_layers_changed(self) -> None:
         self._push_layer_style()
         self.view.redraw()
+        self._remember_layers()
+
+    def _remember_layers(self) -> None:
+        """Keep the Physical layers panel's state in the project's viewer
+        settings and save it shortly."""
+        if self.project is None or not self.layers_panel.names:
+            return
+        state = self.layers_panel.state()
+        if self.project.viewer_settings.get(LAYERS_KEY) != state:
+            self.project.viewer_settings[LAYERS_KEY] = state
+            self._layers_save_timer.start()
+
+    def _flush_layers_save(self) -> None:
+        """Write a pending layer-panel save now (before the design changes
+        or the window closes)."""
+        if self._layers_save_timer.isActive():
+            self._layers_save_timer.stop()
+            self._save_project()
 
     def _on_layer(self, row: int) -> None:
         if row < 0:
@@ -1266,6 +1297,7 @@ class HetaWindow(QMainWindow):
         self.view.levels = None
         self.view.redraw()
         self._update_scale(reset=True)
+        self._remember_layers()
 
     def _on_layer_picked(self, row: int) -> None:
         self._set_layer(row)
@@ -1486,6 +1518,7 @@ class HetaWindow(QMainWindow):
         if self.spacemouse is not None:
             self.spacemouse.shutdown()
         self.stop()
+        self._flush_layers_save()
         for th in (self._thread, self._solve_thread):
             if th is not None:
                 th.quit()
