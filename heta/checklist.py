@@ -122,6 +122,17 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "Their junction temperature is computed but cannot be judged.",
                        (JUNCTIONS,), TAB_PARTS, "Enter Tj max from the data sheet.",
                        _few(no_tj)))
+    if settings.part_bodies:
+        from heta.bodies import has_3d_data
+        flat = [p.designator for p in hot if not has_3d_data(board, p)]
+        if flat:
+            out.append(Gap("no-3d-body", LOW, "Hot parts without a 3D body",
+                           "With no 3D model and no height, a part's sides are not "
+                           "modelled: a two-resistor part's case loses heat from its top "
+                           "only, and the board under a part is covered on an assumed "
+                           "0.1 mm gap.", (BOARD, JUNCTIONS), TAB_PARTS,
+                           "Give the part a STEP model or its body height on the Parts "
+                           "tab, or add a 3D body to its footprint.", _few(flat)))
     notes = [f"{p.designator}: {n}" for p in parts for n in p.notes]
     if notes:
         out.append(Gap("bad-parameters", MEDIUM, "Part parameters HETA could not read",

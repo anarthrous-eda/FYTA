@@ -166,6 +166,9 @@ def design_classes(board) -> DesignClasses:
     try:
         if board.kind == "kicad":
             dc = read_kicad_classes(board.path, board.nets)
+        elif board.kind == "gerber":
+            # Gerber files carry nets (X2) but no classes.
+            dc = DesignClasses({}, tuple(pairs_by_name(board.nets)))
         else:
             dc = read_altium_classes(stamp)
             if not dc.diff_pairs:

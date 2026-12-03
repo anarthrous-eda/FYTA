@@ -1,7 +1,7 @@
 # HETA - Hotspot & Electro-Thermal Analyser
 
 **Free, open-source thermal analysis for PCBs.** HETA reads an Altium or
-KiCad design directly and shows you how hot the board gets, where, and how
+KiCad design (or a set of Gerber files) directly and shows you how hot the board gets, where, and how
 much margin each part's junction has, in still or moving air.
 
 ![HETA board view](screenshots/viewer.png)
@@ -29,6 +29,16 @@ much margin each part's junction has, in still or moving air.
   regulators from the schematic's pin names, and with a folder of data sheets
   fills in the worst-case currents, θJC, θJB, θJC(bottom) and Tj max, each
   with the data-sheet text it came from, for you to review.
+- **Part bodies in 3D**: each part's body loses heat from its top and sides, and
+  the board under it is covered and joined to it across the air gap. Bodies come
+  from STEP models (the design's own, embedded or linked, or one you assign), an
+  Altium extruded body, a Gerber X3 height or a height you enter, and are drawn
+  on the board in 3D coloured by their temperature.
+- **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
+  the copper under them, move them, and give any part a STEP model.
+- **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
+  (with X2/X3 attributes and the `.gbrjob` stackup when there are), and parts from
+  a pick-and-place file with their BOM values and part numbers.
 - **Where each part's heat goes**: the watts leaving through its case to the
   air, down its vias, through the laminate, from the board face under it and
   sideways through the copper.
@@ -54,7 +64,9 @@ HETA is the third tool in a family with
 and works like them. It is standalone: it reads designs itself and needs
 neither installed. It uses
 [altium_monkey](https://github.com/wavenumber-eng/altium_monkey) to read
-Altium project files.
+Altium project files, [gerbonara](https://gitlab.com/gerbolyze/gerbonara) to
+read Gerber files and [cascadio](https://github.com/trimesh/cascadio)
+(OpenCASCADE) to read STEP models.
 
 ## Download
 
@@ -67,7 +79,8 @@ somewhere permanent and double-click `HETA.exe`.
 ## Quick start
 
 1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
-   `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`.
+   `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`; or *File >
+   Import Gerber Files…* to make one from Gerbers.
 2. **Say which parts get warm.** On the *Parts* tab, type each one's power
    (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
    its data sheet.
@@ -115,7 +128,9 @@ and plated vias and through-hole pads join the layers they span. The faces
 lose heat by convection, from textbook correlations at the face temperature
 (Incropera; natural or forced air) or from a coefficient you give, and by
 radiation to the room. A part with θJC and θJB becomes a junction node joined
-to the board under its pads and to its own top surface.
+to the board under its pads and to its own case. A part's body (its case)
+loses heat from its top and sides; the board under it is covered and, for parts
+without a two-resistor model, joined to it across the air gap.
 
 Laminate conductivity, the convection coefficient and the package model
 dominate the accuracy. HETA says which values it assumed, and the report
@@ -173,6 +188,8 @@ python HETA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
 python HETA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
 python HETA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
 python HETA.py report  YourBoard.PrjPcb -o report.html   # or .pdf; --scenarios adds them
+python HETA.py import-gerber *.gbr *.drl board.gbrjob -o Board.heta   # a design from Gerbers
+python HETA.py import-placement Board.heta pnp.csv --bom bom.csv      # add parts from a PnP file
 python HETA.py gui     [YourBoard.PrjPcb]   # the viewer
 ```
 

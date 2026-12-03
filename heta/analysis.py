@@ -26,6 +26,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -111,6 +112,8 @@ class Analysis:
     part_rows: list[PartRow]
     layer_rows: list[LayerRow]
     elapsed_s: float
+    #: Each part's 3D body as resolved (:mod:`heta.bodies`).
+    bodies: dict[str, Any] = field(default_factory=dict)
 
     @property
     def counts(self) -> dict[str, int]:
@@ -273,14 +276,29 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         part_setups = project.parts if project else {}
     if ply_materials is None:
         ply_materials = project.ply_materials if project else {}
+    if board.copper_shapes is None and shapes:
+        board.attach_copper(shapes)   # placed parts find their pads in it
     parts = resolve_parts(board, part_setups)
     if power_scale != 1.0:
         for p in parts:
             if p.power_w is not None:
                 p.power_w *= power_scale
     check()
+    bodies: dict[str, Any] = {}
+    body_notes: list[str] = []
+    if settings.part_bodies:
+        from heta.bodies import part_bodies
+        if progress is not None:
+            progress("Reading part bodies…")
+        project_dir = (Path(project.design_path).parent
+                       if project is not None and project.design_path else None)
+        bodies, body_notes = part_bodies(
+            board, [p for p in parts if p.fitted and not p.excluded],
+            project_dir=project_dir)
+    check()
     model, info = build_model(board, shapes, parts, settings, ply_materials,
-                              progress=progress, edits=edits)
+                              progress=progress, edits=edits, bodies=bodies)
+    info.notes.extend(body_notes)
     check()
     if progress is not None:
         progress("Solving…")
@@ -292,4 +310,4 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
                     part_rows=_part_rows(parts, result, model),
                     layer_rows=_layer_rows(model, result),
-                    elapsed_s=time.perf_counter() - t0)
+                    elapsed_s=time.perf_counter() - t0, bodies=bodies)

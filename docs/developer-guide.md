@@ -109,7 +109,7 @@ All PyInstaller settings live in **`packaging\HETA.spec`**. Notable options:
 | `datas` | `assets/icon.ico`, the three `assets/logo/heta_*.svg` files, `assets/modes/*.svg`, `heta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
 | `binaries` | Intel MKL's DLLs (`collect_dynamic_libs('mkl')`) | pypardiso loads MKL through ctypes. Without them the solver falls back to SciPy's SuperLU: correct, several times slower. |
 | `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
-| `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by HETA) and QML/PDF Qt modules. |
+| `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by HETA, which reads STEP with cascadio: about 43 MB of OpenCASCADE DLLs, collected with `collect_delvewheel_libs_directory`) and QML/PDF Qt modules. |
 
 After editing the spec, re-run `packaging\build_dist.bat` to rebuild.
 
@@ -132,10 +132,16 @@ heta/
                         thermal columns -> PartSuggestion), pins.py (pin-name rules)
   parts.py              each part's power / package / theta values and their origin
   settings.py           operating conditions (ambient, airflow, radiation, mesh)
-  project_file.py       <design>.heta beside the design (setup, never results)
+  project_file.py       <design>.heta beside the design (setup, never results); for
+                        an imported Gerber set the .heta is the design
   board.py, stackup.py  the design as read (from TYSA)
+  bodies.py             each part's 3D body: STEP model, design body, height, package
+  placed.py             parts placed by hand (editor mode, pick-and-place) as components
   copper.py             per-(layer, net) copper polygons, cached (from TYSA)
-  importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via TYSA)
+  importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via TYSA);
+                        gerber/ (FYPA's, with X2/X3 and the job file), placement.py and
+                        bom.py (pick-and-place and BOM readers), placement_parts.py;
+                        geometry/step_model.py (STEP -> triangles, via cascadio)
   thermal/
     mesh.py             one Triangle mesh conforming to every layer's copper
     fem.py              the layered P1 model, faces, barrels, 2R parts, solver
@@ -145,7 +151,8 @@ heta/
     closed_form.py      reference solutions for the tests
     fypa_grid.py        FYPA's grid solver, for the cross-check test only
   report/               HTML / PDF report (collect -> model -> html / pdf)
-  viewer/               the Qt application (window, board view, tabs, launcher)
+  viewer/               the Qt application (window, board view, tabs, launcher);
+                        part_editor.py (editor mode), gerber_import.py (the import window)
     fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
 ```
 
@@ -185,6 +192,36 @@ the star (`relief_surface_z`), the outlines (mesh edges with the node values,
 part bodies cut short and sampled) and the hover pick (a ray march, FYPA's
 `_relief_ray_hit`). The colour strip is the sidebar's `ScaleController`'s
 own bar, moved onto the view's corner as FYPA does.
+
+**Part bodies.** `heta/bodies.py` resolves each part's body (`BodyShape`:
+plan outline, standoff, height, top / side / bottom areas, and the model's
+triangles for drawing), in order: a STEP model assigned in `PartSetup`, the
+design's model (`RawComponentBody.model`: `embedded:<id>` read from the
+PcbDoc's Models streams, or a path, `${KIPRJMOD}` / `${KICADn_3DMODEL_DIR}`
+expanded and `.wrl` looked for as `.step`), the design's extruded body or a
+height entered, and for a two-resistor part the package's size. Areas come
+from `step_model.body_metrics` (up-, side- and down-facing area by outward
+normal); the gap is the area-weighted height of the downward faces.
+`build._part_body` turns one into a `fem.PartBody`: the board's open share
+under it set to 0, and the shaded nodes joined to the body node by
+`convection.gap_h` (still air plus parallel-plate radiation) unless it is a
+two-resistor part's case (theta_JB already contains that path; with it the
+JEDEC comparison in docs/validation.md moved 10 to 25 % low). A body is a
+two-resistor part's case node, else an unknown of its own after the parts'
+(`ThermalModel.body_nodes`). STEP models are tessellated by cascadio
+(OpenCASCADE) to GLB and read in `step_model`; the conversions are cached by
+content hash, so a model used by fifty parts is read once.
+
+**Placed parts and editor mode.** A placed part is a dict in the project's
+`placed_parts`; `placed.with_placed_parts` returns a board copy with each as a
+`RawPcbComponent` (marked `HETA_PLACED`) and a body record of its rectangle,
+so everything downstream treats it as a part. `build.part_shapes` gives a
+placed part the copper under its rectangle on its mounting layer as pads. The
+window keeps the board as read (`design_board`) and rebuilds `board` whenever
+the placed parts change; the board view's mesh and copper are reused. Editor
+mode (`viewer/part_editor.py`) uses the GL viewer's FYPA editor hooks: the
+editor look, the marquee (`editorMarqueeSelected`) to draw a part, and the
+drag signals with a hit test to move one.
 
 **Supply sinks and Auto Setup.** `PartSetup.sinks` (`heta/parts.py`) holds a
 part's rails; `power_mode` switches between them and the single `power_w`,

@@ -2,8 +2,10 @@
 # 4999f4b, with names changed for HETA. AGPL-3.0-or-later; see NOTICE.
 """The board model HETA works on, built from an imported design.
 
-:func:`load_board` reads an Altium ``.PrjPcb`` / ``.PcbDoc`` or a KiCad
-``.kicad_pcb`` / ``.kicad_pro`` through the importers and returns a
+:func:`load_board` reads an Altium ``.PrjPcb`` / ``.PcbDoc``, a KiCad
+``.kicad_pcb`` / ``.kicad_pro`` or a Gerber design (a ``.heta`` naming a set
+of Gerber + drill files, :mod:`heta.importers.gerber`) through the importers
+and returns a
 :class:`Board`: components with their pins, parameters and values, net
 names with a role (signal, power, ground), and the stackup.
 
@@ -27,7 +29,7 @@ from heta.importers.altium.variants import (
     read_variants,
     resolve_variant,
 )
-from heta.importers.design_source import kind_of_path
+from heta.importers.design_source import GERBER, kind_of_path
 from heta.netclass import designator_prefix, is_ground, looks_like_rail
 from heta.stackup import Stackup, build_stackup
 
@@ -282,7 +284,7 @@ def load_board(path: str | Path, *, use_cache: bool = True,
     ``use_cache`` keeps FYPA's two extract caches (board and schematic
     halves) in :func:`project_cache_dir`; ``read_cache=False`` ignores what
     is there and re-extracts (still writing the cache). KiCad boards are not
-    cached (the read is fast).
+    cached (the read is fast). A Gerber design's extract is cached there too.
 
     ``variant`` picks the assembly variant as FYPA does: ``None`` follows
     the variant Altium has selected (KiCad records none, so the base
@@ -290,6 +292,13 @@ def load_board(path: str | Path, *, use_cache: bool = True,
     part fitted, and a name picks that variant."""
     p = Path(path)
     cache_dir = project_cache_dir(p) if use_cache else None
+    if kind_of_path(p) == GERBER:
+        # HETA: a Gerber design has no variants; its extract is cached in the
+        # same folder (heta.importers.gerber.design.EXTRACT_CACHE_NAME).
+        from heta.importers.gerber.loader import load_gerber_design
+        extract = load_gerber_design(p, cache_dir=cache_dir, read_cache=read_cache)
+        return Board(path=p, kind=GERBER, extract=extract,
+                     variant=resolve_variant(read_variants(None), variant))
     extract = extract_project(p, cache_dir=cache_dir, read_cache=read_cache)
     choice = resolve_variant(read_variants(p), variant)
     if choice.variant is not None:

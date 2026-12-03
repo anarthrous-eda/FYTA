@@ -43,6 +43,11 @@ class ThermalSettings:
     #: Join an exposed-pad package's junction to its exposed pad through
     #: theta_JC(bottom), instead of to all its pads through theta_JB.
     exposed_pad_path: bool = True
+    #: Model the parts' 3D bodies: each loses heat from its top and sides,
+    #: and the board under it is joined to it across the gap (off: a
+    #: two-resistor part's case loses heat from its top only, and the board
+    #: under it is simply covered).
+    part_bodies: bool = True
     #: Largest mesh triangle (mm^2); 0 = automatic (~30 000 triangles).
     mesh_max_area_mm2: float = 0.0
     #: Copper edges are simplified by this much before meshing (mm).
@@ -108,6 +113,16 @@ class ThermalSettings:
             out.append("Exposed-pad packages with a theta_JC(bottom): junction joined to the "
                        "exposed pad's copper through theta_JC(bottom); their leads' path is "
                        "left out.")
+        if self.part_bodies:
+            out.append("Part bodies: each body is one temperature, losing heat from its top "
+                       "and sides by convection and radiation; the board under it loses none "
+                       "to the air and, for parts without a two-resistor model, is joined to "
+                       "the body across the air gap (still air, no convection, as for a gap "
+                       "under 1 mm; a body standing more than 1 mm clear has an open "
+                       "underside instead). A gap not known is taken as 0.1 mm.")
+        else:
+            out.append("Part bodies off: a two-resistor part's case loses heat from its top "
+                       "only, and the board under it is covered.")
         out.append(f"Mesh: copper edges simplified by {self.mesh_simplify_mm:g} mm"
                    + (f", triangles up to {self.mesh_max_area_mm2:g} mm^2."
                       if self.mesh_max_area_mm2 > 0 else ", automatic size."))

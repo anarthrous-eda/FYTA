@@ -141,6 +141,8 @@ class BoardView(QWidget):
 
     #: A click on the board, in mm.
     clicked = Signal(float, float)
+    #: The view was redrawn (its corner text may have changed size).
+    redrawn = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -204,6 +206,12 @@ class BoardView(QWidget):
         self._mesh_edge_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._shown_values: np.ndarray | None = None
         self._net_index: dict[int, tuple] = {}
+        #: 3D: draw the parts' bodies (from the analysis), coloured by their
+        #: temperature in the Temperature view.
+        self.show_bodies = True
+        #: Editor mode: the selected part (outlined) and parts being edited
+        #: before a run (designator -> body polygon, mount layer index).
+        self.selected: str | None = None
 
     # --- inputs ---------------------------------------------------------------------
 
@@ -233,6 +241,18 @@ class BoardView(QWidget):
     def set_parts(self, bodies: dict[str, tuple[int, Any, str]]) -> None:
         self.part_bodies = bodies
         self.redraw()
+
+    def replace_board(self, board) -> None:
+        """The same design with other parts (placed parts added or moved):
+        the copper, outline and mesh stay."""
+        self.board = board
+
+    def set_selected(self, designator: str | None) -> None:
+        """Editor mode's selection: a yellow box round the part."""
+        self.selected = designator
+        body = self.part_bodies.get(designator) if designator else None
+        self.viewer.set_editor_selection_bbox(
+            None if body is None else tuple(body[1].bounds))
 
     def set_analysis(self, analysis, base=None, label: str = "") -> None:
         """Show *analysis*: the design's, or a scenario's with the design's
@@ -331,6 +351,12 @@ class BoardView(QWidget):
         return 0.08 * max(x1 - x0, y1 - y0)
 
     def redraw(self, fit: bool = False) -> None:
+        try:
+            self._redraw(fit)
+        finally:
+            self.redrawn.emit()
+
+    def _redraw(self, fit: bool = False) -> None:
         v = self.viewer
         a = self.analysis
         if self.outline is None:
@@ -422,12 +448,74 @@ class BoardView(QWidget):
                         "value on the colour scale</i>")
         v.set_overlay_top_left(txt)
         self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
+        self._draw_bodies(dz)
         v.set_overlay_top_right_legend(self.legend_rows())
         self._star = (float(hx), float(hy), float(peak), z_here)
         self.push_markers()
         self.push_relief_axis()
         if fit:
             v.fit_to_data()
+
+    # --- part bodies in 3D ------------------------------------------------------------
+
+    def body_triangles(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
+        """``(positions (3k, 3), body index per triangle)`` of every part body
+        of the shown analysis, standing on its mounting layer at its true
+        height (mm): a STEP model's own triangles, else the outline extruded."""
+        a = self.analysis
+        bodies = getattr(a, "bodies", None) or {}
+        if a is None or not bodies:
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
+        n_l = len(a.model.layers)
+        pos, owner = [], []
+        for k, (des, b) in enumerate(sorted(bodies.items())):
+            row = next((r for r in a.part_rows if r.designator == des), None)
+            bottom = row is not None and str(row.side).upper().startswith("B")
+            base = -(n_l - 1) * dz if bottom else 0.0
+            sign = -1.0 if bottom else 1.0
+            if b.mesh_xyz is not None and b.mesh_tris is not None and len(b.mesh_tris):
+                v = np.array(b.mesh_xyz, dtype=np.float64)
+                v[:, 2] = base + sign * np.maximum(v[:, 2], 0.0)
+                tri = v[np.asarray(b.mesh_tris)].reshape(-1, 3)
+            else:
+                tri = _extrude(b.outline, base + sign * b.z_bottom_mm,
+                               base + sign * max(b.z_top_mm, b.z_bottom_mm + 0.2))
+            if len(tri):
+                pos.append(tri)
+                owner.append(np.full(len(tri) // 3, k))
+        if not pos:
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
+        return np.concatenate(pos).astype(np.float32), np.concatenate(owner)
+
+    def _draw_bodies(self, dz: float) -> None:
+        v = self.viewer
+        a = self.analysis
+        if not (self.three_d and self.show_bodies and not self.relief_active()
+                and a is not None and getattr(a, "bodies", None)):
+            v.clear_overlay_fills()
+            return
+        pos, owner = self.body_triangles(dz)
+        if not len(pos):
+            v.clear_overlay_fills()
+            return
+        names = sorted(a.bodies)
+        rgba = np.tile(np.array([0.62, 0.64, 0.68, 1.0], np.float32), (len(names), 1))
+        if self.mode == MODE_TEMPERATURE:
+            lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
+            lo, hi = self.levels if self.levels is not None else self.data_range()
+            for k, des in enumerate(names):
+                t = a.result.bodies_c.get(des)
+                if t is not None:
+                    f = 0.0 if hi <= lo else min(max((t - lo) / (hi - lo), 0.0), 1.0)
+                    rgba[k] = lut[int(round(f * 255))]
+        # Shade by facing, so a box reads as a box.
+        tri = pos.reshape(-1, 3, 3).astype(np.float64)
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        light = 0.65 + 0.35 * np.abs(n @ np.array([0.3, 0.4, 0.866]))
+        col = rgba[owner].copy()
+        col[:, :3] *= light[:, None]
+        v.set_overlay_fills(pos, np.repeat(col, 3, axis=0).astype(np.float32))
 
     def push_markers(self) -> None:
         """The star, on the relief surface when the relief is on (markers
@@ -826,3 +914,25 @@ __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
            "MODE_HEAT_FLOW", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]
+
+
+def _extrude(outline, z0: float, z1: float) -> np.ndarray:
+    """Triangles (3k, 3) of *outline* extruded from z0 to z1: top, bottom
+    and sides."""
+    import shapely
+    out: list[np.ndarray] = []
+    polys = list(getattr(outline, "geoms", [outline]))
+    for poly in polys:
+        if poly.is_empty or poly.geom_type != "Polygon":
+            continue
+        caps = [t for t in shapely.delaunay_triangles(poly).geoms
+                if poly.buffer(1e-6).contains(t.centroid)]
+        for t in caps:
+            xy = np.asarray(t.exterior.coords)[:3]
+            for z in (z0, z1):
+                out.append(np.column_stack([xy, np.full(3, z)]))
+        ring = np.asarray(poly.exterior.coords)
+        for (xa, ya), (xb, yb) in zip(ring[:-1], ring[1:], strict=True):
+            out.append(np.array([[xa, ya, z0], [xb, yb, z0], [xb, yb, z1]]))
+            out.append(np.array([[xa, ya, z0], [xb, yb, z1], [xa, ya, z1]]))
+    return np.concatenate(out) if out else np.zeros((0, 3))

@@ -587,6 +587,30 @@ del _record_cls
 
 
 @dataclass(frozen=True, slots=True)
+class RawComponentBody:
+    """HETA: one 3D body of a part, as the design file describes it.
+
+    ``outline`` is the body seen from above (from below for a bottom-side
+    part), in board mm. ``z_bottom_mm`` (the standoff) and ``z_top_mm`` (the
+    overall height) are heights above the part's mounting face. ``model``
+    names a 3D model when there is one: ``"embedded:<id>"`` for a model
+    stored in the design file, else a path (``${VARS}`` left unexpanded);
+    ``model_transform`` is the placement as each format defines it
+    (``source`` says which): Altium ``(x, y, dz, rx, ry, rz, rot2d)`` with x,
+    y the model's board position and dz its lift in mm, rx..rz the model's
+    own rotation and rot2d its turn on the board (degrees); KiCad ``(dx, dy,
+    dz, rx, ry, rz, sx, sy, sz)`` from the footprint's ``(model ...)``.
+    """
+    component_index: int
+    outline: tuple[Pt2D, ...]
+    z_bottom_mm: float
+    z_top_mm: float
+    source: str                       # "altium body", "kicad model", "gerber X3", ...
+    model: str = ""
+    model_transform: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ExtractedProject:
     prjpcb_path: Path
     pcbdoc_path: Path           # which .PcbDoc was actually loaded (multi-PCB projects)
@@ -667,6 +691,9 @@ class ExtractedProject:
     # HETA: the physical stack ply by ply, top to bottom (RawStackPly). Empty
     # when the design stores no physical stack.
     stack_plies: tuple[RawStackPly, ...] = ()
+    # HETA: each part's 3D body as the design describes it (RawComponentBody).
+    # Empty when the design has none.
+    component_bodies: tuple[RawComponentBody, ...] = ()
 
     def __getstate__(self) -> dict:
         """Drop :attr:`sheet_netlists` from the pickle.
@@ -1309,6 +1336,47 @@ def _extract_pcb_components(pcb, ox_mm: float, oy_mm: float,
         except Exception as exc:
             desig = getattr(c, "designator", "?")
             log.warning("Skipping malformed PCB component %s: %s", desig, exc)
+    return tuple(out)
+
+
+def _extract_component_bodies(pcb, ox_mm: float, oy_mm: float
+                              ) -> tuple[RawComponentBody, ...]:
+    """HETA: every component's 3D bodies (ComponentBodies6 and the
+    shape-based ones). Heights and positions are Altium internal units
+    (10000 per mil). A body the reader cannot place is skipped with a
+    warning: it only costs that part its 3D shape."""
+    seen: set[tuple] = set()
+    out: list[RawComponentBody] = []
+    bodies = list(getattr(pcb, "component_bodies", []) or []) +         list(getattr(pcb, "shapebased_component_bodies", []) or [])
+    for b in bodies:
+        try:
+            ci = b.component_index
+            if ci is None or ci >= 0xFFFF or not b.outline:
+                continue
+            outline = tuple(Pt2D(region_raw_to_mm(v.x) - ox_mm,
+                                 region_raw_to_mm(v.y) - oy_mm) for v in b.outline)
+            model = ""
+            if b.model_id or b.model_name:
+                model = (f"embedded:{b.model_id}" if b.model_is_embedded and b.model_id
+                         else str(b.model_name or ""))
+            kind = {0: "extruded", 1: "model", 2: "cylinder", 3: "sphere"}.get(
+                int(b.model_type), str(b.model_type))
+            key = (int(ci), outline, int(b.standoff_height), int(b.overall_height), model)
+            if key in seen:   # the same body listed in both streams
+                continue
+            seen.add(key)
+            out.append(RawComponentBody(
+                component_index=int(ci), outline=outline,
+                z_bottom_mm=region_raw_to_mm(b.standoff_height),
+                z_top_mm=region_raw_to_mm(b.overall_height),
+                source=f"altium body ({kind})", model=model if kind == "model" else "",
+                model_transform=(region_raw_to_mm(b.model_2d_x) - ox_mm,
+                                 region_raw_to_mm(b.model_2d_y) - oy_mm,
+                                 region_raw_to_mm(b.model_3d_dz),
+                                 float(b.model_3d_rotx), float(b.model_3d_roty),
+                                 float(b.model_3d_rotz), float(b.model_2d_rotation))))
+        except Exception as exc:  # noqa: BLE001 - one bad body must not stop a load
+            log.warning("Skipping a 3D body the reader cannot place: %s", exc)
     return tuple(out)
 
 
@@ -2423,6 +2491,7 @@ def _extract_pcb_fields(pcb, prjpcb_path: Path) -> dict[str, Any]:
         nets=_extract_nets(pcb),
         stackup=stackup,
         stack_plies=_extract_stack_plies(pcb, stackup),  # HETA
+        component_bodies=_extract_component_bodies(pcb, ox_mm, oy_mm),  # HETA
         board_origin_mm=Pt2D(ox_mm, oy_mm),
         board_outline=_extract_board_outline(pcb, ox_mm, oy_mm),
         split_planes=_extract_split_planes(pcb, ox_mm, oy_mm),
@@ -2697,3 +2766,24 @@ if __name__ == "__main__":
         sys.exit(2)
     proj = extract_project(sys.argv[1])
     print(_summarise(proj))
+
+
+def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
+    """HETA: the 3D models stored in a PcbDoc, ``{model id: STEP bytes}``
+    (the streams are zlib-compressed; a payload that is not is kept as is).
+    Read on demand, not cached with the extract: models can be large."""
+    import zlib
+
+    from altium_monkey.altium_pcbdoc import AltiumPcbDoc
+
+    pcb = AltiumPcbDoc.from_file(Path(pcbdoc_path))
+    out: dict[str, bytes] = {}
+    for model, payload in pcb.get_embedded_model_entries():
+        data = bytes(payload or b"")
+        try:
+            data = zlib.decompress(data)
+        except zlib.error:
+            pass
+        if model.id and data:
+            out[str(model.id)] = data
+    return out

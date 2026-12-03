@@ -24,6 +24,19 @@ Copied directly from FYPA at commit e37b443:
   heta/viewer/fypa_copies/relief_axis.py   <- fypa/viewer/relief_axis.py
   heta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
                                               a cross-check in the tests)
+  heta/importers/gerber/extract.py         <- fypa/gerber/extract.py (X2 attribute
+                                              harvest added)
+  heta/importers/gerber/__init__.py        <- fypa/gerber/__init__.py (adapted)
+  heta/importers/gerber/loader.py          <- fypa/gerber/loader.py (part)
+  heta/importers/gerber/design.py          <- fypa/gerber/import_ui.py (the
+                                              mapping rules and stackup defaults;
+                                              the rest is HETA's)
+  heta/viewer/gerber_import.py             <- fypa/gerber/import_ui.py and
+                                              fypa/viewer/gerber_import_wizard.py
+                                              (adapted)
+  assets/icon_editmode.svg                 <- assets/icon_editmode.svg (a Font
+                                              Awesome Free icon, CC BY 4.0: see
+                                              Third-party components)
 
 Copied from FYPA by way of TYSA (each header names the FYPA file and commit;
 most at a2c931c):
@@ -120,6 +133,13 @@ follow FYPA's fypa/viewer/ui_build.py, file_menu.py, viewport.py,
 render.py (_layer_boundary_edges) and probes.py (_relief_ray_hit) at
 e37b443; the relief preference follows fypa/viewer/prefs.py.
 
+Editor mode (heta/viewer/part_editor.py: the toggle pinned to the board
+view's corner with its tools under it, the properties panel floating on the
+view's right edge, the editor look and the marquee and drag signals it uses
+in the GL viewer) follows FYPA's fypa/viewer/editor/mode.py and form.py at
+e37b443. Placing parts, their pads from the copper under them and the STEP
+model panel are HETA's.
+
 The Run and Stop icons in heta/viewer/logo.py (_shape_icon, run_icon,
 stop_icon) are copied from TYSA's tysa/prelayout/window.py.
 
@@ -133,6 +153,38 @@ altium_monkey - Altium PCB project parser
 * Upstream: https://github.com/wavenumber-eng/altium_monkey
 * License:  GNU Affero General Public License v3.0
 * Used by:  heta/importers/altium/extract.py (PyPI dependency, unmodified)
+
+--------------------------------------------------------------------------------
+gerbonara - Gerber and Excellon reader
+--------------------------------------------------------------------------------
+* Upstream: https://gitlab.com/gerbolyze/gerbonara
+* License:  Apache License 2.0
+* Used by:  heta/importers/gerber/ (PyPI dependency, unmodified)
+
+--------------------------------------------------------------------------------
+cascadio - STEP to mesh conversion
+--------------------------------------------------------------------------------
+* Upstream: https://github.com/trimesh/cascadio
+* License:  MIT, Copyright (c) 2024 Michael Dawson-Haggerty
+* Used by:  heta/geometry/step_model.py (PyPI dependency, unmodified)
+
+--------------------------------------------------------------------------------
+Open CASCADE Technology (OCCT)
+--------------------------------------------------------------------------------
+* Upstream: https://dev.opencascade.org (https://github.com/Open-Cascade-SAS/OCCT)
+* License:  GNU Lesser General Public License v2.1 with the Open CASCADE
+            Exception
+* Used by:  cascadio, which bundles OCCT's libraries as separate DLLs (kept
+            as separate, replaceable files in a HETA build). cascadio's wheel
+            also bundles Microsoft's C++ runtime (msvcp140), under the Visual
+            C++ Redistributable terms.
+
+--------------------------------------------------------------------------------
+Font Awesome Free - the editor-mode icon
+--------------------------------------------------------------------------------
+* Upstream: https://fontawesome.com (Font Awesome Free v7.2.0)
+* License:  CC BY 4.0 (icons); Copyright 2026 Fonticons, Inc.
+* Used as:  assets/icon_editmode.svg (by way of FYPA), unmodified
 
 Other dependencies (numpy, scipy, shapely, triangle, pypardiso, PySide6,
 PyOpenGL, matplotlib, reportlab, pyclipr, pypdf, cryptography) are used unmodified as PyPI

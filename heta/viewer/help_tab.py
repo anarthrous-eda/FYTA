@@ -48,7 +48,8 @@ package model it estimates the junction temperature and how much of its thermal 
 it uses.</p>
 <ol>
 <li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc
-or a KiCad .kicad_pcb / .kicad_pro.</li>
+or a KiCad .kicad_pcb / .kicad_pro; or make one from Gerber files (File &gt; Import
+Gerber Files…).</li>
 <li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
 their package so HETA can model the junction. A design parameter <kbd>HETA_POWER</kbd>
 (and <kbd>HETA_THETA_JC</kbd>, <kbd>HETA_THETA_JB</kbd>, <kbd>HETA_TJ_MAX</kbd>,
@@ -97,10 +98,47 @@ height as a value. The height follows the colour scale (narrowing Min / Max clip
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
 board's larger side. In the change view no change is half way up. Hovering reads the
 surface under the cursor. As in FYPA, which the relief view comes from.</p>
+<p><b>Part bodies</b> stand on the board in 3D (View &gt; Part Bodies in 3D), coloured
+by their temperature in the Temperature view: a STEP model's own shape, else the body
+extruded to its height. They are hidden in the relief.</p>
+<p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
+as in FYPA): the board turns bluish with a millimetre grid.</p>
+<ul>
+<li><b>Place Part</b> (<kbd>P</kbd>, the rectangle button): drag a rectangle on the board.
+It becomes a part (PP1, PP2, …) on the side shown (the bottom layer shown: the bottom;
+otherwise the top). Its pads are the copper under it, and the largest piece of that
+copper is its exposed pad when it is clearly the largest, so a part placed over a
+thermal pad works like a QFN. Drag a placed part to move it.</li>
+<li><b>Click a part</b> (any part, placed or from the design) to open its panel on the
+right: power, package, θ values, Tj max, its body's height and standoff, and a
+<b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
+from the board; offset and rotate it there. A design part keeps the design's position;
+a placed part's position, size and side can be edited, or the part deleted.</li>
+</ul>
+<p>Placed parts and every value are kept in the project file, never in the design.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
-3D, <kbd>Z</kbd> relief, <kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip,
+3D, <kbd>Z</kbd> relief, <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part,
+<kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
 not to scale.</p>
+"""),
+    ("Gerber and pick-and-place", """
+<p><b>File &gt; Import Gerber Files…</b> makes a design from Gerber and drill files, as
+FYPA does: pick the files, check each one's layer (from its X2 file function, a
+<kbd>.gbrjob</kbd> job file, or its name) and the stackup, and HETA writes a
+<kbd>.heta</kbd> design that opens like any other.</p>
+<p>Gerber X2 attributes give the pads their nets and parts (<kbd>.N</kbd>, <kbd>.C</kbd>,
+<kbd>.P</kbd>); X3 component layers give each part's position, rotation, footprint,
+manufacturer part number and height (a body with an assumed gap); a job file gives the
+stackup and the board thickness. Plain Gerbers have copper but no parts: place them in
+editor mode, or import a pick-and-place file.</p>
+<p><b>File &gt; Import Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
+placement file, or any CSV with designator, X, Y, rotation and side columns, and
+optionally a BOM (values, manufacturer part numbers for Auto Setup). Each part the
+design lacks becomes a placed part: its size is its package's when the footprint names
+one in the library (otherwise 3 x 3 mm, to set in the editor), and its pads are the
+copper under it. If the file's frame does not match the board, HETA tries Y mirrored and
+moved onto the board, and says which it used.</p>
 """),
     ("Checklist", """
 <p>What the design still needs before its results mean much: parts with no power, hot
@@ -140,6 +178,22 @@ what it delivers. The sum assumes everything a part draws is dissipated in it, a
 bound for a part that drives an outside load (a motor or LED driver), whose output should
 be entered as an Output, or its power set as one figure. Tick <i>Simple</i> to use the
 single figure again; the sinks are kept.</p>
+<p><b>Part bodies.</b> Each part's 3D body is one temperature that loses heat from its
+top and its sides to the air, by convection (the top as a plate facing up or down, the
+sides as a vertical plate as tall as the body) and radiation. The board under it is
+covered: it loses nothing to the air there. For a part without a two-resistor model
+(and for parts with no power) the board under the body is joined to it across the air
+gap, still air conducting plus radiation between the faces, so a tall part takes heat
+off the board like a small heatsink. A two-resistor part's body is its case: its θJB
+already includes what crosses into the board under it, so no gap path is added. A body
+standing more than 1 mm clear has an open underside instead (assumed threshold).</p>
+<p>Where the body comes from, in order: a STEP model you assign (editor mode); the
+design's own 3D model (an Altium 3D body's embedded or linked STEP, or a KiCad
+footprint's model, its <kbd>.wrl</kbd> looked for as <kbd>.step</kbd>); the design's
+extruded body, a Gerber X3 height, or a height you enter; and, for a two-resistor part
+with none of these, its package's size with no sides. A model's areas come from its
+triangles, so fins count; the gap is the height of its underside, so short leads do not
+close it. Unknown gaps are taken as 0.1 mm (assumed, a typical solder joint).</p>
 """),
     ("Auto Setup", """
 <p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's sinks and
@@ -251,6 +305,10 @@ the saved scenarios and compare each with the design as it is</td></tr>
 --apply writes them to the project file</td></tr>
 <tr><td><kbd>HETA.py report &lt;design&gt; -o report.html|.pdf [--scenarios]</kbd></td>
 <td>The report (with the scenarios solved, if asked)</td></tr>
+<tr><td><kbd>HETA.py import-gerber FILES… -o board.heta</kbd></td><td>A design from
+Gerber, drill and job files</td></tr>
+<tr><td><kbd>HETA.py import-placement &lt;design&gt; pnp.csv [--bom bom.csv]</kbd></td>
+<td>Add a pick-and-place file's parts as placed parts</td></tr>
 <tr><td><kbd>HETA.py gui [&lt;design&gt;]</kbd></td><td>This window</td></tr>
 </table>
 <p><kbd>run</kbd> and <kbd>gaps</kbd> take <kbd>--json</kbd>: the whole result as one

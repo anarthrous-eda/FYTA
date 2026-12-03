@@ -79,3 +79,30 @@ def test_report_html_and_json(tmp_path, capsys):
     (u1,) = doc["parts"]
     assert u1["designator"] == "U1" and u1["level"] == "FEM + 2R"
     assert "Temperature maps" in out.read_text(encoding="utf-8")
+
+
+def test_import_placement_then_run(tmp_path, capsys):
+    """import-placement adds a pick-and-place file's parts to the project file;
+    run then solves with them (on a private copy of the KiCad sandbox)."""
+    import shutil
+
+    from heta.board import load_board
+    from heta.copper import build_copper
+    for f in KICAD_SANDBOX.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, tmp_path / f.name)
+    design = tmp_path / KICAD_SANDBOX.name
+    board = load_board(design, use_cache=False)
+    best = max((p for (lid, _n), g in build_copper(board).shapes.items() if lid == 1
+                for p in getattr(g, "geoms", [g])), key=lambda g: g.area)
+    inner = best.buffer(-3.0)
+    c = (inner if not inner.is_empty else best).representative_point()
+    pnp = tmp_path / "pnp.csv"
+    pnp.write_text("Designator,Mid X,Mid Y,Rotation,Layer,Footprint\n"
+                   f"PX1,{c.x:.3f}mm,{c.y:.3f}mm,0,T,SOT-223\n", encoding="utf-8")
+    assert main(["import-placement", str(design), str(pnp)]) == 0
+    assert "Placed 1 part(s)" in capsys.readouterr().out
+    code = main(["run", str(design), "--json", "--power", "PX1=1", "--mesh-area", "4"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert any(p["designator"] == "PX1" for p in doc["parts"])

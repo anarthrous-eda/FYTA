@@ -145,3 +145,16 @@ def radiation_h(emissivity: float, t_surface_c, t_surround_c: float):
     ts = t_surface_c + KELVIN
     tr = t_surround_c + KELVIN
     return emissivity * SIGMA_SB * (ts + tr) * (ts * ts + tr * tr)
+
+
+def gap_h(gap_m: float, t_mean_c: float, emissivity_1: float, emissivity_2: float) -> float:
+    """Conductance per unit area (W/(m^2 K)) of a thin still air gap between
+    two parallel faces: conduction through the air, k / gap (no convection
+    sets in below Ra = 1708, Incropera section 9.8, which a sub-millimetre
+    gap is far below), plus radiation between two large parallel grey
+    plates, 4 sigma T^3 / (1/e1 + 1/e2 - 1) (Incropera eq. 13.24,
+    linearised about the gap's mean temperature)."""
+    t = t_mean_c + KELVIN
+    k_air = air_properties(t).k
+    e = 1.0 / max(1.0 / max(emissivity_1, 1e-3) + 1.0 / max(emissivity_2, 1e-3) - 1.0, 1e-9)
+    return k_air / max(gap_m, 1e-9) + 4.0 * SIGMA_SB * t ** 3 * e

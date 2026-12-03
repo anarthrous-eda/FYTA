@@ -26,7 +26,10 @@ layers they span (`k_Cu A_wall / dz`). The outer faces lose heat by convection
 `h_r = ε σ (T_s + T_∞)(T_s² + T_∞²)`, which is exact for `q = h_r (T_s − T_∞)`;
 the coefficients depend on the face temperature, so the solve repeats until
 no node moves more than 1 mK. A part with θJC and θJB adds a junction and a
-case node (the JEDEC two-resistor model). The elements are linear (P1).
+case node (the JEDEC two-resistor model). A part's 3D body is one node that
+loses heat from its top and sides; the board under it is covered and, for
+parts without a two-resistor model, joined to it across the air gap. The
+elements are linear (P1).
 
 ## Closed-form cases
 
@@ -178,6 +181,35 @@ VQFN-20 to ±25 %. This is a plausibility check of the whole chain, not a
 validation to a known answer: the data sheets' θJA are themselves
 simulations, and the land patterns are approximate.
 
+## Part bodies
+
+`tests/test_bodies.py` checks the body node against a hand calculation: a
+50 mm square of 1 mm copper (nearly isothermal), uniformly heated, with a
+10 × 10 × 2 mm body on a 0.1 mm gap and fixed h = 10 W/(m² K) everywhere. The
+body sits at `G_gap / (G_gap + G_air)` of the board's rise and the board at
+`P / (h A_open + G_gap G_air / (G_gap + G_air))`, both within 0.2 % (the
+board is not quite isothermal), and the power balances to 1e-6 W. The gap
+conductance is still air, `k_air / gap` (Incropera Table A.4; 261 W/(m² K) at
+0.1 mm and 25 °C), plus radiation between parallel grey plates (Incropera eq.
+13.24): no convection cell forms in a layer this thin (Ra far below 1708,
+Incropera §9.8).
+
+**Two-resistor parts get no gap path.** With the gap path added to the case
+of a two-resistor part, the JEDEC comparison above moved 10 to 25 % lower
+for the leaded packages (SOIC-8 −12 % to −25 %, TSSOP-20 −19 % to −31 %,
+SOT-223 0 % to −9 %), against little change for the exposed-pad ones. θJB
+(JESD51-8) is measured with all the junction's heat going to the board,
+including what crosses from the moulding into the board under it, so adding
+that path again counts it twice. HETA therefore covers the board under a
+two-resistor part (no convection there, as before) and joins it across the
+gap only for parts without one; the JEDEC figures above are unchanged by
+part bodies, since the library packages carry no height.
+
+Not validated: the body's top and side coefficients (flat-plate
+correlations on a small body standing in the board's boundary layer), the
+isothermal body, and the assumed thresholds (a 0.1 mm gap when it is not
+known; an open underside above 1 mm).
+
 ## Convection correlations
 
 The correlations are Incropera, DeWitt, Bergman and Lavine, *Fundamentals of
@@ -276,6 +308,9 @@ checks the parsers on synthetic data sheets in this layout.
 * **The two-resistor package model** against a detailed package model or a
   measurement. ROHM puts its typical error at 10–30 % on the junction rise
   ("Two-resistor model for thermal simulation").
+* **Part bodies** against a measured board or a detailed CFD model: the
+  side area's contribution, and the gap path under parts without a package
+  model.
 * **Against a JEDEC θJA measurement.** The θJA comparison above is against
   the vendors' simulations, with approximate land patterns; the JESD51-3
   (1s) board has not been tried.

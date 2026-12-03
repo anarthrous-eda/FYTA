@@ -41,15 +41,20 @@ import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
 
+from heta.bodies import BodyShape
 from heta.importers.altium.extract import STACK_PLY_COPPER, STACK_PLY_SOLDERMASK
 from heta.parts import ResolvedPart
+from heta.placed import is_placed
 from heta.settings import ThermalSettings
 from heta.thermal import materials as mt
 from heta.thermal.convection import FACE_DOWN, FACE_UP, FACE_VERTICAL
 from heta.thermal.fem import (
     BOARD_PATH_EP,
+    MIN_GAP_MM,
+    OPEN_GAP_MM,
     Barrel,
     Face,
+    PartBody,
     PartThermal,
     SheetLayer,
     ThermalModel,
@@ -94,6 +99,13 @@ class BuildInfo:
     n_scenario_vias: int = 0
     face_length_m: float = 0.0
     notes: list[str] = field(default_factory=list)
+    #: Part bodies modelled: designator -> where the body came from.
+    bodies: dict[str, str] = field(default_factory=dict)
+    #: Bodies on an assumed gap (no standoff known), with no height (top
+    #: only), and standing clear of the board (open underside).
+    bodies_gap_assumed: list[str] = field(default_factory=list)
+    bodies_no_height: list[str] = field(default_factory=list)
+    bodies_open: list[str] = field(default_factory=list)
 
 
 def board_outline(board) -> BaseGeometry:
@@ -248,8 +260,10 @@ def part_shapes(board, comp_index: int, mount_lid: int,
         g = _pad_polygon(p, mount_lid)
         if g is not None and not g.is_empty:
             pads.append(g)
-    pad_geom = shapely.union_all(pads) if pads else shapely.Polygon()
     comp = board.extract.pcb_components[comp_index]
+    if not pads and is_placed(comp.parameters):
+        return _placed_shapes(board, comp_index, mount_lid)
+    pad_geom = shapely.union_all(pads) if pads else shapely.Polygon()
     cx, cy = comp.center.x, comp.center.y
     bx, by = cx, cy
     if not pad_geom.is_empty:
@@ -270,6 +284,32 @@ def part_shapes(board, comp_index: int, mount_lid: int,
     return pad_geom, body, exposed_pad(pads)
 
 
+def _placed_shapes(board, comp_index: int, mount_lid: int
+                   ) -> tuple[BaseGeometry, BaseGeometry, BaseGeometry | None]:
+    """A hand-placed part's ``(pads, body, exposed pad)``: its rectangle is
+    the body, and the copper under it on its mounting layer its pads (each
+    net's piece a pad; the largest the exposed pad when it clearly is)."""
+    body = None
+    for b in board.extract.component_bodies:
+        if b.component_index == comp_index and len(b.outline) >= 3:
+            body = shapely.Polygon([(q.x, q.y) for q in b.outline]).buffer(0)
+            break
+    if body is None:
+        c = board.extract.pcb_components[comp_index].center
+        body = shapely.Point(c.x, c.y).buffer(0.5)
+    pieces: list[BaseGeometry] = []
+    for (lid, _net), geom in (board.copper_shapes or {}).items():
+        if lid != mount_lid or geom is None or geom.is_empty:
+            continue
+        cut = geom.intersection(body)
+        if cut.is_empty:
+            continue
+        parts = list(getattr(cut, "geoms", [cut]))
+        pieces.extend(g for g in parts if g.geom_type == "Polygon" and g.area > 1e-6)
+    pad_geom = shapely.union_all(pieces) if pieces else shapely.Polygon()
+    return pad_geom, body, exposed_pad(pieces)
+
+
 def exposed_pad(pads: list[BaseGeometry]) -> BaseGeometry | None:
     """The exposed (thermal) pad among a part's pad polygons: the largest,
     when it is at least :data:`EP_AREA_RATIO` times every other's area."""
@@ -281,11 +321,49 @@ def exposed_pad(pads: list[BaseGeometry]) -> BaseGeometry | None:
     return None
 
 
+def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.ndarray,
+               info: BuildInfo, two_resistor: bool) -> PartBody | None:
+    """The model's body for *b* on stack layer *li*: shades the board under
+    it (``open_share`` set to 0 there) unless it stands clear, and joins
+    the board to it across the gap unless it is a two-resistor part's case."""
+    if b.outline.is_empty or b.outline.area <= 0:
+        return None
+    pb = PartBody(b.designator, li, top_area_mm2=b.top_area_mm2,
+                  side_area_mm2=b.side_area_mm2 if b.height_known else 0.0,
+                  height_mm=b.height_mm, perimeter_mm=b.perimeter_mm,
+                  emissivity=emissivity, source=b.source)
+    info.bodies[b.designator] = b.source
+    if not b.height_known:
+        info.bodies_no_height.append(b.designator)
+    if not b.gap_assumed and b.z_bottom_mm > OPEN_GAP_MM:
+        pb.bottom_area_mm2 = b.bottom_area_mm2
+        info.bodies_open.append(b.designator)
+        return pb
+    covered = mesh.tris_in(b.outline)
+    if not covered.any():
+        return pb
+    open_share[covered] = 0.0
+    shade = mesh.node_area(covered.astype(np.float64))
+    nodes = np.nonzero(shade > 0)[0]
+    pb.shade_nodes = nodes
+    pb.shade_area_mm2 = shade[nodes]
+    if two_resistor:
+        # theta_JB (JESD51-8) is measured with all the junction's heat to the
+        # board, including what crosses from the moulding into the board
+        # under it: a gap path as well would count that twice.
+        return pb
+    pb.gap_mm = max(b.gap_mm, MIN_GAP_MM)
+    if b.gap_assumed:
+        info.bodies_gap_assumed.append(b.designator)
+    return pb
+
+
 def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 parts: list[ResolvedPart], settings: ThermalSettings,
                 ply_materials: Mapping[str, str] | None = None,
                 progress: Callable[[str], None] | None = None,
-                edits: ModelEdits | None = None
+                edits: ModelEdits | None = None,
+                bodies: Mapping[str, BodyShape] | None = None
                 ) -> tuple[ThermalModel, BuildInfo]:
     def say(msg: str) -> None:
         log.info(msg)
@@ -329,6 +407,18 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     area = mesh.tri_area
     model_parts: list[PartThermal] = []
     em_case = mt.emissivities()[mt.DEFAULT_PACKAGE_EMISSIVITY].value
+    model_bodies: dict[str, PartBody] = {}
+    if settings.part_bodies and bodies:
+        for rp in parts:
+            b = bodies.get(rp.designator)
+            ci = comp_index.get(rp.designator)
+            if b is None or ci is None or not rp.fitted or rp.excluded:
+                continue
+            li = _mount_index(rp.side, n_l)
+            pb = _part_body(b, li, mesh, em_case, top_open if li == 0 else bottom_open, info,
+                            rp.two_resistor and rp.dissipates)
+            if pb is not None:
+                model_bodies[rp.designator] = pb
     for rp in active:
         ci = comp_index.get(rp.designator)
         if ci is None:
@@ -366,11 +456,12 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 pt.board_path = BOARD_PATH_EP
                 info.parts_exposed_pad.append(rp.designator)
             pt.case_area_mm2 = float(body.area)
-            covered = mesh.tris_in(body)
-            if li == 0:
-                top_open[covered] = 0.0
-            else:
-                bottom_open[covered] = 0.0
+            if rp.designator not in model_bodies:
+                covered = mesh.tris_in(body)
+                if li == 0:
+                    top_open[covered] = 0.0
+                else:
+                    bottom_open[covered] = 0.0
             info.parts_two_resistor.append(rp.designator)
         model_parts.append(pt)
         info.parts_modelled.append(rp.designator)
@@ -393,9 +484,20 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                           emissivity=settings.emissivity, radiation=settings.radiation))
     model = ThermalModel(mesh=mesh, layers=layers, r_between=r_between, top=faces[0],
                          bottom=faces[1], barrels=model_barrels, parts=model_parts,
+                         bodies=list(model_bodies.values()),
                          top_open=top_open, bottom_open=bottom_open,
                          k_copper_barrel=mt.conductors()[settings.conductor].k,
                          pitch_mm=pitch)
+    if info.bodies:
+        by: dict[str, int] = {}
+        for src in info.bodies.values():
+            by[src] = by.get(src, 0) + 1
+        line = "Part bodies: " + ", ".join(f"{n} {src}" for src, n in sorted(by.items()))
+        if info.bodies_gap_assumed:
+            line += f"; gap under {len(info.bodies_gap_assumed)} assumed 0.1 mm"
+        if info.bodies_open:
+            line += f"; {len(info.bodies_open)} standing clear (open underside)"
+        info.notes.append(line + ".")
     say(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
         f"source(s), {len(model_barrels)} barrels.")
     return model, info

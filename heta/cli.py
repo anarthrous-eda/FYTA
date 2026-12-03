@@ -320,6 +320,47 @@ def cmd_autosetup(board: Board, project: ProjectFile, args) -> tuple[str, int]:
     return "\n".join(lines), 0
 
 
+def cmd_import_gerber(args) -> int:
+    from heta.importers.gerber import create_gerber_design
+    missing = [f for f in args.files if not f.exists()]
+    if missing:
+        print(f"HETA: not found: {', '.join(map(str, missing))}", file=sys.stderr)
+        return 2
+    try:
+        out = create_gerber_design(list(args.files), args.output)
+    except (OSError, ValueError) as e:
+        print(f"HETA: {e}", file=sys.stderr)
+        return 2
+    print(f"Wrote {out}. Open it like any design (HETA run {out.name}).")
+    return 0
+
+
+def cmd_import_placement(board: Board, project: ProjectFile, args) -> int:
+    from heta.importers.bom import read_bom
+    from heta.importers.placement import read_placement
+    from heta.importers.placement_parts import merge_placed, placed_from_placement
+    from heta.project_file import save_beside
+    from heta.thermal.build import board_outline
+    try:
+        read = read_placement(args.placement)
+        bom = read_bom(args.bom) if args.bom else None
+        outline = board_outline(board)
+    except (OSError, ValueError) as e:
+        print(f"HETA: {e}", file=sys.stderr)
+        return 2
+    res = placed_from_placement(board, outline, read, bom, origin=args.placement.name)
+    project.placed_parts = merge_placed(project.placed_parts, res.parts)
+    project.placement_file = str(args.placement.resolve())
+    project.bom_file = str(args.bom.resolve()) if args.bom else None
+    save_beside(project, args.design)
+    for note in res.notes:
+        print(f"  {note}")
+    print(f"Placed {len(res.parts)} part(s) ({res.frame})"
+          + (f"; {len(res.in_design)} already in the design" if res.in_design else "")
+          + ". Saved in the project file.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     from heta import __version__
     p = argparse.ArgumentParser(prog="HETA", description=(
@@ -382,6 +423,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Also solve the saved scenarios and include them")
     sp.add_argument("--fail-exit", action="store_true",
                     help="Exit with status 1 when a part is over its limit")
+    sp = sub.add_parser("import-gerber", help="Make a design (.heta) from Gerber and drill "
+                        "files, with their X2/X3 attributes and job file when present")
+    sp.add_argument("files", type=Path, nargs="+", help="Gerber, drill and .gbrjob files")
+    sp.add_argument("-o", "--output", type=Path, required=True, help="The design to write "
+                    "(.heta)")
+    sp = design_cmd("import-placement", "Add a pick-and-place file's parts (and its BOM's "
+                    "values and part numbers) as placed parts")
+    sp.add_argument("placement", type=Path, help="Pick-and-place file")
+    sp.add_argument("--bom", type=Path, help="Its BOM")
     sp = sub.add_parser("gui", help="Open the board viewer")
     sp.add_argument("design", type=Path, nargs="?", default=None, help=_DESIGN_HELP)
     return p
@@ -410,6 +460,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "gui":
         from heta.viewer.app import main as gui_main
         return gui_main(args.design)
+    if args.command == "import-gerber":
+        return cmd_import_gerber(args)
     if not args.design.exists():
         print(f"HETA: design not found: {args.design}", file=sys.stderr)
         return 2
@@ -417,6 +469,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     variant = args.variant if args.variant is not None else project.variant
     board = load_board(args.design, read_cache=not args.clean, variant=variant)
     board.set_stackup_overrides(project.stackup_overrides)
+    if args.command == "import-placement":
+        return cmd_import_placement(board, project, args)
+    from heta.placed import placed_parts, with_placed_parts
+    board = with_placed_parts(board, placed_parts(project.placed_parts))
     code = 0
     if args.command == "summary":
         out = cmd_summary(board)

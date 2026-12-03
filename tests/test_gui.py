@@ -269,3 +269,108 @@ def test_supply_sinks_and_auto_setup(window):
     assert dlg.result is not None and not dlg.result.suggestions
     assert "no pin names" in dlg.notes.text()
     dlg.reject()
+
+
+def _top_copper_point(board) -> tuple[float, float]:
+    best = None
+    for (lid, _net), g in board.copper_shapes.items():
+        if lid != 1 or g.is_empty:
+            continue
+        for piece in getattr(g, "geoms", [g]):
+            if best is None or piece.area > best.area:
+                best = piece
+    assert best is not None
+    inner = best.buffer(-3.0)
+    p = (inner if not inner.is_empty else best).representative_point()
+    return p.x, p.y
+
+
+def test_editor_mode_places_parts_and_models(window, design, tmp_path):
+    """Editor mode (FYPA's fashion): place a part by dragging a rectangle,
+    set its values in the panel, give a design part a STEP model, run, and
+    see the bodies in 3D."""
+    from pathlib import Path
+
+    from heta.bodies import SOURCE_ASSIGNED, SOURCE_ENTERED
+    from heta.project_file import ProjectFile
+    w = window
+    ed = w.editor
+    gl = w.view.viewer
+    w.editor_act.setChecked(True)
+    assert ed.active and ed.toggle_btn.isChecked() and ed.place_btn.isVisible()
+    assert gl._editor_mode
+    x, y = _top_copper_point(w.board)
+    ed.place_btn.setChecked(True)
+    gl.editorMarqueeSelected.emit(x - 2.0, y - 1.5, x + 2.0, y + 1.5, False, False)
+    assert ed.selected == "PP1" and ed.panel.isVisible() and not ed.place_btn.isChecked()
+    assert any(c.designator == "PP1" for c in w.board.components)
+    assert any(p.designator == "PP1" for p in w.parts)
+    ed.panel.power.setText("500mW")
+    ed.panel.body_h.setText("1.5")
+    ed.apply()
+    assert w.project.parts["PP1"]["power_w"] == pytest.approx(0.5)
+    assert w.project.parts["PP1"]["body_height_mm"] == pytest.approx(1.5)
+    saved = ProjectFile.load(design.with_suffix(".heta"))
+    assert saved.placed_parts[0]["designator"] == "PP1"
+    # Drag it: placed parts move.
+    assert ed._hit_placed(x, y)
+    gl.editorDragStarted.emit(x, y)
+    gl.editorDragMoved.emit(x + 0.5, y)
+    gl.editorDragReleased.emit(x + 1.0, y)
+    assert w.project.placed_parts[0]["x_mm"] == pytest.approx(x + 1.0)
+    # A design part: its position is the design's; a STEP model for its body.
+    step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
+    ed.select("U1")
+    assert not ed.panel.placement.isEnabled() and not ed.panel.delete_btn.isVisible()
+    ed.panel.step.setText(str(step))
+    for wgt, v in zip(ed.panel.off, (-10.0, -6.0, -1.0), strict=True):
+        wgt.setValue(v)
+    ed.apply()
+    assert w.project.parts["U1"]["step_model"] == str(step)
+    assert w.project.parts["U1"]["power_w"] == pytest.approx(0.75)   # kept
+    w.run()
+    assert w.wait_solved(120000)
+    a = w.analysis
+    assert a.bodies["PP1"].source == SOURCE_ENTERED
+    assert a.bodies["U1"].source == SOURCE_ASSIGNED
+    assert "PP1" in a.result.bodies_c and abs(a.result.balance_error_w) < 1e-3
+    # 3D: the bodies stand on the board, coloured; hidden in the relief.
+    w.view3d_act.setChecked(True)
+    assert gl._n_ovl_vertices > 0
+    w._hotkey_toggle_relief()
+    assert gl._n_ovl_vertices == 0
+    w._hotkey_toggle_relief()
+    w._hotkey_toggle_relief()
+    w.bodies_act.setChecked(False)
+    assert gl._n_ovl_vertices == 0
+    w.bodies_act.setChecked(True)
+    w.view3d_act.setChecked(False)
+    # Delete the placed part; leave editor mode.
+    ed.select("PP1")
+    ed.delete()
+    assert not w.project.placed_parts and "PP1" not in w.project.parts
+    assert not any(c.designator == "PP1" for c in w.board.components)
+    w.editor_act.setChecked(False)
+    assert not ed.active and not ed.place_btn.isVisible() and not gl._editor_mode
+
+
+def test_import_pick_and_place(window, tmp_path):
+    w = window
+    x, y = _top_copper_point(w.board)
+    pos = tmp_path / "board-top.pos"
+    pos.write_text("Ref,Val,Package,PosX,PosY,Rot,Side\n"
+                   f'"U1","X","SOIC-8",{x:.3f},{y:.3f},0,top\n'
+                   f'"PX9","LDO","SOT-23-5",{x:.3f},{y:.3f},90,top\n', encoding="utf-8")
+    bom = tmp_path / "bom.csv"
+    bom.write_text("Designator,Manufacturer Part Number,Value\nPX9,TLV70033DDCR,3.3V\n",
+                   encoding="utf-8")
+    res = w.import_placement(pos, bom)
+    assert res is not None and res.in_design == ["U1"] and len(res.parts) == 1
+    p = res.parts[0]
+    assert p.designator == "PX9" and p.mpn == "TLV70033DDCR" and res.frame == "as written"
+    assert (p.w_mm, p.h_mm) == pytest.approx((2.9, 1.6))     # the SOT-23-5 package
+    assert any(c.designator == "PX9" for c in w.board.components)
+    comp = w.board.component("PX9")
+    assert comp.parameters.get("Manufacturer Part Number") == "TLV70033DDCR"
+    w.project.placed_parts = []
+    w._on_editor_edited()

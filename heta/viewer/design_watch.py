@@ -40,6 +40,11 @@ def design_source_files(path: str | Path) -> list[Path]:
     and schematic sheets beside it."""
     p = Path(path)
     suffix = p.suffix.lower()
+    if suffix == ".heta":
+        # An imported Gerber design: its Gerber files, not the .heta (which
+        # every setup change rewrites).
+        from heta.importers.gerber.design import gerber_source_files
+        return sorted(gerber_source_files(p), key=lambda q: str(q).lower())
     files = {p}
     if suffix == ".prjpcb":
         for ext in (".PrjPcbStructure", ".Annotation", ".PrjPcbVariants"):

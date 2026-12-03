@@ -62,6 +62,7 @@ from heta.importers.altium.extract import (
     RawHole,
     RawNet,
     RawPad,
+    RawComponentBody,
     RawPcbComponent,
     RawRegionVertex,
     RawSchComponent,
@@ -847,6 +848,73 @@ def footprint_is_dnp(fp: SNode) -> bool:
     return attr is not None and "dnp" in attr.atoms
 
 
+def _footprint_body(fp: SNode, comp_index: int) -> RawComponentBody | None:
+    """HETA: a footprint's 3D body, in KiCad's frame (flipped with the rest).
+
+    The outline is the courtyard's hull (``F.CrtYd`` / ``B.CrtYd``), else the
+    fabrication drawing's (``*.Fab``); the model is the first shown
+    ``(model ...)``, its path as written (``${VARS}`` unexpanded), with its
+    ``(offset)`` (or KiCad 5's ``(at)``, in inches), ``(rotate)`` and
+    ``(scale)``. KiCad stores no height: ``z_top_mm`` is 0 until a model
+    gives one."""
+    import shapely
+
+    at = fp.node("at")
+    fx, fy = (at.f_at(0), at.f_at(1)) if at else (0.0, 0.0)
+    frot = at.f_at(2) if at else 0.0
+    side = "B." if (fp.s("layer", 0, "F.Cu") or "").startswith("B.") else "F."
+    outline: tuple[Pt2D, ...] = ()
+    for layer in (side + "CrtYd", side + "Fab"):
+        pts: list[tuple[float, float]] = []
+        for tag in _FOOTPRINT_SHAPES:
+            for g in fp.nodes(tag):
+                if (g.s("layer") or "") != layer:
+                    continue
+                for key in ("start", "mid", "end", "center"):
+                    q = g.node(key)
+                    if q is not None:
+                        pts.append((q.f_at(0), q.f_at(1)))
+                if tag == "fp_circle" and g.node("center") and g.node("end"):
+                    c, e = _xy(g.node("center")), _xy(g.node("end"))
+                    r = math.hypot(e.x - c.x, e.y - c.y)
+                    pts.extend((c.x + dx, c.y + dy) for dx, dy in
+                               ((r, 0), (-r, 0), (0, r), (0, -r)))
+                if tag == "fp_rect" and g.node("start") and g.node("end"):
+                    a, b = _xy(g.node("start")), _xy(g.node("end"))
+                    pts.extend(((a.x, b.y), (b.x, a.y)))
+                pn = g.node("pts")
+                if pn is not None:
+                    pts.extend((q.x, q.y) for q in _pts_with_arcs(pn))
+        if len(pts) >= 3:
+            hull = shapely.MultiPoint(pts).convex_hull
+            if hull.geom_type == "Polygon" and hull.area > 1e-6:
+                ring = list(hull.exterior.coords)[:-1]
+                outline = tuple(Pt2D(fx + _rotate_local(x, y, frot)[0],
+                                     fy + _rotate_local(x, y, frot)[1]) for x, y in ring)
+                break
+    model, xf = "", ()
+    for m in fp.nodes("model"):
+        if "hide" in m.atoms[1:] or (m.s("hide") or "") == "yes":
+            continue
+        def xyz(tag: str, default: float, scale: float = 1.0,
+                node: SNode | None = m) -> tuple[float, float, float]:
+            n = node.node(tag) if node is not None else None
+            v = n.node("xyz") if n is not None else None
+            if v is None:
+                return (default, default, default)
+            return (v.f_at(0, default) * scale, v.f_at(1, default) * scale,
+                    v.f_at(2, default) * scale)
+        off = xyz("offset", 0.0) if m.node("offset") is not None else xyz("at", 0.0, 25.4)
+        model = m.atom(0, "") or ""
+        xf = (*off, *xyz("rotate", 0.0), *xyz("scale", 1.0))
+        break
+    if not outline and not model:
+        return None
+    return RawComponentBody(component_index=comp_index, outline=outline, z_bottom_mm=0.0,
+                            z_top_mm=0.0, source="kicad footprint", model=model,
+                            model_transform=xf)
+
+
 def _parse_footprint(
     fp: SNode,
     comp_index: int,
@@ -1516,6 +1584,7 @@ def extract_kicad_project(
 
     # --- footprints → components + pads + npth holes ---
     pcb_components: list[RawPcbComponent] = []
+    bodies: list[RawComponentBody] = []  # HETA
     pads: list[RawPad] = []
     npth_holes: list[RawHole] = []
     dnp: set[str] = set()
@@ -1523,6 +1592,9 @@ def extract_kicad_project(
         idx = len(pcb_components)
         comp, fp_vias, npth, pad_dicts = _parse_footprint(fp, idx, nets, shapes)
         pcb_components.append(comp)
+        body = _footprint_body(fp, idx)  # HETA
+        if body is not None:
+            bodies.append(body)
         if footprint_is_dnp(fp) and comp.designator:
             dnp.add(comp.designator)
         npth_holes.extend(npth)
@@ -1614,6 +1686,7 @@ def extract_kicad_project(
         not_fitted_designators=not_fitted,
         power_port_nets=power_nets,
         stack_plies=_parse_stack_plies(pcb),  # HETA
+        component_bodies=tuple(bodies),  # HETA
     ))
 
 
@@ -1671,6 +1744,8 @@ def _to_fypa_frame(proj: ExtractedProject) -> ExtractedProject:
         board_outline=tuple(_flip_pt(p) for p in proj.board_outline),
         npth_holes=tuple(replace(h, center=_flip_pt(h.center))
                          for h in proj.npth_holes),
+        component_bodies=tuple(replace(b, outline=tuple(_flip_pt(p) for p in b.outline))
+                               for b in proj.component_bodies),  # HETA
     )
 
 

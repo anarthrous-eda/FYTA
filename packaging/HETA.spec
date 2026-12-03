@@ -14,7 +14,11 @@
 import glob
 import os
 
-from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_delvewheel_libs_directory,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 _REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
 
@@ -25,7 +29,8 @@ _altium_monkey_submodules = collect_submodules('altium_monkey')
 
 # The window icon and the launcher's logo - named file by file, so working
 # folders under assets/logo (drafts, references) never ship.
-_assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets')] + [
+_assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
+           (os.path.join(_REPO_ROOT, 'assets', 'icon_editmode.svg'), 'assets')] + [
     (os.path.join(_REPO_ROOT, 'assets', 'logo', name), os.path.join('assets', 'logo'))
     for name in ('heta_mark.svg', 'heta_wordmark.svg', 'heta_wordmark_mono.svg')
 ] + [
@@ -54,11 +59,17 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets')] + [
 # back to SciPy's SuperLU, slower but correct.
 _mkl_binaries = collect_dynamic_libs('mkl')
 
+# cascadio (STEP models, heta/geometry/step_model.py) is a delvewheel wheel:
+# its OpenCASCADE DLLs sit in site-packages/cascadio.libs, beside the
+# package, where collect_dynamic_libs does not look. cascadio/__init__.py
+# adds that folder to the DLL search path when it exists.
+_cascadio_datas, _cascadio_binaries = collect_delvewheel_libs_directory('cascadio')
+
 a = Analysis(
     [os.path.join(_REPO_ROOT, 'HETA.py')],
     pathex=[_REPO_ROOT],
-    binaries=_mkl_binaries,
-    datas=_assets,
+    binaries=_mkl_binaries + _cascadio_binaries,
+    datas=_assets + _cascadio_datas,
     hiddenimports=[
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.
@@ -84,6 +95,10 @@ a = Analysis(
         # try/except in heta/geometry/_clipper_fuse.py, which PyInstaller's
         # analysis can skip - name it explicitly so the fast path ships.
         'pyclipr',
+        # STEP reader (compiled nanobind ext), imported lazily inside
+        # heta.geometry.step_model.read_step.
+        'cascadio',
+        'cascadio._core',
         # 3Dconnexion SpaceMouse (optional extra: uv sync --extra spacemouse)
         'pynavlib',
         'pynavlib.pynavlib_interface',

@@ -54,6 +54,7 @@ from heta.board import Board, load_board, project_cache_dir
 from heta.copper import BoardCopper, load_or_build_copper
 from heta.importers.design_source import is_design_path
 from heta.parts import ResolvedPart, resolve_parts
+from heta.placed import placed_parts, with_placed_parts
 from heta.project_file import ProjectFile, load_beside, save_beside
 from heta.viewer.assets import apply_window_icon
 from heta.viewer.board_view import (
@@ -79,9 +80,10 @@ from heta.viewer.setup_tabs import ConditionsTab, PartsTab, StackupTab
 
 log = logging.getLogger(__name__)
 
-DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro);;"
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
-                 "KiCad board or project (*.kicad_pcb *.kicad_pro)")
+                 "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
+                 "Imported Gerber design (*.heta)")
 
 
 # --- workers ------------------------------------------------------------------------
@@ -166,6 +168,7 @@ class HetaWindow(QMainWindow):
         self.resize(1400, 900)
         self.design: Path | None = None
         self.board: Board | None = None
+        self.design_board: Board | None = None
         self.project: ProjectFile | None = None
         self.copper: BoardCopper | None = None
         self.parts: list[ResolvedPart] = []
@@ -212,6 +215,19 @@ class HetaWindow(QMainWindow):
                 act.triggered.connect(lambda _c=False, p=path: self.open_design(p))
                 ex.addAction(act)
             ex.setToolTipsVisible(True)
+        m.addSeparator()
+        act = QAction("Import &Gerber Files…", self)
+        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
+                       "a job file when there are)")
+        act.triggered.connect(self._on_import_gerber)
+        m.addAction(act)
+        self.pnp_act = QAction("Import &Pick-and-Place…", self)
+        self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
+                                "parts")
+        self.pnp_act.triggered.connect(self._on_import_placement)
+        self.pnp_act.setEnabled(False)
+        m.addAction(self.pnp_act)
+        m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
         self.reload_act.setToolTip("Read the design again, ignoring the caches")
         self.reload_act.triggered.connect(lambda: self._reload(clean=True))
@@ -253,6 +269,18 @@ class HetaWindow(QMainWindow):
         self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
         self.relief_axis_act.setEnabled(False)
         v.addAction(self.relief_axis_act)
+        self.bodies_act = QAction("Part &Bodies in 3D", self)
+        self.bodies_act.setCheckable(True)
+        self.bodies_act.setChecked(True)
+        self.bodies_act.setToolTip("3D: draw the parts' bodies, coloured by their temperature")
+        self.bodies_act.toggled.connect(self._on_bodies_shown)
+        v.addAction(self.bodies_act)
+        self.editor_act = QAction("&Editor Mode", self)
+        self.editor_act.setCheckable(True)
+        self.editor_act.setShortcut("E")
+        self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
+        self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
+        v.addAction(self.editor_act)
         act = QAction("&Reset 3D View", self)
         act.setShortcut("0")
         act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
@@ -350,6 +378,10 @@ class HetaWindow(QMainWindow):
         self._scale_overlay.setVisible(False)
         self.view.viewer.installEventFilter(self)
         self._position_scale_overlay()
+        from heta.viewer.part_editor import PartEditor
+        self.editor = PartEditor(self)
+        self.editor.edited.connect(self._on_editor_edited)
+        self.editor.toggle_btn.toggled.connect(self._sync_editor_act)
         side_widget.setFixedWidth(self._SIDEBAR_DEFAULT_W)
         self._sidebar_widget = side_widget
         self._sidebar_requested_w = self._SIDEBAR_DEFAULT_W
@@ -611,7 +643,8 @@ class HetaWindow(QMainWindow):
         for key, slot in (("2", lambda: self.view3d_act.setChecked(False)),
                           ("3", lambda: self.view3d_act.setChecked(True)),
                           ("Z", self._hotkey_toggle_relief),
-                          ("Escape", lambda: self.show_part(None))):
+                          ("P", lambda: self.editor.arm_place()),
+                          ("Escape", self._on_escape)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
@@ -684,7 +717,8 @@ class HetaWindow(QMainWindow):
     def _show_empty_state(self) -> None:
         self.view.viewer.set_overlay_top_left(
             "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
-            ".PcbDoc or a KiCad .kicad_pcb.")
+            ".PcbDoc or a KiCad .kicad_pcb; File &gt; Import Gerber Files… makes a design "
+            "from Gerber and drill files.")
 
     def _on_open(self) -> None:
         start = str(self.design.parent) if self.design else ""
@@ -765,10 +799,13 @@ class HetaWindow(QMainWindow):
                     copper: BoardCopper) -> None:
         from heta.thermal.build import board_outline
         self.design = path
-        self.board = board
-        self.project = project
-        self.copper = copper
         board.attach_copper(copper.shapes)
+        self.design_board = board
+        self.project = project
+        self.board = with_placed_parts(board, placed_parts(project.placed_parts))
+        board = self.board
+        self.copper = copper
+        self.pnp_act.setEnabled(True)
         self.analysis = None
         self._shown = None
         self._set_change_mode_offered(False)
@@ -833,6 +870,83 @@ class HetaWindow(QMainWindow):
         except OSError as e:
             log.error("Could not save the project file: %s", e)
             self.statusBar().showMessage(f"Could not save the project file: {e}", 8000)
+
+    def preview_placed_parts(self) -> None:
+        """Rebuild the board with the project's placed parts and redraw the
+        part outlines (no save, results untouched): a part being dragged."""
+        if self.design_board is None or self.project is None:
+            return
+        self.board = with_placed_parts(self.design_board,
+                                       placed_parts(self.project.placed_parts))
+        self.view.replace_board(self.board)
+        self._update_part_bodies()
+
+    def _on_editor_edited(self) -> None:
+        """Editor mode changed placed parts or part setups."""
+        self.preview_placed_parts()
+        self._save_project()
+        self._resolve_parts()
+        self._mark_stale()
+        self.checklist.refresh()
+
+    def _sync_editor_act(self, on: bool) -> None:
+        if self.editor_act.isChecked() != on:
+            self.editor_act.setChecked(on)
+
+    def _on_bodies_shown(self, on: bool) -> None:
+        self.view.show_bodies = on
+        self.view.redraw()
+
+    def _on_import_gerber(self) -> None:
+        from heta.viewer.gerber_import import import_gerber_dialog
+        start = str(self.design.parent) if self.design else ""
+        path = import_gerber_dialog(self, start)
+        if path is not None:
+            self.open_design(Path(path))
+
+    def _on_import_placement(self) -> None:
+        """Ask for a pick-and-place file and, optionally, its BOM."""
+        if self.design_board is None or self.project is None:
+            return
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Pick-and-Place", start,
+            "Pick-and-place files (*.csv *.txt *.pos *.mnt *.mnb *.tsv);;All files (*)")
+        if not path:
+            return
+        bom_path, _ = QFileDialog.getOpenFileName(
+            self, "Its BOM (optional: Cancel to skip)", str(Path(path).parent),
+            "BOM files (*.csv *.txt *.tsv);;All files (*)")
+        self.import_placement(Path(path), Path(bom_path) if bom_path else None)
+
+    def import_placement(self, path: Path, bom_path: Path | None = None):
+        """Add *path*'s placements (with *bom_path*'s values and part
+        numbers) as placed parts; returns the result (for tests)."""
+        from heta.importers.bom import read_bom
+        from heta.importers.placement import read_placement
+        from heta.importers.placement_parts import merge_placed, placed_from_placement
+        if self.design_board is None or self.project is None or self.outline is None:
+            return None
+        try:
+            read = read_placement(path)
+            bom = read_bom(bom_path) if bom_path else None
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Import Pick-and-Place", str(e))
+            return None
+        res = placed_from_placement(self.design_board, self.outline, read, bom,
+                                    origin=path.name)
+        self.project.placed_parts = merge_placed(self.project.placed_parts, res.parts)
+        self.project.placement_file = str(path.resolve())
+        self.project.bom_file = str(bom_path.resolve()) if bom_path else None
+        for note in res.notes:
+            log.info("Pick-and-place: %s", note)
+        msg = (f"Placed {len(res.parts)} part(s) from {path.name}"
+               + (f"; {len(res.in_design)} already in the design" if res.in_design else "")
+               + f" ({res.frame}).")
+        log.info(msg)
+        self.notify(msg + " Messages has the notes.")
+        self._on_editor_edited()
+        return res
 
     def _resolve_parts(self) -> None:
         if self.board is None or self.project is None:
@@ -1216,6 +1330,8 @@ class HetaWindow(QMainWindow):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
         if obj is self.view.viewer and event.type() == QEvent.Type.Resize:
             self._position_scale_overlay()
+            if getattr(self, "editor", None) is not None:
+                self.editor.position()
         return super().eventFilter(obj, event)
 
     def _position_scale_overlay(self) -> None:
@@ -1262,7 +1378,16 @@ class HetaWindow(QMainWindow):
         self.view.cmap = name
         self.view.redraw()
 
+    def _on_escape(self) -> None:
+        if self.editor.active and (self.editor.selected or self.editor.place_btn.isChecked()):
+            self.editor.place_btn.setChecked(False)
+            self.editor.select(None)
+            return
+        self.show_part(None)
+
     def _on_board_click(self, x: float, y: float) -> None:
+        if self.editor.click(x, y):
+            return
         des = self.view.part_at(x, y)
         if des is not None:
             self.show_part(des, switch=False)

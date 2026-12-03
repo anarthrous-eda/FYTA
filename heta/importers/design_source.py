@@ -7,24 +7,36 @@
 """Which CAD tool a design path came from.
 
 Code asks here rather than testing suffixes itself, so the kinds are told
-apart in one place. Gerber is not read yet.
+apart in one place. HETA: a Gerber design is a ``.heta`` file whose
+``source_kind`` is ``"gerber"`` (:mod:`heta.importers.gerber.design`); a
+``.heta`` beside an Altium or KiCad design is that design's project file,
+not a design.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from heta.importers.kicad import is_kicad_path
 
 ALTIUM = "altium"
 KICAD = "kicad"
+GERBER = "gerber"
 
 BOARD_ONLY_SUFFIX = ".pcbdoc"
 ALTIUM_PROJECT_SUFFIX = ".prjpcb"
+#: HETA: a Gerber design's suffix (heta.project_file.PROJECT_FILE_SUFFIX).
+GERBER_DESIGN_SUFFIX = ".heta"
 
 
 def kind_of_path(path: str | Path | None) -> str:
-    """``"kicad"`` for a KiCad board / project path, else ``"altium"``."""
-    return KICAD if is_kicad_path(path) else ALTIUM
+    """``"kicad"`` for a KiCad board / project path, ``"gerber"`` for a
+    ``.heta`` (a Gerber design), else ``"altium"``."""
+    if is_kicad_path(path):
+        return KICAD
+    if path and Path(path).suffix.lower() == GERBER_DESIGN_SUFFIX:
+        return GERBER
+    return ALTIUM
 
 
 def is_board_only_path(path: str | Path | None) -> bool:
@@ -35,13 +47,26 @@ def is_board_only_path(path: str | Path | None) -> bool:
     return Path(path).suffix.lower() == BOARD_ONLY_SUFFIX
 
 
+def is_gerber_design_path(path: str | Path | None) -> bool:
+    """HETA: True for a ``.heta`` file that is a Gerber design (its
+    ``source_kind`` is ``"gerber"``). Reads the file."""
+    if not path or Path(path).suffix.lower() != GERBER_DESIGN_SUFFIX:
+        return False
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("source_kind") == GERBER
+
+
 def is_design_path(path: str | Path | None) -> bool:
     """True for a file HETA can read: an Altium ``.PrjPcb`` or ``.PcbDoc``,
-    or a KiCad ``.kicad_pcb`` / ``.kicad_pro``."""
+    a KiCad ``.kicad_pcb`` / ``.kicad_pro``, or a Gerber design ``.heta``."""
     if not path:
         return False
     return (Path(path).suffix.lower() == ALTIUM_PROJECT_SUFFIX
-            or is_board_only_path(path) or is_kicad_path(path))
+            or is_board_only_path(path) or is_kicad_path(path)
+            or is_gerber_design_path(path))
 
 
 def kicad_schematic_path(board: str | Path) -> Path:

@@ -762,6 +762,12 @@ class ConditionsTab(QWidget):
                             "plated-hole barrels. 25 um is assumed unless you set it: ask "
                             "the fabricator")
         f.addRow("Via plating", self.plating)
+        self.part_bodies = QCheckBox("Model part bodies (top and sides to the air, the board "
+                                     "under them joined across the gap)")
+        self.part_bodies.setToolTip("Off: a two-resistor part's case loses heat from its top "
+                                    "only, and the board under it is simply covered")
+        self.part_bodies.toggled.connect(self._on_change)
+        f.addRow(self.part_bodies)
         lay.addWidget(g)
 
         g = QGroupBox("Mesh")
@@ -795,6 +801,7 @@ class ConditionsTab(QWidget):
         self.conductor.setCurrentIndex(max(self.conductor.findData(s.conductor), 0))
         self.include_vias.setChecked(s.include_vias)
         self.plating.setValue(s.via_plating_mm)
+        self.part_bodies.setChecked(s.part_bodies)
         self.mesh_area.setValue(s.mesh_max_area_mm2)
         self.simplify.setValue(s.mesh_simplify_mm)
         self._filling = False
@@ -827,6 +834,7 @@ class ConditionsTab(QWidget):
         s.conductor = str(self.conductor.currentData())
         s.include_vias = self.include_vias.isChecked()
         s.via_plating_mm = self.plating.value()
+        s.part_bodies = self.part_bodies.isChecked()
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()
         return s

@@ -30,6 +30,8 @@ dependencies = [
     # In-process Clipper2 union, the fast path of the copper fuse; shapely
     # is the fallback.
     "pyclipr==0.1.8",
+    # --- Gerber + Excellon import (heta/importers/gerber), FYPA's pin ---
+    "gerbonara==1.5.0",
     # --- Thermal FEM (heta/thermal): mesher and sparse solve, FYPA's pins ---
     "triangle==20250106",
     "scipy==1.17.1",
@@ -51,6 +53,9 @@ dependencies = [
     # AES decryption for pypdf: many vendor data sheets are encrypted against
     # editing / printing only (readable by anyone).
     "cryptography==44.0.2",
+    # --- STEP models of part bodies (heta.geometry.step_model) ---
+    # OpenCASCADE's STEP reader and mesher, STEP -> GLB, prebuilt wheels.
+    "cascadio==0.1.1",
 ]
 
 [project.optional-dependencies]
@@ -111,6 +116,7 @@ ignore = [
 "heta/geometry/*.py" = ["B"]
 "heta/viewer/fypa_copies/*.py" = ["B"]
 "heta/thermal/fypa_grid.py" = ["B"]
+"heta/importers/gerber/extract.py" = ["B"]
 
 [tool.ty.src]
 # FYPA excludes its importers and geometry from ty too (pre-typed code), and

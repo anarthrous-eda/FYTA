@@ -27,6 +27,19 @@ or is entered; ``h_r,i`` is the radiation coefficient linearised at node
 tolerance. Board area under a part's body is not exposed (the part's case
 top takes that route instead).
 
+Part bodies (:class:`PartBody`): a body is one isothermal node. It loses heat
+from its top (the face's correlation, length area / perimeter) and from its
+sides (a vertical plate as tall as the body) by convection and radiation, and
+an open underside (standoff above :data:`OPEN_GAP_MM`) by convection only.
+The board under a body is shaded: those nodes lose no heat to the air, and are
+joined to the body across the air gap instead, ``(k_air / gap + h_r,gap) A``
+(:func:`heta.thermal.convection.gap_h`). A two-resistor part's body is its
+case node, shading the board but not joined to it across the gap: its
+theta_JB is measured with all the junction's heat to the board, including
+what crosses from the moulding into the board under it, so a gap path would
+count that twice. Any other body (a part without a package model, an
+unpowered part) gets a node of its own, joined across the gap.
+
 Parts with a two-resistor model (JESD15-3 style: theta_JC to the case top,
 theta_JB to the board) add a junction node and a case node; the junction
 couples to the board through the nodes under the part's pads (weighted by
@@ -57,6 +70,7 @@ from heta.thermal.convection import (
     FACE_VERTICAL,
     FaceCoefficient,
     forced_h,
+    gap_h,
     natural_h,
     radiation_h,
 )
@@ -69,6 +83,16 @@ H_FORCED = "forced"
 H_FIXED = "fixed"
 BOARD_PATH_PADS = "pads"
 BOARD_PATH_EP = "exposed pad"
+#: Assumption: a body standing further off the board than this has an open
+#: underside (air flows under it) rather than a still air gap. Natural
+#: convection in a horizontal layer heated from below sets in at Ra = 1708
+#: (Incropera section 9.8), which for a 30 K difference is a gap of about
+#: 5 mm; this threshold is set lower, at a typical tall standoff, so a lifted
+#: part is not credited with a long conduction path it does not have.
+OPEN_GAP_MM = 1.0
+#: Assumption: the thinnest gap used under a body (solder joint height), so
+#: a body recorded flat on the board is not joined to it by a vanishing gap.
+MIN_GAP_MM = 0.05
 
 
 @dataclass
@@ -153,6 +177,31 @@ class PartThermal:
 
 
 @dataclass
+class PartBody:
+    """A part's 3D body as one isothermal node.
+
+    ``layer``: the stack layer it sits on; ``top_area_mm2`` / ``side_area_mm2``
+    / ``bottom_area_mm2`` the areas open to the air (the bottom only when the
+    body stands clear of the board); ``height_mm`` the side's height (its
+    convection length); ``perimeter_mm`` the top's perimeter (0: a square's).
+    ``shade_nodes`` / ``shade_area_mm2``: the mounting layer's nodes under
+    the body and their shaded area, joined to the body across ``gap_mm``
+    (0: not joined). ``source`` says where the shape came from."""
+    designator: str
+    layer: int
+    top_area_mm2: float
+    side_area_mm2: float = 0.0
+    height_mm: float = 0.0
+    perimeter_mm: float = 0.0
+    bottom_area_mm2: float = 0.0
+    gap_mm: float = 0.0
+    shade_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    shade_area_mm2: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    emissivity: float = 0.9
+    source: str = ""
+
+
+@dataclass
 class FixedRegion:
     """Nodes of stack layer ``layer`` held at ``t_c`` (a heatsink or chassis
     contact)."""
@@ -171,6 +220,10 @@ class PartResult:
     t_board_c: float
     to_board_w: float
     to_case_w: float
+    #: The body's temperature (its case node), and the heat reaching it from
+    #: the board across the gap under it (W).
+    t_body_c: float | None = None
+    gap_w: float = 0.0
 
 
 @dataclass
@@ -191,6 +244,8 @@ class ThermalResult:
     solve_s: float
     method: str
     info: dict = field(default_factory=dict)
+    #: Every body's temperature (deg C), powered or not, by designator.
+    bodies_c: dict[str, float] = field(default_factory=dict)
 
     @property
     def t_max_c(self) -> float:
@@ -230,6 +285,9 @@ class ThermalModel:
     barrels: list[Barrel] = field(default_factory=list)
     parts: list[PartThermal] = field(default_factory=list)
     fixed: list[FixedRegion] = field(default_factory=list)
+    #: Part bodies. A two-resistor part without one keeps a top-only case
+    #: of ``case_area_mm2``.
+    bodies: list[PartBody] = field(default_factory=list)
     #: Extra heat per (layer, node), W (copper Joule heat later).
     node_heat_w: np.ndarray | None = None
     #: Per-triangle share (0..1) of the top / bottom face open to the air.
@@ -251,9 +309,96 @@ class ThermalModel:
     def two_r_parts(self) -> list[PartThermal]:
         return [p for p in self.parts if p.two_resistor]
 
+    def body_nodes(self) -> list[tuple[PartBody, int]]:
+        """Every body with its unknown: a two-resistor part's case node, or a
+        node of its own after the parts' nodes. A two-resistor part without
+        a body gets a top-only one from ``case_area_mm2``, not shading."""
+        two_r = {p.designator: k for k, p in enumerate(self.two_r_parts())}
+        given = set()
+        out: list[tuple[PartBody, int]] = []
+        free = self.n_board + 2 * len(two_r)
+        for b in self.bodies:
+            given.add(b.designator)
+            k = two_r.get(b.designator)
+            if k is not None:
+                out.append((b, self.n_board + 2 * k + 1))
+            else:
+                out.append((b, free))
+                free += 1
+        for k, p in enumerate(self.two_r_parts()):
+            if p.designator not in given:
+                out.append((PartBody(p.designator, p.layer, top_area_mm2=p.case_area_mm2,
+                                     emissivity=p.case_emissivity, source="case top"),
+                            self.n_board + 2 * k + 1))
+        return out
+
     @property
     def n_unknowns(self) -> int:
-        return self.n_board + 2 * len(self.two_r_parts())
+        two_r = {p.designator for p in self.two_r_parts()}
+        own = sum(1 for b in self.bodies if b.designator not in two_r)
+        return self.n_board + 2 * len(two_r) + own
+
+    def _body_air(self, body: PartBody, t_body_c: float, ambient_c: float
+                  ) -> tuple[float, float]:
+        """``(convection, radiation)`` conductance (W/K) from a body to the
+        air at its temperature."""
+        face = self.top if body.layer == 0 else self.bottom
+
+        def h(kind: str, length_m: float) -> float:
+            if face.h_mode == H_NATURAL:
+                return natural_h(kind, t_body_c, ambient_c, length_m).h
+            return face.h_conv(t_body_c, ambient_c, length_m=length_m).h
+
+        conv = rad_area = 0.0
+        a_top = max(body.top_area_mm2, 0.0) * 1e-6
+        if body.top_area_mm2 > 0 or not body.side_area_mm2:
+            a_top = max(body.top_area_mm2, 1e-6) * 1e-6
+            if face.kind == FACE_VERTICAL:
+                length = a_top ** 0.5
+            elif body.perimeter_mm > 0:
+                length = body.top_area_mm2 / body.perimeter_mm * 1e-3
+            else:
+                length = a_top ** 0.5 / 4.0
+            conv += face.h_conv(t_body_c, ambient_c, length_m=length).h * a_top
+            rad_area += a_top
+        if body.side_area_mm2 > 0 and body.height_mm > 0:
+            a_side = body.side_area_mm2 * 1e-6
+            length = (body.height_mm * 1e-3 if face.h_mode == H_NATURAL
+                      else max(a_top, 1e-12) ** 0.5)
+            conv += h(FACE_VERTICAL, length) * a_side
+            rad_area += a_side
+        if body.bottom_area_mm2 > 0:
+            # Faces the board, not the room: convection only.
+            a_bot = body.bottom_area_mm2 * 1e-6
+            kind = {FACE_UP: FACE_DOWN, FACE_DOWN: FACE_UP}.get(face.kind, FACE_VERTICAL)
+            length = a_bot ** 0.5 if kind == FACE_VERTICAL else a_bot ** 0.5 / 4.0
+            conv += h(kind, length) * a_bot
+        hr = radiation_h(body.emissivity, t_body_c, ambient_c) if face.radiation else 0.0
+        return conv, hr * rad_area
+
+    def _gap_matrix(self, rise: np.ndarray, ambient_c: float,
+                    bodies: list[tuple[PartBody, int]]) -> sp.csr_matrix | None:
+        """The bodies' gap couplings to the board under them, at the current
+        temperatures (the air's conductivity at the gap's mean)."""
+        rows, cols, vals = [], [], []
+        for b, u in bodies:
+            if b.gap_mm <= 0 or not len(b.shade_nodes):
+                continue
+            face = self.top if b.layer == 0 else self.bottom
+            bu = self.uid(b.layer, b.shade_nodes)
+            t_mean = ambient_c + 0.5 * (rise[u] + float(np.mean(rise[bu])))
+            g = gap_h(max(b.gap_mm, MIN_GAP_MM) * 1e-3, t_mean,
+                      face.emissivity, b.emissivity) * b.shade_area_mm2 * 1e-6
+            uu = np.full(len(bu), u)
+            rows.extend((bu, uu, bu, uu))
+            cols.extend((bu, uu, uu, bu))
+            vals.extend((g, g, -g, -g))
+        if not rows:
+            return None
+        n = self.n_unknowns
+        return sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows),
+                                                      np.concatenate(cols))),
+                             shape=(n, n)).tocsr()
 
     def uid(self, layer: int, node) -> np.ndarray:
         return layer * self.mesh.n_nodes + np.asarray(node)
@@ -364,7 +509,7 @@ class ThermalModel:
         q = self.heat_vector()
         a_top, a_bot = self.face_areas()
         top_layer, bot_layer = 0, self.n_layers - 1
-        parts2r = self.two_r_parts()
+        bodies = self.body_nodes()
 
         fixed_u = np.zeros(0, dtype=np.int64)
         fixed_t = np.zeros(0)
@@ -399,18 +544,13 @@ class ThermalModel:
                       if face.radiation else np.zeros(nn))
                 h_rad_mean[name] = float((hr * area).sum() / tot) if tot > 0 else 0.0
                 np.add.at(diag, self.uid(layer, np.arange(nn)), (hc.h + hr) * area * 1e-6)
-            for k, part in enumerate(parts2r):
-                c_u = self.n_board + 2 * k + 1
-                face = self.top if part.layer == top_layer else self.bottom
-                area_m2 = max(part.case_area_mm2, 1e-6) * 1e-6
-                length = (area_m2 ** 0.5 if face.kind == FACE_VERTICAL
-                          else area_m2 ** 0.5 / 4.0)
-                tc = ambient_c + rise[c_u]
-                hc = face.h_conv(tc, ambient_c, length_m=length)
-                hr = (radiation_h(part.case_emissivity, tc, ambient_c)
-                      if face.radiation else 0.0)
-                diag[c_u] += (hc.h + hr) * area_m2
+            for b, u in bodies:
+                g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c)
+                diag[u] += g_conv + g_rad
             a_full = (k_mat + sp.diags(diag)).tocsr()
+            gap = self._gap_matrix(rise, ambient_c, bodies)
+            if gap is not None:
+                a_full = (a_full + gap).tocsr()
             a_ff = a_full[free][:, free]
             rhs = q[free]
             if len(fixed_u):
@@ -441,6 +581,19 @@ class ThermalModel:
             routes[f"{name} radiation"] = float((hr * area * 1e-6 * r).sum())
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
+        bodies_c: dict[str, float] = {}
+        gap_w: dict[str, float] = {}
+        gap = self._gap_matrix(rise, ambient_c, bodies)
+        gap_flow = gap @ rise if gap is not None else None
+        for b, u in bodies:
+            tb = ambient_c + float(rise[u])
+            g_conv, g_rad = self._body_air(b, tb, ambient_c)
+            case_conv += g_conv * rise[u]
+            case_rad += g_rad * rise[u]
+            bodies_c[b.designator] = tb
+            # Heat into the body across the gap: minus the body row's flow.
+            gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
+                                   and b.gap_mm > 0 and len(b.shade_nodes) else 0.0)
         k2 = 0
         for part in self.parts:
             board_t = ambient_c + float((rise[self.uid(part.layer, part.nodes)]
@@ -449,25 +602,19 @@ class ThermalModel:
                 assert part.theta_jb is not None and part.theta_jc is not None
                 tj = ambient_c + rise[self.n_board + 2 * k2]
                 tc = ambient_c + rise[self.n_board + 2 * k2 + 1]
-                face = self.top if part.layer == top_layer else self.bottom
-                area_m2 = max(part.case_area_mm2, 1e-6) * 1e-6
-                length = (area_m2 ** 0.5 if face.kind == FACE_VERTICAL
-                          else area_m2 ** 0.5 / 4.0)
-                hc = face.h_conv(tc, ambient_c, length_m=length).h
-                hr = (radiation_h(part.case_emissivity, tc, ambient_c)
-                      if face.radiation else 0.0)
-                case_conv += hc * area_m2 * (tc - ambient_c)
-                case_rad += hr * area_m2 * (tc - ambient_c)
                 to_case = (tj - tc) / part.theta_jc
                 parts_out[part.designator] = PartResult(
                     part.designator, part.power_w, float(tj), float(tc), board_t,
-                    to_board_w=float(part.power_w - to_case), to_case_w=float(to_case))
+                    to_board_w=float(part.power_w - to_case), to_case_w=float(to_case),
+                    t_body_c=float(tc), gap_w=gap_w.get(part.designator, 0.0))
                 k2 += 1
             else:
                 parts_out[part.designator] = PartResult(
                     part.designator, part.power_w, board_t, None, board_t,
-                    to_board_w=part.power_w, to_case_w=0.0)
-        if parts2r:
+                    to_board_w=part.power_w, to_case_w=0.0,
+                    t_body_c=bodies_c.get(part.designator),
+                    gap_w=gap_w.get(part.designator, 0.0))
+        if bodies:
             routes["part case convection"] = float(case_conv)
             routes["part case radiation"] = float(case_rad)
         if len(fixed_u):
@@ -489,7 +636,7 @@ class ThermalModel:
             converged=converged, power_in_w=power_in, balance_error_w=balance,
             solve_s=solve_s, method=method,
             info={"unknowns": n, "nodes": nn, "layers": self.n_layers,
-                  "triangles": m.n_tris})
+                  "triangles": m.n_tris}, bodies_c=bodies_c)
 
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,
@@ -529,8 +676,9 @@ class ThermalModel:
     def part_routes(self, result: ThermalResult, part: PartThermal) -> dict[str, float]:
         """Where a part's heat goes (W), from the solved temperatures:
 
-        * ``case to air``: through theta_JC and off the case top (two-resistor
-          parts; 0 otherwise);
+        * ``case to air``: off the part's body (its case): what reaches it
+          through theta_JC (two-resistor parts) and across the gap from the
+          board under it;
         * ``vias``: down (or up) the plated barrels inside its footprint to
           the next copper layer;
         * ``laminate``: through the laminate under its footprint to the next
@@ -543,8 +691,8 @@ class ThermalModel:
         neighbouring part's heat passing through it mixes in, so they add up
         to the part's power only when it is the one heating that area."""
         pr = result.parts[part.designator]
-        out = {"case to air": float(pr.to_case_w), "vias": 0.0, "laminate": 0.0,
-               "board face to air": 0.0}
+        out = {"case to air": float(pr.to_case_w + pr.gap_w), "vias": 0.0,
+               "laminate": 0.0, "board face to air": 0.0}
         foot = np.asarray(part.footprint_nodes, dtype=np.int64)
         li = part.layer
         t = result.t_nodes
@@ -571,7 +719,7 @@ class ThermalModel:
             hr = (radiation_h(face.emissivity, tf, amb) if face.radiation
                   else np.zeros(len(foot)))
             out["board face to air"] = float(((hc + hr) * a_open * (tf - amb)).sum())
-        out["sideways"] = float(pr.to_board_w - out["vias"] - out["laminate"]
+        out["sideways"] = float(pr.to_board_w - pr.gap_w - out["vias"] - out["laminate"]
                                 - out["board face to air"])
         return out
 

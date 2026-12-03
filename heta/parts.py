@@ -171,6 +171,16 @@ class PartSetup:
     auto: dict[str, str] = field(default_factory=dict)
     #: The data sheet auto setup read (a path).
     datasheet: str | None = None
+    #: A STEP model for the part's body (a path), placed by ``step_offset``
+    #: (dx, dy, dz mm) and ``step_rotate`` (about x, y, z, degrees) in the
+    #: part's own frame (origin at its centre, z up from its mounting face).
+    step_model: str | None = None
+    step_offset: list[float] = field(default_factory=list)
+    step_rotate: list[float] = field(default_factory=list)
+    #: The body's height and standoff above the board (mm), for a part with
+    #: no 3D model.
+    body_height_mm: float | None = None
+    standoff_mm: float | None = None
 
     @property
     def mode(self) -> str:
@@ -200,6 +210,14 @@ class PartSetup:
         mode = d.get("power_mode")
         auto = d.get("auto") or {}
         ds = d.get("datasheet")
+        step = d.get("step_model")
+
+        def vec(key: str) -> list[float]:
+            try:
+                v = [float(x) for x in d.get(key) or ()]
+            except (TypeError, ValueError):
+                return []
+            return v if len(v) == 3 else []
         return cls(power_w=num("power_w"), package=str(pkg) if pkg else None,
                    theta_jc=num("theta_jc"), theta_jb=num("theta_jb"),
                    tj_max_c=num("tj_max_c"), theta_jc_bot=num("theta_jc_bot"),
@@ -207,7 +225,10 @@ class PartSetup:
                    power_mode=mode if mode in (POWER_SIMPLE, POWER_SINKS) else None,
                    auto={str(k): str(v) for k, v in auto.items()}
                    if isinstance(auto, Mapping) else {},
-                   datasheet=str(ds) if ds else None)
+                   datasheet=str(ds) if ds else None,
+                   step_model=str(step) if step else None,
+                   step_offset=vec("step_offset"), step_rotate=vec("step_rotate"),
+                   body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"))
 
     def is_empty(self) -> bool:
         return not self.to_dict()
@@ -239,6 +260,13 @@ class ResolvedPart:
     datasheet: str | None = None
     #: Why the sinks give no power (a rail without a voltage or current).
     sink_problems: list[str] = field(default_factory=list)
+    #: The body as entered (see :class:`PartSetup`); the design's own 3D
+    #: body is read by :mod:`heta.bodies`.
+    step_model: str | None = None
+    step_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    step_rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    body_height_mm: float | None = None
+    standoff_mm: float | None = None
 
     @property
     def two_resistor(self) -> bool:
@@ -307,12 +335,20 @@ def _param(params: Mapping[str, str], key: str) -> str | None:
     return None
 
 
+def _triple(v) -> tuple[float, float, float]:
+    return (float(v[0]), float(v[1]), float(v[2])) if v and len(v) == 3 else (0.0, 0.0, 0.0)
+
+
 def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                  parameters: Mapping[str, str], setup: PartSetup | None) -> ResolvedPart:
     setup = setup or PartSetup()
     r = ResolvedPart(designator=designator, footprint=footprint, side=side,
                      fitted=fitted, excluded=setup.excluded, power_mode=setup.mode,
-                     sinks=list(setup.sinks), datasheet=setup.datasheet)
+                     sinks=list(setup.sinks), datasheet=setup.datasheet,
+                     step_model=setup.step_model,
+                     step_offset=_triple(setup.step_offset),
+                     step_rotate=_triple(setup.step_rotate),
+                     body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm)
     lib = mt.packages()
 
     # Power.
