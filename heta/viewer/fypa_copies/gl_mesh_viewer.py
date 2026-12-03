@@ -1,5 +1,6 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
-# e37b443; only the navlib_camera import path differs. AGPL-3.0-or-later; see NOTICE.
+# e37b443; the navlib_camera import path differs, and HETA adds a top inset for the
+# top-left chip (set_overlay_top_left_inset). AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -1220,6 +1221,9 @@ class GLMeshViewer(QOpenGLWidget):
         # can push the legend left when a floating side panel overlays
         # the right edge. Set via :meth:`set_legend_right_inset`.
         self._legend_right_inset: float = 0.0
+        # HETA: extra vertical inset (px) for the top-left chip, so it sits
+        # under the editor buttons pinned to the corner.
+        self._overlay_top_left_inset: float = 0.0
         # Hit-test rects for the structured legend, rebuilt each paint by
         # :meth:`_draw_legend_chip`. Each entry: (widget-pixel rect, key).
         self._legend_row_rects: list[tuple[QRectF, str]] = []
@@ -2738,6 +2742,15 @@ class GLMeshViewer(QOpenGLWidget):
         if inset == self._legend_right_inset:
             return
         self._legend_right_inset = inset
+        self.update()
+
+    def set_overlay_top_left_inset(self, px: float) -> None:
+        """Move the top-left chip down by ``px`` pixels (HETA: below the
+        editor buttons in the corner). Zero restores the corner."""
+        inset = max(0.0, float(px))
+        if inset == self._overlay_top_left_inset:
+            return
+        self._overlay_top_left_inset = inset
         self.update()
 
     def set_markers(self, groups: list[MarkerGroup]) -> None:
@@ -5691,9 +5704,10 @@ class GLMeshViewer(QOpenGLWidget):
         chip_h = size.height() + 6
         if anchor_right:
             x = self.width() - chip_w - margin - self._legend_right_inset
+            y = margin
         else:
             x = margin
-        y = margin
+            y = margin + self._overlay_top_left_inset
         # Background + border in one drawRect. Setting BOTH pen and
         # brush explicitly here is critical - _draw_markers leaves the
         # painter's brush set to whatever the last marker group used

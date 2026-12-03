@@ -65,13 +65,16 @@ in a project file beside the design (<kbd>&lt;design&gt;.heta</kbd>).</p>
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
 outline; after a run it is coloured by the <b>Display</b> quantity:</p>
-<p><b>Physical layers</b> (as in TYSA): click a row to make that layer the active one, the
-layer the 2D view shows and, in 3D, the one with the outlines and the star. In 3D each
-row's eye shows or hides the layer (Shift+click: only this layer; again: the rest), the
-transparency button fades it a quarter at a click, and the wire-mesh / solid button draws
-it as its copper outline in the layer's colour instead of the filled field. The
-<i>All layers</i> row sets every layer at once. A hidden top or bottom layer hides the
-part bodies standing on it. These settings are kept in the project file.</p>
+<p><b>Physical layers</b> (as in TYSA): each row's eye shows or hides the layer's copper
+(Shift+click: only this layer; again: the rest), the transparency button fades it a
+quarter at a click, and the wire-mesh / solid button draws it as its copper outline
+instead of filled. Click a row to make that layer the active one. Before a run every
+shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
+view colours the active layer by the Display quantity, with the other shown layers as
+outlines in their colours; in 3D every shown layer is coloured, and the active one
+carries the outlines and the star. The <i>All layers</i> row sets every layer at once. A
+hidden top or bottom layer hides the part bodies standing on it. These settings are kept
+in the project file.</p>
 <table>
 <tr><th>Display</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
@@ -109,7 +112,8 @@ surface under the cursor. As in FYPA, which the relief view comes from.</p>
 by their temperature in the Temperature view: a STEP model's own shape, else the body
 extruded to its height. They are hidden in the relief.</p>
 <p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
-as in FYPA): the board turns bluish with a millimetre grid.</p>
+as in FYPA): the board turns bluish with a millimetre grid, and every part is outlined
+(parts without a power, and placed parts at any time, in grey).</p>
 <ul>
 <li><b>Place Part</b> (<kbd>P</kbd>, the rectangle button): drag a rectangle on the board.
 It becomes a part (PP1, PP2, …) on the side shown (the bottom layer shown: the bottom;

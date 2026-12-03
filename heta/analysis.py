@@ -40,6 +40,9 @@ log = logging.getLogger(__name__)
 
 WARN_BUDGET = 0.85
 PASS, WARN, FAIL, UNCHECKED = "pass", "warn", "fail", "unchecked"
+#: Outline status of a part drawn without a power (a placed part, or any
+#: part in editor mode): grey, not in the legend.
+NO_POWER = "no-power"
 LEVEL_BOARD = "FEM"
 LEVEL_2R = "FEM + 2R"
 #: The two-resistor model with the board path through the exposed pad.
@@ -228,19 +231,24 @@ def _layer_rows(model: ThermalModel, result: ThermalResult) -> list[LayerRow]:
     return out
 
 
-def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = None
-                  ) -> dict[str, tuple[int, Any, str]]:
-    """The body outline of each part with a power, for pictures:
-    designator -> ``(mounting layer index, polygon, status)`` (status
-    ``unchecked`` before a run)."""
+def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = None,
+                  *, every: bool = False) -> dict[str, tuple[int, Any, str]]:
+    """The body outline of each part with a power, of each placed part, and
+    with *every* (editor mode) of every part, for pictures: designator ->
+    ``(mounting layer index, polygon, status)`` (status ``unchecked``
+    before a run, :data:`NO_POWER` for a part without a power)."""
+    from heta.placed import is_placed
     from heta.thermal.build import _mount_index, _part_geometry
     status = {r.designator: r.status for r in analysis.part_rows} if analysis else {}
-    comp_index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
+    comps = board.extract.pcb_components
+    comp_index = {c.designator: i for i, c in enumerate(comps)}
     layers = board.stackup.copper
     out: dict[str, tuple[int, Any, str]] = {}
     for p in parts:
         ci = comp_index.get(p.designator)
-        if not p.dissipates or ci is None or not layers:
+        if ci is None or not layers:
+            continue
+        if not (p.dissipates or every or is_placed(comps[ci].parameters)):
             continue
         li = _mount_index(p.side, len(layers))
         try:
@@ -248,7 +256,8 @@ def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = 
         except Exception:  # noqa: BLE001 - a picture, not a result
             log.exception("Part outline of %s", p.designator)
             continue
-        out[p.designator] = (li, body, status.get(p.designator, UNCHECKED))
+        out[p.designator] = (li, body, status.get(p.designator, UNCHECKED)
+                             if p.dissipates else NO_POWER)
     return out
 
 

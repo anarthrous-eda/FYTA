@@ -380,6 +380,14 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert ed.selected == "PP1" and ed.panel.isVisible() and not ed.place_btn.isChecked()
     assert any(c.designator == "PP1" for c in w.board.components)
     assert any(p.designator == "PP1" for p in w.parts)
+    # Drawn (and boxed) before it has a power; editor mode outlines every part.
+    from heta.analysis import NO_POWER
+    assert w.view.part_bodies["PP1"][2] == NO_POWER
+    assert len(w.view.part_bodies) == len(w.parts)
+    assert len(gl._editor_selection_bboxes) == 1
+    # The editor buttons sit in the corner, the text chip under them.
+    assert ed.toggle_btn.pos().y() == 8
+    assert gl._overlay_top_left_inset >= ed.place_btn.y() + ed.place_btn.height()
     ed.panel.power.setText("500mW")
     ed.panel.body_h.setText("1.5")
     ed.apply()

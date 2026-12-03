@@ -117,8 +117,8 @@ class LayersPanel(QWidget):
         self.items.clear()
         self._isolated_key = None
         self.active = min(max(active, 0), max(n - 1, 0))
-        self._all_eye = EyeButton(visible=True, tip_show="Show every layer in 3D",
-                                  tip_hide="Hide every layer in 3D")
+        self._all_eye = EyeButton(visible=True, tip_show="Show every layer",
+                                  tip_hide="Hide every layer")
         self._all_eye.toggled_visible.connect(self._on_all_eye)
         self._all_transp = TransparencyButton(step=0)
         self._all_transp.toggled_transparency.connect(self._on_all_transp)
@@ -127,8 +127,8 @@ class LayersPanel(QWidget):
         _row_item(self.list, self._row(self._all_eye, None, "All layers", True,
                                        self._all_transp, self._all_fill))
         for k, name in enumerate(names):
-            eye = EyeButton(visible=True, tip_show="Show this layer in 3D",
-                            tip_hide="Hide this layer in 3D", shift_isolatable=True)
+            eye = EyeButton(visible=True, tip_show="Show this layer",
+                            tip_hide="Hide this layer", shift_isolatable=True)
             eye.toggled_visible.connect(self._on_eye)
             eye.shift_clicked.connect(lambda k=k: self._isolate(k))
             tr = TransparencyButton(step=0)

@@ -377,28 +377,16 @@ class PartEditor(QObject):
 
     # --- layout ---------------------------------------------------------------------
 
-    def _chip_bottom(self) -> int:
-        """Where the viewer's top-left text chip ends (px), laid out as the
-        viewer lays it out (gl_mesh_viewer._draw_overlay_chip)."""
-        from PySide6.QtGui import QFont, QTextDocument
-        html = getattr(self.viewer, "_overlay_top_left_html", "")
-        if not html:
-            return 0
-        doc = QTextDocument()
-        doc.setDefaultFont(QFont("Segoe UI", 9))
-        doc.setHtml(html)
-        doc.adjustSize()
-        return int(8 + doc.size().height() + 6)
-
     def position(self) -> None:
-        """FYPA pins its editor buttons to the view's top-left corner; HETA
-        keeps its text chip there, so they go just under it."""
+        """The editor buttons pinned to the view's top-left corner, as in
+        FYPA, and the viewer's text chip moved down under them."""
         v = self.viewer
-        top = self._chip_bottom() + 8
-        self.toggle_btn.move(8, top)
-        self.place_btn.move(8, top + _BTN + 6)
+        self.toggle_btn.move(8, 8)
+        self.place_btn.move(8, 8 + _BTN + 6)
         self.toggle_btn.raise_()
         self.place_btn.raise_()
+        last = self.place_btn if self.place_btn.isVisibleTo(v) else self.toggle_btn
+        v.set_overlay_top_left_inset(last.y() + _BTN)
         h = max(v.height() - 20, 200)
         self.panel.setGeometry(max(v.width() - _PANEL_W - 10, 0), 10, _PANEL_W, h)
         self.panel.raise_()
@@ -413,6 +401,8 @@ class PartEditor(QObject):
         self.active = on
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
+        # Editor mode outlines every part, so there is something to click.
+        self.win._update_part_bodies()
         if not on:
             self.place_btn.setChecked(False)
             self.select(None)

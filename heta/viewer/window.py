@@ -519,11 +519,12 @@ class HetaWindow(QMainWindow):
         side.addSpacing(8)
         side.addLayout(self._section_header(
             "Physical layers",
-            "Click a row to make that layer the active one: the layer the 2D view shows, "
-            "and in 3D the one carrying the outlines and the hotspot. In 3D the eye shows "
-            "or hides the layer (Shift+click: only this layer; again: the rest), and the "
-            "transparency and wire-mesh / solid buttons style it (wire: its copper outline "
-            "in the layer's colour). The All layers row sets every layer at once."))
+            "Copper per layer. The eye shows or hides the layer (Shift+click: only this "
+            "layer; again: the rest); the transparency and wire-mesh / solid buttons style "
+            "it. Click a row to make that layer the active one: drawn on top, and after a "
+            "run the layer whose temperatures the 2D view colours (the other shown layers "
+            "as outlines in their colours); in 3D it carries the outlines and the hotspot. "
+            "The All layers row sets every layer at once."))
         self.layers_panel = LayersPanel()
         self.layers_panel.activeChanged.connect(self._on_layer)
         self.layers_panel.changed.connect(self._on_layers_changed)
@@ -843,7 +844,8 @@ class HetaWindow(QMainWindow):
             self.layers_panel.set_state(self.project.viewer_settings.get(LAYERS_KEY))
         self.view.layer_index = self.layers_panel.active
         self._push_layer_style()
-        self.view.set_board(board, copper.shapes, self.outline, layers)
+        self.view.set_board(board, copper.shapes, self.outline, layers,
+                            meshes=copper.layers)
         self.temps_tab.clear()
         self._update_scale(reset=True)
         self._resolve_parts()
@@ -1135,7 +1137,8 @@ class HetaWindow(QMainWindow):
     def _update_part_bodies(self) -> None:
         if self.board is not None:
             a, parts = self._shown_analysis()
-            self.view.set_parts(an.part_outlines(self.board, parts, a))
+            editing = getattr(self, "editor", None) is not None and self.editor.active
+            self.view.set_parts(an.part_outlines(self.board, parts, a, every=editing))
 
     # --- what the board shows: the design or a scenario ---------------------------------
 

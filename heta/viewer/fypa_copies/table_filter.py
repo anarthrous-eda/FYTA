@@ -1,7 +1,9 @@
 # Copied from TYSA (github.com/anarthrous-eda/TYSA) tysa/viewer/fypa_copies/table_filter.py at commit
 # 4999f4b, with names changed for HETA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/table_filter.py at commit a2c931c.
-# Changes are limited to import paths, so the file can be diffed against FYPA.
+# Changes are import paths, and HETA left-aligns the header labels with a gap
+# before the funnel (a centred label in a section widened for the funnel ran
+# under it).
 # AGPL-3.0-or-later; see NOTICE.
 """Excel-style per-column filters for the viewer's QTableWidgets.
 
@@ -55,6 +57,8 @@ from heta.viewer.fypa_copies.theme import _T
 # funnel button. Added to the section's size hint so resizeColumnsToContents
 # leaves room for it rather than drawing it over the label.
 _BUTTON_W = 16
+# HETA: space between the label and the funnel.
+_BUTTON_GAP = 4
 
 # Label shown in the checklist for an empty / "-" cell.
 BLANK_LABEL = "(Blanks)"
@@ -90,6 +94,9 @@ class FilterHeaderView(QHeaderView):
         super().__init__(Qt.Horizontal, parent)
         self.setSectionsClickable(True)
         self.setHighlightSections(False)
+        # HETA: labels from the left, so the funnel's strip on the right
+        # stays clear (Excel's layout).
+        self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._active: set[int] = set()
         self._skip: set[int] = set()
         self._swallow_release = False
@@ -114,7 +121,7 @@ class FilterHeaderView(QHeaderView):
     def sectionSizeFromContents(self, logical: int) -> QSize:
         size = super().sectionSizeFromContents(logical)
         if logical not in self._skip:
-            size.setWidth(size.width() + _BUTTON_W)
+            size.setWidth(size.width() + _BUTTON_W + _BUTTON_GAP)
         return size
 
     def paintSection(self, painter: QPainter, rect: QRect, logical: int) -> None:

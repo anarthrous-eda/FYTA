@@ -31,7 +31,12 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from heta.viewer.colours import THERMAL_CMAP, cmap_lut
-from heta.viewer.fypa_copies.gl_mesh_viewer import GLMeshViewer, LegendRow, MarkerGroup
+from heta.viewer.fypa_copies.gl_mesh_viewer import (
+    CopperDraw,
+    GLMeshViewer,
+    LegendRow,
+    MarkerGroup,
+)
 from heta.viewer.fypa_copies.theme import _T
 
 log = logging.getLogger(__name__)
@@ -67,6 +72,11 @@ RELIEF_IGNORE_LAYERS = 2
 RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 #: FYPA's default relief height: 25 % of the board's larger side.
 RELIEF_DEFAULT_PCT = 25
+
+
+#: Share of the board a layer's copper covers above which it counts as a
+#: pour and is drawn faint (TYSA's POUR_FILL, tysa/viewer/window.py).
+POUR_FILL = 0.4
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -212,18 +222,42 @@ class BoardView(QWidget):
         #: Editor mode: the selected part (outlined) and parts being edited
         #: before a run (designator -> body polygon, mount layer index).
         self.selected: str | None = None
-        #: The Physical layers panel's styling, per stackup index (3D only;
-        #: the 2D view shows the active layer as it is). Empty: every layer
-        #: shown, opaque and solid.
+        #: The Physical layers panel's styling, per stackup index. Empty:
+        #: every layer shown, opaque and solid.
         self.layer_visible: list[bool] = []
         self.layer_alpha: list[float] = []
         self.layer_solid: list[bool] = []
         self.layer_colours: list[str] = []
+        #: Stackup indices whose copper triangles are on the GPU.
+        self._copper_keys: set[int] = set()
+        #: Plane layers and pours (copper over POUR_FILL of the board):
+        #: drawn faint before a run so the layers under them show (TYSA's).
+        self._faint: set[int] = set()
 
     # --- inputs ---------------------------------------------------------------------
 
-    def set_board(self, board, shapes, outline, layers: list[tuple[int, str]]) -> None:
+    def set_board(self, board, shapes, outline, layers: list[tuple[int, str]],
+                  meshes: dict | None = None) -> None:
+        """*meshes*: layer id -> :class:`heta.copper.LayerMesh`, the copper
+        triangles drawn in the layers' colours before a run."""
         self.board = board
+        v = self.viewer
+        v.set_copper_draws([])
+        v.retain_copper_geometry(())
+        self._copper_keys = set()
+        for k, (lid, _name) in enumerate(layers):
+            lm = (meshes or {}).get(lid)
+            if lm is not None and len(lm.vertices):
+                v.set_copper_geometry(k, lm.vertices)
+                self._copper_keys.add(k)
+        self._faint = set()
+        area = outline.area if outline is not None else 0.0
+        cu = list(getattr(getattr(board, "stackup", None), "copper", ()) or ())
+        for k, (lid, _name) in enumerate(layers):
+            fill = (sum(g.area for (i, _n), g in (shapes or {}).items() if i == lid) / area
+                    if area > 0 else 0.0)
+            if (k < len(cu) and cu[k].is_plane) or fill > POUR_FILL:
+                self._faint.add(k)
         self.shapes = shapes
         self.outline = outline
         self.layers = layers
@@ -358,15 +392,56 @@ class BoardView(QWidget):
         return 0.08 * max(x1 - x0, y1 - y0)
 
     def layer_shown(self, k: int) -> bool:
-        """Layer *k* is drawn: always in 2D, by its eye in 3D."""
-        return not self.three_d or k >= len(self.layer_visible) or self.layer_visible[k]
+        """Layer *k*'s eye is open."""
+        return k >= len(self.layer_visible) or self.layer_visible[k]
 
     def _layer_filled(self, k: int) -> bool:
-        return self.layer_shown(k) and (not self.three_d or k >= len(self.layer_solid)
-                                        or self.layer_solid[k])
+        """Shown and solid (not wire)."""
+        return self.layer_shown(k) and (k >= len(self.layer_solid) or self.layer_solid[k])
 
     def _layer_alpha(self, k: int) -> float:
-        return self.layer_alpha[k] if self.three_d and k < len(self.layer_alpha) else 1.0
+        return self.layer_alpha[k] if k < len(self.layer_alpha) else 1.0
+
+    def _layer_rgb(self, k: int, *, faded: bool = False) -> tuple[float, float, float]:
+        """The layer's colour; *faded* mixes it toward the background by its
+        transparency (outlines carry no alpha)."""
+        rgb = _rgb(self.layer_colours[k] if k < len(self.layer_colours) else _COPPER_RGB)
+        if not faded:
+            return rgb
+        a = self._layer_alpha(k)
+        bg = (self.viewer._bg_r, self.viewer._bg_g, self.viewer._bg_b)
+        return (rgb[0] * a + bg[0] * (1 - a), rgb[1] * a + bg[1] * (1 - a),
+                rgb[2] * a + bg[2] * (1 - a))
+
+    def _copper_alpha(self, k: int) -> float:
+        """TYSA's base copper opacity (tysa/viewer/canvas.py layer_alpha):
+        the active layer strongest, the others half, planes and pours
+        faint; times the layer's transparency."""
+        a = (0.12 if k in self._faint else 0.85 if k == self.layer_index else 0.45)
+        return a * self._layer_alpha(k)
+
+    def _push_copper_draws(self) -> None:
+        """Before a run: each shown, solid layer's copper filled in its
+        colour and transparency (TYSA's look); in 2D the active layer last,
+        on top. After a run the field is drawn instead."""
+        v = self.viewer
+        if self.analysis is not None or self.outline is None:
+            v.set_copper_draws([])
+            return
+        dz = self._z_spacing()
+        order = list(range(len(self.layers) - 1, -1, -1))     # bottom first
+        if not self.three_d and self.layer_index in order:
+            order.remove(self.layer_index)
+            order.append(self.layer_index)
+        draws = []
+        for k in order:
+            if k in self._copper_keys and self._layer_filled(k):
+                r, g, b = self._layer_rgb(k)
+                draws.append(CopperDraw(key=k, z=-k * dz if self.three_d else 0.0,
+                                        under=False,
+                                        passes=[((r, g, b, self._copper_alpha(k)),
+                                                 None, None)]))
+        v.set_copper_draws(draws)
 
     def redraw(self, fit: bool = False) -> None:
         try:
@@ -390,6 +465,7 @@ class BoardView(QWidget):
         li = self.layer_index
         name = self.layers[li][1] if self.layers else ""
         dz = self._z_spacing()
+        self._push_copper_draws()
         if a is None:
             pm = self._preview_mesh
             if pm is None:
@@ -400,15 +476,18 @@ class BoardView(QWidget):
                 v.set_values(np.zeros(len(xy), np.float32))
                 v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
                 v.set_levels(0.0, 1.0)
+                if self.three_d:
+                    # The layers' copper alone: a board under each would
+                    # hide the layers below.
+                    v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
             self._shown_values = None
             self._interp = None
             self._star = None
             v.set_relief_height(0.0)
             v.clear_relief_axis()
             v.set_overlay_top_right_legend([])
-            v.set_overlay_top_left(f"<b>{name}</b><br>Copper outline. Not run yet: F5 "
-                                   "runs.")
-            self._draw_outlines(0.0, copper=True)
+            v.set_overlay_top_left(f"<b>{name}</b><br>Copper. Not run yet: F5 runs.")
+            self._draw_outlines(-li * dz if self.three_d else 0.0, copper=True)
             if fit:
                 v.fit_to_data()
             return
@@ -446,6 +525,12 @@ class BoardView(QWidget):
         else:
             t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[li]]
             v.set_mesh(mesh.xy[:, 0], mesh.xy[:, 1], t, data_bounds=bounds)
+            # The active layer's eye, wire and transparency apply in 2D too.
+            if not self._layer_filled(li):
+                v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
+            a_li = self._layer_alpha(li)
+            v.set_vertex_alpha(np.full(mesh.n_nodes, a_li, np.float32) if a_li < 0.999
+                               else None)
             shown = values[li]
             z_here = 0.0
         if self._shown_values is not values[li]:
@@ -727,8 +812,9 @@ class BoardView(QWidget):
         parts: list[tuple[np.ndarray, tuple[float, float, float]]] = []
         relief_on = self.relief_active() and self._shown_values is not None
         if not self.layer_shown(self.layer_index):
-            # The active layer is hidden (3D): only the wire layers' outlines.
-            self._push_outlines([], self._wire_outlines(), relief_on)
+            # The active layer is hidden: the board edge and the other layers.
+            self._push_outlines([(ring_segments(self.outline), _rgb("#e6e6e6"), z)],
+                                self._layer_outlines(), relief_on)
             return
         if relief_on:
             board_e, copper_e = self._mesh_edges(self.layer_index)
@@ -738,9 +824,9 @@ class BoardView(QWidget):
                                  self._copper_segments(self.layer_index))
             step = 0.0
         parts.append((board_e, _rgb("#e6e6e6")))
-        if self._layer_filled(self.layer_index):     # else _wire_outlines draws it
-            parts.append((copper_e, _rgb(_COPPER_RGB) if copper or self.analysis is None
-                          else (0.08, 0.08, 0.08)))
+        if self.analysis is not None and self._layer_filled(self.layer_index):
+            # (else filled in its colour, or drawn by _layer_outlines)
+            parts.append((copper_e, _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08)))
         for des, (li, body, status) in self.part_bodies.items():
             if li != self.layer_index:
                 continue
@@ -749,19 +835,23 @@ class BoardView(QWidget):
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
             segs = ring_segments(body)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
-        self._push_outlines([(p, c, z) for p, c in parts], self._wire_outlines(), relief_on)
+        self._push_outlines([(p, c, z) for p, c in parts], self._layer_outlines(), relief_on)
 
-    def _wire_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
-        """3D: each shown layer set to wire, as its copper outline in its
-        colour on its own plane (not lifted by the relief)."""
-        if not self.three_d or self.analysis is None:
-            return []
+    def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
+        """Copper outlines in the layers' colours, each on its own plane (not
+        lifted by the relief): every shown layer set to wire; and in 2D
+        after a run, every other shown layer too (only the active layer's
+        field can be drawn), faded by its transparency."""
         dz = self._z_spacing()
+        overlay = not self.three_d and self.analysis is not None
         out = []
         for k in range(len(self.layers)):
-            if self.layer_shown(k) and not self._layer_filled(k):
-                colour = self.layer_colours[k] if k < len(self.layer_colours) else _COPPER_RGB
-                out.append((self._copper_segments(k), _rgb(colour), -k * dz))
+            if not self.layer_shown(k):
+                continue
+            wire = not self._layer_filled(k)
+            if wire or (overlay and k != self.layer_index):
+                out.append((self._copper_segments(k), self._layer_rgb(k, faded=True),
+                            -k * dz if self.three_d else 0.0))
         return out
 
     def _push_outlines(self, lifted, flat, relief_on: bool) -> None:
