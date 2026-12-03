@@ -33,7 +33,8 @@ much margin each part's junction has, in still or moving air.
   sideways through the copper.
 - **Scenarios**: copies of the design with a hotter room, more power, other
   parts, a different stackup, a layer filled with copper or extra vias under
-  a part, solved and compared with the design part by part.
+  a part, solved and compared with the design part by part, and shown on the
+  board as temperatures or as the change from the design.
 - **A package library** of common packages, each value taken from a named
   manufacturer data sheet (cited in the library), and a material library of
   laminates, copper and emissivities with their sources.

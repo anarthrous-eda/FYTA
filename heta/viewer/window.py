@@ -55,7 +55,16 @@ from heta.importers.design_source import is_design_path
 from heta.parts import ResolvedPart, resolve_parts
 from heta.project_file import ProjectFile, load_beside, save_beside
 from heta.viewer.assets import apply_window_icon
-from heta.viewer.board_view import MODE_COPPER, MODE_TEMPERATURE, MODES, BoardView
+from heta.viewer.board_view import (
+    CHANGE_CMAP,
+    CHANGE_MODE,
+    MODE_CHANGE,
+    MODE_COPPER,
+    MODE_LABEL,
+    MODE_TEMPERATURE,
+    MODES,
+    BoardView,
+)
 from heta.viewer.checklist_tab import ChecklistTab
 from heta.viewer.colours import THERMAL_CMAP
 from heta.viewer.fypa_copies.scale_controls import ScaleController
@@ -362,6 +371,7 @@ class HetaWindow(QMainWindow):
         from heta.viewer.scenarios_tab import ScenariosTab
         self.scenarios_tab = ScenariosTab(self, lambda m: notify(m, 6000))
         self._tab_scenarios = self.tabs.addTab(self.scenarios_tab, "Scenarios")
+        self.scenarios_tab.resultsChanged.connect(self._refresh_sources)
         from heta.viewer.messages_tab import MessagesTab
         self.messages = MessagesTab(
             self, live=True, notify=lambda m: notify(m, 6000),
@@ -455,7 +465,20 @@ class HetaWindow(QMainWindow):
             "What the colours show. Temperature (°C); Heat flow, the in-plane heat flow per "
             "unit width (W/m), which shows the paths heat takes; Power density, where heat "
             "enters the layer (W/m²); Copper, the layer's copper as meshed. Copper only hides "
-            "the board between the copper."))
+            "the board between the copper. Showing picks the design or a solved scenario; "
+            "with a scenario, Change from design is the scenario's temperature less the "
+            "design's (K)."))
+        self.source_combo = QComboBox()
+        self.source_combo.setToolTip(
+            "What the board shows: the design, or a scenario run on the Scenarios tab")
+        self.source_combo.addItem("Showing: design", None)
+        self.source_combo.setEnabled(False)
+        self.source_combo.currentIndexChanged.connect(self._on_source)
+        side.addWidget(self.source_combo)
+        #: The scenario shown on the board (None: the design).
+        self._shown = None
+        #: The colour scheme of the absolute views and of the change view.
+        self._cmaps = {"abs": THERMAL_CMAP, "change": CHANGE_CMAP}
         self.mode_combo = QComboBox()
         for key, label, _title, _unit in MODES:
             self.mode_combo.addItem(label, key)
@@ -670,6 +693,8 @@ class HetaWindow(QMainWindow):
         self.copper = copper
         board.attach_copper(copper.shapes)
         self.analysis = None
+        self._shown = None
+        self._set_change_mode_offered(False)
         self._stale = False
         self.setWindowTitle(f"HETA -- {path.stem}")
         self.reload_act.setEnabled(True)
@@ -879,7 +904,10 @@ class HetaWindow(QMainWindow):
         if not r.converged:
             self.notify("The convection / radiation iteration did not converge: the results "
                         "are approximate (see Messages).", 15000)
+        self._shown = None
+        self._refresh_sources()
         self.view.set_analysis(a)
+        self._set_change_mode_offered(False)
         self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
         self._update_scale(reset=True)
         self.temps_tab.show_analysis(a)
@@ -895,17 +923,98 @@ class HetaWindow(QMainWindow):
     # Board view
     # ======================================================================
 
+    def _shown_analysis(self) -> tuple[an.Analysis | None, list[ResolvedPart]]:
+        """The analysis on the board (a scenario's or the design's) and its parts."""
+        if self._shown is not None:
+            return self._shown.analysis, self._shown.analysis.parts
+        return self.analysis, self.parts
+
     def _update_part_bodies(self) -> None:
         if self.board is not None:
-            self.view.set_parts(an.part_outlines(self.board, self.parts, self.analysis))
+            a, parts = self._shown_analysis()
+            self.view.set_parts(an.part_outlines(self.board, parts, a))
+
+    # --- what the board shows: the design or a scenario ---------------------------------
+
+    def _refresh_sources(self) -> None:
+        """Offer the design and every solved scenario; keep the one shown if
+        it is still there, else go back to the design."""
+        results = self.scenarios_tab.current_results()
+        keep = self._shown.scenario.id if self._shown is not None else None
+        c = self.source_combo
+        c.blockSignals(True)
+        c.clear()
+        c.addItem("Showing: design", None)
+        for r in results:
+            c.addItem(f"Showing: {r.scenario.name}", r.scenario.id)
+        idx = c.findData(keep) if keep is not None else 0
+        c.setCurrentIndex(max(idx, 0))
+        c.setEnabled(len(results) > 0)
+        c.blockSignals(False)
+        if keep is not None and idx < 0:
+            self._show_source(None)
+
+    def _on_source(self, _index: int) -> None:
+        sid = self.source_combo.currentData()
+        res = next((r for r in self.scenarios_tab.current_results()
+                    if r.scenario.id == sid), None) if sid is not None else None
+        self._show_source(res)
+
+    def show_scenario_on_board(self, scenario_id: str) -> bool:
+        """Show a solved scenario on the board, as its change from the design,
+        and switch to the Board page. False if it has no result."""
+        self._refresh_sources()
+        idx = self.source_combo.findData(scenario_id)
+        if idx < 0:
+            return False
+        self.source_combo.setCurrentIndex(idx)   # -> _on_source
+        k = self.mode_combo.findData(MODE_CHANGE)
+        if k >= 0:
+            self.mode_combo.setCurrentIndex(k)
+        self.tabs.setCurrentWidget(self.board_page)
+        return True
+
+    def _show_source(self, res) -> None:
+        self._shown = res
+        if res is None:
+            self.view.set_analysis(self.analysis)
+        else:
+            self.view.set_analysis(res.analysis, base=res.base,
+                                   label=f"Scenario: {res.scenario.name}")
+        self._set_change_mode_offered(res is not None)
+        self.view.mode = str(self.mode_combo.currentData())
+        self._sync_cmap()
+        self._update_scale(reset=True)
+        self._update_part_bodies()
+        self._fill_part_list()
+
+    def _set_change_mode_offered(self, on: bool) -> None:
+        c = self.mode_combo
+        k = c.findData(MODE_CHANGE)
+        if on and k < 0:
+            c.addItem(CHANGE_MODE[1], MODE_CHANGE)
+        elif not on and k >= 0:
+            # The caller sets the view's mode from the combo afterwards.
+            was = c.currentIndex() == k
+            c.blockSignals(True)
+            c.removeItem(k)
+            if was:
+                c.setCurrentIndex(max(c.findData(MODE_TEMPERATURE), 0))
+            c.blockSignals(False)
+
+    def _sync_cmap(self) -> None:
+        name = self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"]
+        self.view.cmap = name
+        self.scale.setColormap(name)
 
     def _fill_part_list(self) -> None:
         self.part_list.blockSignals(True)
         self.part_list.clear()
-        rows = {r.designator: r for r in self.analysis.part_rows} if self.analysis else {}
-        order = list(rows) + [p.designator for p in self.parts
+        shown, parts = self._shown_analysis()
+        rows = {r.designator: r for r in shown.part_rows} if shown else {}
+        order = list(rows) + [p.designator for p in parts
                               if p.dissipates and p.designator not in rows]
-        power = {p.designator: p.power_w for p in self.parts}
+        power = {p.designator: p.power_w for p in parts}
         for des in order:
             r = rows.get(des)
             if r is None:
@@ -959,6 +1068,7 @@ class HetaWindow(QMainWindow):
     def _on_mode(self, _index: int) -> None:
         self.view.mode = str(self.mode_combo.currentData())
         self.view.levels = None
+        self._sync_cmap()
         self.view.redraw()
         self._update_scale(reset=True)
 
@@ -979,8 +1089,7 @@ class HetaWindow(QMainWindow):
 
     def _update_scale(self, reset: bool = False) -> None:
         mode = self.view.mode
-        title = next((t for k, _m, t, _u in MODES if k == mode), "")
-        unit = next((u for k, _m, _t, u in MODES if k == mode), "")
+        title, unit = MODE_LABEL.get(mode, ("", ""))
         self.scale.setLabelUnit(title, unit)
         self.scale.setVisible(self.analysis is not None and mode != MODE_COPPER)
         if self.analysis is None or mode == MODE_COPPER:
@@ -988,7 +1097,7 @@ class HetaWindow(QMainWindow):
         lo, hi = self.view.data_range()
         hi = hi if hi > lo else lo + 1e-9
         sel_hi = hi
-        if mode != MODE_TEMPERATURE:
+        if mode not in (MODE_TEMPERATURE, MODE_CHANGE):
             # Heat flow and power density span decades, peaking in a few
             # triangles: start the scale at the 99th percentile (FYPA's
             # outlier window); the slider still reaches the peak.
@@ -1002,6 +1111,7 @@ class HetaWindow(QMainWindow):
         self.view.viewer.set_levels(lo, hi if hi > lo else lo + 1e-9)
 
     def _on_cmap(self, name: str) -> None:
+        self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"] = name
         self.view.cmap = name
         self.view.redraw()
 

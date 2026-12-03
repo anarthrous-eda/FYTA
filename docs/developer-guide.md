@@ -171,7 +171,11 @@ one into the same inputs `run_analysis` already takes: merged
 copper) that `build_model` applies. So a scenario is solved by the same core
 as the design, and `compare` lines the two results up part by part. The
 Scenarios tab (`viewer/scenarios_tab.py`) solves on a deep copy of the
-project in a worker thread.
+project in a worker thread. A `ScenarioResult` keeps both full analyses, so
+the board view can show either: `BoardView.set_analysis(scenario, base=design)`
+adds the "Change from design" mode, whose field (`board_view.change_field`)
+is a node-by-node difference when the meshes match and otherwise interpolates
+the design linearly onto the scenario's mesh (extra vias add nodes).
 
 **Supply sinks and Auto Setup.** `PartSetup.sinks` (`heta/parts.py`) holds a
 part's rails; `power_mode` switches between them and the single `power_w`,

@@ -71,8 +71,16 @@ outline; after a run it is coloured by the <b>Display</b> quantity:</p>
 times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
 <tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
+<tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
+the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p>The star marks the layer's hottest point. The outlines of parts with a power are
+<p><b>Showing</b> picks what the board shows: the design, or any scenario solved on the
+<i>Scenarios</i> tab (or press <i>Show on Board</i> there). The heatmap, the part outlines
+and <i>Hot parts</i> then follow that scenario; the <i>Temperatures</i> tab stays on the
+design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
+and the design's temperatures are interpolated linearly onto the scenario's mesh for the
+change.</p>
+<p>The star marks the layer's hottest point (in the change view, the largest change). The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
 to find it.</p>
@@ -191,7 +199,9 @@ layers made solid over the whole board, and arrays of thermal vias through the b
 under a part's largest pad.</p>
 <p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
 date) and lists each part's temperature before and after. When vias are the only change,
-the summary gives the change per via. Scenarios are saved in the project file; the design
+the summary gives the change per via. <b>Show on Board</b> colours the board by the
+scenario's change from the design (see <i>Board</i>). Scenarios are saved in the project
+file; the design
 is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
 there already).</p>
 """),

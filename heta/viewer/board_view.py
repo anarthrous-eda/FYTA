@@ -12,6 +12,8 @@ Display modes (PLAN section 6):
 * **Heat flow** (W/m) - in-plane heat flow per unit width, ``s |grad T|``.
 * **Power density** (W/m²) - where heat enters the layer.
 * **Copper** - the copper of the layer as meshed (1 = copper).
+* **Change from design** (K) - only while a scenario is shown: the
+  scenario's temperature less the design's at the same point.
 """
 from __future__ import annotations
 
@@ -36,7 +38,13 @@ MODES = ((MODE_TEMPERATURE, "Temperature", "Temperature", "°C"),
          (MODE_HEAT_FLOW, "Heat flow", "Heat flow", "W/m"),
          (MODE_POWER, "Power density", "Power density", "W/m²"),
          (MODE_COPPER, "Copper", "Copper", ""))
-_MODE_LABEL = {k: (title, unit) for k, _menu, title, unit in MODES}
+#: Offered only while a scenario is shown (BoardView.base is set).
+MODE_CHANGE = "change"
+CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
+#: The diverging scheme the change view opens with (0 K in the middle).
+CHANGE_CMAP = "RdBu_r"
+MODE_LABEL = {k: (title, unit) for k, _menu, title, unit in (*MODES, CHANGE_MODE)}
+_MODE_LABEL = MODE_LABEL
 
 _BOARD_RGB = "#2a2e35"     # the logo's package-body grey
 _COPPER_RGB = "#c87533"
@@ -65,6 +73,36 @@ def ring_segments(geom) -> np.ndarray:
             seg[1::2] = c[1:]
             out.append(seg)
     return np.concatenate(out) if out else np.zeros((0, 2), np.float32)
+
+
+def change_field(analysis, base) -> np.ndarray | None:
+    """(L, N) scenario temperature less the design's, on *analysis*'s mesh.
+
+    A scenario's mesh is the design's when nothing in it changes the copper
+    or the vias; then the difference is node by node. Otherwise (extra vias,
+    a filled layer) the design's temperatures are interpolated linearly in
+    the design's triangles at the scenario's nodes; a node outside every
+    design triangle takes the nearest design node's value. None when the two
+    have different numbers of layers."""
+    t = analysis.result.t_nodes
+    tb = base.result.t_nodes
+    if t.shape[0] != tb.shape[0]:
+        return None
+    m, mb = analysis.model.mesh, base.model.mesh
+    if m.n_nodes == mb.n_nodes and np.allclose(m.xy, mb.xy, atol=1e-9):
+        return t - tb
+    from matplotlib.tri import LinearTriInterpolator, Triangulation
+    from scipy.spatial import KDTree
+    tri = Triangulation(mb.xy[:, 0], mb.xy[:, 1], mb.tris)
+    nearest = KDTree(mb.xy).query(m.xy)[1]
+    out = np.empty_like(t)
+    for li in range(t.shape[0]):
+        z = LinearTriInterpolator(tri, tb[li])(m.xy[:, 0], m.xy[:, 1])
+        vals = np.ma.filled(np.ma.asarray(z, dtype=float), np.nan)
+        miss = ~np.isfinite(vals)
+        vals[miss] = tb[li][nearest[miss]]
+        out[li] = t[li] - vals
+    return out
 
 
 def _flat_lut(lo: str, hi: str) -> np.ndarray:
@@ -116,6 +154,10 @@ class BoardView(QWidget):
         self.layers: list[tuple[int, str]] = []
         self.shapes = None
         self.analysis = None
+        #: The design's analysis while a scenario is shown (else None), and
+        #: what is shown, for the overlay ("Scenario: ...").
+        self.base = None
+        self.source_label = ""
         self.layer_index = 0
         self.mode = MODE_TEMPERATURE
         self.copper_only = False
@@ -139,6 +181,10 @@ class BoardView(QWidget):
         self.outline = outline
         self.layers = layers
         self.analysis = None
+        self.base = None
+        self.source_label = ""
+        if self.mode == MODE_CHANGE:
+            self.mode = MODE_TEMPERATURE
         self.layer_index = min(self.layer_index, max(len(layers) - 1, 0))
         self.part_bodies = {}
         self.highlight = None
@@ -154,8 +200,14 @@ class BoardView(QWidget):
         self.part_bodies = bodies
         self.redraw()
 
-    def set_analysis(self, analysis) -> None:
+    def set_analysis(self, analysis, base=None, label: str = "") -> None:
+        """Show *analysis*: the design's, or a scenario's with the design's
+        as *base* (which offers MODE_CHANGE) and *label* naming it."""
         self.analysis = analysis
+        self.base = base if analysis is not None else None
+        self.source_label = label
+        if self.base is None and self.mode == MODE_CHANGE:
+            self.mode = MODE_TEMPERATURE
         self._fields = {}
         self._trifinder = None
         if analysis is not None:
@@ -174,6 +226,11 @@ class BoardView(QWidget):
                 self._fields[mode] = m.heat_flow_density(a.result)
             elif mode == MODE_POWER:
                 self._fields[mode] = m.power_density()
+            elif mode == MODE_CHANGE:
+                d = change_field(a, self.base) if self.base is not None else None
+                if d is None:
+                    return None
+                self._fields[mode] = d
             elif mode == MODE_COPPER:
                 mesh = m.mesh
                 out = np.zeros((len(m.layers), mesh.n_nodes))
@@ -300,12 +357,17 @@ class BoardView(QWidget):
             lo, hi = self.levels if self.levels is not None else self.data_range()
             v.set_levels(lo, hi if hi > lo else lo + 1e-9)
         title, unit = _MODE_LABEL[self.mode]
-        k = int(np.argmax(values[li]))
+        change = self.mode == MODE_CHANGE
+        k = int(np.argmax(np.abs(values[li]) if change else values[li]))
         hx, hy = mesh.xy[k]
         peak = values[li][k]
-        txt = (f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
-               + (f"<br>max {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm"
-                  if self.mode != MODE_COPPER else ""))
+        txt = f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
+        if change:
+            txt += f"<br>largest {peak:+.3g} K at ({hx:.1f}, {hy:.1f}) mm"
+        elif self.mode != MODE_COPPER:
+            txt += f"<br>max {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm"
+        if self.source_label:
+            txt = f"<b>{self.source_label}</b><br>" + txt
         if self.three_d:
             txt += "<br><i>3D: layers pulled apart, not to scale</i>"
         v.set_overlay_top_left(txt)
@@ -323,9 +385,11 @@ class BoardView(QWidget):
         values = self.field(self.mode)
         if values is None:
             return 0.0, 1.0
-        if self.three_d:
-            return float(values.min()), float(values.max())
-        row = values[self.layer_index]
+        row = values if self.three_d else values[self.layer_index]
+        if self.mode == MODE_CHANGE:
+            # Symmetric about 0 K, so the diverging scheme's middle is "no change".
+            m = max(float(np.abs(row).max()), 1e-6)
+            return -m, m
         return float(row.min()), float(row.max())
 
     def percentile(self, q: float) -> float:
@@ -424,7 +488,8 @@ class BoardView(QWidget):
         val = self.value_at(x, y)
         if val is not None and self.mode != MODE_COPPER:
             title, unit = _MODE_LABEL[self.mode]
-            bits.append(f"{title} {val:.4g} {unit}")
+            bits.append(f"{title} {val:+.3g} {unit}" if self.mode == MODE_CHANGE
+                        else f"{title} {val:.4g} {unit}")
         net = self.net_at(x, y)
         if net:
             bits.append(f"net {net}")
@@ -447,5 +512,6 @@ class BoardView(QWidget):
         return STATUS_RGB.get(status, "#9aa0a6")
 
 
-__all__ = ["MODES", "MODE_COPPER", "MODE_HEAT_FLOW", "MODE_POWER", "MODE_TEMPERATURE",
-           "BoardView", "ring_segments"]
+__all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
+           "MODE_HEAT_FLOW", "MODE_LABEL", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
+           "change_field", "ring_segments"]

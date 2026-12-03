@@ -32,6 +32,8 @@ HEATMAP_COLORMAPS: tuple[tuple[str, str], ...] = (
     ("Turbo", "turbo"),
     ("Viridis", "viridis"),
     ("Grayscale", "gray"),
+    # Diverging, for a scenario's change from the design (white = no change).
+    ("Blue-red (change)", "RdBu_r"),
 )
 
 

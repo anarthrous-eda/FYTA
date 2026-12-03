@@ -124,3 +124,31 @@ def test_cli_scenarios_and_report(tmp_path, capsys):
     assert "Scenarios" in html and "Hot day" in html and "heat routes" in html
     rep = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
     assert len(rep["scenarios"]) == 2
+
+
+def test_change_field_across_meshes():
+    """A scenario mesh with extra nodes: the design's field is interpolated
+    linearly at them (exact for a linear field), and a node off the design's
+    mesh takes the nearest design node's value."""
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+
+    from heta.viewer.board_view import change_field
+
+    def analysis(xy, tris, t):
+        mesh = NS(xy=np.asarray(xy, float), tris=np.asarray(tris), n_nodes=len(xy))
+        return NS(model=NS(mesh=mesh), result=NS(t_nodes=np.asarray(t, float)))
+
+    sq = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    base = analysis(sq, [(0, 1, 2), (0, 2, 3)], [[20 + 10 * x for x, _y in sq]])
+    same = analysis(sq, [(0, 1, 2), (0, 2, 3)], [[25 + 10 * x for x, _y in sq]])
+    assert np.allclose(change_field(same, base), 5.0)
+    xy = [*sq, (0.5, 0.5), (1.2, 0.5)]
+    t = [[30 + 10 * x for x, _y in xy]]
+    tris = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4), (1, 5, 2)]
+    d = change_field(analysis(xy, tris, t), base)
+    assert np.allclose(d[0, :5], 10.0)
+    assert d[0, 5] == pytest.approx(42.0 - 30.0)     # nearest design node: x = 1
+    two = analysis(sq, [(0, 1, 2), (0, 2, 3)], np.zeros((2, 4)))
+    assert change_field(two, base) is None

@@ -92,6 +92,9 @@ def _ro(text: str, value: float | None = None) -> QTableWidgetItem:
 class ScenariosTab(QWidget):
     #: A scenario was solved.
     computed = Signal()
+    #: The set of solved scenarios changed (one solved, edited, deleted or
+    #: cleared): the board's "Showing" list follows it.
+    resultsChanged = Signal()
 
     def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
         super().__init__(parent)
@@ -150,6 +153,12 @@ class ScenariosTab(QWidget):
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop)
         bar.addWidget(self.stop_btn)
+        self.board_btn = QPushButton("Show on Board")
+        self.board_btn.setToolTip("Show this scenario on the Board page, coloured by its "
+                                  "change from the design (K)")
+        self.board_btn.setEnabled(False)
+        self.board_btn.clicked.connect(self._show_on_board)
+        bar.addWidget(self.board_btn)
         self.status = QLabel("")
         bar.addWidget(self.status, 1)
         self.table = QTableWidget(0, len(RESULT_COLS))
@@ -324,6 +333,7 @@ class ScenariosTab(QWidget):
                 self.copper_box.addWidget(b)
                 self.fill_boxes.append(b)
         self._fill_list()
+        self.resultsChanged.emit()
 
     def current(self) -> Scenario | None:
         row = self.list.currentRow()
@@ -332,7 +342,8 @@ class ScenariosTab(QWidget):
     def _save(self, s: Scenario | None = None) -> None:
         w = self.main
         if s is not None:
-            self.results.pop(s.id, None)
+            if self.results.pop(s.id, None) is not None:
+                self.resultsChanged.emit()
             self.desc.setText(f"<b>{s.name}</b>: {s.describe()}")
             self._show_result(None)
         if w.project is not None:
@@ -593,7 +604,8 @@ class ScenariosTab(QWidget):
         if not 0 <= row < len(self.scenarios):
             return
         s = self.scenarios.pop(row)
-        self.results.pop(s.id, None)
+        if self.results.pop(s.id, None) is not None:
+            self.resultsChanged.emit()
         self._save()
         self._fill_list(min(row, len(self.scenarios) - 1) if self.scenarios else None)
 
@@ -663,6 +675,7 @@ class ScenariosTab(QWidget):
         self.results[res.scenario.id] = res
         self.status.setText("Done.")
         self.computed.emit()
+        self.resultsChanged.emit()
         cur = self.current()
         if cur is not None and cur.id == res.scenario.id:
             self._show_result(res)
@@ -673,12 +686,21 @@ class ScenariosTab(QWidget):
 
     def clear_results(self) -> None:
         """The design's setup changed: every comparison is out of date."""
+        had = bool(self.results)
         self.results.clear()
         self._show_result(None)
+        if had:
+            self.resultsChanged.emit()
+
+    def _show_on_board(self) -> None:
+        s = self.current()
+        if s is not None and s.id in self.results:
+            self.main.show_scenario_on_board(s.id)
 
     def _show_result(self, res: ScenarioResult | None) -> None:
         t = self.table
         t.setSortingEnabled(False)
+        self.board_btn.setEnabled(res is not None)
         if res is None:
             t.setRowCount(0)
             self.summary.setText("Not run yet: press Run Scenario.")

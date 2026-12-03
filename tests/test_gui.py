@@ -159,9 +159,38 @@ def test_scenarios_tab(window, design):
     assert res is not None
     assert tab.table.rowCount() == 1
     assert "Hottest point" in tab.summary.text()
-    # Untick: the condition goes, and the result with it.
+    # On the board: the scenario, as its change from the design.
+    import numpy as np
+
+    from heta.viewer.board_view import MODE_CHANGE, MODE_TEMPERATURE
+    assert tab.board_btn.isEnabled() and w.source_combo.count() == 2
+    tab.board_btn.click()
+    v = w.view
+    assert w.tabs.currentWidget() is w.board_page
+    assert v.analysis is res.analysis and v.base is res.base and v.mode == MODE_CHANGE
+    d = v.field(MODE_CHANGE)
+    assert d is not None and d.shape == res.analysis.result.t_nodes.shape
+    # The vias add nodes, so the design is interpolated onto the scenario's
+    # mesh. Away from U1 the board is 15 K warmer (ambient 40 -> 55 °C);
+    # under U1 the vias cool it by more than that.
+    assert res.analysis.model.mesh.n_nodes != res.base.model.mesh.n_nodes
+    assert float(np.median(d)) == pytest.approx(15.0, abs=1.5)
+    assert float(d.min()) < 0.0
+    lo, hi = v.data_range()
+    assert lo == pytest.approx(-hi)
+    x, y = res.analysis.model.mesh.xy.mean(axis=0)
+    assert v.value_at(float(x), float(y)) is not None
+    assert "Scenario: Hot day" in v.source_label and v.cmap == "RdBu_r"
+    # Back to the design: no change view, the absolute scheme again.
+    w.source_combo.setCurrentIndex(0)
+    assert v.base is None and v.mode == MODE_TEMPERATURE
+    assert w.mode_combo.findData(MODE_CHANGE) < 0 and v.cmap != "RdBu_r"
+    w.show_scenario_on_board(s.id)
+    # Untick: the condition goes, and the result with it; the board goes
+    # back to the design.
     box.setChecked(False)
     assert "ambient_c" not in s.conditions and s.id not in tab.results
+    assert w._shown is None and w.source_combo.count() == 1 and v.base is None
     # The routes show on the Temperatures tab.
     t = w.temps_tab.parts
     assert t.item(0, 9) is not None and t.item(0, 9).text() != ""
