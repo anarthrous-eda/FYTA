@@ -184,9 +184,12 @@ better for the PowerPAD and QFN packages checked (docs/validation.md). A scenari
 turn it off.</p>
 <p><b>Heat margin.</b> By default a part's heat enters the board through its pads (or
 its exposed pad). Give it a <i>Heat margin</i> (Parts table or the editor panel) and the
-heat is spread evenly over its body less that margin in each dimension, centred: a
-10 x 10 mm part with 2 mm puts its heat over the central 8 x 8 mm, roughly where the die
-sits. 0 uses the whole body; a design parameter <kbd>HETA_HEAT_MARGIN</kbd> is read too.
+heat is spread evenly over its body inset by that margin on every side: a 10 x 10 mm
+part with 2 mm puts its heat over the central 6 x 6 mm, roughly where the die sits. 0
+uses the whole body; a design parameter <kbd>HETA_HEAT_MARGIN</kbd> is read too. The
+margin is for parts without a package model (placed parts, or parts with no θ values):
+a part with θJC and θJB keeps its heat on its pads, since θJB is measured from the
+junction to the board through the leads, balls or exposed pad.
 A part with no pads on the board (a placed part over bare laminate) is spread over its
 whole body rather than put in at one point. The spread area is an assumption, not
 validated against measurement.</p>

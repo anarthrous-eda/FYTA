@@ -183,9 +183,9 @@ class PartSetup:
     body_height_mm: float | None = None
     standoff_mm: float | None = None
     #: Where the heat enters the board: ``None`` through the pads (or the
-    #: exposed pad); a margin (mm) spreads it evenly over the body less that
-    #: much in each dimension, centred (the die's area, roughly: 10 x 10 mm
-    #: with 2 mm is the central 8 x 8 mm).
+    #: exposed pad); a margin (mm) spreads it evenly over the body inset by
+    #: that much on every side (the die's area, roughly: 10 x 10 mm with 2 mm
+    #: is the central 6 x 6 mm). Not used for a part with a package model.
     heat_margin_mm: float | None = None
 
     @property

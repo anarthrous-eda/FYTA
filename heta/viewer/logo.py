@@ -8,10 +8,13 @@
 * :func:`wordmark_pixmap` - ``assets/logo/heta_wordmark.svg`` (option h3),
   which uses no clip paths, rendered by Qt's SVG renderer. On a dark theme
   its black letters are drawn in the theme's text colour (the fins keep their
-  ramp and outline colour swapped likewise), as TYSA's wordmark does.
+  ramp and outline colour swapped likewise), as TYSA's wordmark does. With
+  an *outline* its shape is first stamped in that colour round a small circle,
+  so light letters keep a dark edge.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -114,8 +117,16 @@ def mark_pixmap(size: int) -> QPixmap:
     return pm
 
 
-def wordmark_pixmap(height: int, letter_colour: str = "#000000") -> QPixmap | None:
-    """The wordmark *height* px high, its black drawn in *letter_colour*."""
+def _silhouette(svg: str, colour: str) -> str:
+    """*svg* with every stroke in *colour*: the letters' solid shape."""
+    import re
+    return re.sub(r'stroke="[^"]*"', f'stroke="{colour}"', svg)
+
+
+def wordmark_pixmap(height: int, letter_colour: str = "#000000",
+                    outline: str | None = None, outline_px: float = 1.5) -> QPixmap | None:
+    """The wordmark *height* px high, its black drawn in *letter_colour*;
+    with *outline*, an *outline_px* edge of that colour round every stroke."""
     try:
         from PySide6.QtSvg import QSvgRenderer
     except ImportError:
@@ -136,7 +147,24 @@ def wordmark_pixmap(height: int, letter_colour: str = "#000000") -> QPixmap | No
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    r.render(p, QRectF(0, 0, w * dpr, height * dpr))
+    target = QRectF(0, 0, w * dpr, height * dpr)
+    if outline:
+        # The letters' shape in the outline colour, stamped round a circle of
+        # outline_px: an even edge everywhere, the strokes' square ends too.
+        # The viewBox's margin (10-12 of 260 units) leaves room for it.
+        under = QSvgRenderer(_silhouette(svg, outline).encode("utf-8"))
+        if under.isValid():
+            shape = QPixmap(pm.size())
+            shape.fill(Qt.GlobalColor.transparent)
+            sp = QPainter(shape)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            under.render(sp, target)
+            sp.end()
+            rad = outline_px * dpr
+            for k in range(16):
+                a = 2.0 * math.pi * k / 16
+                p.drawPixmap(QPointF(rad * math.cos(a), rad * math.sin(a)), shape)
+    r.render(p, target)
     p.end()
     pm.setDevicePixelRatio(dpr)
     return pm

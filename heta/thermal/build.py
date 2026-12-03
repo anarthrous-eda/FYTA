@@ -100,6 +100,9 @@ class BuildInfo:
     #: heat area), and parts with no pads on the mesh, spread over their body.
     parts_heat_area: list[str] = field(default_factory=list)
     parts_no_pads: list[str] = field(default_factory=list)
+    #: Parts given a margin but with a two-resistor model: θJB is measured
+    #: through the leads, balls or exposed pad, so their heat stays there.
+    parts_margin_ignored: list[str] = field(default_factory=list)
     n_scenario_vias: int = 0
     face_length_m: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -243,14 +246,14 @@ def _part_geometry(board, comp_index: int, mount_lid: int,
 
 
 def heat_region(body: BaseGeometry, margin_mm: float) -> BaseGeometry | None:
-    """The heat area: the body less *margin_mm* in each dimension, centred
-    (a 10 x 10 mm body with a 2 mm margin: the central 8 x 8 mm, 1 mm clear
-    on each side; square corners), or None when the margin leaves nothing."""
+    """The heat area: the body inset by *margin_mm* on every side (a 10 x 10
+    mm body with a 2 mm margin: the central 6 x 6 mm; square corners), or
+    None when the margin leaves nothing."""
     if body.is_empty:
         return None
     if margin_mm <= 0:
         return body
-    inner = body.buffer(-margin_mm / 2.0, join_style="mitre")
+    inner = body.buffer(-margin_mm, join_style="mitre")
     return None if inner.is_empty or inner.area <= 0 else inner
 
 
@@ -480,11 +483,16 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         li = _mount_index(rp.side, n_l)
         pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
         margin = rp.heat_margin_mm
+        if margin is not None and rp.two_resistor:
+            # θJB is junction to board through the leads, balls or exposed
+            # pad (JESD51-8): a packaged part's heat stays on its pads.
+            info.parts_margin_ignored.append(rp.designator)
+            margin = None
         use_ep = (settings.exposed_pad_path and rp.two_resistor and ep is not None
                   and rp.theta_jc_bot is not None and margin is None)
         spread: tuple[np.ndarray, np.ndarray] | None = None
         if margin is not None:
-            # The user's heat area: the body less the margin, evenly.
+            # The user's heat area: the body inset by the margin, evenly.
             region = heat_region(body, margin)
             if region is None:
                 info.notes.append(f"{rp.designator}: a {margin:g} mm heat margin leaves no "
@@ -570,8 +578,12 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             line += f"; {len(info.bodies_open)} standing clear (open underside)"
         info.notes.append(line + ".")
     if info.parts_heat_area:
-        info.notes.append("Heat spread over the body less a margin (the heat area): "
+        info.notes.append("Heat spread over the body inset by a margin (the heat area): "
                           + ", ".join(info.parts_heat_area) + ".")
+    if info.parts_margin_ignored:
+        info.notes.append("Heat margin not used for parts with a package model (θJC and "
+                          "θJB): their heat goes in through their pads, as θJB is "
+                          "measured: " + ", ".join(info.parts_margin_ignored) + ".")
     if info.parts_no_pads:
         info.notes.append("No pads on the mesh, heat spread over the whole body: "
                           + ", ".join(info.parts_no_pads) + ".")

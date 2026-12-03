@@ -235,10 +235,11 @@ class PartPanel(_ClickAbsorbingPanel):
         self.tj_max = _num_edit("C")
         self.heat_margin = _num_edit("mm (blank: through its pads)")
         self.heat_margin.setToolTip(
-            "Spread the part's heat evenly over its body less this margin in each "
-            "dimension, centred (e.g. 2 on a 10 x 10 mm part: the central 8 x 8 mm, 1 mm "
-            "clear on each side), instead of putting it in through its pads. 0 uses the "
-            "whole body.")
+            "Spread the part's heat evenly over its body inset by this margin on every "
+            "side (e.g. 2 on a 10 x 10 mm part: the central 6 x 6 mm), instead of putting "
+            "it in through its pads. 0 uses the whole body. Not used when the part has a "
+            "package model (θJC and θJB): its heat goes through its pads, as θJB is "
+            "measured.")
         for label, w in (("Power", self.power), ("Package", self.package),
                          ("θJC", self.theta_jc), ("θJB", self.theta_jb),
                          ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max),

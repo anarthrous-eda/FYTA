@@ -87,9 +87,12 @@ def mark_pixmap(height: int) -> QPixmap | None:
 
 def wordmark_pixmap(height: int, dark: bool, text_colour: str = "#e6e6e6") -> QPixmap | None:
     """The wordmark: black letters on a light theme, the theme's
-    *text_colour* on a dark one (the fins keep their ramp)."""
+    *text_colour* with a black outline on a dark one (the fins keep their
+    ramp)."""
     from heta.viewer.logo import wordmark_pixmap as draw
-    return draw(height, text_colour if dark else "#000000")
+    if dark:
+        return draw(height, text_colour, outline="#000000")
+    return draw(height, "#000000")
 
 
 def _set_windows_app_user_model_id() -> None:

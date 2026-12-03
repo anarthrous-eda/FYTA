@@ -288,15 +288,15 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
 # --- the heat area: a margin inside the body, and parts with no pads -----------------
 
 def test_heat_region_and_area_weights():
-    """A 10 x 10 mm body less a 2 mm margin is the central 8 x 8 mm; heat
+    """A 10 x 10 mm body with a 2 mm margin is the central 6 x 6 mm; heat
     over a region splits by the area each triangle overlaps, exactly,
     whether or not the mesh follows the region's edges."""
     from heta.thermal.build import area_weights, heat_region
     body = shapely.box(0, 0, 10, 10)
     r = heat_region(body, 2.0)
-    assert r is not None and r.bounds == pytest.approx((1, 1, 9, 9)) and r.area == 64.0
+    assert r is not None and r.bounds == pytest.approx((2, 2, 8, 8)) and r.area == 36.0
     assert heat_region(body, 0.0).equals(body)
-    assert heat_region(body, 10.0) is None and heat_region(body, 12.0) is None
+    assert heat_region(body, 5.0) is None and heat_region(body, 6.0) is None
     mesh = build_mesh(shapely.box(-20, -20, 30, 30), [shapely.Polygon()], [1],
                       max_area_mm2=20.0)
     nodes, w = area_weights(mesh, r)
@@ -304,7 +304,7 @@ def test_heat_region_and_area_weights():
     # The heat's centre is the region's centre.
     cx, cy = (mesh.xy[nodes] * w[:, None]).sum(axis=0)
     assert (cx, cy) == pytest.approx((5.0, 5.0), abs=0.6)
-    assert area_weights(mesh, heat_region(body, 4.0)) is not None
+    assert area_weights(mesh, heat_region(body, 4.5)) is not None
     # A region inside one triangle still lands on that triangle's corners.
     tiny = shapely.box(4.9, 4.9, 5.1, 5.1)
     nodes, w = area_weights(mesh, tiny)
@@ -355,7 +355,7 @@ def test_heat_margin_spreads_the_heat(kicad_with_copper):
         setup = {"power_w": 0.5} | ({} if margin is None else {"heat_margin_mm": margin})
         return run_analysis(b2, shapes, None, settings=s, part_setups={"HX1": setup})
 
-    whole, inner = run(None), run(6.0)
+    whole, inner = run(None), run(3.0)
     assert "HX1" in whole.info.parts_no_pads and "HX1" in inner.info.parts_heat_area
     pw = next(p for p in whole.model.parts if p.designator == "HX1")
     pi = next(p for p in inner.model.parts if p.designator == "HX1")
@@ -367,3 +367,10 @@ def test_heat_margin_spreads_the_heat(kicad_with_copper):
     assert inner.result.parts["HX1"].t_board_c > whole.result.parts["HX1"].t_board_c
     for a in (whole, inner):
         assert abs(a.result.balance_error_w) < 1e-3
+    # A part with a package model keeps its heat where θJB says: the margin
+    # is not used, and the run says so.
+    pkg = run_analysis(b2, shapes, None, settings=s, part_setups={"HX1": {
+        "power_w": 0.5, "theta_jc": 10.0, "theta_jb": 20.0, "heat_margin_mm": 3.0}})
+    assert "HX1" in pkg.info.parts_margin_ignored
+    assert "HX1" not in pkg.info.parts_heat_area
+    assert any("Heat margin not used" in n and "HX1" in n for n in pkg.info.notes)

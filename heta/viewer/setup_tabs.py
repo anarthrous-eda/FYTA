@@ -164,9 +164,9 @@ class PartsTab(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         _header_tip(self.table, self.C_HM,
             "Blank: the part's heat enters the board through its pads. A margin: spread "
-            "evenly over its body less this much in each dimension, centred (the die's "
-            "area, roughly; 2 on a 10 x 10 mm part gives the central 8 x 8 mm). 0 uses "
-            "the whole body.")
+            "evenly over its body inset by this much on every side (the die's area, "
+            "roughly; 2 on a 10 x 10 mm part gives the central 6 x 6 mm). 0 uses the "
+            "whole body. Not used for a part with a package model (θJC and θJB).")
         _header_tip(self.table, self.C_SIMPLE,
             "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
             "sum over its supply sinks, edited below.")

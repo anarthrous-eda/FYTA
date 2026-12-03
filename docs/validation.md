@@ -211,10 +211,13 @@ isothermal body, and the assumed thresholds (a 0.1 mm gap when it is not
 known; an open underside above 1 mm).
 
 Not validated: the heat margin. A part given one has its power spread evenly
-over its body less the margin (centred), each mesh node taking its share of
+over its body inset by the margin on every side, each mesh node taking its share of
 the overlapping triangle area; a part with no pads on the mesh is spread
 over its whole body. The uniform flux and the area itself are the user's
-assumption (roughly the die), not compared with measurement.
+assumption (roughly the die), not compared with measurement. The margin is
+not used for a part with a two-resistor model: θJB is defined junction to
+board through the leads, balls or exposed pad (JESD51-8), so that part's
+heat stays on its pads (split over them by area, itself an assumption).
 
 ## Convection correlations
 
