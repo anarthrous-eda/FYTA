@@ -20,11 +20,16 @@ from heta.report.model import (
 
 _ACCURACY = [
     "Board model (FEM): on the closed-form cases in docs/validation.md (slab, fin, "
-    "annular fin, convection and radiation from a plate) the discretisation error is "
-    "under 0.2 %; it agrees with FYPA's grid solver to 0.04 % on a shared case. Its "
-    "real accuracy is set by its inputs - the convection correlations (empirical fits "
-    "for isolated plates) and the laminate's conductivity - which are not quantified "
-    "here.",
+    "annular fin, convection and radiation from a plate, spreading from a small source "
+    "in a thin plate) the discretisation error is under 0.2 %; it agrees with FYPA's grid "
+    "solver to 0.04 % on a shared case. Spreading through a thick laminate is "
+    "represented by one sheet per copper layer (5 % on an exact case with one sheet, "
+    "under 1 % from four). Its real accuracy is set by its inputs - the convection "
+    "correlations (empirical fits for isolated plates) and the laminate's conductivity "
+    "- which are not quantified here.",
+    "On a JEDEC JESD51-7 test board in still air, HETA's θJA came within 0 to -19 % of "
+    "the data sheets for leaded packages and -4 to +25 % for exposed-pad packages with "
+    "vias; for DPAK / D2PAK it depends on the board under the tab (docs/validation.md).",
     "Junction temperatures (FEM + 2R): JEDEC's two-resistor package model is typically "
     "within 10-30 % of a detailed package model on the junction rise (ROHM, 'Two-resistor "
     "model for thermal simulation'); it depends on the board the data-sheet values were "
@@ -63,9 +68,12 @@ def _findings(a: an.Analysis, gaps) -> list[Finding]:
 
 
 def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=None,
-                 settings: ReportSettings | None = None, progress=None) -> Report:
+                 settings: ReportSettings | None = None, progress=None,
+                 with_scenarios: bool = False, scenario_results=None) -> Report:
     """The report of *board* with *project*'s setup. Solves the board unless
-    a current *analysis* is given."""
+    a current *analysis* is given. *scenario_results*
+    (:class:`heta.scenarios.ScenarioResult`) are included as given;
+    *with_scenarios* solves the project's saved scenarios instead."""
     from heta import __version__
     from heta.checklist import find_gaps
     from heta.importers.altium.extract import STACK_PLY_COPPER
@@ -75,13 +83,20 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
 
     if settings is None:
         settings = ReportSettings.from_dict(getattr(project, "report_settings", None))
+    need_shapes = analysis is None or (with_scenarios and scenario_results is None)
+    if need_shapes and shapes is None:
+        from heta.board import project_cache_dir
+        from heta.copper import load_or_build_copper
+        shapes = load_or_build_copper(board, project_cache_dir(board.path),
+                                      progress=progress).shapes
     if analysis is None:
-        if shapes is None:
-            from heta.board import project_cache_dir
-            from heta.copper import load_or_build_copper
-            shapes = load_or_build_copper(board, project_cache_dir(board.path),
-                                          progress=progress).shapes
+        assert shapes is not None
         analysis = an.run_analysis(board, shapes, project, progress=progress)
+    if scenario_results is None and with_scenarios:
+        from heta.scenarios import load_scenarios, run_scenario
+        scenario_results = [run_scenario(board, shapes, project, s, base=analysis,
+                                         progress=progress)
+                            for s in load_scenarios(project)]
     a = analysis
     ts: ThermalSettings = a.settings
     outline = board_outline(board)
@@ -102,8 +117,16 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
     for p in a.parts:
         if not p.dissipates:
             continue
+        power_from = p.power_from
+        if p.power_mode == "sinks" and p.sinks:
+            # The sum it came from: "+5V 5 V x 0.15 A + +3V3 3.3 V x 0.04 A".
+            power_from += ": " + " ".join(
+                f"{'-' if k.delivers else '+'} {k.net} {k.voltage_v:g} V x {k.current_a:.3g} A"
+                for k in p.sinks if k.voltage_v is not None and k.current_a is not None
+            ).lstrip("+ ")
         inputs.append({"designator": p.designator, "footprint": p.footprint,
-                       "power_w": p.power_w, "power_from": p.power_from,
+                       "power_w": p.power_w, "power_from": power_from,
+                       "sinks": [k.to_dict() for k in p.sinks],
                        "package": p.package.name if p.package else "",
                        "package_from": p.package_from, "theta_jc": p.theta_jc,
                        "theta_jb": p.theta_jb, "theta_from": p.theta_jb_from,
@@ -152,4 +175,5 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                 "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s},
         conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
         findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
-        accuracy=list(_ACCURACY), figures=figures)
+        accuracy=list(_ACCURACY), figures=figures,
+        scenarios=[sr.to_dict() for sr in scenario_results or ()])

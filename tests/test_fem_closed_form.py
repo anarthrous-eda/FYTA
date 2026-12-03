@@ -166,3 +166,77 @@ def test_mesh_convergence_of_fin():
         errs.append(abs(-r.routes_w["fixed regions"] / q_expect - 1.0))
     assert errs[2] < errs[0]
     assert math.isfinite(errs[2])
+
+
+# --- spreading resistance ----------------------------------------------------------
+
+def _disc_source_model(b_mm: float, a_mm: float, layers: int, kt_per_layer: float,
+                       r_between: float, h_top: float, h_bot: float, max_area: float,
+                       power: float) -> tuple[ThermalModel, np.ndarray]:
+    """A disc of radius b, *layers* sheets of in-plane conductance
+    *kt_per_layer* (W/K) each, heated uniformly over a central disc of
+    radius a on the top sheet. Returns the model and the source triangles."""
+    disc = shapely.Point(0, 0).buffer(b_mm, 512)
+    src = shapely.Point(0, 0).buffer(a_mm, 128)
+    mesh = build_mesh(disc, [src] + [disc] * (layers - 1), list(range(1, layers + 1)),
+                      [(0.0, 0.0)], max_area_mm2=max_area)
+    lays = [SheetLayer(f"L{i + 1}", i + 1, 0.0, 0.0, kt_per_layer) for i in range(layers)]
+    m = ThermalModel(mesh=mesh, layers=lays, r_between=[r_between] * (layers - 1),
+                     top=Face(h_mode=H_FIXED, h_fixed=h_top, radiation=False),
+                     bottom=Face(h_mode=H_FIXED, h_fixed=h_bot, radiation=False))
+    in_src = mesh.tris_in(src)
+    w = mesh.node_area(in_src.astype(float))
+    q = np.zeros((layers, mesh.n_nodes))
+    q[0] = power * w / w.sum()
+    m.node_heat_w = q
+    return m, in_src
+
+
+def _source_mean(m: ThermalModel, r, in_src: np.ndarray) -> float:
+    t_tri = r.t_nodes[0][m.mesh.tris].mean(axis=1)
+    a = m.mesh.tri_area
+    return float((t_tri * a)[in_src].sum() / a[in_src].sum())
+
+
+def test_spreading_in_a_thin_plate():
+    """A 35 um copper disc, r 40 mm, both faces h = 10, 1 W into a central
+    2 mm disc: the source's mean rise and the centre's against the Bessel
+    solution (spreading resistance in the sheet)."""
+    t, k = 35e-6, K_CU
+    m, src = _disc_source_model(40.0, 2.0, 1, k * t, 0.0, 10.0, 10.0, 0.1, 1.0)
+    r = m.solve(25.0)
+    centre, mean_src, mean_plate = cf.plate_disc_source(1.0, 2e-3, 40e-3, k, t, 20.0)
+    got_mean = _source_mean(m, r, src) - 25.0
+    got_centre = float(r.t_nodes[0][m.mesh.points[0]]) - 25.0
+    assert got_mean == pytest.approx(mean_src, rel=2e-3)
+    assert got_centre == pytest.approx(centre, rel=2e-3)
+    a = m.mesh.node_area()
+    assert float((r.t_nodes[0] * a).sum() / a.sum()) - 25.0 == pytest.approx(mean_plate,
+                                                                            rel=1e-5)
+
+
+def slab_case(n_layers: int, max_area: float = 0.05) -> tuple[float, float]:
+    """``(HETA's mean source rise, the exact series')`` for a 1.6 mm thick
+    disc of k = 1 W/mK, r 20 mm, a 1 mm source on top, h = 10 below: the
+    disc cut into *n_layers* sheets (the layered model's representation of
+    through-thickness spreading). Each sheet's node stands for its
+    mid-depth, so the exact answer is taken half a sheet below the top."""
+    t, k, h = 1.6e-3, 1.0, 10.0
+    dz = t / n_layers
+    # The bottom sheet's node sits half a sheet above the face.
+    h_eff = 1.0 / (1.0 / h + 0.5 * dz / k)
+    m, src = _disc_source_model(20.0, 1.0, n_layers, k * dz, dz / k, 0.0, h_eff,
+                                max_area, 1.0)
+    r = m.solve(25.0)
+    _c, exact = cf.slab_disc_source(1.0, 1e-3, 20e-3, k, t, h, z_m=0.5 * dz)
+    return _source_mean(m, r, src) - 25.0, exact
+
+
+def test_spreading_through_a_thick_disc():
+    """Through-thickness spreading: one sheet misses it (~5 %); cut into
+    eight, with the in-plane mesh fine enough for the 1 mm source, the
+    layered model matches the exact 3D series to 0.1 %."""
+    one, exact1 = slab_case(1)
+    eight, exact8 = slab_case(8, max_area=0.02)
+    assert abs(one / exact1 - 1.0) > 0.03
+    assert eight == pytest.approx(exact8, rel=5e-3)

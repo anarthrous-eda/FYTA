@@ -100,7 +100,18 @@ The structure of these follows TYSA's equivalents (the content is HETA's):
 heta/checklist.py (tysa/readiness.py), heta/cli_json.py, heta/report/model.py,
 heta/viewer/window.py (the shell), heta/viewer/logo.py (drawing a mark with
 QPainter because Qt's SVG renderer ignores clip paths),
-tools/build_logo_assets.py.
+tools/build_logo_assets.py, heta/viewer/scenarios_tab.py (the layout of
+TYSA's tysa/viewer/whatif_tab.py: list, editor, results).
+
+From FYPA's auto setup (fypa/autosetup/, commit e37b443): the PDF matching
+and reading and the regulator facts in heta/autosetup/datasheets.py, the
+pin-name rules in heta/autosetup/pins.py, and the part-number keys and the
+pin-name join in heta/autosetup/design.py. The thermal table, junction limit
+and supply-current parsers, the sinks and regulator-loss rules and the
+review dialog are HETA's.
+
+The Run and Stop icons in heta/viewer/logo.py (_shape_icon, run_icon,
+stop_icon) are copied from TYSA's tysa/prelayout/window.py.
 
 ================================================================================
 Third-party components
@@ -114,7 +125,7 @@ altium_monkey - Altium PCB project parser
 * Used by:  heta/importers/altium/extract.py (PyPI dependency, unmodified)
 
 Other dependencies (numpy, scipy, shapely, triangle, pypardiso, PySide6,
-PyOpenGL, matplotlib, reportlab, pyclipr) are used unmodified as PyPI
+PyOpenGL, matplotlib, reportlab, pyclipr, pypdf, cryptography) are used unmodified as PyPI
 packages under their own licences.
 
 ================================================================================
@@ -126,6 +137,11 @@ heta/data/packages.json) cite the source of every value beside it: the
 laminate and conductor makers' data sheets, published measurements, and the
 manufacturers' part data sheets the package examples are taken from. Values
 HETA assumes are marked as assumptions there.
+
+The JEDEC JESD51-7 / JESD51-5 test board built in tests/jedec_board.py
+follows the summaries of those standards in vendor application notes
+(Renesas TB379; Texas Instruments SZZA017A, SPRA953 and SLMA002H; NXP's
+thermal addenda), cited in docs/validation.md. No JEDEC text is reproduced.
 
 ================================================================================
 License compatibility

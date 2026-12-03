@@ -61,20 +61,27 @@ class DesignBuilder:
         return self.nets.index(name)
 
     def part(self, designator: str, value: str, pins: dict[str, str],
-             *, fitted: bool = True, at: tuple[float, float] | None = None) -> DesignBuilder:
+             *, fitted: bool = True, at: tuple[float, float] | None = None,
+             names: dict[str, str] | None = None, params: dict[str, str] | None = None,
+             footprint: str = "TEST") -> DesignBuilder:
         """A part with pins ``{pin: net}`` (``""`` = unconnected), placed at
-        *at* (default: in a row along y = 0), pins 1 mm apart in x."""
+        *at* (default: in a row along y = 0), pins 1 mm apart in x.
+        *names* gives pins their schematic names (``{pin: "VDD"}``), as a
+        KiCad board carries them; *params* adds part parameters. (HETA's
+        additions.)"""
         ci = len(self.components)
         x0, y0 = at if at is not None else (ci * 5.0, 0.0)
         self.components.append(RawPcbComponent(
             designator=designator, center=Pt2D(x0, y0), rotation_deg=0.0,
-            layer_name="TOP", footprint="TEST", parameters={"Value": value}))
+            layer_name="TOP", footprint=footprint,
+            parameters={"Value": value, **(params or {})}))
         for k, (pin, net) in enumerate(pins.items()):
             self.pads.append(RawPad(
                 center=Pt2D(x0 + k, y0), width_mm=0.5, height_mm=0.5,
                 hole_mm=0.0, shape=2, rotation_deg=0.0, layer_id=1,
                 net_index=self.net(net), designator=pin, component_index=ci,
-                is_through_hole=False, is_smt=True))
+                is_through_hole=False, is_smt=True,
+                pin_name=(names or {}).get(pin, "")))
         if not fitted:
             self.not_fitted.append(designator)
         return self

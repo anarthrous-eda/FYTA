@@ -137,3 +137,68 @@ def test_report_from_window(window, tmp_path):
     assert "U1" in html and "Temperature maps" in html
     pdf = write_report(rep, tmp_path / "r.pdf")[0]
     assert pdf.read_bytes()[:4] == b"%PDF"
+
+
+def test_scenarios_tab(window, design):
+    from heta.project_file import ProjectFile
+    from heta.scenarios import ViaArray
+    w = window
+    tab = w.scenarios_tab
+    s = tab.new_scenario("Hot day")
+    box, spin = tab.cond["ambient_c"]
+    box.setChecked(True)
+    spin.setValue(55.0)
+    assert s.conditions["ambient_c"] == 55.0
+    tab.add_vias(ViaArray("U1", 2, 2, 1.0, 0.3))
+    saved = ProjectFile.load(design.with_suffix(".heta"))
+    assert saved.what_ifs[0]["name"] == "Hot day"
+    assert saved.what_ifs[0]["via_arrays"][0]["designator"] == "U1"
+    tab.run()
+    assert tab.wait(180)
+    res = tab.results.get(s.id)
+    assert res is not None
+    assert tab.table.rowCount() == 1
+    assert "Hottest point" in tab.summary.text()
+    # Untick: the condition goes, and the result with it.
+    box.setChecked(False)
+    assert "ambient_c" not in s.conditions and s.id not in tab.results
+    # The routes show on the Temperatures tab.
+    t = w.temps_tab.parts
+    assert t.item(0, 9) is not None and t.item(0, 9).text() != ""
+
+
+def test_supply_sinks_and_auto_setup(window):
+    from PySide6.QtCore import Qt
+
+    from heta.parts import FROM_SINKS
+    w = window
+    tab = w.parts_tab
+    t = tab.table
+    r = _row(t, "U2")
+    t.selectRow(r)
+    assert tab._sink_part == "U2" and tab.add_sink.isEnabled()
+    t.item(r, tab.C_SIMPLE).setCheckState(Qt.CheckState.Unchecked)
+    assert w.project.parts["U2"]["power_mode"] == "sinks"
+    u2 = next(p for p in w.parts if p.designator == "U2")
+    assert u2.power_w is None and u2.sink_problems     # no sinks yet
+    tab.add_sink.click()
+    tab.sinks.item(0, tab.S_NET).setText("+5V")
+    tab.sinks.item(0, tab.S_V).setText("5")
+    tab.sinks.item(0, tab.S_I).setText("200mA")
+    u2 = next(p for p in w.parts if p.designator == "U2")
+    assert u2.power_w == pytest.approx(1.0) and u2.power_from == FROM_SINKS
+    assert "Total 1 W" in tab.sink_total.text()
+    # Tick Simple again: the single figure (none here) is used, the sink stays.
+    r = _row(t, "U2")
+    t.item(r, tab.C_SIMPLE).setCheckState(Qt.CheckState.Checked)
+    assert w.project.parts["U2"]["sinks"][0]["current_a"] == pytest.approx(0.2)
+    u2 = next(p for p in w.parts if p.designator == "U2")
+    assert u2.power_w is None
+    # Auto setup on a board without pin names finds nothing, and says why.
+    dlg = w.open_autosetup()
+    assert dlg is not None
+    dlg.start()
+    assert dlg.wait(60)
+    assert dlg.result is not None and not dlg.result.suggestions
+    assert "no pin names" in dlg.notes.text()
+    dlg.reject()

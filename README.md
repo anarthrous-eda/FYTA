@@ -20,7 +20,20 @@ much margin each part's junction has, in still or moving air.
 - **Heat flow and power density** views that show the paths the heat takes.
 - **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
   HETA estimates its junction temperature and the share of its thermal budget
-  it uses, and flags parts over their limit or over 85 % of it.
+  it uses, and flags parts over their limit or over 85 % of it. A part with an
+  exposed pad or tab and a θJC(bottom) is joined to that pad instead.
+- **Supply sinks and Auto Setup**: a part's power can be one figure or the sum
+  over the rails it draws from (|V| × worst-case I for each), with a
+  regulator's output subtracted. Auto Setup finds each part's supply rails and
+  regulators from the schematic's pin names, and with a folder of data sheets
+  fills in the worst-case currents, θJC, θJB, θJC(bottom) and Tj max, each
+  with the data-sheet text it came from, for you to review.
+- **Where each part's heat goes**: the watts leaving through its case to the
+  air, down its vias, through the laminate, from the board face under it and
+  sideways through the copper.
+- **Scenarios**: copies of the design with a hotter room, more power, other
+  parts, a different stackup, a layer filled with copper or extra vias under
+  a part, solved and compared with the design part by part.
 - **A package library** of common packages, each value taken from a named
   manufacturer data sheet (cited in the library), and a material library of
   laminates, copper and emissivities with their sources.
@@ -104,7 +117,11 @@ to the board under its pads and to its own top surface.
 
 Laminate conductivity, the convection coefficient and the package model
 dominate the accuracy. HETA says which values it assumed, and the report
-lists them.
+lists them. [docs/validation.md](docs/validation.md) checks the model against
+exact solutions (including spreading from a small source, in a thin plate
+and through a thick disc), against FYPA's grid solver, and against data-sheet
+θJA on a JEDEC JESD51-7 board, where HETA comes within 0 to −19 % for leaded
+packages and −4 to +25 % for exposed-pad packages with vias.
 
 ## Running from source
 
@@ -151,7 +168,9 @@ python HETA.py stackup YourBoard.PrjPcb     # plies and their thermal materials
 python HETA.py parts   YourBoard.PrjPcb     # each part's power and package model, with sources
 python HETA.py gaps    YourBoard.PrjPcb     # the Checklist
 python HETA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
-python HETA.py report  YourBoard.PrjPcb -o report.html   # or .pdf
+python HETA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
+python HETA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
+python HETA.py report  YourBoard.PrjPcb -o report.html   # or .pdf; --scenarios adds them
 python HETA.py gui     [YourBoard.PrjPcb]   # the viewer
 ```
 
@@ -162,7 +181,8 @@ run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
 assumptions, as one JSON document on stdout; progress on stderr). With
 `--fail-exit`, `run` exits with status 1 when a part is over its limit
 (`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`
-when a high-priority item is open. A missing design or bad arguments exit
+when a high-priority item is open. `scenarios` takes `--name` (repeatable) to
+solve only some, and `--json`. A missing design or bad arguments exit
 with 2.
 
 ## License

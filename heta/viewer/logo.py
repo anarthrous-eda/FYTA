@@ -140,3 +140,58 @@ def wordmark_pixmap(height: int, letter_colour: str = "#000000") -> QPixmap | No
     p.end()
     pm.setDevicePixelRatio(dpr)
     return pm
+
+
+# --- the run controls' icons ----------------------------------------------------------
+# Copied from TYSA (github.com/anarthrous-eda/TYSA) tysa/viewer/prelayout/window.py at
+# commit 4999f4b (_shape_icon, run_icon, stop_icon). AGPL-3.0-or-later; see NOTICE.
+
+#: The run controls' colours: a green play, a red stop.
+RUN_GREEN = "#2fb344"
+STOP_RED = "#d63939"
+
+
+def _shape_icon(colour: str, draw):
+    """A small icon of one shape, drawn at 16, 24 and 32 px: shaded from a
+    lighter top to *colour*, with a thin near-black outline."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient
+
+    icon = QIcon()
+    base = QColor(colour)
+    for size in (16, 24, 32):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        grad = QLinearGradient(QPointF(0, size * 0.2), QPointF(0, size * 0.8))
+        grad.setColorAt(0.0, base.lighter(135))
+        grad.setColorAt(1.0, base.darker(110))
+        p.setBrush(QBrush(grad))
+        pen = QPen(QColor("#111111"), max(1.0, size / 22))
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        draw(p, size)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
+def run_icon():
+    """Run: a green play triangle."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPolygonF
+
+    def draw(p, n):
+        p.drawPolygon(QPolygonF([QPointF(n * 0.28, n * 0.21), QPointF(n * 0.80, n * 0.5),
+                                 QPointF(n * 0.28, n * 0.79)]))
+    return _shape_icon(RUN_GREEN, draw)
+
+
+def stop_icon():
+    """Stop: a red square."""
+    from PySide6.QtCore import QRectF
+
+    def draw(p, n):
+        p.drawRoundedRect(QRectF(n * 0.24, n * 0.24, n * 0.52, n * 0.52), n * 0.07, n * 0.07)
+    return _shape_icon(STOP_RED, draw)

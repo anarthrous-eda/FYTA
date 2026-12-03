@@ -1,0 +1,378 @@
+"""Scenarios: what-if changes to a design's thermal setup, solved and
+compared with the design as it is (PLAN phase 3; FYPA and TYSA call theirs
+What-If).
+
+A :class:`Scenario` holds only what it changes:
+
+* **conditions**: any :class:`~heta.settings.ThermalSettings` field
+  (ambient, airflow, h, radiation, emissivity, via plating ...);
+* **power**: every part's power multiplied (``power_scale``), and per-part
+  changes (power, package, thetas, excluded) over the project's own;
+* **materials and stackup**: ply materials and ply thicknesses (a copper
+  ply's thickness is its copper weight);
+* **copper**: copper layers made solid copper over the board;
+* **thermal vias**: arrays of plated vias through the board under a part
+  (:class:`ViaArray`), centred on its largest pad.
+
+:func:`run_scenario` solves the design as it is (unless given that
+analysis) and with the scenario, through the same compute core
+(:func:`heta.analysis.run_analysis`), and lines the two up part by part.
+Scenarios are saved in the project file (``what_ifs``).
+"""
+from __future__ import annotations
+
+import dataclasses
+import logging
+import math
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from heta import analysis as an
+from heta.settings import ThermalSettings
+from heta.thermal.build import ModelEdits
+
+log = logging.getLogger(__name__)
+
+#: Conditions a scenario may change, with their labels (ThermalSettings
+#: field names).
+CONDITION_LABELS: dict[str, str] = {
+    "ambient_c": "ambient (°C)",
+    "orientation": "orientation",
+    "h_mode": "convection",
+    "air_speed_m_s": "air speed (m/s)",
+    "h_top": "h top (W/m²K)",
+    "h_bottom": "h bottom (W/m²K)",
+    "radiation": "radiation",
+    "emissivity": "emissivity",
+    "via_plating_mm": "via plating (mm)",
+    "include_vias": "vias modelled",
+    "dielectric": "default dielectric",
+    "exposed_pad_path": "exposed-pad path",
+}
+
+
+@dataclass
+class ViaArray:
+    """``rows`` x ``cols`` plated vias at ``pitch_mm`` with ``drill_mm``
+    holes, through the whole board, centred on part ``designator``'s largest
+    pad (its exposed pad or tab, if it has one)."""
+    designator: str
+    rows: int = 3
+    cols: int = 3
+    pitch_mm: float = 1.0
+    drill_mm: float = 0.3
+
+    @property
+    def count(self) -> int:
+        return max(self.rows, 0) * max(self.cols, 0)
+
+    def describe(self) -> str:
+        return (f"{self.count} vias under {self.designator} ({self.rows}x{self.cols}, "
+                f"{self.pitch_mm:g} mm pitch, {self.drill_mm:g} mm drill)")
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> ViaArray:
+        return cls(designator=str(d.get("designator", "")), rows=int(d.get("rows", 3)),
+                   cols=int(d.get("cols", 3)), pitch_mm=float(d.get("pitch_mm", 1.0)),
+                   drill_mm=float(d.get("drill_mm", 0.3)))
+
+
+@dataclass
+class Scenario:
+    name: str = "Scenario"
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    conditions: dict[str, Any] = field(default_factory=dict)
+    power_scale: float = 1.0
+    #: Designator -> PartSetup fields that override the project's.
+    parts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Ply name -> material name.
+    ply_materials: dict[str, str] = field(default_factory=dict)
+    #: Ply name -> {"thickness_mm": value}.
+    stackup: dict[str, dict[str, float]] = field(default_factory=dict)
+    #: Copper layer names made solid copper.
+    filled_layers: list[str] = field(default_factory=list)
+    via_arrays: list[ViaArray] = field(default_factory=list)
+
+    # --- persistence ------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "conditions": dict(self.conditions),
+                "power_scale": self.power_scale,
+                "parts": {k: dict(v) for k, v in self.parts.items()},
+                "ply_materials": dict(self.ply_materials),
+                "stackup": {k: dict(v) for k, v in self.stackup.items()},
+                "filled_layers": list(self.filled_layers),
+                "via_arrays": [v.to_dict() for v in self.via_arrays]}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Scenario:
+        s = cls(name=str(d.get("name", "Scenario")))
+        if d.get("id"):
+            s.id = str(d["id"])
+        s.conditions = {k: v for k, v in dict(d.get("conditions") or {}).items()
+                        if k in CONDITION_LABELS}
+        try:
+            s.power_scale = float(d.get("power_scale", 1.0))
+        except (TypeError, ValueError):
+            s.power_scale = 1.0
+        s.parts = {str(k): dict(v) for k, v in dict(d.get("parts") or {}).items()
+                   if isinstance(v, dict)}
+        s.ply_materials = {str(k): str(v) for k, v in dict(d.get("ply_materials") or {}).items()}
+        s.stackup = {}
+        for k, v in dict(d.get("stackup") or {}).items():
+            try:
+                t = float(v["thickness_mm"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if t > 0:
+                s.stackup[str(k)] = {"thickness_mm": t}
+        s.filled_layers = [str(x) for x in d.get("filled_layers") or ()]
+        s.via_arrays = [ViaArray.from_dict(v) for v in d.get("via_arrays") or ()
+                        if isinstance(v, dict)]
+        return s
+
+    # --- words ------------------------------------------------------------------
+
+    def changes(self) -> list[str]:
+        """Each change, in words."""
+        out = []
+        for k, v in self.conditions.items():
+            label = CONDITION_LABELS.get(k, k)
+            out.append(f"{label} {_fmt(v)}")
+        if self.power_scale != 1.0:
+            out.append(f"every part's power x{self.power_scale:g}")
+        for des, d in sorted(self.parts.items()):
+            bits = [f"{k.replace('_', ' ')} {_fmt(v)}" for k, v in d.items()]
+            out.append(f"{des}: {', '.join(bits)}")
+        for ply, mat in self.ply_materials.items():
+            out.append(f"{ply}: {mat}")
+        for ply, d in self.stackup.items():
+            out.append(f"{ply}: {d['thickness_mm']:g} mm thick")
+        for name in self.filled_layers:
+            out.append(f"{name} filled with copper")
+        out.extend(v.describe() for v in self.via_arrays)
+        return out
+
+    def describe(self) -> str:
+        c = self.changes()
+        return "; ".join(c) if c else "no changes yet (the design as it is)"
+
+
+def _fmt(v: Any) -> str:
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v)
+
+
+# --- applying a scenario --------------------------------------------------------------
+
+def scenario_settings(base: Mapping[str, Any] | None, scenario: Scenario) -> ThermalSettings:
+    return ThermalSettings.from_dict({**dict(base or {}), **scenario.conditions})
+
+
+def scenario_part_setups(base: Mapping[str, Mapping[str, Any]] | None, scenario: Scenario
+                         ) -> dict[str, dict[str, Any]]:
+    out = {k: dict(v) for k, v in dict(base or {}).items()}
+    for des, d in scenario.parts.items():
+        merged = {**out.get(des, {}), **d}
+        out[des] = {k: v for k, v in merged.items() if v is not None}
+    return out
+
+
+def via_positions(board, array: ViaArray, side: str | None = None
+                  ) -> list[tuple[float, float, float]]:
+    """``(x, y, drill)`` of each via of *array*: a grid turned with the part,
+    centred on its largest pad on its mounting side."""
+    from heta.geometry.altium_geometry import _pad_polygon
+    from heta.thermal.build import MULTI_LAYER_ID
+
+    comps = board.extract.pcb_components
+    ci = next((i for i, c in enumerate(comps) if c.designator == array.designator), None)
+    if ci is None or array.count == 0:
+        return []
+    comp = comps[ci]
+    side = side or comp.layer_name
+    copper = board.stackup.copper
+    if not copper:
+        return []
+    mount = copper[-1].layer_id if str(side).upper().startswith("BOT") else copper[0].layer_id
+    pads = []
+    for p in board.extract.pads:
+        if p.component_index == ci and (p.layer_id in (mount, MULTI_LAYER_ID)
+                                        or p.is_through_hole):
+            g = _pad_polygon(p, mount)
+            if g is not None and not g.is_empty:
+                pads.append(g)
+    if pads:
+        c = max(pads, key=lambda g: g.area).centroid
+        cx, cy = c.x, c.y
+    else:
+        cx, cy = comp.center.x, comp.center.y
+    out = []
+    for r in range(array.rows):
+        for k in range(array.cols):
+            dx = (k - 0.5 * (array.cols - 1)) * array.pitch_mm
+            dy = (r - 0.5 * (array.rows - 1)) * array.pitch_mm
+            ang = math.radians(comp.rotation_deg)
+            out.append((cx + dx * math.cos(ang) - dy * math.sin(ang),
+                        cy + dx * math.sin(ang) + dy * math.cos(ang), array.drill_mm))
+    return out
+
+
+def scenario_edits(board, scenario: Scenario) -> ModelEdits:
+    names = {c.name: c.layer_id for c in board.stackup.copper}
+    vias = [v for arr in scenario.via_arrays for v in via_positions(board, arr)]
+    return ModelEdits(vias=vias,
+                      filled_layer_ids={names[n] for n in scenario.filled_layers if n in names})
+
+
+def scenario_board(board, scenario: Scenario):
+    """*board* with the scenario's ply thicknesses (a new Board object: the
+    one on screen is not touched)."""
+    if not scenario.stackup:
+        return board
+    merged = {k: dict(v) for k, v in board.stackup_overrides.items()}
+    for ply, d in scenario.stackup.items():
+        merged.setdefault(ply, {}).update(d)
+    return dataclasses.replace(board, stackup_overrides=merged)
+
+
+# --- comparing ------------------------------------------------------------------------
+
+@dataclass
+class PartChange:
+    designator: str
+    base_t_c: float          # junction (2R) or board under it
+    t_c: float
+    base_status: str
+    status: str
+    base_budget: float | None
+    budget: float | None
+    level: str
+    base_via_share: float | None
+    via_share: float | None
+
+    @property
+    def delta_k(self) -> float:
+        return self.t_c - self.base_t_c
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"designator": self.designator, "base_t_c": self.base_t_c, "t_c": self.t_c,
+                "delta_k": self.delta_k, "base_status": self.base_status,
+                "status": self.status, "base_budget_used": self.base_budget,
+                "budget_used": self.budget, "level": self.level,
+                "base_via_share": self.base_via_share, "via_share": self.via_share}
+
+
+@dataclass
+class ScenarioResult:
+    scenario: Scenario
+    base: an.Analysis
+    analysis: an.Analysis
+    rows: list[PartChange]
+
+    @property
+    def base_t_max(self) -> float:
+        return self.base.result.t_max_c
+
+    @property
+    def t_max(self) -> float:
+        return self.analysis.result.t_max_c
+
+    @property
+    def n_vias(self) -> int:
+        return sum(v.count for v in self.scenario.via_arrays)
+
+    def summary(self) -> str:
+        d = self.t_max - self.base_t_max
+        out = (f"Hottest point {self.base_t_max:.1f} → {self.t_max:.1f} °C "
+               f"({d:+.1f} K).")
+        worst = max(self.rows, key=lambda r: r.t_c, default=None)
+        if worst is not None:
+            out += (f" Hottest part {worst.designator}: {worst.base_t_c:.1f} → "
+                    f"{worst.t_c:.1f} °C ({worst.delta_k:+.1f} K).")
+        bc, sc = self.base.counts, self.analysis.counts
+        if (bc[an.FAIL], bc[an.WARN]) != (sc[an.FAIL], sc[an.WARN]):
+            out += (f" Over limit {bc[an.FAIL]} → {sc[an.FAIL]}; over 85 % "
+                    f"{bc[an.WARN]} → {sc[an.WARN]}.")
+        if self.n_vias:
+            per = self.via_effect()
+            if per is not None:
+                out += f" Added vias: {per:+.2f} K per via on the parts they sit under."
+        return out
+
+    def via_effect(self) -> float | None:
+        """Mean change (K) per added via of the parts that got vias; only
+        when vias are all the scenario changes (otherwise the other changes
+        mix in)."""
+        sc = self.scenario
+        if (sc.conditions or sc.power_scale != 1.0 or sc.parts or sc.ply_materials
+                or sc.stackup or sc.filled_layers):
+            return None
+        targets = {v.designator: v.count for v in self.scenario.via_arrays if v.count}
+        vals = [r.delta_k / targets[r.designator] for r in self.rows
+                if r.designator in targets]
+        return sum(vals) / len(vals) if vals else None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"scenario": self.scenario.to_dict(), "changes": self.scenario.changes(),
+                "summary": self.summary(), "base_t_max_c": self.base_t_max,
+                "t_max_c": self.t_max, "base_counts": self.base.counts,
+                "counts": self.analysis.counts,
+                "via_effect_k_per_via": self.via_effect(),
+                "parts": [r.to_dict() for r in self.rows],
+                "assumptions": self.analysis.settings.assumptions()}
+
+
+def compare(scenario: Scenario, base: an.Analysis, analysis: an.Analysis
+            ) -> ScenarioResult:
+    before = {r.designator: r for r in base.part_rows}
+    rows = []
+    for r in analysis.part_rows:
+        b = before.get(r.designator)
+        t = r.t_junction_c if r.t_junction_c is not None else r.t_board_c
+        if b is None:
+            bt, bs, bb, bv = math.nan, "-", None, None
+        else:
+            bt = b.t_junction_c if b.t_junction_c is not None else b.t_board_c
+            bs, bb, bv = b.status, b.budget_used, b.via_share
+        rows.append(PartChange(r.designator, bt, t, bs, r.status, bb, r.budget_used,
+                               r.level, bv, r.via_share))
+    rows.sort(key=lambda x: x.t_c, reverse=True)
+    return ScenarioResult(scenario, base, analysis, rows)
+
+
+def run_scenario(board, shapes, project, scenario: Scenario, *,
+                 base: an.Analysis | None = None,
+                 progress: Callable[[str], None] | None = None,
+                 cancelled: Callable[[], bool] | None = None) -> ScenarioResult:
+    """Solve *scenario* (and the design as it is, unless *base* is given)."""
+    if base is None:
+        if progress is not None:
+            progress("Solving the design as it is…")
+        base = an.run_analysis(board, shapes, project, progress=progress,
+                               cancelled=cancelled)
+    if progress is not None:
+        progress(f"Solving scenario {scenario.name}…")
+    sboard = scenario_board(board, scenario)
+    settings = scenario_settings(project.thermal_settings if project else None, scenario)
+    setups = scenario_part_setups(project.parts if project else None, scenario)
+    mats = {**(project.ply_materials if project else {}), **scenario.ply_materials}
+    a = an.run_analysis(sboard, shapes, project, settings=settings, part_setups=setups,
+                        ply_materials=mats, edits=scenario_edits(sboard, scenario),
+                        power_scale=scenario.power_scale, progress=progress,
+                        cancelled=cancelled)
+    res = compare(scenario, base, a)
+    log.info("Scenario %s: %s", scenario.name, res.summary())
+    return res
+
+
+def load_scenarios(project) -> list[Scenario]:
+    return [Scenario.from_dict(d) for d in (project.what_ifs if project else ())]

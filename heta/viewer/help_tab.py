@@ -103,6 +103,44 @@ data sheet (the source is in the tooltip and in <kbd>heta/data/packages.json</kb
 different part in the same package can differ widely: prefer your part's own data sheet.
 Data-sheet θJB and θJC are measured on JEDEC test boards; on your board the real values
 differ, which is why the two-resistor model is typically good to 10-30 %.</p>
+<p><b>Exposed pads.</b> When a package has a θJC(bottom) and its footprint has an exposed
+pad or tab (one pad several times larger than the rest), the junction is joined to that
+pad through θJC(bottom) instead of to all its pads through θJB; the Model column says
+<i>FEM + 2R (exposed pad)</i>. On a JEDEC test board this matched the data sheets' θJA
+better for the PowerPAD and QFN packages checked (docs/validation.md). A scenario can
+turn it off.</p>
+<p><b>Supply sinks.</b> Untick <i>Simple</i> and a part's power is the sum over its
+supply sinks: every rail it draws from, with the rail's voltage and the worst-case current
+from that rail (|V| × I each), so a part fed from 3.3 V and 1.8 V is added up rail by rail.
+Select the part to edit its sinks below the table; <i>Find Supply Pins</i> adds one per
+rail it has a VCC / VDD / VS-style pin on. A sink ticked <i>Output</i> is a rail the part
+feeds (a regulator's output) and is subtracted: a regulator dissipates what it draws less
+what it delivers. The sum assumes everything a part draws is dissipated in it, an upper
+bound for a part that drives an outside load (a motor or LED driver), whose output should
+be entered as an Output, or its power set as one figure. Tick <i>Simple</i> to use the
+single figure again; the sinks are kept.</p>
+"""),
+    ("Auto Setup", """
+<p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's sinks and
+thermal values; you review them and apply the ticked ones. It needs the schematic's pin
+names (an Altium project's compiled netlist, or a KiCad board's pin functions).</p>
+<p><b>From the design:</b> each rail a part has a supply-named pin on is a sink, its
+voltage from the rail's name (<kbd>+3V3</kbd> 3.3 V, <kbd>-12V</kbd> -12 V). A part with
+input and output pins (VIN, VOUT) on different rails, or input and switch pins (SW, LX)
+with an inductor to the output rail, is a regulator; its load is the sum of the sinks on
+its output rail, and it dissipates (Vin − Vout) × Iout + Vin × Iq (linear) or
+Pout × (1/η − 1) + Vin × Iq (switching).</p>
+<p><b>From a data-sheet folder</b> (PDFs, matched by part number, file name first): each
+sink's worst-case current, the largest value in the electrical characteristics' supply
+current rows that name that supply (sleep and shutdown rows are not used; a per-channel
+figure is multiplied by the channels the title gives); a switcher's efficiency (else
+85 %, assumed); θJC(top), θJB and θJC(bottom) from the thermal information table, in the
+column whose package matches the footprint (choose another in the review); and Tj max,
+the recommended operating maximum where given, else the absolute maximum. Every value
+shows the data-sheet text it came from; values not found are left for you.</p>
+<p>Values you entered by hand are kept unless you tick <i>Replace</i>; values Auto Setup
+set show as <i>from the data sheet</i> and become yours when you edit them. Data sheets
+are laid out for people, so check what it found.</p>
 """),
     ("Stackup", """
 <p>Every ply of the stackup with its thermal conductivity in the plane of the board and
@@ -138,12 +176,34 @@ face and from the parts' tops. <b>Model</b> lists the convection coefficients fo
 mesh and solver, and every assumption the numbers rest on.</p>
 <p>When the setup changes the results stay on screen marked <i>out of date</i> until you
 run again.</p>
+<p><b>Each part's heat routes</b> (the columns after Power): the net heat leaving the
+part's footprint off its case top, down the vias inside the footprint, through the
+laminate under it, off the board's face there, and sideways in the copper (the rest).
+<b>Via share</b> is the part of its power its vias carry: how much they do. These are net
+flows, so a neighbour's heat passing through mixes in.</p>
+"""),
+    ("Scenarios", """
+<p>What-if versions of the setup, each solved and compared part by part with the design
+as it is. A scenario changes only what it lists: conditions you tick (ambient, air,
+radiation, via plating ...), every part's power by a factor or single parts' power and
+package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
+layers made solid over the whole board, and arrays of thermal vias through the board
+under a part's largest pad.</p>
+<p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
+date) and lists each part's temperature before and after. When vias are the only change,
+the summary gives the change per via. Scenarios are saved in the project file; the design
+is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
+there already).</p>
 """),
     ("Accuracy", """
 <p>The board model is a finite-element model of the copper layers as conducting sheets
 joined through the laminate and the vias. On closed-form cases (a slab, a fin, an
-annular fin, a convecting and radiating plate) it agrees to better than 0.2 %, and with
-FYPA's thermal solver to 0.04 % on a shared case: see <kbd>docs/validation.md</kbd>.</p>
+annular fin, a convecting and radiating plate, spreading from a small source in a thin
+plate) it agrees to better than 0.2 %, and with FYPA's thermal solver to 0.04 % on a
+shared case. Spreading through a thick slab needs the slab cut into several sheets: with
+eight it matches the exact answer to 0.1 %. On a JEDEC 2s2p test board its θJA came
+within about 20 % of the data sheets for most packages checked; see
+<kbd>docs/validation.md</kbd>.</p>
 <p>The answer is only as good as its inputs: the convection coefficients (empirical
 correlations, error not quantified here), the laminate's conductivity, the package model
 (typically 10-30 %, ROHM), and the power you enter. HETA is a design-aid tool: treat its results as guidance and validate against
@@ -161,8 +221,13 @@ model, with their sources</td></tr>
 <tr><td><kbd>HETA.py gaps &lt;design&gt;</kbd></td><td>The Checklist</td></tr>
 <tr><td><kbd>HETA.py run &lt;design&gt; [--power U1=0.8] [--ambient 40]</kbd></td>
 <td>Solve: temperatures and margins</td></tr>
-<tr><td><kbd>HETA.py report &lt;design&gt; -o report.html|.pdf</kbd></td><td>The
-report</td></tr>
+<tr><td><kbd>HETA.py scenarios &lt;design&gt; [--name N] [--json]</kbd></td><td>Solve
+the saved scenarios and compare each with the design as it is</td></tr>
+<tr><td><kbd>HETA.py autosetup &lt;design&gt; [--datasheets DIR] [--apply]
+[--overwrite] [--json]</kbd></td><td>Auto Setup: each part's sinks and thermal values;
+--apply writes them to the project file</td></tr>
+<tr><td><kbd>HETA.py report &lt;design&gt; -o report.html|.pdf [--scenarios]</kbd></td>
+<td>The report (with the scenarios solved, if asked)</td></tr>
 <tr><td><kbd>HETA.py gui [&lt;design&gt;]</kbd></td><td>This window</td></tr>
 </table>
 <p><kbd>run</kbd> and <kbd>gaps</kbd> take <kbd>--json</kbd>: the whole result as one

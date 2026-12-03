@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -33,7 +34,16 @@ from PySide6.QtWidgets import (
 )
 
 from heta.importers.altium.extract import STACK_PLY_COPPER
-from heta.parts import FROM_USER, PartSetup, ResolvedPart, parse_quantity
+from heta.parts import (
+    FROM_USER,
+    POWER_SIMPLE,
+    POWER_SINKS,
+    PartSetup,
+    ResolvedPart,
+    Sink,
+    parse_quantity,
+    sinks_power,
+)
 from heta.settings import ThermalSettings
 from heta.thermal import materials as mt
 from heta.viewer.fypa_copies.table_export import TableCsvExport
@@ -52,6 +62,12 @@ def _ro(text: str, number: float | None = None) -> QTableWidgetItem:
         it.setData(Qt.ItemDataRole.UserRole, float(number))
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
     return it
+
+
+def _header_tip(table: QTableWidget, col: int, tip: str) -> None:
+    it = table.horizontalHeaderItem(col)
+    if it is not None:
+        it.setToolTip(tip)
 
 
 def _fmt(v: float | None, spec: str) -> str:
@@ -82,33 +98,52 @@ class _ComboDelegate(QStyledItemDelegate):
 # --- Parts ------------------------------------------------------------------------
 
 class PartsTab(QWidget):
-    """Each part's power and package model."""
+    """Each part's power and package model, and the supply sinks of the
+    selected part."""
 
     #: The user changed a part's setup (the window saves and re-resolves).
     changed = Signal()
     #: A part was double-clicked: show it on the board.
     partPicked = Signal(str)
+    #: The Auto Setup button.
+    autoSetupRequested = Signal()
 
-    COLS = ["Part", "Footprint", "Side", "Power (W)", "Package", "θJC (°C/W)", "θJB (°C/W)",
-            "Tj max (°C)", "Exclude", "Sources", "Notes"]
-    C_DES, C_FP, C_SIDE, C_P, C_PKG, C_JC, C_JB, C_TJ, C_EX, C_SRC, C_NOTE = range(11)
+    COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", "θJC (°C/W)",
+            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Exclude", "Sources", "Notes"]
+    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_EX, C_SRC,
+     C_NOTE) = range(13)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
-              C_TJ: ("tj_max_c", "C")}
+              C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
+    _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
+
+    SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
+                 "Where from"]
+    S_NET, S_PINS, S_V, S_I, S_OUT, S_P, S_NOTE = range(7)
 
     def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
         super().__init__(parent)
         self.main = window
         self._filling = False
+        self._sink_part: str | None = None
         lay = QVBoxLayout(self)
         info = QLabel(
-            "Enter the power each part dissipates, and its package so HETA can model its "
-            "junction (θJC to its top, θJB to the board: the two-resistor model of JEDEC "
-            "JESD15-3). Values in grey italics come from the design's HETA_* parameters, "
-            "the package library or a guess from the footprint name; hover for the source. "
-            "Type over one to make it yours, clear it to give it back.")
+            "Enter what each part dissipates, either as one figure (Simple ticked) or as "
+            "its supply sinks: every rail it draws from with the rail's voltage and the "
+            "worst-case current, summed (select the part to edit them below). Give its "
+            "package so HETA can model its junction (θJC to its top, θJB to the board, "
+            "θJC bot to an exposed pad). Values in grey italics come from the design's "
+            "HETA_* parameters, a data sheet (Auto Setup), the package library or a "
+            "footprint guess; hover for the source. Type over one to make it yours, clear "
+            "it to give it back.")
         info.setWordWrap(True)
         lay.addWidget(info)
         bar = QHBoxLayout()
+        self.auto_btn = QPushButton("Auto Setup…")
+        self.auto_btn.setToolTip("Find each part's supply sinks, their voltages and worst-case "
+                                 "currents, and its thermal values, from the design and a "
+                                 "folder of data sheets. You review the suggestions first.")
+        self.auto_btn.clicked.connect(self.autoSetupRequested)
+        bar.addWidget(self.auto_btn)
         self.only_hot = QCheckBox("Parts with power only")
         self.only_hot.toggled.connect(self._apply_filter)
         bar.addWidget(self.only_hot)
@@ -116,34 +151,81 @@ class PartsTab(QWidget):
         self.summary = QLabel("")
         bar.addWidget(self.summary)
         lay.addLayout(bar)
+        split = QSplitter(Qt.Orientation.Vertical)
+        lay.addWidget(split, 1)
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.filter = TableColumnFilter(self.table, numeric_cols=(self.C_P, self.C_JC,
-                                                                  self.C_JB, self.C_TJ),
-                                        skip_cols=(self.C_EX,))
+        _header_tip(self.table, self.C_SIMPLE,
+            "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
+            "sum over its supply sinks, edited below.")
+        self.filter = TableColumnFilter(self.table, numeric_cols=self._NUMERIC,
+                                        skip_cols=(self.C_EX, self.C_SIMPLE))
         self.filter.changed.connect(self._apply_filter)
-        self.table.horizontalHeader().setSectionResizeMode(self.C_NOTE,
-                                                           QHeaderView.ResizeMode.Stretch)
         self.table.setItemDelegateForColumn(
             self.C_PKG, _ComboDelegate(lambda _r: ["", *mt.packages()], self.table))
         self.table.itemChanged.connect(self._on_edit)
         self.table.cellDoubleClicked.connect(self._on_double)
-        lay.addWidget(self.table, 1)
+        self.table.itemSelectionChanged.connect(self._on_select)
+        tl.addWidget(self.table, 1)
         row = QHBoxLayout()
         row.addWidget(self.filter.make_clear_button())
         row.addStretch(1)
         self.export = TableCsvExport(
-            self.table, name="Parts", numeric_cols=(self.C_P, self.C_JC, self.C_JB, self.C_TJ),
+            self.table, name="Parts", numeric_cols=self._NUMERIC,
             file_stem=lambda: window.design.stem if window.design else "design",
             start_dir=lambda: str(window.design.parent) if window.design else "",
             notify=notify)
         row.addWidget(self.export.make_button())
-        lay.addLayout(row)
+        tl.addLayout(row)
+        split.addWidget(top)
+
+        self.sink_box = QGroupBox("Supply sinks")
+        sl = QVBoxLayout(self.sink_box)
+        self.sink_info = QLabel("Select a part above to see or edit its supply sinks.")
+        self.sink_info.setWordWrap(True)
+        sl.addWidget(self.sink_info)
+        self.sinks = QTableWidget(0, len(self.SINK_COLS))
+        self.sinks.setHorizontalHeaderLabels(self.SINK_COLS)
+        self.sinks.verticalHeader().setVisible(False)
+        self.sinks.horizontalHeader().setSectionResizeMode(self.S_NOTE,
+                                                           QHeaderView.ResizeMode.Stretch)
+        _header_tip(self.sinks, self.S_OUT,
+            "An output the part feeds (a regulator's output rail): its power leaves the part, "
+            "so it is subtracted.")
+        _header_tip(self.sinks, self.S_I,
+            "The worst-case current it draws from this rail: 0.012, 12mA or 12 mA.")
+        self.sinks.itemChanged.connect(self._on_sink_edit)
+        sl.addWidget(self.sinks, 1)
+        sb = QHBoxLayout()
+        self.add_sink = QPushButton("Add Sink")
+        self.add_sink.clicked.connect(self._on_add_sink)
+        self.del_sink = QPushButton("Remove Sink")
+        self.del_sink.clicked.connect(self._on_del_sink)
+        self.find_sinks = QPushButton("Find Supply Pins")
+        self.find_sinks.setToolTip("Add a sink for each rail the part has a supply pin on "
+                                   "(VCC, VDD, VS ...), with the rail's voltage from its name.")
+        self.find_sinks.clicked.connect(self._on_find_sinks)
+        for b in (self.add_sink, self.del_sink, self.find_sinks):
+            sb.addWidget(b)
+        sb.addStretch(1)
+        self.sink_total = QLabel("")
+        sb.addWidget(self.sink_total)
+        sl.addLayout(sb)
+        split.addWidget(self.sink_box)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        self._show_sinks(None)
+
+    # --- the parts table ---------------------------------------------------------
 
     def fill(self, parts: list[ResolvedPart]) -> None:
         self._filling = True
+        self._parts = {p.designator: p for p in parts}
         t = self.table
         t.setSortingEnabled(False)
         t.setRowCount(len(parts))
@@ -152,18 +234,39 @@ class PartsTab(QWidget):
             t.setItem(r, self.C_DES, _ro(p.designator))
             t.setItem(r, self.C_FP, _ro(p.footprint))
             t.setItem(r, self.C_SIDE, _ro(p.side + ("" if p.fitted else " (not fitted)")))
+            simple = QTableWidgetItem("")
+            simple.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                            | Qt.ItemFlag.ItemIsSelectable)
+            simple.setCheckState(Qt.CheckState.Checked if p.power_mode == POWER_SIMPLE
+                                 else Qt.CheckState.Unchecked)
+            simple.setToolTip("Ticked: one power figure. Unticked: the sum over its supply "
+                              "sinks (below).")
+            t.setItem(r, self.C_SIMPLE, simple)
             for c, value, origin, spec in (
                     (self.C_P, p.power_w, p.power_from, ".4g"),
                     (self.C_JC, p.theta_jc, p.theta_jc_from, ".3g"),
                     (self.C_JB, p.theta_jb, p.theta_jb_from, ".3g"),
+                    (self.C_JCB, p.theta_jc_bot, p.theta_jc_bot_from, ".3g"),
                     (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f")):
                 self._value_item(r, c, _fmt(value, spec), value, origin, dim)
+            if p.power_mode == POWER_SINKS:
+                it = t.item(r, self.C_P)
+                if it is not None:
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    n = len(p.sinks)
+                    it.setToolTip(f"The sum over its {n} supply sink(s) (below). Tick Simple "
+                                  "to enter one figure instead."
+                                  + ("\n\nNot known: " + "; ".join(p.sink_problems)
+                                     if p.sink_problems else ""))
+                    if p.power_w is None:
+                        it.setText("?")
             self._value_item(r, self.C_PKG, p.package.name if p.package else "", None,
                              p.package_from, dim)
             pkg_item = t.item(r, self.C_PKG)
             if p.package is not None and pkg_item is not None:
                 pkg_item.setToolTip(f"{pkg_item.toolTip()}\n\nLibrary entry: "
                                     f"{p.package.example_part}, {p.package.source}")
+            self._evidence_tips(r, p)
             ex = QTableWidgetItem("")
             ex.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                         | Qt.ItemFlag.ItemIsSelectable)
@@ -173,7 +276,7 @@ class PartsTab(QWidget):
             src = sorted({o for o in (p.power_from, p.package_from, p.theta_jb_from,
                                       p.tj_max_from) if o})
             t.setItem(r, self.C_SRC, _ro(", ".join(src)))
-            t.setItem(r, self.C_NOTE, _ro("; ".join(p.notes)))
+            t.setItem(r, self.C_NOTE, _ro("; ".join(p.notes + p.sink_problems)))
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(self.C_NOTE, QHeaderView.ResizeMode.Stretch)
         hot = sum(1 for p in parts if p.dissipates)
@@ -181,6 +284,19 @@ class PartsTab(QWidget):
         self.summary.setText(f"{hot} part(s) dissipate {total:.3g} W in all")
         self._filling = False
         self._apply_filter()
+        self._show_sinks(self._sink_part)
+
+    def _evidence_tips(self, r: int, p: ResolvedPart) -> None:
+        """Where auto setup found a value: the data sheet's own words."""
+        if self.main.project is None:
+            return
+        s = PartSetup.from_dict(self.main.project.parts.get(p.designator))
+        for c, (name, _unit) in self._FIELD.items():
+            why = s.auto.get(name)
+            it = self.table.item(r, c)
+            if why and it is not None:
+                it.setToolTip(f"From the data sheet (Auto Setup): {why}\n\nType a value to "
+                              "override it.")
 
     def _value_item(self, r: int, c: int, text: str, number, origin: str, dim) -> None:
         it = QTableWidgetItem(text)
@@ -209,6 +325,19 @@ class PartsTab(QWidget):
             if it is not None:
                 self.partPicked.emit(it.text())
 
+    def _setup(self, des: str) -> PartSetup:
+        assert self.main.project is not None
+        return PartSetup.from_dict(self.main.project.parts.get(des))
+
+    def _store(self, des: str, s: PartSetup) -> None:
+        assert self.main.project is not None
+        setups = self.main.project.parts
+        if s.is_empty():
+            setups.pop(des, None)
+        else:
+            setups[des] = s.to_dict()
+        self.changed.emit()
+
     def _on_edit(self, item: QTableWidgetItem) -> None:
         if self._filling or self.main.project is None:
             return
@@ -217,11 +346,12 @@ class PartsTab(QWidget):
         if des_item is None:
             return
         des = des_item.text()
-        setups = self.main.project.parts
-        s = PartSetup.from_dict(setups.get(des))
+        s = self._setup(des)
         text = item.text().strip()
         if c in self._FIELD:
             name, unit = self._FIELD[c]
+            if c == self.C_P and s.mode == POWER_SINKS:
+                return
             if text:
                 v = parse_quantity(text, unit)
                 if v is None or (c == self.C_P and v < 0):
@@ -232,17 +362,166 @@ class PartsTab(QWidget):
                 setattr(s, name, v)
             else:
                 setattr(s, name, None)
+            s.auto.pop(name, None)          # the user's now
         elif c == self.C_PKG:
             s.package = text or None
         elif c == self.C_EX:
             s.excluded = item.checkState() == Qt.CheckState.Checked
+        elif c == self.C_SIMPLE:
+            s.power_mode = (POWER_SIMPLE if item.checkState() == Qt.CheckState.Checked
+                            else POWER_SINKS)
+            self._sink_part = des
         else:
             return
-        if s.is_empty():
-            setups.pop(des, None)
+        self._store(des, s)
+
+    # --- the sinks of one part ------------------------------------------------------
+
+    def _on_select(self) -> None:
+        rows = {i.row() for i in self.table.selectedItems()}
+        des = None
+        if len(rows) == 1:
+            it = self.table.item(rows.pop(), self.C_DES)
+            des = it.text() if it is not None else None
+        self._sink_part = des
+        self._show_sinks(des)
+
+    def _show_sinks(self, des: str | None) -> None:
+        self._filling_sinks = True
+        p = getattr(self, "_parts", {}).get(des) if des else None
+        on = p is not None and self.main.project is not None
+        for w in (self.sinks, self.add_sink, self.del_sink, self.find_sinks):
+            w.setEnabled(on)
+        if not on or p is None:
+            self.sink_box.setTitle("Supply sinks")
+            self.sinks.setRowCount(0)
+            self.sink_total.setText("")
+            self.sink_info.setText("Select a part above to see or edit its supply sinks.")
+            self._filling_sinks = False
+            return
+        s = self._setup(p.designator)
+        self.sink_box.setTitle(f"Supply sinks of {p.designator}")
+        mode = ("its power is the sum of these" if s.mode == POWER_SINKS else
+                "Simple is ticked, so its single power figure is used; untick it to use "
+                "these")
+        self.sink_info.setText(
+            f"Each rail {p.designator} draws from, with the rail's voltage and the worst-case "
+            f"current; {mode}. An Output (a regulator's output rail) is subtracted: a "
+            "regulator dissipates what it draws less what it delivers.")
+        t = self.sinks
+        t.setRowCount(len(s.sinks))
+        for r, k in enumerate(s.sinks):
+            t.setItem(r, self.S_NET, QTableWidgetItem(k.net))
+            t.setItem(r, self.S_PINS, QTableWidgetItem(k.pins))
+            t.setItem(r, self.S_V, QTableWidgetItem(_fmt(k.voltage_v, ".4g")))
+            t.setItem(r, self.S_I, QTableWidgetItem(_fmt(k.current_a, ".4g")))
+            out = QTableWidgetItem("")
+            out.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                         | Qt.ItemFlag.ItemIsSelectable)
+            out.setCheckState(Qt.CheckState.Checked if k.delivers else Qt.CheckState.Unchecked)
+            t.setItem(r, self.S_OUT, out)
+            pw = k.power_w
+            t.setItem(r, self.S_P, _ro("" if pw is None else f"{-pw if k.delivers else pw:.4g}",
+                                       pw))
+            note = _ro(k.note)
+            note.setToolTip(k.note)
+            t.setItem(r, self.S_NOTE, note)
+        t.resizeColumnsToContents()
+        t.horizontalHeader().setSectionResizeMode(self.S_NOTE, QHeaderView.ResizeMode.Stretch)
+        total, problems = sinks_power(s.sinks)
+        if not s.sinks:
+            self.sink_total.setText("No sinks")
+        elif total is None:
+            self.sink_total.setText("Total: not known (" + "; ".join(problems) + ")")
         else:
-            setups[des] = s.to_dict()
-        self.changed.emit()
+            self.sink_total.setText(f"Total {total:.4g} W")
+        self._filling_sinks = False
+
+    def _on_sink_edit(self, item: QTableWidgetItem) -> None:
+        if getattr(self, "_filling_sinks", False) or self._sink_part is None \
+                or self.main.project is None:
+            return
+        des = self._sink_part
+        s = self._setup(des)
+        r, c = item.row(), item.column()
+        if not 0 <= r < len(s.sinks):
+            return
+        k = s.sinks[r]
+        text = item.text().strip()
+        if c == self.S_NET:
+            k.net = text
+        elif c == self.S_PINS:
+            k.pins = text
+        elif c in (self.S_V, self.S_I):
+            unit = "V" if c == self.S_V else "A"
+            v = parse_quantity(text, unit) if text else None
+            if text and v is None:
+                self.main.statusBar().showMessage(f"{des}: '{text}' is not a value in {unit}",
+                                                  6000)
+                self._show_sinks(des)
+                return
+            if c == self.S_V:
+                k.voltage_v = v
+            else:
+                if v is not None and v < 0:
+                    self.main.statusBar().showMessage(
+                        f"{des}: a current is positive; tick Output for a rail the part feeds",
+                        6000)
+                    self._show_sinks(des)
+                    return
+                k.current_a = v
+            k.note = "entered"
+        elif c == self.S_OUT:
+            k.delivers = item.checkState() == Qt.CheckState.Checked
+        else:
+            return
+        s.auto.pop("sinks", None)
+        self._store(des, s)
+
+    def _on_add_sink(self) -> None:
+        if self._sink_part is None or self.main.project is None:
+            return
+        s = self._setup(self._sink_part)
+        s.sinks.append(Sink(note="entered"))
+        if s.power_mode is None and len(s.sinks) == 1 and s.power_w is not None:
+            s.power_mode = POWER_SIMPLE     # keep the figure until the user switches
+        self._store(self._sink_part, s)
+
+    def _on_del_sink(self) -> None:
+        if self._sink_part is None or self.main.project is None:
+            return
+        rows = sorted({i.row() for i in self.sinks.selectedItems()}, reverse=True)
+        if not rows:
+            return
+        s = self._setup(self._sink_part)
+        for r in rows:
+            if 0 <= r < len(s.sinks):
+                del s.sinks[r]
+        self._store(self._sink_part, s)
+
+    def _on_find_sinks(self) -> None:
+        board = getattr(self.main, "board", None)
+        if self._sink_part is None or self.main.project is None or board is None:
+            return
+        from heta.autosetup.classify import suggest
+        from heta.autosetup.design import design_parts
+        part = next((p for p in design_parts(board) if p.designator == self._sink_part), None)
+        if part is None:
+            return
+        sug = next((x for x in suggest([part]).suggestions
+                    if x.designator == self._sink_part), None)
+        found = [k for k in (sug.sinks if sug else []) if not k.delivers]
+        if not found:
+            self.main.statusBar().showMessage(
+                f"{self._sink_part}: no supply pins (VCC, VDD, VS ...) with names found", 6000)
+            return
+        s = self._setup(self._sink_part)
+        have = {k.net for k in s.sinks}
+        for k in found:
+            if k.net not in have:
+                k.note = k.note.replace("; current: no data sheet, enter it", "")
+                s.sinks.append(k)
+        self._store(self._sink_part, s)
 
 
 # --- Stackup ------------------------------------------------------------------------

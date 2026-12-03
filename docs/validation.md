@@ -2,8 +2,9 @@
 
 What HETA's thermal model has been checked against, with the numbers. The
 cases are the tests' own (`tests/test_fem_closed_form.py`,
-`tests/test_convection.py`, `tests/test_fypa_crosscheck.py`), and
-`uv run python tools/validation_numbers.py` prints the tables below again.
+`tests/test_convection.py`, `tests/test_fypa_crosscheck.py`,
+`tests/test_jedec.py`), and `uv run python tools/validation_numbers.py`
+prints the tables below again.
 
 These checks show that the **solver solves its equations correctly**: the
 discretisation, the layer coupling, the boundary conditions and the
@@ -48,9 +49,9 @@ case node (the JEDEC two-resistor model). The elements are linear (P1).
 * **Two plies in series**: heat into the top sheet, out only through the
   bottom face; the top-to-bottom difference is `q'' Σ t/k`.
 * **Fin**: a 100 × 2 mm, 35 µm copper strip (k 390 W/(m·K)), `h` 10 on both
-  faces, its base held 10 K over ambient, tip convecting: the textbook fin
-  with a convecting tip (Incropera §3.6, extended surfaces). The base heat converges as the mesh is refined (0.019 % → 0.002 % →
-  0.000 %).
+  faces, its base held 10 K over ambient, tip adiabatic (the model has no
+  edge losses): the textbook fin, Incropera Table 3.4 case B. The base heat
+  converges as the mesh is refined (0.019 % → 0.002 % → 0.000 %).
 * **Annular fin**: a copper disc, r 5–40 mm, hub held 10 K up, rim adiabatic
   (modified Bessel functions, Incropera §3.6). The 0.1 % is the 256-sided
   polygon standing in for the circles and the 0.5 mm² mesh.
@@ -59,6 +60,123 @@ case node (the JEDEC two-resistor model). The elements are linear (P1).
   radiation, solved with `brentq`. This checks the **iteration** (it converges
   to the temperature at which the correlation and radiation carry the power
   away), not the correlation itself.
+
+## Spreading resistance
+
+Heat entering through a small area has to spread before the board can shed
+it; the extra temperature this costs is the spreading resistance, and it
+sets a hot part's board temperature. Two exact solutions, both in
+`heta/thermal/closed_form.py`:
+
+* **In a thin plate** (`plate_disc_source`): 1 W uniformly into a 2 mm
+  radius disc at the centre of a 35 µm copper disc of radius 40 mm, `h` 10 on
+  both faces, edge adiabatic. The fin equation solved piecewise in modified
+  Bessel functions (I₀ inside the source; I₀ and K₀ outside, zero slope at
+  the rim; temperature and slope continuous at the source's edge). This is
+  exactly what one HETA sheet represents.
+* **Through a thick disc** (`slab_disc_source`): 1 W into a 1 mm radius
+  source on the top of an isotropic disc, r 20 mm, 1.6 mm thick, k 1 W/(m·K),
+  the rest of the top and the edge adiabatic, `h` 10 below. The exact
+  separation-of-variables series in J₀(λₙr), J₁(λₙb) = 0 (4000 terms), the
+  form used for spreading in flux channels by Yovanovich and co-workers. HETA
+  represents a thick layer by sheets, so the disc is cut into n sheets; each
+  sheet's node stands for its mid-depth, so the exact answer is taken at
+  half a sheet's depth.
+
+The two derivations check each other: the thick-disc series for the thin
+copper disc gives 37.3499 K against the plate solution's 37.3475 K (the
+difference is the copper's own through-thickness resistance).
+
+| Spreading | HETA | Reference | Unit | Error |
+|---|---|---|---|---|
+| Thin plate, mean rise over the 2 mm source | 37.3182 | 37.3475 | K | −0.078 % |
+| Thin plate, centre rise | 40.2522 | 40.2336 | K | +0.046 % |
+| Thick disc, 1 sheet, mesh 0.05 mm² | 312.376 | 298.435 | K | +4.671 % |
+| Thick disc, 2 sheets, mesh 0.05 mm² | 345.187 | 341.969 | K | +0.941 % |
+| Thick disc, 4 sheets, mesh 0.05 mm² | 375.534 | 376.806 | K | −0.337 % |
+| Thick disc, 8 sheets, mesh 0.05 mm² | 396.063 | 399.368 | K | −0.828 % |
+| Thick disc, 8 sheets, mesh 0.02 mm² | 398.949 | 399.368 | K | −0.105 % |
+| Thick disc, 16 sheets, mesh 0.02 mm² | 411.519 | 412.443 | K | −0.224 % |
+
+What this means for a board: HETA has one sheet per copper layer, so the
+laminate between two copper layers is one "cut". Spreading *within* a layer
+is exact to the mesh. Spreading *through* a thick laminate from a source
+smaller than the laminate is thick is represented coarsely: with one sheet
+the error here is 5 %, and it falls below 1 % from four sheets. On a
+typical board the copper layers are 0.1–0.5 mm apart and a part's pads are
+larger than that, which is the regime where the layered model is close; a
+small hot source over a thick core (a 1 mm pad over 1.5 mm of FR-4 with no
+copper between) is where it is coarsest. The 16-sheet row's −0.22 % is the
+in-plane mesh again (the 1 mm source needs a finer mesh as the sheets
+thin).
+
+## JEDEC θJA
+
+The whole chain (board model, convection, radiation and the two-resistor
+package model) against data-sheet θJA. Each library package
+(`heta/data/packages.json`, one example part each, all Texas Instruments
+data sheets) sits alone at the centre of a JESD51-7 high-effective-
+conductivity (2s2p) board built in code (`tests/jedec_board.py`), in still
+air, board horizontal, with the power that gives about 40 K at the data
+sheet's θJA. HETA's θJA is (Tj − Ta) / P.
+
+The board, as vendor application notes summarise the standards (the JEDEC
+documents themselves could not be downloaded): 114.3 × 76.2 mm, 1.6 mm FR-4;
+2 oz top traces, 0.254 mm wide, running 25 mm out from each lead; two solid
+1 oz buried planes, 74.2 mm square, not connected to the part; for an
+exposed pad (JESD51-5), 0.3 mm vias on a 1.2 mm array, 25 µm plating,
+joined to the upper plane only (Renesas TB379 Appendix A; TI SZZA017A and
+SPRA953; NXP's thermal addenda). **Assumed**: the planes 0.525 mm below
+each surface (TI's JEDEC-style board in SLMA002H; the sources do not give
+it), the traces running straight out, the land patterns (IPC-style nominal
+sizes, not the vendors' own), and the laminate (HETA's default FR-4). The
+vendors' θJA come from their own detailed simulations of this board.
+
+| Package (JESD51-7, still air) | Data sheet θJA | HETA θJA | Error | Model | All-pads θJB path |
+|---|---|---|---|---|---|
+| SOT-23-5 | 181.9 | 161.0 | −11.5 % | FEM + 2R | |
+| SOT-23-6 | 92.6 | 81.7 | −11.8 % | FEM + 2R | |
+| SOIC-8 | 124.7 | 109.8 | −12.0 % | FEM + 2R | |
+| VSSOP-8 | 181.4 | 156.7 | −13.6 % | FEM + 2R | |
+| TSSOP-14 | 124.7 | 115.6 | −7.3 % | FEM + 2R | |
+| TSSOP-16 | 103.1 | 83.3 | −19.2 % | FEM + 2R | |
+| TSSOP-20 | 99.7 | 80.6 | −19.1 % | FEM + 2R | |
+| HTSSOP-16 PowerPAD + vias | 40.5 | 38.8 | −4.2 % | FEM + 2R (exposed pad) | 53.8 (+33 %) |
+| WQFN-16 4x4 + vias | 37.2 | 46.3 | +24.5 % | FEM + 2R (exposed pad) | 46.4 (+25 %) |
+| VQFN-16 3x3 + vias | 45.0 | 51.7 | +15.0 % | FEM + 2R (exposed pad) | 50.6 (+12 %) |
+| VQFN-20 5x5 + vias | 32.5 | 34.8 | +7.2 % | FEM + 2R (exposed pad) | 37.4 (+15 %) |
+| SOT-223 | 61.6 | 61.3 | −0.4 % | FEM + 2R | |
+| TO-252 (DPAK) + vias | 45.1 | 26.0 | −42.4 % | FEM + 2R (exposed pad) | 51.2 (+14 %) |
+| TO-252 (DPAK), no vias | 45.1 | 49.6 | +10.1 % | FEM + 2R (exposed pad) | 67.5 (+50 %) |
+| TO-263 (D2PAK) + vias | 41.3 | 19.6 | −52.6 % | FEM + 2R (exposed pad) | 39.7 (−4 %) |
+| TO-263 (D2PAK), no vias | 41.3 | 29.8 | −28.0 % | FEM + 2R (exposed pad) | 47.6 (+15 %) |
+
+(°C/W. The last column is the same part with its junction joined to all its
+pads through θJB instead of to its exposed pad through θJC(bottom).)
+
+What it shows:
+
+* **Leaded packages** come out 0 to 19 % below the data sheet: HETA runs a
+  little cool on this board. Likely causes, in no established order: the
+  assumed land patterns and straight traces (the vendors' fan-out differs),
+  the plane depth, the FR-4 conductivity, the correlations, and the
+  two-resistor model itself (θJB is measured to the board near the package,
+  so joining it to the pads counts some board spreading twice).
+* **Exposed-pad packages** with JESD51-5 vias land within −4 to +25 %. The
+  exposed-pad path (θJC(bottom) to the pad) is clearly better than the
+  all-pads θJB path for the PowerPAD and the VQFN-20 and about even for the
+  others, so it is HETA's default (`exposed_pad_path`).
+* **DPAK and D2PAK** depend on what is under the tab, which the data sheet
+  does not say. With JESD51-5 vias the exposed-pad path is far too cool
+  (−42 and −53 %); without vias it gives +10 and −28 %. The board under a
+  tab dominates its θJA, so for these packages HETA's answer is only as good
+  as the board you give it.
+
+`tests/test_jedec.py` checks four leaded packages to ±25 %, the PowerPAD to
+±10 % (and that the exposed-pad path beats the all-pads one there) and the
+VQFN-20 to ±25 %. This is a plausibility check of the whole chain, not a
+validation to a known answer: the data sheets' θJA are themselves
+simulations, and the land patterns are approximate.
 
 ## Convection correlations
 
@@ -70,9 +188,13 @@ Heat and Mass Transfer*, 6th ed.: Churchill–Chu for a vertical plate (eq.
 flow over a flat plate (eqs. 7.30 and 7.38). Outside a correlation's range
 HETA still uses it and says so ("outside its range") in the results. Air
 properties are Incropera's Table A.4, interpolated in temperature; the 300,
-350 and 400 K rows were checked against a second copy of the table, the 250
-and 450 K rows only for internal consistency (ν = μ/ρ, α = k/(ρ c_p),
-Pr = ν/α).
+350 and 400 K rows were checked against a second copy of the table. The 250
+and 450 K rows were checked against a second source (Engineering ToolBox,
+"Dry air properties", read 2 Dec 2026): ν, k, α and Pr agree within 2.2 %
+(at 250 / 450 K: ν −1.1 / −2.2 %, k −0.1 / −0.5 %, α −1.1 / −1.8 %, Pr
+0.0 / −0.3 %). Density differs by 1.2–1.3 % (the second source matches the
+ideal gas, Incropera's table is lower); the correlations use ν, k, α and Pr,
+not density.
 
 `tests/test_convection.py` checks the correlations by hand: Churchill–Chu at
 Ra 10⁶, Pr 0.71 gives Nu 16.558; it matches the laminar-range form of the
@@ -113,6 +235,39 @@ development machine (MKL PARDISO, six coefficient iterations, energy balance err
 8 × 10⁻⁷ W). Radiation carried about twice the convection there: at a few
 watts over a large board radiation is not a correction to leave out.
 
+## Auto Setup on real data sheets
+
+Auto Setup's parsers were tried on 20 Texas Instruments data sheets (read
+with pypdf, kept local, not in the repository): drv8833, lm1117, lm2775,
+lm324b, lm358b, lmr33630, msp430fr5994, opa2192, sn74hc245, tl431, tlv1117,
+tlv70033 (not a readable PDF: reported), tlv755p, tlv9001, tps54560,
+tps563201, tps62130, tps62840, tps7a02, tps7a47. The thermal information
+table was read in 17, with the package names and pin counts of the columns
+in most; each value read was compared by eye with the data sheet's own row.
+Supply-current rows were found in 14 (none in the microcontroller's first 30
+pages, the op amps opa2192 and tlv9001, the reference tl431, tps7a47 and the
+unreadable file).
+
+On a synthetic board with five of these parts (`tps563201` buck 12 V to 5 V,
+`lm1117` 5 V to 3.3 V, `sn74hc245`, `drv8833`, `lm358b`, pins named as in
+their data sheets), Auto Setup found:
+
+| Part | Found | Data sheet row |
+|---|---|---|
+| LM1117 (SOT-223) | linear regulator, Iq 10 mA; θJC 42.5, θJB 10.4; Tj max 125 | "Quiescent current … over the junction temperature range … 10" mA max; SOT-223 column; recommended operating TJ 0–125 °C |
+| TPS563201 (SOT-23-6) | switcher, Iq 500 µA, efficiency 85 % assumed; θJC 48.5, θJB 15.5 | "VIN current … TPS563201 120 200 µA TPS563208 350 500": the largest, the '08 variant's |
+| SN74HC245 (TSSOP-20) | VCC 160 µA; θJC 34.0, θJB 50.7; Tj 150 | ICC max 160 µA; TSSOP column; absolute maximum |
+| DRV8833 (HTSSOP-16) | VM 3 mA; θJC 32.9, θJB 28.8, θJC(bot) 4.8; Tj 150 | IVM max 3 mA; HTSSOP column |
+| LM358B (SOIC-8) | V+ 2 mA (1 mA per amplifier × 2) | IQ per amplifier max 1000 µA at 30 V |
+
+What this shows, and its limits: the values come from the right rows, but
+"worst" is the largest number in a row, which can belong to a sibling
+variant (TPS563208 above) or a harsher condition than yours; a motor
+driver's supply current leaves out its output stage's loss; and a
+regulator's loss is only as good as the loads found on its output. Each
+value is shown with its text for review, and `tests/test_autosetup.py`
+checks the parsers on synthetic data sheets in this layout.
+
 ## Not yet validated
 
 * **Against a measured board.** No comparison with thermocouple or IR
@@ -121,7 +276,6 @@ watts over a large board radiation is not a correction to leave out.
 * **The two-resistor package model** against a detailed package model or a
   measurement. ROHM puts its typical error at 10–30 % on the junction rise
   ("Two-resistor model for thermal simulation").
-* **Against JEDEC's θJA test.** A natural next case: the JESD51-7 high-K
-  board (1.6 mm, two buried 1 oz planes; JESD51-3 for the low-K board, 1.57
-  mm) in still air, board horizontal, compared with a data sheet's θJA. See
-  the next steps in the handoff report.
+* **Against a JEDEC θJA measurement.** The θJA comparison above is against
+  the vendors' simulations, with approximate land patterns; the JESD51-3
+  (1s) board has not been tried.

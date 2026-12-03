@@ -156,8 +156,37 @@ def render_pdf(r: Report) -> bytes:
         f"({sv['iterations']} iterations, "
         f"{'converged' if sv['converged'] else 'NOT converged'}); energy balance error "
         f"{sv['balance_error_w']:.2g} W.", st["muted"]))
+    keys = ("case to air", "vias", "laminate", "board face to air", "sideways")
+    route_rows = [[p["designator"], f"{p['power_w']:.3g}"]
+                  + [f"{p['routes'].get(k, 0.0):.3g}" for k in keys]
+                  + [f"{100 * p['routes'].get('vias', 0.0) / p['power_w']:.0f} %"]
+                  for p in r.parts if p.get("routes") and p["power_w"]]
+    if route_rows:
+        story.append(Paragraph("Each part's heat routes (W)", st["h3"]))
+        story.append(Paragraph(
+            "Net flows out of each part's footprint on its mounting layer; a neighbour's heat "
+            "passing through mixes in. Via share: the share of its power going down its vias.",
+            st["muted"]))
+        story.append(_table(["Part", "Power", "Case to air", "Vias", "Laminate",
+                             "Board face", "Sideways", "Via share"], route_rows))
 
-    story.append(Paragraph("6 · Conditions and stackup", st["h2"]))
+    n = 6
+    if r.scenarios:
+        story.append(Paragraph(f"{n} · Scenarios", st["h2"]))
+        n += 1
+        for sc in r.scenarios:
+            story.append(Paragraph(esc(sc["scenario"]["name"]), st["h3"]))
+            for c in sc["changes"] or ["no changes"]:
+                story.append(Paragraph("• " + esc(c), st["body"]))
+            story.append(Paragraph(esc(sc["summary"]), st["body"]))
+            story.append(_table(["Part", "As designed (°C)", "Scenario (°C)", "Change (K)",
+                                 "Status"],
+                                [[p["designator"], _f(p["base_t_c"]), _f(p["t_c"]),
+                                  f"{p['delta_k']:+.1f}",
+                                  f"{p['base_status']} to {p['status']}"]
+                                 for p in sc["parts"]]))
+
+    story.append(Paragraph(f"{n} · Conditions and stackup", st["h2"]))
     story.append(_table(["Condition", "Value"], [list(c) for c in r.conditions],
                         widths=[45 * mm, 120 * mm]))
     story.append(Spacer(1, 3 * mm))
@@ -168,7 +197,7 @@ def render_pdf(r: Report) -> bytes:
                           f"{p.k_z:g}", p.source] for p in r.stackup],
                         widths=[30 * mm, 22 * mm, 16 * mm, 40 * mm, 18 * mm, 18 * mm, None]))
 
-    story.append(Paragraph("7 · Checklist", st["h2"]))
+    story.append(Paragraph(f"{n + 1} · Checklist", st["h2"]))
     if r.gaps:
         story.append(_table(["Priority", "Item", "Detail"],
                             [[g["priority"], g["title"] + (" (dismissed)" if g["dismissed"]
@@ -178,7 +207,7 @@ def render_pdf(r: Report) -> bytes:
     else:
         story.append(Paragraph("Nothing open.", st["muted"]))
 
-    story.append(Paragraph("8 · Accuracy, assumptions and limits", st["h2"]))
+    story.append(Paragraph(f"{n + 2} · Accuracy, assumptions and limits", st["h2"]))
     for a in r.accuracy:
         story.append(Paragraph("• " + esc(a), st["body"]))
     story.append(Paragraph("Assumptions", st["h3"]))

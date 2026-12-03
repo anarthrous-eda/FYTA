@@ -1,8 +1,10 @@
 """Print the numbers of docs/validation.md: HETA's finite-element model
-against closed-form solutions and FYPA's grid solver, using the very cases
-the tests check (tests/test_fem_closed_form.py, tests/test_fypa_crosscheck.py).
+against closed-form solutions, FYPA's grid solver and data-sheet theta_JA on
+a JEDEC board, using the very cases the tests check
+(tests/test_fem_closed_form.py, tests/test_fypa_crosscheck.py,
+tests/test_jedec.py).
 
-    uv run python tools/validation_numbers.py
+    uv run python tools/validation_numbers.py [--no-jedec]
 """
 from __future__ import annotations
 
@@ -20,9 +22,12 @@ from heta.thermal.fem import FACE_VERTICAL, H_NATURAL, FixedRegion  # noqa: E402
 from tests.test_fem_closed_form import (  # noqa: E402
     FIN_XS,
     K_CU,
+    _disc_source_model,
     _fin_case,
     _sheet_model,
+    _source_mean,
     _uniform_heat,
+    slab_case,
 )
 from tests.test_fypa_crosscheck import _fypa, _heta  # noqa: E402
 
@@ -80,6 +85,19 @@ def main() -> None:
         cf.isothermal_plate_rise(2.0, 0.01, FACE_VERTICAL, FACE_VERTICAL, 0.1, 25.0, 0.9), "K")
 
     print()
+    print("| Spreading | HETA | Reference | Unit | Error |")
+    print("|---|---|---|---|---|")
+    m, src = _disc_source_model(40.0, 2.0, 1, K_CU * 35e-6, 0.0, 10.0, 10.0, 0.1, 1.0)
+    r = m.solve(25.0)
+    centre, mean_src, _ = cf.plate_disc_source(1.0, 2e-3, 40e-3, K_CU, 35e-6, 20.0)
+    row("Thin plate, mean rise over the 2 mm source", _source_mean(m, r, src) - 25.0,
+        mean_src, "K")
+    row("Thin plate, centre rise", float(r.t_nodes[0][m.mesh.points[0]]) - 25.0, centre, "K")
+    for n, area in ((1, 0.05), (2, 0.05), (4, 0.05), (8, 0.05), (8, 0.02), (16, 0.02)):
+        got, exact = slab_case(n, area)
+        row(f"Thick disc, {n} sheet(s), mesh {area} mm², mean source rise", got, exact, "K")
+
+    print()
     print("| FYPA cross-check (60 mm, 2 layers, 5 mm 1 W patch) | HETA | FYPA 1 mm | "
           "FYPA 0.5 mm | FYPA 0.25 mm |")
     print("|---|---|---|---|---|")
@@ -92,6 +110,29 @@ def main() -> None:
         print(f"| {n} | {h[i]:.4f} | {fy[1.0][i]:.4f} | {fy[0.5][i]:.4f} | "
               f"{fy[0.25][i]:.4f} |")
     print(f"\n({time.perf_counter() - t0:.1f} s)")
+    if "--no-jedec" not in sys.argv:
+        jedec()
+
+
+def jedec() -> None:
+    from tests.jedec_board import LANDS, theta_ja
+    print()
+    print("| Package (JESD51-7, still air) | Data sheet θJA | HETA θJA | Error | Model | "
+          "All-pads θJB path |")
+    print("|---|---|---|---|---|---|")
+    for pkg, (_lands, vias) in LANDS.items():
+        ja, ds, lvl = theta_ja(pkg)
+        alt = ""
+        if "exposed" in lvl:
+            ja2, _, _ = theta_ja(pkg, exposed_pad_path=False)
+            alt = f"{ja2:.1f} ({100 * (ja2 / ds - 1):+.0f} %)"
+        print(f"| {pkg}{' + vias' if vias else ''} | {ds:.1f} | {ja:.1f} | "
+              f"{100 * (ja / ds - 1):+.1f} % | {lvl} | {alt} |")
+    for pkg in ("TO-252 (DPAK)", "TO-263 (D2PAK)"):
+        for ep in (True, False):
+            ja, ds, lvl = theta_ja(pkg, exposed_pad_path=ep, vias=False)
+            print(f"| {pkg}, no vias | {ds:.1f} | {ja:.1f} | {100 * (ja / ds - 1):+.1f} % | "
+                  f"{lvl} | |")
 
 
 if __name__ == "__main__":

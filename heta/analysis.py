@@ -32,8 +32,8 @@ import numpy as np
 
 from heta.parts import ResolvedPart, resolve_parts
 from heta.settings import ThermalSettings
-from heta.thermal.build import BuildInfo, build_model
-from heta.thermal.fem import ThermalModel, ThermalResult
+from heta.thermal.build import BuildInfo, ModelEdits, build_model
+from heta.thermal.fem import BOARD_PATH_EP, ThermalModel, ThermalResult
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,10 @@ WARN_BUDGET = 0.85
 PASS, WARN, FAIL, UNCHECKED = "pass", "warn", "fail", "unchecked"
 LEVEL_BOARD = "FEM"
 LEVEL_2R = "FEM + 2R"
+#: The two-resistor model with the board path through the exposed pad.
+LEVEL_2R_EP = "FEM + 2R (exposed pad)"
+#: Keys of a part's heat routes (:meth:`ThermalModel.part_routes`), in order.
+ROUTE_KEYS = ("case to air", "vias", "laminate", "board face to air", "sideways")
 ACCURACY_2R = "two-resistor package model: typically 10-30 % on the junction rise"
 ACCURACY_BOARD = ("board temperature under the part; its junction is hotter by an "
                   "unknown amount")
@@ -67,12 +71,21 @@ class PartRow:
     to_case_w: float
     accuracy: str
     sources: dict[str, str] = field(default_factory=dict)
+    #: Where its heat goes (W), keyed by :data:`ROUTE_KEYS`.
+    routes: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def via_share(self) -> float | None:
+        """The share of its power that goes down the vias in its footprint."""
+        if not self.routes or self.power_w <= 0:
+            return None
+        return self.routes.get("vias", 0.0) / self.power_w
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in (
             "designator", "footprint", "side", "power_w", "level", "t_board_c", "t_case_c",
             "t_junction_c", "tj_max_c", "budget_used", "status", "to_board_w", "to_case_w",
-            "accuracy", "sources")}
+            "accuracy", "sources", "routes")}
 
 
 @dataclass
@@ -166,17 +179,22 @@ def judge(t_junction_c: float, tj_max_c: float | None, ambient_c: float
     return used, WARN if used >= WARN_BUDGET else PASS
 
 
-def _part_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[PartRow]:
+def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
+               model: ThermalModel | None = None) -> list[PartRow]:
     rows = []
     amb = result.ambient_c
+    by_des = {p.designator: p for p in model.parts} if model is not None else {}
     for rp in parts:
         pr = result.parts.get(rp.designator)
         if pr is None:
             continue
+        pt = by_des.get(rp.designator)
+        routes = model.part_routes(result, pt) if model is not None and pt is not None else {}
         if rp.two_resistor:
             used, status = judge(pr.t_junction_c, rp.tj_max_c, amb)
             tj: float | None = pr.t_junction_c
-            level, acc = LEVEL_2R, ACCURACY_2R
+            ep = pt is not None and pt.board_path == BOARD_PATH_EP
+            level, acc = (LEVEL_2R_EP if ep else LEVEL_2R), ACCURACY_2R
         else:
             used, status, tj = None, UNCHECKED, None
             level, acc = LEVEL_BOARD, ACCURACY_BOARD
@@ -189,7 +207,7 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[PartRow
             sources={"power": rp.power_from, "package": rp.package_from,
                      "package_name": rp.package.name if rp.package else "",
                      "theta_jc": rp.theta_jc_from, "theta_jb": rp.theta_jb_from,
-                     "tj_max": rp.tj_max_from}))
+                     "tj_max": rp.tj_max_from}, routes=routes))
     order = {FAIL: 0, WARN: 1, UNCHECKED: 2, PASS: 3}
     rows.sort(key=lambda r: (order[r.status], -(r.budget_used or 0.0), -r.t_board_c))
     return rows
@@ -234,10 +252,15 @@ def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = 
 def run_analysis(board, shapes: Mapping, project=None, *,
                  settings: ThermalSettings | None = None,
                  part_setups: Mapping | None = None,
+                 ply_materials: Mapping[str, str] | None = None,
+                 edits: ModelEdits | None = None,
+                 power_scale: float = 1.0,
                  progress: Callable[[str], None] | None = None,
                  cancelled: Callable[[], bool] | None = None) -> Analysis:
     """Build and solve the board model for *board* with *project*'s setup
-    (or explicit *settings* / *part_setups*, which win)."""
+    (or explicit *settings* / *part_setups* / *ply_materials*, which win).
+    *edits* and *power_scale* (every part's power multiplied) are a
+    scenario's (:mod:`heta.scenarios`)."""
     t0 = time.perf_counter()
 
     def check() -> None:
@@ -248,11 +271,16 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         settings = ThermalSettings.from_dict(project.thermal_settings if project else None)
     if part_setups is None:
         part_setups = project.parts if project else {}
-    ply_materials = project.ply_materials if project else {}
+    if ply_materials is None:
+        ply_materials = project.ply_materials if project else {}
     parts = resolve_parts(board, part_setups)
+    if power_scale != 1.0:
+        for p in parts:
+            if p.power_w is not None:
+                p.power_w *= power_scale
     check()
     model, info = build_model(board, shapes, parts, settings, ply_materials,
-                              progress=progress)
+                              progress=progress, edits=edits)
     check()
     if progress is not None:
         progress("Solving…")
@@ -262,6 +290,6 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         log.warning("The convection / radiation iteration did not converge in %d steps.",
                     result.iterations)
     return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
-                    part_rows=_part_rows(parts, result),
+                    part_rows=_part_rows(parts, result, model),
                     layer_rows=_layer_rows(model, result),
                     elapsed_s=time.perf_counter() - t0)

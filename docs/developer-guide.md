@@ -126,6 +126,10 @@ heta/
   cli.py, cli_json.py   command line; JSON documents for --json
   analysis.py           the compute core: resolve parts, build, solve, rows, margins
   checklist.py          what the design still needs (the Checklist tab, `HETA gaps`)
+  scenarios.py          saved what-ifs: a scenario's settings, parts, stackup, edits; compare
+  autosetup/            Auto Setup: design.py (pins with names), datasheets.py (PDF
+                        matching and the table parsers), classify.py (sinks, regulators,
+                        thermal columns -> PartSuggestion), pins.py (pin-name rules)
   parts.py              each part's power / package / theta values and their origin
   settings.py           operating conditions (ambient, airflow, radiation, mesh)
   project_file.py       <design>.heta beside the design (setup, never results)
@@ -159,6 +163,33 @@ temperature, so the solve repeats: the first two steps factorise the matrix
 (MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
 conjugate gradients preconditioned by that factorisation. The tolerance is
 1 mK. `docs/validation.md` has the checks.
+
+**Scenarios.** A scenario never edits the design. `heta/scenarios.py` turns
+one into the same inputs `run_analysis` already takes: merged
+`ThermalSettings`, merged part setups, a board copy with stackup overrides
+(`dataclasses.replace`), and `ModelEdits` (extra vias, layers filled with
+copper) that `build_model` applies. So a scenario is solved by the same core
+as the design, and `compare` lines the two results up part by part. The
+Scenarios tab (`viewer/scenarios_tab.py`) solves on a deep copy of the
+project in a worker thread.
+
+**Supply sinks and Auto Setup.** `PartSetup.sinks` (`heta/parts.py`) holds a
+part's rails; `power_mode` switches between them and the single `power_w`,
+and `sinks_power` sums |V| × I with outputs subtracted. `PartSetup.auto` marks
+the fields Auto Setup filled (field -> the data-sheet evidence), which
+`resolve_part` reports as `FROM_DATASHEET`; editing a field removes its mark.
+`heta/autosetup` never writes the project itself: `run_autosetup` returns
+`PartSuggestion`s and `apply_suggestions` turns the chosen ones into setups,
+keeping hand-entered values unless told to overwrite. The data-sheet parsers
+work on pypdf's text, which keeps table rows only roughly, so each value keeps
+the text it came from. `tests/test_autosetup.py` uses synthetic data sheets
+(made-up parts in TI's layout) through the `text_reader` hook, and one PDF
+written with reportlab; never commit a vendor's data sheet.
+
+**Heat routes.** `ThermalModel.part_routes` splits a part's power into net
+flows out of its footprint on the mounting layer (case to air, vias,
+laminate, board face to air, and the rest sideways). They are net flows, so
+heat from a neighbour passing through is mixed in.
 
 **Sources.** Every material and package value cites its source beside it in
 `heta/data/*.json`, and values HETA assumes say so (`assumption`). The

@@ -40,6 +40,9 @@ class ThermalSettings:
     conductor: str = mt.DEFAULT_CONDUCTOR
     via_plating_mm: float = DEFAULT_PLATING_MM
     include_vias: bool = True
+    #: Join an exposed-pad package's junction to its exposed pad through
+    #: theta_JC(bottom), instead of to all its pads through theta_JB.
+    exposed_pad_path: bool = True
     #: Largest mesh triangle (mm^2); 0 = automatic (~30 000 triangles).
     mesh_max_area_mm2: float = 0.0
     #: Copper edges are simplified by this much before meshing (mm).
@@ -101,6 +104,10 @@ class ThermalSettings:
                        "via fill not modelled.")
         else:
             out.append("Vias left out of the model.")
+        if self.exposed_pad_path:
+            out.append("Exposed-pad packages with a theta_JC(bottom): junction joined to the "
+                       "exposed pad's copper through theta_JC(bottom); their leads' path is "
+                       "left out.")
         out.append(f"Mesh: copper edges simplified by {self.mesh_simplify_mm:g} mm"
                    + (f", triangles up to {self.mesh_max_area_mm2:g} mm^2."
                       if self.mesh_max_area_mm2 > 0 else ", automatic size."))

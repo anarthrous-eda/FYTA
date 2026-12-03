@@ -245,7 +245,55 @@ def _heat(r: Report, n: int) -> str:
             f'{sv["triangles"]} triangles, {sv["barrels"]} barrels; {sv["unknowns"]} '
             f'unknowns solved in {sv["seconds"]:.1f} s ({sv["iterations"]} iterations, '
             f'{state}, {esc(str(sv["method"]))}); energy balance error '
-            f'{sv["balance_error_w"]:.2g} W.</p>')
+            f'{sv["balance_error_w"]:.2g} W.</p>' + _part_routes(r))
+
+
+def _part_routes(r: Report) -> str:
+    rows = []
+    for p in r.parts:
+        rt = p.get("routes") or {}
+        if not rt or not p["power_w"]:
+            continue
+        cells = "".join(f'<td class="num">{rt.get(k, 0.0):.3g}</td>' for k in _ROUTE_KEYS)
+        vs = 100 * rt.get("vias", 0.0) / p["power_w"]
+        rows.append(f'<tr><td>{esc(p["designator"])}</td>'
+                    f'<td class="num">{p["power_w"]:.3g}</td>{cells}'
+                    f'<td class="num">{vs:.0f} %</td></tr>')
+    if not rows:
+        return ""
+    head = "".join(f'<th class="num">{esc(k)} (W)</th>' for k in _ROUTE_KEYS)
+    return ("<h3>Each part's heat routes</h3><p class='muted'>Net heat flows out of each "
+            "part's footprint on its mounting layer: off its case top, down the vias and "
+            "through the laminate under it, off the board's face there, and sideways in the "
+            "copper (the rest). A neighbour's heat passing through mixes in. Via share: the "
+            "share of its power going down its vias, a measure of how much they do.</p>"
+            '<div class="scroll"><table><thead><tr><th>Part</th><th class="num">Power (W)'
+            f'</th>{head}<th class="num">Via share</th></tr></thead><tbody>'
+            + "".join(rows) + "</tbody></table></div>")
+
+
+_ROUTE_KEYS = ("case to air", "vias", "laminate", "board face to air", "sideways")
+
+
+def _scenarios(r: Report, n: int) -> str:
+    out = [f'<h2 id="scenarios">{n} · Scenarios</h2>',
+           '<p class="muted">Each scenario changes the setup as listed and is solved '
+           "with the same model; temperatures are the junction (FEM + 2R) or the board under "
+           "the part (FEM), against the design as it is.</p>"]
+    for sc in r.scenarios:
+        changes = "".join(f"<li>{esc(c)}</li>" for c in sc["changes"]) or \
+            "<li>no changes</li>"
+        rows = "".join(
+            f'<tr><td>{esc(p["designator"])}</td><td class="num">{_f(p["base_t_c"])}</td>'
+            f'<td class="num">{_f(p["t_c"])}</td><td class="num">{p["delta_k"]:+.1f}</td>'
+            f'<td>{esc(p["base_status"])} → {esc(p["status"])}</td></tr>'
+            for p in sc["parts"])
+        out.append(f'<h3>{esc(sc["scenario"]["name"])}</h3><ul>{changes}</ul>'
+                   f'<p>{esc(sc["summary"])}</p><div class="scroll"><table><thead><tr>'
+                   '<th>Part</th><th class="num">As designed (°C)</th>'
+                   '<th class="num">Scenario (°C)</th><th class="num">Change (K)</th>'
+                   "<th>Status</th></tr></thead><tbody>" + rows + "</tbody></table></div>")
+    return "\n".join(out)
 
 
 def _setup(r: Report, n: int) -> str:
@@ -299,7 +347,10 @@ def _signoff() -> str:
 
 
 def render_html(r: Report) -> str:
-    sections = [_parts, _inputs, _maps, _heat, _setup, _checklist, _assumptions]
+    sections = [_parts, _inputs, _maps, _heat]
+    if r.scenarios:
+        sections.append(_scenarios)
+    sections += [_setup, _checklist, _assumptions]
     body = [_header(r), _summary(r)]
     for i, fn in enumerate(sections, start=2):
         body.append(fn(r, i))

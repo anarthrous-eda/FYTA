@@ -74,6 +74,12 @@ def _flat_lut(lo: str, hi: str) -> np.ndarray:
     return np.concatenate([rgb, np.full((256, 1), 255.0)], axis=1).astype(np.uint8)
 
 
+#: The 3D view's default camera: degrees above the board (90 = top down) and
+#: turned about the vertical.
+DEFAULT_3D_PITCH_DEG = 35.0
+DEFAULT_3D_YAW_DEG = -20.0
+
+
 class BoardView(QWidget):
     """GL heatmap plus the cursor readout strip under it."""
 
@@ -89,6 +95,11 @@ class BoardView(QWidget):
         # FYPA's viewer exaggerates z tenfold for real stackups; HETA's 3D
         # spacing is already chosen for legibility.
         self.viewer.set_vertical_exaggeration(1.0)
+        # FYPA's viewer starts 3D looking straight down (pitch 89 deg), which
+        # hides the stack; HETA's 3D view exists to show the stack, so its
+        # default pose (also what 0 resets to) is tilted and turned.
+        self.viewer._CAM_DEFAULT_PITCH_DEG = DEFAULT_3D_PITCH_DEG
+        self.viewer._CAM_DEFAULT_YAW_DEG = DEFAULT_3D_YAW_DEG
         self.viewer.mouseHoveredAt.connect(self._on_hover)
         self.viewer.clicked.connect(self.clicked.emit)
         lay.addWidget(self.viewer, 1)

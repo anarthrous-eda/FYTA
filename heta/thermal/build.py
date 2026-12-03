@@ -18,7 +18,14 @@ settings (:class:`heta.settings.ThermalSettings`).
 * **Parts:** a dissipating part's power goes to the board under its pads on
   its mounting side; with theta_JC and theta_JB it is a two-resistor model
   whose case top covers the board under its body (from the package's body
-  size, else the pads' extent).
+  size, centred on the pads, else the pads' extent).
+* **Exposed pads:** a package with a theta_JC(bottom) whose footprint has an
+  exposed pad (one pad at least :data:`EP_AREA_RATIO` times the area of any
+  other) can join its junction to that pad's copper through theta_JC(bottom)
+  instead of to all its pads through theta_JB
+  (:attr:`~heta.settings.ThermalSettings.exposed_pad_path`).
+* **Edits** (:class:`ModelEdits`, from a scenario): extra plated vias through
+  the whole board, and copper layers made solid copper over the board.
 * **Faces:** horizontal boards have a hot-face-up top and hot-face-down
   bottom with L = area / perimeter; vertical boards use Churchill-Chu with
   the outline's height (y extent) as L.
@@ -39,13 +46,38 @@ from heta.parts import ResolvedPart
 from heta.settings import ThermalSettings
 from heta.thermal import materials as mt
 from heta.thermal.convection import FACE_DOWN, FACE_UP, FACE_VERTICAL
-from heta.thermal.fem import Barrel, Face, PartThermal, SheetLayer, ThermalModel
+from heta.thermal.fem import (
+    BOARD_PATH_EP,
+    Barrel,
+    Face,
+    PartThermal,
+    SheetLayer,
+    ThermalModel,
+)
 from heta.thermal.mesh import build_mesh
 
 log = logging.getLogger(__name__)
 
 #: Altium's multi-layer pad layer id (through-hole pads).
 MULTI_LAYER_ID = 74
+#: A pad is a part's exposed pad when its area is at least this many times
+#: every other pad's. (A heuristic: an exposed pad or tab is several times a lead's
+#: pad, a QFN's thermal pad ten times or more.)
+EP_AREA_RATIO = 2.5
+#: Label of a barrel a scenario added.
+SCENARIO_VIA = "scenario via"
+
+
+@dataclass
+class ModelEdits:
+    """Changes a scenario makes to the board before it is meshed.
+
+    ``vias``: ``(x_mm, y_mm, drill_mm)`` of extra plated vias through every
+    layer (their pads' copper is not added: on a pad or a pour it is there
+    already). ``filled_layer_ids``: copper layers made solid copper over the
+    whole board."""
+    vias: list[tuple[float, float, float]] = field(default_factory=list)
+    filled_layer_ids: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -57,6 +89,9 @@ class BuildInfo:
     parts_modelled: list[str] = field(default_factory=list)
     parts_two_resistor: list[str] = field(default_factory=list)
     parts_unplaced: list[str] = field(default_factory=list)
+    #: Parts joined to the board through their exposed pad (theta_JC bottom).
+    parts_exposed_pad: list[str] = field(default_factory=list)
+    n_scenario_vias: int = 0
     face_length_m: float = 0.0
     notes: list[str] = field(default_factory=list)
 
@@ -187,6 +222,19 @@ def _part_geometry(board, comp_index: int, mount_lid: int,
                    body_mm: tuple[float, float] | None
                    ) -> tuple[BaseGeometry, BaseGeometry]:
     """``(pads, body)`` polygons of a part on its mounting layer."""
+    pads, body, _ep = part_shapes(board, comp_index, mount_lid, body_mm)
+    return pads, body
+
+
+def part_shapes(board, comp_index: int, mount_lid: int,
+                body_mm: tuple[float, float] | None
+                ) -> tuple[BaseGeometry, BaseGeometry, BaseGeometry | None]:
+    """``(pads, body, exposed pad or None)`` of a part on its mounting layer.
+
+    The body is the package's size, turned with the part and centred on the
+    middle of its pads' extent in the part's own frame: a footprint's origin
+    is often pin 1 or a connector's corner, not the body's centre. Without a
+    package size, the pads' minimum rotated rectangle."""
     from shapely import affinity
 
     from heta.geometry.altium_geometry import _pad_polygon
@@ -202,22 +250,42 @@ def _part_geometry(board, comp_index: int, mount_lid: int,
             pads.append(g)
     pad_geom = shapely.union_all(pads) if pads else shapely.Polygon()
     comp = board.extract.pcb_components[comp_index]
+    cx, cy = comp.center.x, comp.center.y
+    bx, by = cx, cy
+    if not pad_geom.is_empty:
+        local = affinity.rotate(pad_geom, -comp.rotation_deg, origin=(cx, cy))
+        x0, y0, x1, y1 = local.bounds
+        mid = affinity.rotate(shapely.Point(0.5 * (x0 + x1), 0.5 * (y0 + y1)),
+                              comp.rotation_deg, origin=(cx, cy))
+        bx, by = mid.x, mid.y
     if body_mm is not None:
         lx, ly = body_mm
         body = shapely.box(-lx / 2, -ly / 2, lx / 2, ly / 2)
         body = affinity.rotate(body, comp.rotation_deg, origin=(0, 0))
-        body = affinity.translate(body, comp.center.x, comp.center.y)
+        body = affinity.translate(body, bx, by)
     elif not pad_geom.is_empty:
         body = pad_geom.minimum_rotated_rectangle
     else:
-        body = shapely.Point(comp.center.x, comp.center.y).buffer(0.5)
-    return pad_geom, body
+        body = shapely.Point(cx, cy).buffer(0.5)
+    return pad_geom, body, exposed_pad(pads)
+
+
+def exposed_pad(pads: list[BaseGeometry]) -> BaseGeometry | None:
+    """The exposed (thermal) pad among a part's pad polygons: the largest,
+    when it is at least :data:`EP_AREA_RATIO` times every other's area."""
+    if len(pads) < 2:
+        return None
+    by_area = sorted(pads, key=lambda g: g.area, reverse=True)
+    if by_area[0].area >= EP_AREA_RATIO * by_area[1].area:
+        return by_area[0]
+    return None
 
 
 def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 parts: list[ResolvedPart], settings: ThermalSettings,
                 ply_materials: Mapping[str, str] | None = None,
-                progress: Callable[[str], None] | None = None
+                progress: Callable[[str], None] | None = None,
+                edits: ModelEdits | None = None
                 ) -> tuple[ThermalModel, BuildInfo]:
     def say(msg: str) -> None:
         log.info(msg)
@@ -232,6 +300,16 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     outline = board_outline(board)
     copper = layer_copper(shapes, layer_ids)
     barrels = _barrels(board, layer_ids, settings)
+    if edits is not None:
+        for li, lid in enumerate(layer_ids):
+            if lid in edits.filled_layer_ids:
+                copper[li] = outline
+                info.notes.append(f"{layers[li].name}: solid copper over the whole board "
+                                  "(scenario).")
+        for x, y, drill in edits.vias:
+            barrels.append((x, y, 0, n_l - 1, _barrel_area(drill, settings.via_plating_mm),
+                            SCENARIO_VIA))
+        info.n_scenario_vias = len(edits.vias)
     info.n_barrels = len(barrels)
 
     # Part geometry first: pad edges and bodies are already in the copper,
@@ -257,8 +335,11 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             info.parts_unplaced.append(rp.designator)
             continue
         li = _mount_index(rp.side, n_l)
-        pad_geom, body = _part_geometry(board, ci, layer_ids[li], rp.body_mm)
-        sel = mesh.tris_in(pad_geom.buffer(1e-3)) if not pad_geom.is_empty else \
+        pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        use_ep = (settings.exposed_pad_path and rp.two_resistor and ep is not None
+                  and rp.theta_jc_bot is not None)
+        attach = ep if use_ep and ep is not None else pad_geom
+        sel = mesh.tris_in(attach.buffer(1e-3)) if not attach.is_empty else \
             np.zeros(mesh.n_tris, dtype=bool)
         if not sel.any():
             # No pads on the mesh: the node nearest the part's centre.
@@ -273,11 +354,17 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 np.add.at(w, mesh.tris[sel, k], area[sel] / 3.0)
             nodes = np.nonzero(w)[0]
             weights = w[nodes] / w[nodes].sum()
+        foot = body.union(pad_geom) if not pad_geom.is_empty else body
+        inside = shapely.contains_xy(foot.buffer(1e-3), mesh.xy[:, 0], mesh.xy[:, 1])
         pt = PartThermal(designator=rp.designator, power_w=float(rp.power_w or 0.0),
                          layer=li, nodes=nodes, weights=weights,
-                         case_emissivity=em_case)
+                         case_emissivity=em_case, footprint_nodes=np.nonzero(inside)[0])
         if rp.two_resistor:
             pt.theta_jc, pt.theta_jb = rp.theta_jc, rp.theta_jb
+            if use_ep:
+                pt.theta_jb = rp.theta_jc_bot
+                pt.board_path = BOARD_PATH_EP
+                info.parts_exposed_pad.append(rp.designator)
             pt.case_area_mm2 = float(body.area)
             covered = mesh.tris_in(body)
             if li == 0:

@@ -7,9 +7,19 @@ looked up in this order, the first one found winning:
 1. what the user entered in HETA (:class:`PartSetup`, saved in the project),
 2. the part's own schematic / PCB parameters, written as FYPA's ``PDN_*``
    annotations are: ``HETA_POWER``, ``HETA_THETA_JC``, ``HETA_THETA_JB``,
-   ``HETA_TJ_MAX``, ``HETA_PACKAGE`` (a library package name),
+   ``HETA_TJ_MAX``, ``HETA_PACKAGE`` (a library package name) and, for an
+  exposed-pad package, ``HETA_THETA_JC_BOT``,
 3. the package library (:mod:`heta.thermal.materials`), for the package the
    user or a parameter named, or one **guessed from the footprint name**.
+
+A part's power is either one figure (the **simple** mode) or the sum over
+its **supply sinks**: each supply rail it draws from, with the rail's
+voltage and the worst-case current it draws, so a part fed from several
+rails at different voltages is added up rail by rail. A sink can also be
+an output (a regulator's), whose power leaves the part: a regulator
+dissipates what it draws less what it delivers. The ``power_mode`` switch
+picks which (:class:`Sink`, :func:`sinks_power`). Values auto setup took
+from a data sheet are marked as such (:data:`FROM_DATASHEET`).
 
 Only the explicit ``HETA_POWER`` parameter is read for power: a generic
 ``Power`` parameter is usually a rating (a resistor's 0.25 W), not what the
@@ -34,11 +44,17 @@ PARAM_THETA_JC = "HETA_THETA_JC"
 PARAM_THETA_JB = "HETA_THETA_JB"
 PARAM_TJ_MAX = "HETA_TJ_MAX"
 PARAM_PACKAGE = "HETA_PACKAGE"
+PARAM_THETA_JC_BOT = "HETA_THETA_JC_BOT"
 
 FROM_USER = "entered"
 FROM_DESIGN = "design parameter"
 FROM_LIBRARY = "package library"
 FROM_GUESS = "guessed from footprint"
+FROM_DATASHEET = "data sheet"
+FROM_SINKS = "supply sinks"
+
+POWER_SIMPLE = "simple"
+POWER_SINKS = "sinks"
 FROM_NONE = ""
 
 _NUM = re.compile(r"^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([a-zA-Zµ°/]*)\s*$")
@@ -73,6 +89,67 @@ def parse_quantity(text: str, unit: str) -> float | None:
 
 
 @dataclass
+class Sink:
+    """One supply rail a part draws from (or, with *delivers*, an output it
+    feeds). Its power is |V| x I: on a negative rail the current flows out
+    of the part, so the power is still drawn."""
+    net: str = ""
+    voltage_v: float | None = None
+    current_a: float | None = None
+    #: An output: this power leaves the part (a regulator's output rail).
+    delivers: bool = False
+    #: The pins on this rail, for display ("VDD, VDDA").
+    pins: str = ""
+    #: Where the voltage and current came from (auto setup's evidence).
+    note: str = ""
+
+    @property
+    def power_w(self) -> float | None:
+        if self.voltage_v is None or self.current_a is None:
+            return None
+        return abs(self.voltage_v) * self.current_a
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in asdict(self).items() if v not in (None, False, "")}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Sink:
+        def num(key: str) -> float | None:
+            try:
+                v = d.get(key)
+                return None if v is None else float(v)
+            except (TypeError, ValueError):
+                return None
+        return cls(net=str(d.get("net", "")), voltage_v=num("voltage_v"),
+                   current_a=num("current_a"), delivers=bool(d.get("delivers", False)),
+                   pins=str(d.get("pins", "")), note=str(d.get("note", "")))
+
+
+def sinks_power(sinks: list[Sink]) -> tuple[float | None, list[str]]:
+    """``(power, problems)``: what the sinks draw less what the outputs
+    deliver, W; ``None`` with the reasons when a voltage or current is
+    missing or the outputs exceed the inputs."""
+    problems = []
+    total = 0.0
+    for k in sinks:
+        pw = k.power_w
+        if pw is None:
+            what = " and ".join(w for w, v in (("voltage", k.voltage_v),
+                                               ("current", k.current_a)) if v is None)
+            problems.append(f"{k.net or 'a sink'} has no {what}")
+            continue
+        if k.current_a is not None and k.current_a < 0:
+            problems.append(f"{k.net}: a negative current")
+            continue
+        total += -pw if k.delivers else pw
+    if problems:
+        return None, problems
+    if total < -1e-12:
+        return None, [f"its outputs deliver more than it draws ({total:.3g} W)"]
+    return max(total, 0.0), []
+
+
+@dataclass
 class PartSetup:
     """What the user entered for a part (``None`` = not entered)."""
     power_w: float | None = None
@@ -80,11 +157,33 @@ class PartSetup:
     theta_jc: float | None = None
     theta_jb: float | None = None
     tj_max_c: float | None = None
+    #: theta_JC(bottom): junction to the exposed pad, C/W.
+    theta_jc_bot: float | None = None
     #: Leave the part out of the model (its power and its model).
     excluded: bool = False
+    #: The supply rails it draws from (the sinks mode).
+    sinks: list[Sink] = field(default_factory=list)
+    #: POWER_SIMPLE (one figure, *power_w*) or POWER_SINKS (the sum over
+    #: *sinks*); ``None`` = sinks when there are any, else simple.
+    power_mode: str | None = None
+    #: Values auto setup took from a data sheet: field name -> evidence.
+    #: Editing a value by hand removes its mark.
+    auto: dict[str, str] = field(default_factory=dict)
+    #: The data sheet auto setup read (a path).
+    datasheet: str | None = None
+
+    @property
+    def mode(self) -> str:
+        if self.power_mode in (POWER_SIMPLE, POWER_SINKS):
+            return self.power_mode
+        return POWER_SINKS if self.sinks else POWER_SIMPLE
 
     def to_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if v not in (None, False)}
+        d = {k: v for k, v in asdict(self).items()
+             if k != "sinks" and v not in (None, False, {}, [])}
+        if self.sinks:
+            d["sinks"] = [k.to_dict() for k in self.sinks]
+        return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any] | None) -> PartSetup:
@@ -97,9 +196,18 @@ class PartSetup:
             except (TypeError, ValueError):
                 return None
         pkg = d.get("package")
+        sinks = [Sink.from_dict(k) for k in d.get("sinks") or () if isinstance(k, Mapping)]
+        mode = d.get("power_mode")
+        auto = d.get("auto") or {}
+        ds = d.get("datasheet")
         return cls(power_w=num("power_w"), package=str(pkg) if pkg else None,
                    theta_jc=num("theta_jc"), theta_jb=num("theta_jb"),
-                   tj_max_c=num("tj_max_c"), excluded=bool(d.get("excluded", False)))
+                   tj_max_c=num("tj_max_c"), theta_jc_bot=num("theta_jc_bot"),
+                   excluded=bool(d.get("excluded", False)), sinks=sinks,
+                   power_mode=mode if mode in (POWER_SIMPLE, POWER_SINKS) else None,
+                   auto={str(k): str(v) for k, v in auto.items()}
+                   if isinstance(auto, Mapping) else {},
+                   datasheet=str(ds) if ds else None)
 
     def is_empty(self) -> bool:
         return not self.to_dict()
@@ -122,8 +230,15 @@ class ResolvedPart:
     theta_jb_from: str = FROM_NONE
     tj_max_c: float | None = None
     tj_max_from: str = FROM_NONE
+    theta_jc_bot: float | None = None
+    theta_jc_bot_from: str = FROM_NONE
     excluded: bool = False
     notes: list[str] = field(default_factory=list)
+    power_mode: str = POWER_SIMPLE
+    sinks: list[Sink] = field(default_factory=list)
+    datasheet: str | None = None
+    #: Why the sinks give no power (a rail without a voltage or current).
+    sink_problems: list[str] = field(default_factory=list)
 
     @property
     def two_resistor(self) -> bool:
@@ -196,12 +311,22 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                  parameters: Mapping[str, str], setup: PartSetup | None) -> ResolvedPart:
     setup = setup or PartSetup()
     r = ResolvedPart(designator=designator, footprint=footprint, side=side,
-                     fitted=fitted, excluded=setup.excluded)
+                     fitted=fitted, excluded=setup.excluded, power_mode=setup.mode,
+                     sinks=list(setup.sinks), datasheet=setup.datasheet)
     lib = mt.packages()
 
     # Power.
-    if setup.power_w is not None:
-        r.power_w, r.power_from = setup.power_w, FROM_USER
+    if setup.mode == POWER_SINKS:
+        p, problems = sinks_power(setup.sinks)
+        if not setup.sinks:
+            r.sink_problems.append("set to supply sinks but none are entered")
+        elif p is None:
+            r.sink_problems.extend(problems)
+        else:
+            r.power_w, r.power_from = p, FROM_SINKS
+    elif setup.power_w is not None:
+        r.power_w = setup.power_w
+        r.power_from = FROM_DATASHEET if "power_w" in setup.auto else FROM_USER
     else:
         raw = _param(parameters, PARAM_POWER)
         if raw is not None:
@@ -229,12 +354,13 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
     for attr, param, unit, lib_attr in (
             ("theta_jc", PARAM_THETA_JC, "C/W", "theta_jc_top"),
             ("theta_jb", PARAM_THETA_JB, "C/W", "theta_jb"),
-            ("tj_max_c", PARAM_TJ_MAX, "C", "tj_max_c")):
+            ("tj_max_c", PARAM_TJ_MAX, "C", "tj_max_c"),
+            ("theta_jc_bot", PARAM_THETA_JC_BOT, "C/W", "theta_jc_bot")):
         from_attr = "tj_max_from" if attr == "tj_max_c" else f"{attr}_from"
         user = getattr(setup, attr)
         if user is not None:
             setattr(r, attr, user)
-            setattr(r, from_attr, FROM_USER)
+            setattr(r, from_attr, FROM_DATASHEET if attr in setup.auto else FROM_USER)
             continue
         raw = _param(parameters, param)
         if raw is not None:

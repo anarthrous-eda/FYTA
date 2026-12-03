@@ -5,6 +5,7 @@
     python HETA.py parts   DESIGN           each part's power and package model, and their sources
     python HETA.py gaps    DESIGN [--json]  what the design still needs (the Checklist)
     python HETA.py run     DESIGN [--json] [--fail-exit]   solve: temperatures and margins
+    python HETA.py scenarios DESIGN [--json] [--name N]    solve the saved scenarios
     python HETA.py report  DESIGN -o FILE.html|.pdf        the design report
     python HETA.py gui     [DESIGN]         the board viewer (no arguments: the launcher)
 
@@ -105,7 +106,12 @@ def cmd_parts(board: Board, project: ProjectFile) -> str:
                      f"{r.package.name if r.package else ''}"
                      f"{'  [' + src + ']' if src else ''}"
                      f"{'' if r.fitted else '  (not fitted)'}")
-        for n in r.notes:
+        if r.power_mode == "sinks":
+            for k in r.sinks:
+                lines.append(f"         {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+                             f"{_fmt(k.voltage_v, '.4g'):>7} V x "
+                             f"{_fmt(k.current_a, '.4g'):>9} A")
+        for n in r.notes + r.sink_problems:
             lines.append(f"         ! {n}")
     return "\n".join(lines)
 
@@ -191,6 +197,15 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
                      f"{_fmt(p.tj_max_c, '.0f'):>7} "
                      f"{_fmt(None if p.budget_used is None else 100 * p.budget_used, '.0f'):>6}"
                      f"{'%' if p.budget_used is not None else ' '}  {p.status}")
+    lines += ["", "Where each part's heat goes (W; net flows out of its footprint):",
+              f"{'Part':<8} {'case':>7} {'vias':>7} {'laminate':>9} {'face':>7} "
+              f"{'sideways':>9}"]
+    for p in an.part_rows:
+        rt = p.routes
+        if rt:
+            lines.append(f"{p.designator:<8} {rt['case to air']:7.3f} {rt['vias']:7.3f} "
+                         f"{rt['laminate']:9.3f} {rt['board face to air']:7.3f} "
+                         f"{rt['sideways']:9.3f}")
     lines += ["", f"{'Layer':<16} {'T max':>7} {'T mean':>7}  Hotspot (mm)"]
     for la in an.layer_rows:
         lines.append(f"{la.name:<16} {la.t_max_c:7.1f} {la.t_mean_c:7.1f}  "
@@ -208,6 +223,101 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
               f"{r.balance_error_w:.2g} W).", "", "Assumptions:"]
     lines += [f"  - {a}" for a in settings.assumptions()]
     return "\n".join(lines), code
+
+
+def cmd_scenarios(board: Board, project: ProjectFile, args) -> tuple[str, int]:
+    from heta import cli_json
+    from heta.analysis import run_analysis
+    from heta.copper import load_or_build_copper
+    from heta.scenarios import load_scenarios, run_scenario
+
+    def progress(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    scenarios = load_scenarios(project)
+    if args.name:
+        scenarios = [s for s in scenarios if s.name in args.name]
+    if not scenarios:
+        print("HETA: no scenarios" + (f" named {', '.join(args.name)}" if args.name else
+                                       " in the project file") + ".", file=sys.stderr)
+        return "", 2
+    if args.mesh_area is not None:
+        project.thermal_settings = {**project.thermal_settings,
+                                    "mesh_max_area_mm2": args.mesh_area}
+    copper = load_or_build_copper(board, project_cache_dir(board.path),
+                                  read_cache=not args.clean, progress=progress)
+    base = run_analysis(board, copper.shapes, project, progress=progress)
+    results = [run_scenario(board, copper.shapes, project, s, base=base, progress=progress)
+               for s in scenarios]
+    if args.json:
+        doc = cli_json.header("scenarios", board)
+        doc["scenarios"] = [r.to_dict() for r in results]
+        return cli_json.dumps(doc), 0
+    lines = []
+    for r in results:
+        lines += [f"Scenario {r.scenario.name}: {r.scenario.describe()}", f"  {r.summary()}",
+                  f"  {'Part':<8} {'Base C':>8} {'Scen. C':>8} {'Delta K':>8}  "
+                  f"{'Status':<18} Via share"]
+        for row in r.rows:
+            vs = ("-" if row.via_share is None else
+                  f"{_fmt(None if row.base_via_share is None else 100 * row.base_via_share, '.0f')}"
+                  f" -> {100 * row.via_share:.0f} %")
+            lines.append(f"  {row.designator:<8} {row.base_t_c:8.1f} {row.t_c:8.1f} "
+                         f"{row.delta_k:+8.1f}  {row.base_status + ' -> ' + row.status:<18} {vs}")
+        lines.append("")
+    return "\n".join(lines).rstrip(), 0
+
+
+def cmd_autosetup(board: Board, project: ProjectFile, args) -> tuple[str, int]:
+    from heta import cli_json
+    from heta.autosetup import apply_suggestions, run_autosetup
+    from heta.project_file import save_beside
+
+    folder = args.datasheets
+    if folder is not None and not folder.is_dir():
+        print(f"HETA: not a folder: {folder}", file=sys.stderr)
+        return "", 2
+    res = run_autosetup(board, datasheet_dir=folder,
+                        progress=lambda _f, m: print(m, file=sys.stderr) if args.verbose
+                        else None)
+    applied = False
+    if args.apply:
+        project.parts = apply_suggestions(project.parts, res.suggestions,
+                                          overwrite=args.overwrite)
+        save_beside(project, args.design)
+        applied = True
+    if args.json:
+        doc = cli_json.header("autosetup", board)
+        doc["applied"] = applied
+        doc["notes"] = list(res.notes)
+        doc["suggestions"] = [{
+            "designator": s.designator, "part_number": s.mpn, "role": s.role,
+            "datasheet": str(s.datasheet) if s.datasheet else None,
+            "power_w": s.power_w, "problems": s.problems, "notes": s.notes,
+            "sinks": [k.to_dict() for k in s.sinks],
+            "thermal": {k: {"value": v, "source": why}
+                        for k, (v, why) in s.thermal_values().items()},
+            "package_column": s.column.label if s.column else None,
+        } for s in res.suggestions]
+        return cli_json.dumps(doc), 0
+    lines = list(res.notes)
+    lines.append(f"{len(res.suggestions)} part(s); {res.matched} matched to a data sheet of "
+                 f"{res.datasheets}.")
+    for s in res.suggestions:
+        p = "?" if s.power_w is None else f"{s.power_w:.4g} W"
+        th = ", ".join(f"{k} {v:g}" for k, (v, _w) in s.thermal_values().items())
+        lines.append(f"{s.designator:<6} {s.mpn or '-':<18} {s.role:<20} {p:>10}  {th}")
+        for k in s.sinks:
+            kp = k.power_w
+            lines.append(f"    {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+                         f"{_fmt(k.voltage_v, '.4g'):>7} V x {_fmt(k.current_a, '.4g'):>9} A"
+                         f" = {_fmt(None if kp is None else (-kp if k.delivers else kp), '.4g')}"
+                         f" W  ({k.note})")
+        for n in s.notes:
+            lines.append(f"    note: {n}")
+    lines.append("Applied to the project file." if applied else
+                 "Nothing changed: add --apply to write these to the project file.")
+    return "\n".join(lines), 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -251,10 +361,25 @@ def build_parser() -> argparse.ArgumentParser:
                     help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")
     sp.add_argument("--package", action="append", metavar="DES=NAME",
                     help="A part's library package for this run (repeatable)")
+    sp = design_cmd("scenarios", "Solve the scenarios saved in the project file and "
+                    "compare each with the design as it is")
+    sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
+    sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
+    sp = design_cmd("autosetup", "Find each part's supply sinks and thermal values from the "
+                    "design and a data-sheet folder")
+    sp.add_argument("--datasheets", type=Path, help="Folder of PDF data sheets")
+    sp.add_argument("--apply", action="store_true",
+                    help="Write the suggestions to the project file")
+    sp.add_argument("--overwrite", action="store_true",
+                    help="With --apply: also replace values entered by hand")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp = design_cmd("report", "Write the design report")
     sp.add_argument("-o", "--output", type=Path, required=True,
                     help="Report file: .html or .pdf")
     sp.add_argument("--json", action="store_true", help="Also write a .json beside it")
+    sp.add_argument("--scenarios", action="store_true",
+                    help="Also solve the saved scenarios and include them")
     sp.add_argument("--fail-exit", action="store_true",
                     help="Exit with status 1 when a part is over its limit")
     sp = sub.add_parser("gui", help="Open the board viewer")
@@ -304,9 +429,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         code = 1 if (args.fail_exit and high) else 0
     elif args.command == "run":
         out, code = cmd_run(board, project, args)
+    elif args.command == "scenarios":
+        out, code = cmd_scenarios(board, project, args)
+        if code == 2:
+            return 2
+    elif args.command == "autosetup":
+        out, code = cmd_autosetup(board, project, args)
+        if code == 2:
+            return 2
     elif args.command == "report":
         from heta.report import build_report, write_report
-        report = build_report(board, project, progress=lambda m: print(m, file=sys.stderr))
+        report = build_report(board, project, progress=lambda m: print(m, file=sys.stderr),
+                              with_scenarios=args.scenarios)
         written = write_report(report, args.output, json_sidecar=args.json)
         sev, head, _why = report.verdict()
         out = f"{sev}: {head}\n" + "\n".join(f"wrote {p}" for p in written)

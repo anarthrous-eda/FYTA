@@ -249,12 +249,22 @@ class HetaWindow(QMainWindow):
         self.run_act.setShortcut("F5")
         self.run_act.triggered.connect(self.run)
         self.run_act.setEnabled(False)
+        from heta.viewer.logo import run_icon, stop_icon
+        self.run_act.setIcon(run_icon())
         a.addAction(self.run_act)
         self.stop_act = QAction("&Stop", self)
+        self.stop_act.setIcon(stop_icon())
         self.stop_act.setShortcut("Shift+F5")
         self.stop_act.triggered.connect(self.stop)
         self.stop_act.setEnabled(False)
         a.addAction(self.stop_act)
+        a.addSeparator()
+        self.auto_act = QAction("&Auto Setup…", self)
+        self.auto_act.setToolTip("Each part's supply sinks and thermal values from the design "
+                                 "and a folder of data sheets")
+        self.auto_act.triggered.connect(self.open_autosetup)
+        self.auto_act.setEnabled(False)
+        a.addAction(self.auto_act)
 
         r = mb.addMenu("&Reports")
         self.report_act = QAction("&Generate Report…", self)
@@ -337,6 +347,7 @@ class HetaWindow(QMainWindow):
         self.parts_tab = PartsTab(self, lambda m: notify(m, 6000))
         self.parts_tab.changed.connect(self._on_parts_changed)
         self.parts_tab.partPicked.connect(self.show_part)
+        self.parts_tab.autoSetupRequested.connect(self.open_autosetup)
         self._tab_parts = self.tabs.addTab(self.parts_tab, "Parts")
         self.stackup_tab = StackupTab(self, lambda m: notify(m, 6000))
         self.stackup_tab.changed.connect(self._on_stackup_changed)
@@ -348,6 +359,9 @@ class HetaWindow(QMainWindow):
         self.temps_tab.partPicked.connect(self.show_part)
         self.temps_tab.layerPicked.connect(self._on_layer_picked)
         self._tab_temps = self.tabs.addTab(self.temps_tab, "Temperatures")
+        from heta.viewer.scenarios_tab import ScenariosTab
+        self.scenarios_tab = ScenariosTab(self, lambda m: notify(m, 6000))
+        self._tab_scenarios = self.tabs.addTab(self.scenarios_tab, "Scenarios")
         from heta.viewer.messages_tab import MessagesTab
         self.messages = MessagesTab(
             self, live=True, notify=lambda m: notify(m, 6000),
@@ -363,7 +377,8 @@ class HetaWindow(QMainWindow):
                      tone_end="dim"),
             TabGroup([self._tab_checklist, self._tab_parts, self._tab_stackup,
                       self._tab_conditions], caption="SETUP", key="setup", tone="accent"),
-            TabGroup([self._tab_temps], caption="RESULTS", key="results", tone="dim"),
+            TabGroup([self._tab_temps, self._tab_scenarios], caption="RESULTS",
+                     key="results", tone="dim"),
             TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
                      key="app", tone="neutral"),
         ])
@@ -407,11 +422,12 @@ class HetaWindow(QMainWindow):
             "solves it for the steady state with the Conditions tab's air and radiation. "
             "Stop abandons a run. The results go out of date when the setup changes."))
         row = QHBoxLayout()
-        self.run_btn = QPushButton("Run")
+        from heta.viewer.logo import run_icon, stop_icon
+        self.run_btn = QPushButton(run_icon(), "Run")
         self.run_btn.setToolTip("Solve the board (F5)")
         self.run_btn.clicked.connect(self.run)
         self.run_btn.setEnabled(False)
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton(stop_icon(), "Stop")
         self.stop_btn.setToolTip("Stop the run (Shift+F5)")
         self.stop_btn.clicked.connect(self.stop)
         self.stop_btn.setEnabled(False)
@@ -538,6 +554,7 @@ class HetaWindow(QMainWindow):
             strip.set_tab_state(self._tab_temps, "")
 
     def _mark_stale(self) -> None:
+        self.scenarios_tab.clear_results()
         if self.analysis is not None:
             self._stale = True
             self.run_label.setText("The setup changed: the results are out of date. Run "
@@ -555,7 +572,7 @@ class HetaWindow(QMainWindow):
     def _go_to_tab(self, name: str) -> None:
         pages = {"Board": self.board_page, "Parts": self.parts_tab,
                  "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
-                 "Temperatures": self.temps_tab}
+                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab}
         page = pages.get(name)
         if page is not None:
             self.tabs.setCurrentWidget(page)
@@ -659,6 +676,7 @@ class HetaWindow(QMainWindow):
         self.report_act.setEnabled(True)
         self.run_act.setEnabled(True)
         self.run_btn.setEnabled(True)
+        self.auto_act.setEnabled(True)
         self.design_watch.record(path)
         add_recent_design(str(path.resolve()))
         try:
@@ -680,6 +698,7 @@ class HetaWindow(QMainWindow):
         self._resolve_parts()
         self.stackup_tab.fill()
         self.conditions_tab.fill()
+        self.scenarios_tab.set_design()
         self._fill_variants()
         self._refresh_tab_strip_state()
         hot = [p for p in self.parts if p.dissipates]
@@ -721,6 +740,16 @@ class HetaWindow(QMainWindow):
         self.parts_tab.fill(self.parts)
         self._update_part_bodies()
         self._fill_part_list()
+
+    def open_autosetup(self):
+        """The Auto Setup dialog (returned, for tests; shown modeless)."""
+        if self.board is None or self.project is None:
+            return None
+        from heta.viewer.autosetup_dialog import AutoSetupDialog
+        dlg = AutoSetupDialog(self)
+        dlg.setModal(True)
+        dlg.show()
+        return dlg
 
     def _on_parts_changed(self) -> None:
         self._save_project()
@@ -942,6 +971,10 @@ class HetaWindow(QMainWindow):
         self.view.levels = None
         self.view.redraw()
         self.view.viewer.set_view_mode("3d" if on else "2d")
+        if on:
+            # Open at the board view's tilted default (BoardView), not
+            # looking straight down; 0 resets to the same pose.
+            self.view.viewer.fit_3d_view()
         self._update_scale(reset=True)
 
     def _update_scale(self, reset: bool = False) -> None:
@@ -1007,7 +1040,8 @@ class HetaWindow(QMainWindow):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             fresh = self.analysis if not self._stale else None
             report = build_report(self.board, self.project, analysis=fresh,
-                                  shapes=self.copper.shapes if self.copper else None)
+                                  shapes=self.copper.shapes if self.copper else None,
+                                  scenario_results=self.scenarios_tab.current_results())
             written = write_report(report, Path(path))
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("Report failed")

@@ -1,0 +1,701 @@
+# The tab's shape (scenario list with New / Duplicate / Rename / Delete, the
+# editor beside it, a worker thread per run, the comparison table) follows
+# TYSA's tysa/viewer/whatif_tab.py (github.com/anarthrous-eda/TYSA, commit
+# 4999f4b); the content is HETA's. AGPL-3.0-or-later; see NOTICE.
+"""The Scenarios tab: what-if changes to the thermal setup, each solved and
+compared part by part with the design as it is (:mod:`heta.scenarios`).
+
+A scenario changes only what it lists: conditions (a ticked box), every
+part's power (a factor) or single parts' power and package, ply thickness
+and material, copper layers made solid, and thermal vias under a part.
+Scenarios are saved in the project file (``what_ifs``) on every edit.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QListWidget,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from heta import analysis as an
+from heta.importers.altium.extract import STACK_PLY_COPPER
+from heta.parts import parse_quantity
+from heta.scenarios import Scenario, ScenarioResult, ViaArray, run_scenario
+from heta.settings import ThermalSettings
+from heta.thermal import materials as mt
+from heta.viewer.fypa_copies.table_export import TableCsvExport
+from heta.viewer.setup_tabs import _ComboDelegate
+
+log = logging.getLogger(__name__)
+
+RESULT_COLS = ["Part", "As designed (°C)", "Scenario (°C)", "Change (K)", "Status",
+               "Via share", "Model"]
+_DESIGN = "(as designed)"
+
+
+class _Worker(QObject):
+    progress = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+    stopped = Signal()
+
+    def __init__(self, board, shapes, project, scenario: Scenario,
+                 base: an.Analysis | None) -> None:
+        super().__init__()
+        self.board, self.shapes = board, shapes
+        self.project = copy.deepcopy(project)
+        self.scenario = copy.deepcopy(scenario)
+        self.base = base
+        self.cancel = False
+
+    def run(self) -> None:
+        try:
+            self.done.emit(run_scenario(self.board, self.shapes, self.project, self.scenario,
+                                        base=self.base, progress=self.progress.emit,
+                                        cancelled=lambda: self.cancel))
+        except an.Cancelled:
+            self.stopped.emit()
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            log.exception("Scenario failed")
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+def _ro(text: str, value: float | None = None) -> QTableWidgetItem:
+    it = QTableWidgetItem(text)
+    if value is not None:
+        it.setData(Qt.ItemDataRole.UserRole, float(value))
+    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+    return it
+
+
+class ScenariosTab(QWidget):
+    #: A scenario was solved.
+    computed = Signal()
+
+    def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
+        super().__init__(parent)
+        self.main = window
+        self.notify = notify
+        self.scenarios: list[Scenario] = []
+        self.results: dict[str, ScenarioResult] = {}
+        self._thread: QThread | None = None
+        self._worker: _Worker | None = None
+        self._filling = False
+
+        outer = QHBoxLayout(self)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        outer.addWidget(split)
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.addWidget(QLabel("<b>Scenarios</b>"))
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self._on_pick)
+        ll.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        for text, slot in (("New", self.new_scenario), ("Duplicate", self._duplicate),
+                           ("Rename", self._rename), ("Delete", self._delete)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        ll.addLayout(row)
+        split.addWidget(left)
+
+        right = QSplitter(Qt.Orientation.Vertical)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        editor = QWidget()
+        el = QVBoxLayout(editor)
+        self.desc = QLabel("Pick or create a scenario (New).")
+        self.desc.setWordWrap(True)
+        el.addWidget(self.desc)
+        el.addWidget(self._build_conditions())
+        el.addWidget(self._build_power())
+        el.addWidget(self._build_stackup())
+        el.addWidget(self._build_copper())
+        el.addWidget(self._build_vias())
+        el.addStretch(1)
+        scroll.setWidget(editor)
+        right.addWidget(scroll)
+
+        res = QWidget()
+        rl = QVBoxLayout(res)
+        bar = QHBoxLayout()
+        self.run_btn = QPushButton("Run Scenario")
+        self.run_btn.setToolTip("Solve this scenario and compare it with the design as it is")
+        self.run_btn.clicked.connect(self.run)
+        bar.addWidget(self.run_btn)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop)
+        bar.addWidget(self.stop_btn)
+        self.status = QLabel("")
+        bar.addWidget(self.status, 1)
+        self.table = QTableWidget(0, len(RESULT_COLS))
+        self.table.setHorizontalHeaderLabels(RESULT_COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSortingEnabled(True)
+        self.export = TableCsvExport(self.table, name="Scenario", numeric_cols=(1, 2, 3),
+                                     file_stem=lambda: (window.design.stem if window.design
+                                                        else "design"),
+                                     start_dir=lambda: (str(window.design.parent)
+                                                        if window.design else ""),
+                                     notify=notify)
+        bar.addWidget(self.export.make_button())
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        rl.addLayout(bar)
+        rl.addWidget(self.summary)
+        rl.addWidget(self.table, 1)
+        right.addWidget(res)
+        right.setSizes([520, 300])
+        split.addWidget(right)
+        left.setMaximumWidth(300)
+        split.setSizes([220, 1100])
+        self._set_enabled(False)
+
+    # --- editor sections -------------------------------------------------------------
+
+    def _build_conditions(self) -> QGroupBox:
+        g = QGroupBox("Conditions (tick what the scenario changes)")
+        f = QFormLayout(g)
+        self.cond: dict[str, tuple[QCheckBox, QWidget]] = {}
+
+        def spin(lo, hi, step, dec, suffix) -> QDoubleSpinBox:
+            s = QDoubleSpinBox()
+            s.setRange(lo, hi)
+            s.setSingleStep(step)
+            s.setDecimals(dec)
+            s.setSuffix(suffix)
+            return s
+
+        def combo(items) -> QComboBox:
+            c = QComboBox()
+            for label, value in items:
+                c.addItem(label, value)
+            return c
+
+        editors: list[tuple[str, str, QWidget]] = [
+            ("ambient_c", "Ambient", spin(-55, 150, 5, 1, " °C")),
+            ("orientation", "Orientation", combo([("horizontal", "horizontal"),
+                                                  ("vertical", "vertical")])),
+            ("h_mode", "Convection", combo([("natural (still air)", "natural"),
+                                            ("forced (moving air)", "forced"),
+                                            ("fixed coefficients", "fixed")])),
+            ("air_speed_m_s", "Air speed", spin(0.1, 30, 0.5, 2, " m/s")),
+            ("h_top", "h top (fixed)", spin(0, 1000, 1, 1, " W/m²K")),
+            ("h_bottom", "h bottom (fixed)", spin(0, 1000, 1, 1, " W/m²K")),
+            ("radiation", "Radiation", combo([("on", True), ("off", False)])),
+            ("emissivity", "Emissivity", spin(0.01, 1.0, 0.05, 2, "")),
+            ("via_plating_mm", "Via plating", spin(0.005, 0.1, 0.005, 3, " mm")),
+            ("exposed_pad_path", "Exposed-pad path", combo([("on", True), ("off", False)])),
+        ]
+        for key, label, w in editors:
+            box = QCheckBox(label)
+            box.toggled.connect(self._on_condition)
+            w.setEnabled(False)
+            w.setMaximumWidth(220)
+            if isinstance(w, QDoubleSpinBox):
+                w.valueChanged.connect(self._on_condition)
+            elif isinstance(w, QComboBox):
+                w.currentIndexChanged.connect(self._on_condition)
+            self.cond[key] = (box, w)
+            f.addRow(box, w)
+        return g
+
+    def _build_power(self) -> QGroupBox:
+        g = QGroupBox("Power")
+        v = QVBoxLayout(g)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Every part's power ×"))
+        self.scale = QDoubleSpinBox()
+        self.scale.setRange(0.0, 100.0)
+        self.scale.setDecimals(2)
+        self.scale.setSingleStep(0.1)
+        self.scale.valueChanged.connect(self._on_scale)
+        row.addWidget(self.scale)
+        row.addStretch(1)
+        v.addLayout(row)
+        v.addWidget(QLabel("Single parts (blank = as designed):"))
+        self.parts = QTableWidget(0, 5)
+        self.parts.setHorizontalHeaderLabels(["Part", "Power (W)", "Scenario power (W)",
+                                              "Package", "Scenario package"])
+        self.parts.verticalHeader().setVisible(False)
+        self.parts.setItemDelegateForColumn(
+            4, _ComboDelegate(lambda _r: [_DESIGN, *mt.packages()], self.parts))
+        self.parts.itemChanged.connect(self._on_part_edit)
+        self.parts.setMinimumHeight(120)
+        v.addWidget(self.parts)
+        return g
+
+    def _build_stackup(self) -> QGroupBox:
+        g = QGroupBox("Stackup and materials (blank = as designed)")
+        v = QVBoxLayout(g)
+        self.stack = QTableWidget(0, 6)
+        self.stack.setHorizontalHeaderLabels(["Ply", "Kind", "Thickness (µm)",
+                                              "Scenario thickness (µm)", "Material",
+                                              "Scenario material"])
+        self.stack.verticalHeader().setVisible(False)
+        self.stack.setItemDelegateForColumn(
+            5, _ComboDelegate(lambda _r: [_DESIGN, *mt.dielectrics()], self.stack))
+        self.stack.itemChanged.connect(self._on_stack_edit)
+        self.stack.setMinimumHeight(140)
+        v.addWidget(self.stack)
+        v.addWidget(QLabel("A copper ply's thickness is its copper weight (35 µm = 1 oz)."))
+        return g
+
+    def _build_copper(self) -> QGroupBox:
+        g = QGroupBox("Copper: make a layer solid copper over the whole board")
+        self.copper_box = QHBoxLayout(g)
+        self.fill_boxes: list[QCheckBox] = []
+        return g
+
+    def _build_vias(self) -> QGroupBox:
+        g = QGroupBox("Thermal vias: an array through the board under a part's largest pad")
+        v = QVBoxLayout(g)
+        row = QHBoxLayout()
+        self.via_part = QComboBox()
+        self.via_rows = QSpinBox()
+        self.via_rows.setRange(1, 20)
+        self.via_rows.setValue(3)
+        self.via_cols = QSpinBox()
+        self.via_cols.setRange(1, 20)
+        self.via_cols.setValue(3)
+        self.via_pitch = QDoubleSpinBox()
+        self.via_pitch.setRange(0.3, 10)
+        self.via_pitch.setValue(1.0)
+        self.via_pitch.setSuffix(" mm")
+        self.via_drill = QDoubleSpinBox()
+        self.via_drill.setRange(0.1, 2.0)
+        self.via_drill.setValue(0.3)
+        self.via_drill.setSuffix(" mm")
+        add = QPushButton("Add")
+        add.clicked.connect(self._add_vias)
+        for w in (QLabel("part"), self.via_part, QLabel("rows"), self.via_rows,
+                  QLabel("cols"), self.via_cols, QLabel("pitch"), self.via_pitch,
+                  QLabel("drill"), self.via_drill, add):
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.via_list = QListWidget()
+        self.via_list.setMaximumHeight(80)
+        v.addWidget(self.via_list)
+        rem = QPushButton("Remove selected")
+        rem.clicked.connect(self._remove_vias)
+        v.addWidget(rem, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
+    # --- data --------------------------------------------------------------------------
+
+    def set_design(self) -> None:
+        """Fill from the window's design and project (after a load)."""
+        w = self.main
+        self.scenarios = [Scenario.from_dict(d) for d in (w.project.what_ifs
+                                                          if w.project else ())]
+        self.results = {}
+        for b in self.fill_boxes:
+            b.deleteLater()
+        self.fill_boxes = []
+        if w.board is not None:
+            for c in w.board.stackup.copper:
+                b = QCheckBox(c.name)
+                b.toggled.connect(self._on_fill)
+                self.copper_box.addWidget(b)
+                self.fill_boxes.append(b)
+        self._fill_list()
+
+    def current(self) -> Scenario | None:
+        row = self.list.currentRow()
+        return self.scenarios[row] if 0 <= row < len(self.scenarios) else None
+
+    def _save(self, s: Scenario | None = None) -> None:
+        w = self.main
+        if s is not None:
+            self.results.pop(s.id, None)
+            self.desc.setText(f"<b>{s.name}</b>: {s.describe()}")
+            self._show_result(None)
+        if w.project is not None:
+            w.project.what_ifs = [x.to_dict() for x in self.scenarios]
+            w._save_project()
+
+    def _fill_list(self, select: int | None = None) -> None:
+        self.list.blockSignals(True)
+        self.list.clear()
+        for s in self.scenarios:
+            self.list.addItem(s.name)
+        self.list.blockSignals(False)
+        if self.scenarios:
+            self.list.setCurrentRow(select if select is not None else 0)
+        self._on_pick(self.list.currentRow())
+
+    def _set_enabled(self, on: bool) -> None:
+        for wdg in (self.scale, self.parts, self.stack, self.via_list, self.run_btn,
+                    self.via_part):
+            wdg.setEnabled(on)
+        for box, _w in self.cond.values():
+            box.setEnabled(on)
+        for b in self.fill_boxes:
+            b.setEnabled(on)
+
+    def _on_pick(self, _row: int) -> None:
+        s = self.current()
+        ok = s is not None and self.main.board is not None
+        self._set_enabled(ok and self._thread is None)
+        if s is None or not ok:
+            self.desc.setText("Pick or create a scenario (New).")
+            return
+        self._filling = True
+        try:
+            self.desc.setText(f"<b>{s.name}</b>: {s.describe()}")
+            base = ThermalSettings.from_dict(self.main.project.thermal_settings
+                                             if self.main.project else None)
+            for key, (box, w) in self.cond.items():
+                on = key in s.conditions
+                box.setChecked(on)
+                w.setEnabled(on)
+                value = s.conditions.get(key, getattr(base, key))
+                if isinstance(w, QDoubleSpinBox):
+                    w.setValue(float(value))
+                elif isinstance(w, QComboBox):
+                    i = w.findData(value)
+                    w.setCurrentIndex(max(i, 0))
+            self.scale.setValue(s.power_scale)
+            self._fill_parts(s)
+            self._fill_stack(s)
+            names = set(s.filled_layers)
+            for b in self.fill_boxes:
+                b.setChecked(b.text() in names)
+            self._fill_vias(s)
+        finally:
+            self._filling = False
+        self._show_result(self.results.get(s.id))
+
+    def _fill_parts(self, s: Scenario) -> None:
+        w = self.main
+        t = self.parts
+        hot = [p for p in w.parts if p.dissipates or p.designator in s.parts]
+        t.setRowCount(len(hot))
+        for i, p in enumerate(hot):
+            d = s.parts.get(p.designator, {})
+            t.setItem(i, 0, _ro(p.designator))
+            t.setItem(i, 1, _ro("" if p.power_w is None else f"{p.power_w:g}", p.power_w))
+            t.setItem(i, 2, QTableWidgetItem("" if d.get("power_w") is None
+                                             else f"{d['power_w']:g}"))
+            t.setItem(i, 3, _ro(p.package.name if p.package else ""))
+            t.setItem(i, 4, QTableWidgetItem(d.get("package") or _DESIGN))
+        t.resizeColumnsToContents()
+        self.via_part.clear()
+        self.via_part.addItems([p.designator for p in hot])
+
+    def _fill_stack(self, s: Scenario) -> None:
+        w = self.main
+        if w.board is None:
+            return
+        from heta.thermal.build import ply_material
+        base = ThermalSettings.from_dict(w.project.thermal_settings if w.project else None)
+        mats = w.project.ply_materials if w.project else {}
+        t = self.stack
+        plies = list(w.board.stackup.plies)
+        t.setRowCount(len(plies))
+        for i, p in enumerate(plies):
+            t.setItem(i, 0, _ro(p.name))
+            t.setItem(i, 1, _ro(p.kind))
+            t.setItem(i, 2, _ro(f"{p.thickness_mm * 1000:.1f}", p.thickness_mm))
+            ov = s.stackup.get(p.name, {}).get("thickness_mm")
+            t.setItem(i, 3, QTableWidgetItem("" if ov is None else f"{ov * 1000:g}"))
+            if p.kind == STACK_PLY_COPPER:
+                t.setItem(i, 4, _ro(mt.conductors()[base.conductor].name))
+                t.setItem(i, 5, _ro(""))
+            else:
+                m, _assumed = ply_material(p, base, mats)
+                t.setItem(i, 4, _ro(m.name))
+                t.setItem(i, 5, QTableWidgetItem(s.ply_materials.get(p.name, _DESIGN)))
+        t.resizeColumnsToContents()
+
+    def _fill_vias(self, s: Scenario) -> None:
+        self.via_list.clear()
+        for v in s.via_arrays:
+            self.via_list.addItem(v.describe())
+
+    # --- edits ---------------------------------------------------------------------------
+
+    def _on_condition(self, *_a) -> None:
+        s = self.current()
+        if s is None or self._filling:
+            return
+        for key, (box, w) in self.cond.items():
+            w.setEnabled(box.isChecked())
+            if not box.isChecked():
+                s.conditions.pop(key, None)
+                continue
+            value: Any
+            if isinstance(w, QDoubleSpinBox):
+                value = float(w.value())
+            elif isinstance(w, QComboBox):
+                value = w.currentData()
+            else:  # pragma: no cover
+                continue
+            s.conditions[key] = value
+        self._save(s)
+
+    def _on_scale(self, v: float) -> None:
+        s = self.current()
+        if s is None or self._filling:
+            return
+        s.power_scale = float(v)
+        self._save(s)
+
+    def _on_part_edit(self, item: QTableWidgetItem) -> None:
+        s = self.current()
+        if s is None or self._filling or item.column() not in (2, 4):
+            return
+        name = self.parts.item(item.row(), 0)
+        if name is None:
+            return
+        des = name.text()
+        d = dict(s.parts.get(des, {}))
+        text = item.text().strip()
+        if item.column() == 2:
+            if not text:
+                d.pop("power_w", None)
+            else:
+                w = parse_quantity(text, "W")
+                if w is None or w < 0:
+                    self.notify(f"{text!r} is not a power (e.g. 0.8 or 800mW).")
+                    self._on_pick(self.list.currentRow())
+                    return
+                d["power_w"] = w
+        else:
+            if text in ("", _DESIGN):
+                d.pop("package", None)
+            else:
+                d["package"] = text
+        if d:
+            s.parts[des] = d
+        else:
+            s.parts.pop(des, None)
+        self._save(s)
+
+    def _on_stack_edit(self, item: QTableWidgetItem) -> None:
+        s = self.current()
+        if s is None or self._filling or item.column() not in (3, 5):
+            return
+        name = self.stack.item(item.row(), 0)
+        if name is None:
+            return
+        ply = name.text()
+        text = item.text().strip()
+        if item.column() == 3:
+            if not text:
+                s.stackup.pop(ply, None)
+            else:
+                try:
+                    um = float(text)
+                    if um <= 0:
+                        raise ValueError
+                except ValueError:
+                    self.notify(f"{text!r} is not a thickness in µm.")
+                    self._on_pick(self.list.currentRow())
+                    return
+                s.stackup[ply] = {"thickness_mm": um / 1000.0}
+        else:
+            if text in ("", _DESIGN):
+                s.ply_materials.pop(ply, None)
+            else:
+                s.ply_materials[ply] = text
+        self._save(s)
+
+    def _on_fill(self, _on: bool) -> None:
+        s = self.current()
+        if s is None or self._filling:
+            return
+        s.filled_layers = [b.text() for b in self.fill_boxes if b.isChecked()]
+        self._save(s)
+
+    def add_vias(self, array: ViaArray) -> None:
+        s = self.current()
+        if s is None:
+            return
+        s.via_arrays.append(array)
+        self._fill_vias(s)
+        self._save(s)
+
+    def _add_vias(self) -> None:
+        des = self.via_part.currentText()
+        if not des:
+            self.notify("Give a part a power first: vias go under a part.")
+            return
+        self.add_vias(ViaArray(des, self.via_rows.value(), self.via_cols.value(),
+                               self.via_pitch.value(), self.via_drill.value()))
+
+    def _remove_vias(self) -> None:
+        s = self.current()
+        row = self.via_list.currentRow()
+        if s is None or not 0 <= row < len(s.via_arrays):
+            return
+        del s.via_arrays[row]
+        self._fill_vias(s)
+        self._save(s)
+
+    # --- the list ----------------------------------------------------------------------
+
+    def new_scenario(self, name: str | None = None) -> Scenario:
+        s = Scenario(name=name or f"Scenario {len(self.scenarios) + 1}")
+        self.scenarios.append(s)
+        self._save()
+        self._fill_list(len(self.scenarios) - 1)
+        return s
+
+    def _duplicate(self) -> None:
+        s = self.current()
+        if s is None:
+            return
+        d = s.to_dict()
+        d.pop("id")
+        d["name"] = s.name + " (copy)"
+        self.scenarios.append(Scenario.from_dict(d))
+        self._save()
+        self._fill_list(len(self.scenarios) - 1)
+
+    def _rename(self) -> None:
+        s = self.current()
+        if s is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename Scenario", "Name:", text=s.name)
+        if ok and name.strip():
+            s.name = name.strip()
+            self._save()
+            self._fill_list(self.list.currentRow())
+
+    def _delete(self) -> None:
+        row = self.list.currentRow()
+        if not 0 <= row < len(self.scenarios):
+            return
+        s = self.scenarios.pop(row)
+        self.results.pop(s.id, None)
+        self._save()
+        self._fill_list(min(row, len(self.scenarios) - 1) if self.scenarios else None)
+
+    # --- running -------------------------------------------------------------------------
+
+    def run(self) -> None:
+        s = self.current()
+        w = self.main
+        if s is None or w.board is None or w.copper is None or self._thread is not None:
+            return
+        base = w.analysis if (w.analysis is not None and not w._stale) else None
+        self._set_enabled(False)
+        self.stop_btn.setEnabled(True)
+        self.status.setText("Solving the design as it is first…" if base is None else
+                            "Solving…")
+        thread = QThread(self)
+        worker = _Worker(w.board, w.copper.shapes, w.project, s, base)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        # Bound methods of this widget, never lambdas: Qt runs a lambda slot in
+        # the worker's thread (TYSA's lesson).
+        worker.progress.connect(self._on_progress)
+        worker.done.connect(self._on_done)
+        worker.failed.connect(self._on_failed)
+        worker.stopped.connect(self._on_stopped)
+        for sig in (worker.done, worker.failed, worker.stopped):
+            sig.connect(thread.quit)
+        thread.finished.connect(self._on_finished)
+        self._thread, self._worker = thread, worker
+        thread.start()
+
+    def stop(self) -> None:
+        if self._worker is not None:
+            self._worker.cancel = True
+            self.status.setText("Stopping…")
+
+    def wait(self, timeout_s: float = 600.0) -> bool:
+        import time
+
+        from PySide6.QtWidgets import QApplication
+        end = time.monotonic() + timeout_s
+        while self._thread is not None and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return self._thread is None
+
+    def _on_progress(self, msg: str) -> None:
+        self.status.setText(msg)
+
+    def _on_failed(self, msg: str) -> None:
+        self.status.setText(f"Scenario failed: {msg}")
+
+    def _on_stopped(self) -> None:
+        self.status.setText("Stopped.")
+
+    def _on_finished(self) -> None:
+        if self._thread is not None:
+            self._thread.deleteLater()
+        if self._worker is not None:
+            self._worker.deleteLater()
+        self._thread = self._worker = None
+        self.stop_btn.setEnabled(False)
+        self._on_pick(self.list.currentRow())
+
+    def _on_done(self, res: ScenarioResult) -> None:
+        # The scenario object was copied for the worker: match it by id.
+        self.results[res.scenario.id] = res
+        self.status.setText("Done.")
+        self.computed.emit()
+        cur = self.current()
+        if cur is not None and cur.id == res.scenario.id:
+            self._show_result(res)
+
+    def current_results(self) -> list[ScenarioResult]:
+        """The solved scenarios that still match their saved settings."""
+        return [self.results[s.id] for s in self.scenarios if s.id in self.results]
+
+    def clear_results(self) -> None:
+        """The design's setup changed: every comparison is out of date."""
+        self.results.clear()
+        self._show_result(None)
+
+    def _show_result(self, res: ScenarioResult | None) -> None:
+        t = self.table
+        t.setSortingEnabled(False)
+        if res is None:
+            t.setRowCount(0)
+            self.summary.setText("Not run yet: press Run Scenario.")
+            t.setSortingEnabled(True)
+            return
+        self.summary.setText(res.summary())
+        t.setRowCount(len(res.rows))
+        for i, r in enumerate(res.rows):
+            t.setItem(i, 0, _ro(r.designator))
+            t.setItem(i, 1, _ro(f"{r.base_t_c:.1f}", r.base_t_c))
+            t.setItem(i, 2, _ro(f"{r.t_c:.1f}", r.t_c))
+            t.setItem(i, 3, _ro(f"{r.delta_k:+.1f}", r.delta_k))
+            t.setItem(i, 4, _ro(f"{r.base_status} → {r.status}"))
+            vs = ("" if r.via_share is None else
+                  f"{100 * (r.base_via_share or 0):.0f} → {100 * r.via_share:.0f} %")
+            t.setItem(i, 5, _ro(vs))
+            t.setItem(i, 6, _ro(r.level))
+        t.setSortingEnabled(True)
+        t.sortItems(2, Qt.SortOrder.DescendingOrder)
+        t.resizeColumnsToContents()

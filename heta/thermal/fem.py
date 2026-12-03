@@ -67,6 +67,8 @@ log = logging.getLogger(__name__)
 H_NATURAL = "natural"
 H_FORCED = "forced"
 H_FIXED = "fixed"
+BOARD_PATH_PADS = "pads"
+BOARD_PATH_EP = "exposed pad"
 
 
 @dataclass
@@ -137,6 +139,13 @@ class PartThermal:
     theta_jc: float | None = None
     case_area_mm2: float = 0.0
     case_emissivity: float = 0.9
+    #: Mesh nodes under the part's body and pads (its footprint), for its
+    #: heat routes.
+    footprint_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    #: How the junction reaches the board: through all its pads by theta_JB
+    #: (:data:`BOARD_PATH_PADS`) or through its exposed pad by theta_JC
+    #: bottom (:data:`BOARD_PATH_EP`; ``theta_jb`` then holds that value).
+    board_path: str = "pads"
 
     @property
     def two_resistor(self) -> bool:
@@ -515,6 +524,57 @@ class ThermalModel:
         factor.update(solve=solve, method=method, release=release)
         return np.asarray(solve(b))
 
+    # --- a part's heat routes -------------------------------------------------
+
+    def part_routes(self, result: ThermalResult, part: PartThermal) -> dict[str, float]:
+        """Where a part's heat goes (W), from the solved temperatures:
+
+        * ``case to air``: through theta_JC and off the case top (two-resistor
+          parts; 0 otherwise);
+        * ``vias``: down (or up) the plated barrels inside its footprint to
+          the next copper layer;
+        * ``laminate``: through the laminate under its footprint to the next
+          copper layer;
+        * ``board face to air``: off the board's own open face inside the
+          footprint;
+        * ``sideways``: out of the footprint in the mounting layer (the rest).
+
+        These are the *net* flows across the footprint's boundary: a
+        neighbouring part's heat passing through it mixes in, so they add up
+        to the part's power only when it is the one heating that area."""
+        pr = result.parts[part.designator]
+        out = {"case to air": float(pr.to_case_w), "vias": 0.0, "laminate": 0.0,
+               "board face to air": 0.0}
+        foot = np.asarray(part.footprint_nodes, dtype=np.int64)
+        li = part.layer
+        t = result.t_nodes
+        amb = result.ambient_c
+        if foot.size:
+            if self.n_layers > 1:
+                other = li + 1 if li == 0 else li - 1
+                lo = min(li, other)
+                node_a = self.mesh.node_area() * 1e-6
+                g = node_a[foot] / max(self.r_between[lo], 1e-12)
+                out["laminate"] = float((g * (t[li][foot] - t[other][foot])).sum())
+                in_foot = set(foot.tolist())
+                via = 0.0
+                for br in self.barrels:
+                    if br.node in in_foot and br.top <= lo and br.bottom >= lo + 1:
+                        gb = (self.k_copper_barrel * 1e-3 * br.area_mm2
+                              / max(self.layer_pitch_mm(lo), 1e-6))
+                        via += gb * (t[li][br.node] - t[other][br.node])
+                out["vias"] = float(via)
+            name, face = (("top", self.top) if li == 0 else ("bottom", self.bottom))
+            a_open = self.face_areas()[0 if li == 0 else 1][foot] * 1e-6
+            tf = t[li][foot]
+            hc = result.face_h[name].h if name in result.face_h else 0.0
+            hr = (radiation_h(face.emissivity, tf, amb) if face.radiation
+                  else np.zeros(len(foot)))
+            out["board face to air"] = float(((hc + hr) * a_open * (tf - amb)).sum())
+        out["sideways"] = float(pr.to_board_w - out["vias"] - out["laminate"]
+                                - out["board face to air"])
+        return out
+
     # --- derived fields -----------------------------------------------------
 
     def heat_flow_density(self, result: ThermalResult) -> np.ndarray:
@@ -553,6 +613,7 @@ class ThermalModel:
         return q / a[None, :]
 
 
-__all__ = ["FACE_DOWN", "FACE_UP", "FACE_VERTICAL", "Barrel", "Face", "FixedRegion",
+__all__ = ["BOARD_PATH_EP", "BOARD_PATH_PADS", "FACE_DOWN", "FACE_UP", "FACE_VERTICAL",
+           "Barrel", "Face", "FixedRegion",
            "H_FIXED", "H_FORCED", "H_NATURAL", "PartResult", "PartThermal",
            "SheetLayer", "ThermalModel", "ThermalResult"]

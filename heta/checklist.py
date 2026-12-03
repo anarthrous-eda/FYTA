@@ -83,6 +83,16 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "each hot part's power on the Parts tab, or give it a HETA_POWER "
                        "parameter in the design.", (BOARD, JUNCTIONS), TAB_PARTS,
                        "Enter the power of the parts that get warm."))
+    unsunk = [f"{p.designator}: {'; '.join(p.sink_problems)}" for p in parts
+              if p.fitted and not p.excluded and p.sink_problems]
+    if unsunk:
+        out.append(Gap("sinks-incomplete", HIGH, "Parts whose supply sinks are incomplete",
+                       "Their power is the sum over their supply rails, and a rail without "
+                       "a voltage or a current leaves it unknown: these parts are left out "
+                       "of the model until it is entered.", (BOARD, JUNCTIONS), TAB_PARTS,
+                       "Enter the missing voltages and currents on the Parts tab (or run "
+                       "Auto Setup with the data sheets), or switch the part to a single "
+                       "power figure.", _few(unsunk)))
     no_model = [p.designator for p in hot if not p.two_resistor]
     if no_model:
         out.append(Gap("no-package-model", MEDIUM, "Hot parts without a package model",

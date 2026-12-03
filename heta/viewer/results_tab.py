@@ -66,8 +66,17 @@ class TemperaturesTab(QWidget):
     layerPicked = Signal(int)
 
     PART_COLS = ["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)", "T case (°C)",
-                 "T board (°C)", "Power (W)", "To board (W)", "To case (W)", "Model",
-                 "Footprint", "Side"]
+                 "T board (°C)", "Power (W)", "Case to air (W)", "Vias (W)", "Laminate (W)",
+                 "Board face (W)", "Sideways (W)", "Via share", "Model", "Footprint", "Side"]
+    NUMERIC = tuple(range(2, 14))
+    ROUTE_TIPS = {
+        8: "Through θJC and off the case top (two-resistor parts)",
+        9: "Down the plated vias inside the part's footprint to the next copper layer",
+        10: "Through the laminate under the footprint to the next copper layer",
+        11: "Off the board's own face inside the footprint",
+        12: "Out of the footprint sideways in the mounting layer's copper (the rest)",
+        13: "Share of the part's power going down its vias: how much they do",
+    }
     LAYER_COLS = ["Layer", "T max (°C)", "T mean (°C)", "Hotspot x (mm)", "Hotspot y (mm)"]
     ROUTE_COLS = ["Heat leaves by", "Power (W)", "Share"]
 
@@ -95,7 +104,12 @@ class TemperaturesTab(QWidget):
         tl.addWidget(QLabel("<b>Parts</b> - sorted worst first. Budget used = (Tj - "
                             "ambient) / (Tj max - ambient); over 85 % warns."))
         self.parts = _table(self.PART_COLS)
-        self.parts_filter = TableColumnFilter(self.parts, numeric_cols=(2, 3, 4, 5, 6, 7, 8, 9))
+        for col, tip in self.ROUTE_TIPS.items():
+            h = self.parts.horizontalHeaderItem(col)
+            if h is not None:
+                h.setToolTip(tip + ". Net flows out of the footprint: a neighbour's heat "
+                             "passing through mixes in.")
+        self.parts_filter = TableColumnFilter(self.parts, numeric_cols=self.NUMERIC)
         self.parts_filter.changed.connect(self._apply_filter)
         self.parts.cellDoubleClicked.connect(self._on_part_double)
         tl.addWidget(self.parts, 1)
@@ -103,7 +117,7 @@ class TemperaturesTab(QWidget):
         row.addWidget(self.parts_filter.make_clear_button())
         row.addStretch(1)
         self.parts_export = TableCsvExport(self.parts, name="Part temperatures",
-                                           numeric_cols=(2, 3, 4, 5, 6, 7, 8, 9),
+                                           numeric_cols=self.NUMERIC,
                                            file_stem=stem, start_dir=start, notify=notify)
         row.addWidget(self.parts_export.make_button())
         tl.addLayout(row)
@@ -184,15 +198,19 @@ class TemperaturesTab(QWidget):
             pw = _num(f"{p.power_w:.3g}", p.power_w)
             pw.setToolTip(f"From the {p.sources.get('power') or 'nowhere'}")
             t.setItem(i, 7, pw)
-            t.setItem(i, 8, _num(f"{p.to_board_w:.3g}", p.to_board_w))
-            t.setItem(i, 9, _num(f"{p.to_case_w:.3g}", p.to_case_w))
+            for col, key in zip(range(8, 13), an.ROUTE_KEYS, strict=True):
+                v = p.routes.get(key)
+                t.setItem(i, col, _num(_f(v, ".3g"), v))
+            vs = p.via_share
+            t.setItem(i, 13, _num("" if vs is None else f"{100 * vs:.0f} %",
+                                  None if vs is None else 100 * vs))
             m = _txt(p.level)
             pkg = p.sources.get("package_name")
             m.setToolTip(p.accuracy + (f"\nPackage: {pkg} (from the "
                                        f"{p.sources.get('package')})" if pkg else ""))
-            t.setItem(i, 10, m)
-            t.setItem(i, 11, _txt(p.footprint))
-            t.setItem(i, 12, _txt(p.side))
+            t.setItem(i, 14, m)
+            t.setItem(i, 15, _txt(p.footprint))
+            t.setItem(i, 16, _txt(p.side))
         t.resizeColumnsToContents()
         self._apply_filter()
 

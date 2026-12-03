@@ -5,9 +5,13 @@ Transfer*, Table A.4 ("Thermophysical properties of gases at atmospheric
 pressure", air). The 300, 350 and 400 K rows were checked on 2 Dec 2026
 against a page that reproduces the 4th edition's table (University of
 Waterloo ME353, https://www.mhtlab.uwaterloo.ca/courses_old/me353/maple/tp/airprops1.html).
-The 250 and 450 K rows are transcribed from the same table and **not
-checked against a source**; they are only used for films below 0 deg C or
-above 127 deg C. Columns: density rho (kg/m^3), specific heat cp
+The 250 and 450 K rows (used only for films below 0 deg C or above
+127 deg C) were checked the same day against a second source, Engineering
+ToolBox "Dry air properties"
+(https://engineeringtoolbox.com/dry-air-properties-d_973.html): nu, k,
+alpha and Pr agree within 2.2 %; density is 1.2-1.3 % lower here than that
+source and the ideal gas (the correlations use nu, k, alpha and Pr, not
+density). See docs/validation.md. Columns: density rho (kg/m^3), specific heat cp
 (kJ/(kg K)), dynamic viscosity mu (1e-7 N s/m^2), kinematic viscosity nu
 (1e-6 m^2/s), conductivity k (1e-3 W/(m K)), diffusivity alpha (1e-6 m^2/s)
 and Prandtl number Pr. ``tests/test_convection.py`` checks every row against
