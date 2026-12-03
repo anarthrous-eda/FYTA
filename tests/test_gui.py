@@ -181,6 +181,15 @@ def test_physical_layers_panel(window):
     p._on_item_clicked(p.items[0])
     w.view3d_act.setChecked(False)
     assert v.layer_index == 0
+    # Copper only (the mesh's copper share is 0.0 / 1.0 per triangle) draws
+    # the copper triangles, in 2D and 3D.
+    w.copper_only.setChecked(True)
+    n2d = gl._n_indices
+    assert 0 < n2d < 3 * w.analysis.model.mesh.n_tris
+    w.view3d_act.setChecked(True)
+    assert gl._n_indices > n2d
+    w.view3d_act.setChecked(False)
+    w.copper_only.setChecked(False)
 
 
 def test_physical_layers_saved_in_project(window, design):
@@ -385,9 +394,11 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert w.view.part_bodies["PP1"][2] == NO_POWER
     assert len(w.view.part_bodies) == len(w.parts)
     assert len(gl._editor_selection_bboxes) == 1
-    # The editor buttons sit in the corner, the text chip under them.
+    # The editor buttons sit in the corner; the text chip is top right, and
+    # it and the legend move clear of the panel.
     assert ed.toggle_btn.pos().y() == 8
-    assert gl._overlay_top_left_inset >= ed.place_btn.y() + ed.place_btn.height()
+    assert gl._overlay_text_right
+    assert gl._legend_right_inset > 0
     ed.panel.power.setText("500mW")
     ed.panel.body_h.setText("1.5")
     ed.apply()

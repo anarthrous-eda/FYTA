@@ -163,6 +163,9 @@ class BoardView(QWidget):
         # FYPA's viewer exaggerates z tenfold for real stackups; HETA's 3D
         # spacing is already chosen for legibility.
         self.viewer.set_vertical_exaggeration(1.0)
+        # The text chip goes top right, above the legend; the top-left
+        # corner is the editor buttons'.
+        self.viewer.set_overlay_text_right(True)
         # FYPA's viewer starts 3D looking straight down (pitch 89 deg), which
         # hides the stack; HETA's 3D view exists to show the stack, so its
         # default pose (also what 0 resets to) is tilted and turned.
@@ -503,7 +506,7 @@ class BoardView(QWidget):
             xs, ys, zs, tris, vals, alpha = [], [], [], [], [], []
             firsts, counts, first = [], [], 0
             for k in range(len(a.model.layers)):
-                t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[k]]
+                t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[k] > 0.5]
                 xs.append(mesh.xy[:, 0])
                 ys.append(mesh.xy[:, 1])
                 zs.append(np.full(mesh.n_nodes, -k * dz))
@@ -523,7 +526,7 @@ class BoardView(QWidget):
             shown = np.concatenate(vals)
             z_here = -li * dz
         else:
-            t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[li]]
+            t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[li] > 0.5]
             v.set_mesh(mesh.xy[:, 0], mesh.xy[:, 1], t, data_bounds=bounds)
             # The active layer's eye, wire and transparency apply in 2D too.
             if not self._layer_filled(li):

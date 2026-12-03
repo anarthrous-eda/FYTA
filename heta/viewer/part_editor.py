@@ -379,17 +379,18 @@ class PartEditor(QObject):
 
     def position(self) -> None:
         """The editor buttons pinned to the view's top-left corner, as in
-        FYPA, and the viewer's text chip moved down under them."""
+        FYPA (the viewer's text chip is in the top-right corner); the panel
+        on the right edge, the text and legend moved clear of it (FYPA's
+        legend inset)."""
         v = self.viewer
         self.toggle_btn.move(8, 8)
         self.place_btn.move(8, 8 + _BTN + 6)
         self.toggle_btn.raise_()
         self.place_btn.raise_()
-        last = self.place_btn if self.place_btn.isVisibleTo(v) else self.toggle_btn
-        v.set_overlay_top_left_inset(last.y() + _BTN)
         h = max(v.height() - 20, 200)
         self.panel.setGeometry(max(v.width() - _PANEL_W - 10, 0), 10, _PANEL_W, h)
         self.panel.raise_()
+        v.set_legend_right_inset(_PANEL_W + 10 if self.panel.isVisibleTo(v) else 0)
 
     # --- mode -----------------------------------------------------------------------
 
@@ -438,6 +439,7 @@ class PartEditor(QObject):
         self.win.view.set_selected(designator)
         if designator is None or self.win.board is None or self.win.project is None:
             self.panel.hide()
+            self.position()
             return
         comp = next((c for c in self.win.board.extract.pcb_components
                      if c.designator == designator), None)
@@ -445,8 +447,8 @@ class PartEditor(QObject):
         if self.win.design is not None:
             self.panel.start_dir = str(self.win.design.parent)
         self.panel.show_part(designator, self._placed_by_name(designator), comp, setup)
-        self.position()
         self.panel.show()
+        self.position()
 
     def click(self, x: float, y: float) -> bool:
         """A click in editor mode: select the part under it (True: handled)."""

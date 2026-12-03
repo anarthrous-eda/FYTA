@@ -1,6 +1,7 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
-# e37b443; the navlib_camera import path differs, and HETA adds a top inset for the
-# top-left chip (set_overlay_top_left_inset). AGPL-3.0-or-later; see NOTICE.
+# e37b443; the navlib_camera import path differs, and HETA can draw the top-left chip
+# in the top-right corner above the legend (set_overlay_text_right). AGPL-3.0-or-later;
+# see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -1221,9 +1222,11 @@ class GLMeshViewer(QOpenGLWidget):
         # can push the legend left when a floating side panel overlays
         # the right edge. Set via :meth:`set_legend_right_inset`.
         self._legend_right_inset: float = 0.0
-        # HETA: extra vertical inset (px) for the top-left chip, so it sits
-        # under the editor buttons pinned to the corner.
-        self._overlay_top_left_inset: float = 0.0
+        # HETA: draw the top-left chip in the top-right corner instead, with
+        # the legend under it (the editor buttons keep the top-left corner);
+        # where that chip ends this paint (px from the top, 0: none).
+        self._overlay_text_right: bool = False
+        self._text_chip_bottom: float = 0.0
         # Hit-test rects for the structured legend, rebuilt each paint by
         # :meth:`_draw_legend_chip`. Each entry: (widget-pixel rect, key).
         self._legend_row_rects: list[tuple[QRectF, str]] = []
@@ -2744,13 +2747,13 @@ class GLMeshViewer(QOpenGLWidget):
         self._legend_right_inset = inset
         self.update()
 
-    def set_overlay_top_left_inset(self, px: float) -> None:
-        """Move the top-left chip down by ``px`` pixels (HETA: below the
-        editor buttons in the corner). Zero restores the corner."""
-        inset = max(0.0, float(px))
-        if inset == self._overlay_top_left_inset:
+    def set_overlay_text_right(self, on: bool) -> None:
+        """HETA: draw the :meth:`set_overlay_top_left` chip in the top-right
+        corner, the legend below it (both kept clear of the right inset)."""
+        on = bool(on)
+        if on == self._overlay_text_right:
             return
-        self._overlay_top_left_inset = inset
+        self._overlay_text_right = on
         self.update()
 
     def set_markers(self, groups: list[MarkerGroup]) -> None:
@@ -4954,6 +4957,7 @@ class GLMeshViewer(QOpenGLWidget):
         self._draw_board_origin(painter)
         self._draw_relief_axis(painter)
         self._draw_measurement_line(painter)
+        self._text_chip_bottom = 0.0
         self._draw_overlay_chip(
             painter, self._overlay_top_left_html, anchor_right=False
         )
@@ -5702,12 +5706,13 @@ class GLMeshViewer(QOpenGLWidget):
         margin = 8
         chip_w = size.width() + 12
         chip_h = size.height() + 6
-        if anchor_right:
+        if anchor_right or self._overlay_text_right:
             x = self.width() - chip_w - margin - self._legend_right_inset
-            y = margin
         else:
             x = margin
-            y = margin + self._overlay_top_left_inset
+        y = margin
+        if not anchor_right and self._overlay_text_right:
+            self._text_chip_bottom = y + chip_h
         # Background + border in one drawRect. Setting BOTH pen and
         # brush explicitly here is critical - _draw_markers leaves the
         # painter's brush set to whatever the last marker group used
@@ -5754,6 +5759,8 @@ class GLMeshViewer(QOpenGLWidget):
         x = (self.width() - chip_w - self._LEGEND_MARGIN
              - self._legend_right_inset)
         y = self._LEGEND_MARGIN
+        if self._text_chip_bottom:
+            y = self._text_chip_bottom + 6       # HETA: under the text chip
 
         painter.save()
         painter.setPen(QColor("#666"))
