@@ -106,6 +106,8 @@ licensed under the GNU Affero General Public License v3.0 or later.
   heta/viewer/app.py, heta/viewer/launcher.py (What-if mode removed),
   heta/viewer/assets.py, heta/viewer/design_watch.py, heta/viewer/kpi.py,
   heta/viewer/checklist_tab.py, heta/viewer/help_tab.py (HETA's own text),
+  heta/viewer/layers_panel.py (tysa/viewer/panels.py's LayersPanel and
+  style_list, and tysa/viewer/model.py's layer colours; adapted),
   heta/report/__init__.py, heta/report/html.py and heta/report/pdf.py
   (helpers; the sections are HETA's), tests/conftest.py,
   tests/design_builder.py, packaging/, .github/workflows/

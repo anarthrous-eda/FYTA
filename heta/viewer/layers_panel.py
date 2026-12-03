@@ -1,0 +1,245 @@
+# Copied from TYSA (github.com/anarthrous-eda/TYSA) tysa/viewer/panels.py (LayersPanel,
+# style_list) and tysa/viewer/model.py (layer_colour) at commit 4999f4b, adapted for HETA.
+# AGPL-3.0-or-later; see NOTICE.
+"""The sidebar's Physical layers control, as TYSA's (which follows FYPA's
+fypa/viewer/panels/layers.py): an "All layers" row whose controls apply to
+every layer, then one row per copper layer: eye, swatch, name,
+transparency, wire / solid. Shift+click an eye to show only that layer;
+Shift+click it again to show the rest.
+
+HETA's changes: rows are keyed by stackup index (the board view's
+``layer_index``); there is always an active layer, the one the 2D view
+shows and the 3D view outlines, so clicking the active row does not clear
+it; wire means the layer's copper outline in its colour instead of the
+filled field.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from heta.viewer.fypa_copies.theme import _T
+from heta.viewer.fypa_copies.widgets import (
+    EyeButton,
+    FillToggleButton,
+    TransparencyButton,
+    _transparency_alpha,
+)
+
+#: TYSA's layer colours (tysa/viewer/model.py, Altium's defaults).
+TOP_COLOUR = "#ff0000"
+BOTTOM_COLOUR = "#0000ff"
+INNER_CYCLE = (
+    "#bc8e00", "#70dbfa", "#00cc66", "#9966ff", "#00ffff", "#800080",
+    "#ff00ff", "#808000", "#ffff00", "#808080", "#ffffff", "#800080",
+    "#008080", "#c0c0c0",
+)
+
+
+def layer_colour(rank: int, n_layers: int) -> str:
+    """Colour of the copper layer at stackup position *rank* (0 = top)."""
+    if rank == 0:
+        return TOP_COLOUR
+    if rank == n_layers - 1:
+        return BOTTOM_COLOUR
+    return INNER_CYCLE[(rank - 1) % len(INNER_CYCLE)]
+
+
+def style_list(lst: QListWidget) -> None:
+    """FYPA's sidebar list look (fypa/viewer/ui_build.py): themed background,
+    a 1 px border, alternating rows, a hover tint, no selection or focus
+    frame."""
+    t = _T()
+    lst.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    lst.setStyleSheet(
+        f"QListWidget {{ background-color: {t['bg']}; color: {t['fg']};"
+        f"              border: 1px solid {t['border']}; padding: 2px;"
+        f"              alternate-background-color: {t['bg_alt']}; }}"
+        f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}")
+    lst.setAlternatingRowColors(True)
+
+
+def _row_item(lst: QListWidget, row: QWidget) -> QListWidgetItem:
+    item = QListWidgetItem()
+    item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+    lst.addItem(item)
+    item.setSizeHint(row.sizeHint())
+    lst.setItemWidget(item, row)
+    return item
+
+
+class LayersPanel(QWidget):
+    """Copper layer visibility, transparency and style, and the active layer."""
+
+    #: Visibility, transparency or wire / solid changed.
+    changed = Signal()
+    #: The active layer (stackup index) changed by a click.
+    activeChanged = Signal(int)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        style_list(self.list)
+        self.list.itemClicked.connect(self._on_item_clicked)
+        lay.addWidget(self.list)
+        self.names: list[str] = []
+        self.colours: list[str] = []
+        self.eyes: dict[int, EyeButton] = {}
+        self.transp: dict[int, TransparencyButton] = {}
+        self.fills: dict[int, FillToggleButton] = {}
+        self.items: dict[int, QListWidgetItem] = {}
+        self.active = 0
+        self._isolated_key: int | None = None
+        self._all_eye: EyeButton | None = None
+        self._all_transp: TransparencyButton | None = None
+        self._all_fill: FillToggleButton | None = None
+
+    def set_layers(self, names: list[str], active: int = 0) -> None:
+        """``names`` top to bottom; every layer shown, opaque and solid."""
+        self.names = list(names)
+        n = len(names)
+        self.colours = [layer_colour(k, n) for k in range(n)]
+        self.list.clear()
+        self.eyes.clear()
+        self.transp.clear()
+        self.fills.clear()
+        self.items.clear()
+        self._isolated_key = None
+        self.active = min(max(active, 0), max(n - 1, 0))
+        self._all_eye = EyeButton(visible=True, tip_show="Show every layer in 3D",
+                                  tip_hide="Hide every layer in 3D")
+        self._all_eye.toggled_visible.connect(self._on_all_eye)
+        self._all_transp = TransparencyButton(step=0)
+        self._all_transp.toggled_transparency.connect(self._on_all_transp)
+        self._all_fill = FillToggleButton(solid=True)
+        self._all_fill.toggled_fill.connect(self._on_all_fill)
+        _row_item(self.list, self._row(self._all_eye, None, "All layers", True,
+                                       self._all_transp, self._all_fill))
+        for k, name in enumerate(names):
+            eye = EyeButton(visible=True, tip_show="Show this layer in 3D",
+                            tip_hide="Hide this layer in 3D", shift_isolatable=True)
+            eye.toggled_visible.connect(self._on_eye)
+            eye.shift_clicked.connect(lambda k=k: self._isolate(k))
+            tr = TransparencyButton(step=0)
+            tr.toggled_transparency.connect(lambda _s: self.changed.emit())
+            fill = FillToggleButton(solid=True)
+            fill.toggled_fill.connect(lambda _s: self._sync_all())
+            row = self._row(eye, self.colours[k], name, False, tr, fill)
+            self.items[k] = _row_item(self.list, row)
+            self.eyes[k], self.transp[k], self.fills[k] = eye, tr, fill
+        rows = n + 1
+        self.list.setFixedHeight(min(rows, 18) * (self.list.sizeHintForRow(0) or 24) + 6)
+        self._highlight()
+
+    @staticmethod
+    def _row(eye: EyeButton, colour: str | None, text: str, bold: bool,
+             transp: TransparencyButton, fill: FillToggleButton) -> QWidget:
+        w = QWidget()
+        w.setObjectName("layerRow")
+        w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        h = QHBoxLayout(w)
+        h.setContentsMargins(2, 1, 6, 1)
+        h.setSpacing(6)
+        h.addWidget(eye)
+        sw = QLabel()
+        sw.setFixedSize(14, 14)
+        if colour is not None:
+            pix = QPixmap(14, 14)
+            pix.fill(QColor(colour))
+            sw.setPixmap(pix)
+        h.addWidget(sw)
+        name = QLabel(text)
+        fg = _T()["fg"]
+        name.setStyleSheet(f"QLabel {{ color: {fg}; font-weight: bold; }}" if bold
+                           else f"QLabel {{ color: {fg}; }}")
+        h.addWidget(name)
+        h.addStretch(1)
+        h.addWidget(transp)
+        h.addWidget(fill)
+        return w
+
+    # --- state -------------------------------------------------------------------
+
+    def visible(self) -> list[bool]:
+        return [self.eyes[k].isVisibleState() for k in range(len(self.names))]
+
+    def opacity(self) -> list[float]:
+        return [_transparency_alpha(self.transp[k].step()) for k in range(len(self.names))]
+
+    def solid(self) -> list[bool]:
+        return [self.fills[k].isSolid() for k in range(len(self.names))]
+
+    # --- handlers ----------------------------------------------------------------
+
+    def _sync_all(self) -> None:
+        if self._all_eye is not None:
+            self._all_eye.setVisibleState(any(e.isVisibleState() for e in self.eyes.values()),
+                                          emit=False)
+        if self._all_fill is not None and self.fills:
+            self._all_fill.setSolid(all(f.isSolid() for f in self.fills.values()), emit=False)
+        self.changed.emit()
+
+    def _on_eye(self, _on: bool) -> None:
+        self._isolated_key = None
+        self._sync_all()
+
+    def _on_all_eye(self, on: bool) -> None:
+        for e in self.eyes.values():
+            e.setVisibleState(on, emit=False)
+        self._isolated_key = None
+        self.changed.emit()
+
+    def _on_all_transp(self, step: int) -> None:
+        for t in self.transp.values():
+            t.setStep(step, emit=False)
+        self.changed.emit()
+
+    def _on_all_fill(self, solid: bool) -> None:
+        for f in self.fills.values():
+            f.setSolid(solid, emit=False)
+        self.changed.emit()
+
+    def _isolate(self, k: int) -> None:
+        """Show only layer *k*; the same Shift+click again inverts (FYPA's
+        ``_apply_isolate_or_invert``)."""
+        shown = {j for j, on in enumerate(self.visible()) if on}
+        invert = shown == {k} and self._isolated_key == k
+        if invert and len(self.eyes) == 1:
+            return
+        for j, e in self.eyes.items():
+            e.setVisibleState((j == k) != invert, emit=False)
+        self._isolated_key = None if invert else k
+        self._sync_all()
+
+    def _on_item_clicked(self, item: QListWidgetItem) -> None:
+        k = next((j for j, it in self.items.items() if it is item), None)
+        if k is None or k == self.active:
+            return
+        self.active = k
+        self._highlight()
+        self.activeChanged.emit(k)
+
+    def set_active(self, k: int) -> None:
+        """Make layer *k* the active one (no signal)."""
+        if k in self.items:
+            self.active = k
+            self._highlight()
+
+    def _highlight(self) -> None:
+        bg = _T()["bg_selection"]
+        for k, item in self.items.items():
+            w = self.list.itemWidget(item)
+            if w is not None:
+                w.setStyleSheet(f"QWidget#layerRow {{ background-color: {bg}; }}"
+                                if k == self.active else "")

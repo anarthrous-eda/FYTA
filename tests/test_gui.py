@@ -68,7 +68,8 @@ def test_launcher(qapp):
 def test_load_and_before_run(window):
     w = window
     assert w.windowTitle().startswith("HETA -- ")
-    assert w.layer_list.count() == 2
+    assert len(w.layers_panel.eyes) == 2
+    assert w.layers_panel.list.count() == 3           # All layers + 2
     assert w.analysis is None
     assert w.checklist.open_count() >= 1           # no part has a power yet
     assert w.temps_tab.parts.rowCount() == 0
@@ -140,6 +141,46 @@ def test_enter_power_and_run(window, design):
     w.view3d_act.setChecked(True)
     w.view3d_act.setChecked(False)
     assert gl.relief_z_span() == 0.0 and not w.relief_row.isVisible()
+
+
+def test_physical_layers_panel(window):
+    """TYSA's Physical layers rows: eye, transparency and wire / solid style
+    the 3D view; a row click makes the layer active; Shift+click isolates."""
+    w = window
+    p, v, gl = w.layers_panel, w.view, w.view.viewer
+    assert w.analysis is not None
+    assert p.colours == ["#ff0000", "#0000ff"]          # TYSA's top / bottom
+    w.view3d_act.setChecked(True)
+    assert gl._mesh_ranges is None and gl._pending_alpha is None
+    p.eyes[1].setVisibleState(False)                     # hide the bottom layer
+    assert v.layer_visible == [True, False]
+    assert gl._mesh_ranges is not None and len(gl._mesh_ranges[0]) == 1
+    assert p._all_eye.isVisibleState()                   # one still shown
+    p.transp[0].setStep(2)
+    assert v.layer_alpha[0] < 1.0
+    assert gl._pending_alpha is not None and float(gl._pending_alpha.min()) < 1.0
+    p.fills[0].setSolid(False)                           # wire: outline only
+    assert gl._mesh_ranges[0] == []
+    assert not p._all_fill.isSolid()
+    # All layers row fans out; Shift+click isolates, again inverts.
+    p._on_all_eye(True)
+    p._all_fill.setSolid(True)
+    p._on_all_transp(0)
+    assert v.layer_visible == [True, True] and v.layer_solid == [True, True]
+    assert gl._pending_alpha is None
+    p._isolate(1)
+    assert v.layer_visible == [False, True]
+    p._isolate(1)
+    assert v.layer_visible == [True, False]
+    p._on_all_eye(True)
+    # A row click makes that layer the active one; clicking it again keeps it.
+    p._on_item_clicked(p.items[1])
+    assert v.layer_index == 1 and p.active == 1
+    p._on_item_clicked(p.items[1])
+    assert v.layer_index == 1
+    p._on_item_clicked(p.items[0])
+    w.view3d_act.setChecked(False)
+    assert v.layer_index == 0
 
 
 def test_setup_change_marks_results_stale(window):

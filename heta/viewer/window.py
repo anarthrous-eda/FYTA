@@ -73,6 +73,7 @@ from heta.viewer.fypa_copies.scale_controls import ScaleController
 from heta.viewer.fypa_copies.tab_strip import GroupedTabWidget, TabGroup, TabStrip
 from heta.viewer.fypa_copies.theme import _T, apply_app_theme, current_theme_mode, save_theme_mode
 from heta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
+from heta.viewer.layers_panel import LayersPanel
 from heta.viewer.prefs import add_recent_design
 from heta.viewer.recent_panel import RecentDialog
 from heta.viewer.results_tab import TemperaturesTab
@@ -509,13 +510,15 @@ class HetaWindow(QMainWindow):
         side.addSpacing(8)
         side.addLayout(self._section_header(
             "Physical layers",
-            "The copper layer shown on the board (2D). In 3D every layer shows, stacked; "
-            "the chosen one carries the outlines and the hotspot."))
-        self.layer_list = QListWidget()
-        self._style_list(self.layer_list)
-        self.layer_list.setMaximumHeight(150)
-        self.layer_list.currentRowChanged.connect(self._on_layer)
-        side.addWidget(self.layer_list)
+            "Click a row to make that layer the active one: the layer the 2D view shows, "
+            "and in 3D the one carrying the outlines and the hotspot. In 3D the eye shows "
+            "or hides the layer (Shift+click: only this layer; again: the rest), and the "
+            "transparency and wire-mesh / solid buttons style it (wire: its copper outline "
+            "in the layer's colour). The All layers row sets every layer at once."))
+        self.layers_panel = LayersPanel()
+        self.layers_panel.activeChanged.connect(self._on_layer)
+        self.layers_panel.changed.connect(self._on_layers_changed)
+        side.addWidget(self.layers_panel)
 
         side.addSpacing(8)
         side.addLayout(self._section_header(
@@ -824,13 +827,9 @@ class HetaWindow(QMainWindow):
             self.outline = None
             log.warning("%s", e)
         layers = [(c.layer_id, c.name) for c in board.stackup.copper]
-        self.layer_list.blockSignals(True)
-        self.layer_list.clear()
-        for _lid, name in layers:
-            self.layer_list.addItem(name)
-        self.layer_list.setCurrentRow(0)
-        self.layer_list.blockSignals(False)
+        self.layers_panel.set_layers([name for _lid, name in layers])
         self.view.layer_index = 0
+        self._push_layer_style()
         self.view.set_board(board, copper.shapes, self.outline, layers)
         self.temps_tab.clear()
         self._update_scale(reset=True)
@@ -1234,7 +1233,7 @@ class HetaWindow(QMainWindow):
         if body is not None:
             li, geom, _s = body
             if li != self.view.layer_index:
-                self.layer_list.setCurrentRow(li)
+                self._set_layer(li)
             self.view.redraw()
             if not self.view3d_act.isChecked():
                 self.view.zoom_to(geom, margin=max(5.0, 2 * max(
@@ -1243,6 +1242,22 @@ class HetaWindow(QMainWindow):
                 self.tabs.setCurrentWidget(self.board_page)
         else:
             self.view.redraw()
+
+    def _set_layer(self, row: int) -> None:
+        """Make *row* the active layer, in the panel and on the board."""
+        self.layers_panel.set_active(row)
+        self._on_layer(row)
+
+    def _push_layer_style(self) -> None:
+        p = self.layers_panel
+        self.view.layer_visible = p.visible()
+        self.view.layer_alpha = p.opacity()
+        self.view.layer_solid = p.solid()
+        self.view.layer_colours = list(p.colours)
+
+    def _on_layers_changed(self) -> None:
+        self._push_layer_style()
+        self.view.redraw()
 
     def _on_layer(self, row: int) -> None:
         if row < 0:
@@ -1253,7 +1268,7 @@ class HetaWindow(QMainWindow):
         self._update_scale(reset=True)
 
     def _on_layer_picked(self, row: int) -> None:
-        self.layer_list.setCurrentRow(row)
+        self._set_layer(row)
         self.tabs.setCurrentWidget(self.board_page)
 
     def _on_mode(self, _index: int) -> None:

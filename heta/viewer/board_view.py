@@ -212,6 +212,13 @@ class BoardView(QWidget):
         #: Editor mode: the selected part (outlined) and parts being edited
         #: before a run (designator -> body polygon, mount layer index).
         self.selected: str | None = None
+        #: The Physical layers panel's styling, per stackup index (3D only;
+        #: the 2D view shows the active layer as it is). Empty: every layer
+        #: shown, opaque and solid.
+        self.layer_visible: list[bool] = []
+        self.layer_alpha: list[float] = []
+        self.layer_solid: list[bool] = []
+        self.layer_colours: list[str] = []
 
     # --- inputs ---------------------------------------------------------------------
 
@@ -350,6 +357,17 @@ class BoardView(QWidget):
         x0, y0, x1, y1 = self.outline.bounds
         return 0.08 * max(x1 - x0, y1 - y0)
 
+    def layer_shown(self, k: int) -> bool:
+        """Layer *k* is drawn: always in 2D, by its eye in 3D."""
+        return not self.three_d or k >= len(self.layer_visible) or self.layer_visible[k]
+
+    def _layer_filled(self, k: int) -> bool:
+        return self.layer_shown(k) and (not self.three_d or k >= len(self.layer_solid)
+                                        or self.layer_solid[k])
+
+    def _layer_alpha(self, k: int) -> float:
+        return self.layer_alpha[k] if self.three_d and k < len(self.layer_alpha) else 1.0
+
     def redraw(self, fit: bool = False) -> None:
         try:
             self._redraw(fit)
@@ -400,7 +418,11 @@ class BoardView(QWidget):
         if values is None:
             return
         if self.three_d:
-            xs, ys, zs, tris, vals = [], [], [], [], []
+            # Every layer is uploaded; the Physical layers panel's hidden and
+            # wire layers are left out of the draw ranges, and its
+            # transparency is the per-vertex alpha.
+            xs, ys, zs, tris, vals, alpha = [], [], [], [], [], []
+            firsts, counts, first = [], [], 0
             for k in range(len(a.model.layers)):
                 t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[k]]
                 xs.append(mesh.xy[:, 0])
@@ -408,8 +430,17 @@ class BoardView(QWidget):
                 zs.append(np.full(mesh.n_nodes, -k * dz))
                 tris.append(t + k * mesh.n_nodes)
                 vals.append(values[k])
+                alpha.append(np.full(mesh.n_nodes, self._layer_alpha(k), np.float32))
+                if self._layer_filled(k):
+                    firsts.append(first)
+                    counts.append(3 * len(t))
+                first += 3 * len(t)
             v.set_mesh(np.concatenate(xs), np.concatenate(ys), np.concatenate(tris),
                        data_bounds=bounds, zs=np.concatenate(zs))
+            if len(counts) < len(a.model.layers):
+                v.set_mesh_draw_ranges(np.array(firsts, np.int64), np.array(counts, np.int64))
+            all_alpha = np.concatenate(alpha)
+            v.set_vertex_alpha(all_alpha if float(all_alpha.min()) < 0.999 else None)
             shown = np.concatenate(vals)
             z_here = -li * dz
         else:
@@ -450,7 +481,8 @@ class BoardView(QWidget):
         self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
         self._draw_bodies(dz)
         v.set_overlay_top_right_legend(self.legend_rows())
-        self._star = (float(hx), float(hy), float(peak), z_here)
+        self._star = ((float(hx), float(hy), float(peak), z_here) if self.layer_shown(li)
+                      else None)
         self.push_markers()
         self.push_relief_axis()
         if fit:
@@ -471,6 +503,8 @@ class BoardView(QWidget):
         for k, (des, b) in enumerate(sorted(bodies.items())):
             row = next((r for r in a.part_rows if r.designator == des), None)
             bottom = row is not None and str(row.side).upper().startswith("B")
+            if not self.layer_shown(n_l - 1 if bottom else 0):
+                continue
             base = -(n_l - 1) * dz if bottom else 0.0
             sign = -1.0 if bottom else 1.0
             if b.mesh_xyz is not None and b.mesh_tris is not None and len(b.mesh_tris):
@@ -692,6 +726,10 @@ class BoardView(QWidget):
     def _draw_outlines(self, z: float, *, copper: bool) -> None:
         parts: list[tuple[np.ndarray, tuple[float, float, float]]] = []
         relief_on = self.relief_active() and self._shown_values is not None
+        if not self.layer_shown(self.layer_index):
+            # The active layer is hidden (3D): only the wire layers' outlines.
+            self._push_outlines([], self._wire_outlines(), relief_on)
+            return
         if relief_on:
             board_e, copper_e = self._mesh_edges(self.layer_index)
             step = self._z_spacing() / 40.0          # ~0.5 mm on a 250 mm board
@@ -700,10 +738,9 @@ class BoardView(QWidget):
                                  self._copper_segments(self.layer_index))
             step = 0.0
         parts.append((board_e, _rgb("#e6e6e6")))
-        if copper or self.analysis is None:
-            parts.append((copper_e, _rgb(_COPPER_RGB)))
-        else:
-            parts.append((copper_e, (0.08, 0.08, 0.08)))
+        if self._layer_filled(self.layer_index):     # else _wire_outlines draws it
+            parts.append((copper_e, _rgb(_COPPER_RGB) if copper or self.analysis is None
+                          else (0.08, 0.08, 0.08)))
         for des, (li, body, status) in self.part_bodies.items():
             if li != self.layer_index:
                 continue
@@ -712,21 +749,42 @@ class BoardView(QWidget):
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
             segs = ring_segments(body)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
-        pos = [p for p, _c in parts if len(p)]
-        if not pos:
+        self._push_outlines([(p, c, z) for p, c in parts], self._wire_outlines(), relief_on)
+
+    def _wire_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
+        """3D: each shown layer set to wire, as its copper outline in its
+        colour on its own plane (not lifted by the relief)."""
+        if not self.three_d or self.analysis is None:
+            return []
+        dz = self._z_spacing()
+        out = []
+        for k in range(len(self.layers)):
+            if self.layer_shown(k) and not self._layer_filled(k):
+                colour = self.layer_colours[k] if k < len(self.layer_colours) else _COPPER_RGB
+                out.append((self._copper_segments(k), _rgb(colour), -k * dz))
+        return out
+
+    def _push_outlines(self, lifted, flat, relief_on: bool) -> None:
+        """Send outline segments to the viewer, each (segments, colour, z):
+        *lifted* ride the relief surface, *flat* stay on their plane."""
+        groups = [(p, c, z, True) for p, c, z in lifted if len(p)]
+        groups += [(p, c, z, False) for p, c, z in flat if len(p)]
+        if not groups:
             self.viewer.clear_outlines()
             return
-        xy = np.concatenate(pos)
-        xyz = np.concatenate([xy, np.full((len(xy), 1), z, np.float32)], axis=1)
+        xy = np.concatenate([p for p, _c, _z, _l in groups])
+        zs = np.concatenate([np.full(len(p), z, np.float32) for p, _c, z, _l in groups])
+        xyz = np.concatenate([xy, zs[:, None]], axis=1)
         col = np.concatenate([np.tile(np.asarray(c, np.float32), (len(p), 1))
-                              for p, c in parts if len(p)])
+                              for p, c, _z, _l in groups])
         relief = None
-        if self.relief_active() and self._shown_values is not None:
+        if relief_on:
             # Each vertex carries the value under it, so the shader lifts
             # it with the copper (FYPA's (value, weight) pairs); off the
-            # mesh it stays on the base.
+            # mesh, and on a wire layer, it stays on the base.
+            lift = np.concatenate([np.full(len(p), lf) for p, _c, _z, lf in groups])
             vals = self._sample(xy[:, 0], xy[:, 1])
-            ok = np.isfinite(vals)
+            ok = np.isfinite(vals) & lift
             relief = np.stack([np.where(ok, vals, 0.0), ok.astype(float)],
                               axis=1).astype(np.float32)
         self.viewer.set_outlines(xyz.astype(np.float32), col.astype(np.float32),

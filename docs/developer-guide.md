@@ -152,7 +152,8 @@ heta/
     fypa_grid.py        FYPA's grid solver, for the cross-check test only
   report/               HTML / PDF report (collect -> model -> html / pdf)
   viewer/               the Qt application (window, board view, tabs, launcher);
-                        part_editor.py (editor mode), gerber_import.py (the import window)
+                        part_editor.py (editor mode), gerber_import.py (the import window),
+                        layers_panel.py (TYSA's Physical layers rows)
     fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
 ```
 

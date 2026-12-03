@@ -65,6 +65,13 @@ in a project file beside the design (<kbd>&lt;design&gt;.heta</kbd>).</p>
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
 outline; after a run it is coloured by the <b>Display</b> quantity:</p>
+<p><b>Physical layers</b> (as in TYSA): click a row to make that layer the active one, the
+layer the 2D view shows and, in 3D, the one with the outlines and the star. In 3D each
+row's eye shows or hides the layer (Shift+click: only this layer; again: the rest), the
+transparency button fades it a quarter at a click, and the wire-mesh / solid button draws
+it as its copper outline in the layer's colour instead of the filled field. The
+<i>All layers</i> row sets every layer at once. A hidden top or bottom layer hides the
+part bodies standing on it.</p>
 <table>
 <tr><th>Display</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
