@@ -131,8 +131,9 @@ a placed part's position, size and side can be edited, or the part deleted.</li>
 </ul>
 <p>Placed parts and every value are kept in the project file, never in the design.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
-3D, <kbd>Z</kbd> relief, <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part,
-<kbd>B</kbd> sidebar, <kbd>T</kbd> cursor tooltip,
+3D, <kbd>Z</kbd> relief, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
+<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
+<kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
 not to scale.</p>
 """),

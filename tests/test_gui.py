@@ -127,6 +127,13 @@ def test_enter_power_and_run(window, design):
     assert not bar.isVisible()          # Copper (the last mode) has no scale
     w.mode_combo.setCurrentIndex(0)
     assert bar.isVisible()
+    # M / Shift+M cycle the Mode, wrapping, as FYPA's do.
+    assert w._mode_label.text() == "<b>Mode</b>"
+    w._cycle_mode(-1)
+    assert w.mode_combo.currentIndex() == w.mode_combo.count() - 1
+    w._cycle_mode(+1)
+    assert w.mode_combo.currentIndex() == 0
+    assert {sc.key().toString() for sc in w._shortcuts} >= {"M", "Shift+M"}
     # Relief (FYPA's): Z from 2D goes to 3D with per-layer relief; the star
     # sits on the surface at the top of the colour scale.
     gl = w.view.viewer

@@ -559,7 +559,13 @@ class HetaWindow(QMainWindow):
         self._shown = None
         #: The colour scheme of the absolute views and of the change view.
         self._cmaps = {"abs": THERMAL_CMAP, "change": CHANGE_CMAP}
+        # The Mode label and combo as FYPA's (fypa/viewer/ui_build.py, e37b443);
+        # M / Shift+M cycle it (fypa/viewer/viewport.py's _cycle_mode).
+        side.addSpacing(8)
+        self._mode_label = QLabel("<b>Mode</b>")
+        side.addWidget(self._mode_label)
         self.mode_combo = QComboBox()
+        self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
         for key, label, _title, _unit in MODES:
             self.mode_combo.addItem(label, key)
         self.mode_combo.currentIndexChanged.connect(self._on_mode)
@@ -667,10 +673,18 @@ class HetaWindow(QMainWindow):
                           ("Z", self._hotkey_toggle_relief),
                           ("P", lambda: self.editor.arm_place()),
                           ("Shift+B", lambda: self.editor.toggle_panel()),
+                          ("M", lambda: self._cycle_mode(+1)),
+                          ("Shift+M", lambda: self._cycle_mode(-1)),
                           ("Escape", self._on_escape)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
+
+    def _cycle_mode(self, step: int) -> None:
+        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's)."""
+        count = self.mode_combo.count()
+        if count and self.mode_combo.isEnabled():
+            self.mode_combo.setCurrentIndex((self.mode_combo.currentIndex() + step) % count)
 
     # --- sidebar collapse / resize (FYPA's) -------------------------------------------
 
