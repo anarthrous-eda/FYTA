@@ -20,6 +20,7 @@ form.py at e37b443; the toggle's icon is FYPA's assets/icon_editmode.svg
 """
 from __future__ import annotations
 
+import html
 import logging
 import math
 from pathlib import Path
@@ -31,12 +32,12 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -46,13 +47,19 @@ from heta.parts import PartSetup, parse_quantity
 from heta.placed import PlacedPart, is_placed, placed_parts
 from heta.thermal import materials as mt
 from heta.viewer.fypa_copies.theme import _T
-from heta.viewer.fypa_copies.widgets import _ClickAbsorbingPanel
+from heta.viewer.fypa_copies.widgets import SidebarToggleButton, _ClickAbsorbingPanel
 
 log = logging.getLogger(__name__)
 
 #: Designator prefix of a part placed in the editor.
 PLACED_PREFIX = "PP"
+#: FYPA's editor panel widths (px): default, smallest, and the strip of
+#: view always left beside it.
 _PANEL_W = 300
+_PANEL_MIN_W = 200
+_VIEW_RESERVE = 120
+_DEFAULT_HINT = ("Click a part on the board to set its power, thermal values and 3D body, "
+                 "or use Place Part (P, the rectangle button at the top left) to draw one.")
 _BTN = 34
 
 _BTN_QSS = (
@@ -104,6 +111,12 @@ def _place_icon() -> QIcon:
     return icon
 
 
+def _form() -> QFormLayout:
+    f = QFormLayout()
+    f.setContentsMargins(0, 0, 0, 0)
+    return f
+
+
 def _num_edit(placeholder: str = "") -> QLineEdit:
     e = QLineEdit()
     e.setPlaceholderText(placeholder)
@@ -116,6 +129,12 @@ def _spin(lo: float, hi: float, step: float, decimals: int = 3) -> QDoubleSpinBo
     s.setDecimals(decimals)
     s.setSingleStep(step)
     s.setKeyboardTracking(False)
+    # Sized by the panel, not by the widest value the range allows (which
+    # would push the form wider than the panel).
+    s.setMinimumWidth(48)
+    # FYPA's form has plain number fields: no step arrows.
+    s.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+    s.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     return s
 
 
@@ -137,46 +156,57 @@ def _fmt(v: float | None) -> str:
 
 
 class PartPanel(_ClickAbsorbingPanel):
-    """The properties panel: one part's placement, thermal values and body."""
+    """The right-hand panel, as FYPA's editor panel (fypa/viewer/editor/
+    mode.py ``_build_editor_panel`` / ``_apply_editor_panel_theme``): flush
+    on the view's right edge, full height, its left edge dragged to resize;
+    a bold title and a muted hint, then the selected part's form (plain
+    forms under bold headings), Apply and Remove side by side, and a muted
+    status line."""
 
     applied = Signal()
     deleted = Signal()
-    closed = Signal()
 
     def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent, enable_left_edge_resize=False)
-        t = _T()
-        self.setObjectName("partPanel")
-        self.setStyleSheet(
-            f"#partPanel {{ background-color: {t['bg']}; border: 1px solid {t['border']};"
-            f" border-radius: 6px; }}")
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 8)
-        head = QHBoxLayout()
-        self.title = QLabel("")
-        self.title.setStyleSheet("font-weight: bold;")
-        head.addWidget(self.title, 1)
-        close = QToolButton()
-        close.setText("✕")
-        close.setToolTip("Close (Esc)")
-        close.clicked.connect(self.closed.emit)
-        head.addWidget(close)
-        outer.addLayout(head)
-        self.origin = QLabel("")
-        self.origin.setWordWrap(True)
-        outer.addWidget(self.origin)
+        super().__init__(parent)
+        self.setObjectName("EditorSidePanel")
+        self.setFixedWidth(_PANEL_W)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+        self.heading = QLabel("<b>Part Editor</b>")
+        lay.addWidget(self.heading)
+        self.hint = QLabel(_DEFAULT_HINT)
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        # The form (shown with a selection): scrolls when the view is short.
+        self.form_host = QScrollArea()
+        self.form_host.setWidgetResizable(True)
+        self.form_host.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.form_host.setObjectName("EditorFormScroll")
         body = QWidget()
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(0, 0, 0, 0)
-        scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
+        body.setObjectName("EditorFormBody")
+        form_lay = QVBoxLayout(body)
+        form_lay.setContentsMargins(0, 0, 0, 0)
+        form_lay.setSpacing(6)
+        self.form_host.setWidget(body)
+        self.form_host.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.form_host.hide()
+        lay.addWidget(self.form_host, 1)
+        # Takes the slack while there is no form, so the title and hint sit
+        # at the top (FYPA's trailing stretch).
+        self._idle_fill = QWidget()
+        lay.addWidget(self._idle_fill, 1)
 
-        g = QGroupBox("Placement")
-        f = QFormLayout(g)
+        self.title = QLabel("")
+        form_lay.addWidget(self.title)
+
+        self.placement = QWidget()
+        pl = QVBoxLayout(self.placement)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(6)
+        pl.addWidget(QLabel("<b>Placement</b>"))
+        f = _form()
         self.des = QLineEdit()
         self.side = QComboBox()
         self.side.addItems(["Top", "Bottom"])
@@ -186,14 +216,14 @@ class PartPanel(_ClickAbsorbingPanel):
         self.size_h = _spin(0.01, 1000, 0.1)
         self.rot = _spin(-360, 360, 15, 1)
         for label, w in (("Designator", self.des), ("Side", self.side), ("X (mm)", self.pos_x),
-                         ("Y (mm)", self.pos_y), ("Width (mm)", self.size_w), ("Height (mm)", self.size_h),
-                         ("Rotation (deg)", self.rot)):
+                         ("Y (mm)", self.pos_y), ("Width (mm)", self.size_w),
+                         ("Height (mm)", self.size_h), ("Rotation (deg)", self.rot)):
             f.addRow(label, w)
-        self.placement = g
-        lay.addWidget(g)
+        pl.addLayout(f)
+        form_lay.addWidget(self.placement)
 
-        g = QGroupBox("Thermal")
-        f = QFormLayout(g)
+        form_lay.addWidget(QLabel("<b>Thermal</b>"))
+        f = _form()
         self.power = _num_edit("e.g. 0.8 or 800mW")
         self.package = QComboBox()
         self.package.addItem("(none)", "")
@@ -203,14 +233,21 @@ class PartPanel(_ClickAbsorbingPanel):
         self.theta_jb = _num_edit("C/W")
         self.theta_jc_bot = _num_edit("C/W (exposed pad)")
         self.tj_max = _num_edit("C")
+        self.heat_margin = _num_edit("mm (blank: through its pads)")
+        self.heat_margin.setToolTip(
+            "Spread the part's heat evenly over its body less this margin in each "
+            "dimension, centred (e.g. 2 on a 10 x 10 mm part: the central 8 x 8 mm, 1 mm "
+            "clear on each side), instead of putting it in through its pads. 0 uses the "
+            "whole body.")
         for label, w in (("Power", self.power), ("Package", self.package),
                          ("θJC", self.theta_jc), ("θJB", self.theta_jb),
-                         ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max)):
+                         ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max),
+                         ("Heat margin", self.heat_margin)):
             f.addRow(label, w)
-        lay.addWidget(g)
+        form_lay.addLayout(f)
 
-        g = QGroupBox("Body")
-        f = QFormLayout(g)
+        form_lay.addWidget(QLabel("<b>Body</b>"))
+        f = _form()
         self.body_h = _num_edit("mm (no 3D model)")
         self.standoff = _num_edit("mm (unknown: 0.1 assumed)")
         f.addRow("Body height", self.body_h)
@@ -232,25 +269,58 @@ class PartPanel(_ClickAbsorbingPanel):
             for w in ws:
                 r.addWidget(w)
             f.addRow(label, r)
-        note = QLabel("The model's origin is placed at the part's centre, z up from the "
-                      "board; offset and rotate it in that frame.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color: {t['fg_dim'] if 'fg_dim' in t else t['fg']};")
-        f.addRow(note)
-        lay.addWidget(g)
-        lay.addStretch(1)
+        form_lay.addLayout(f)
+        self.note = QLabel("The model's origin is placed at the part's centre, z up from "
+                           "the board; offset and rotate it in that frame.")
+        self.note.setWordWrap(True)
+        form_lay.addWidget(self.note)
 
         btns = QHBoxLayout()
-        self.delete_btn = QPushButton("Delete Part")
+        self.apply_btn = QPushButton("Apply")
+        self.apply_btn.clicked.connect(self.applied.emit)
+        self.delete_btn = QPushButton("Remove")
+        self.delete_btn.setToolTip("Remove this placed part")
         self.delete_btn.clicked.connect(self.deleted.emit)
-        apply_btn = QPushButton("Apply")
-        apply_btn.setDefault(True)
-        apply_btn.clicked.connect(self.applied.emit)
+        btns.addWidget(self.apply_btn)
         btns.addWidget(self.delete_btn)
-        btns.addStretch(1)
-        btns.addWidget(apply_btn)
-        outer.addLayout(btns)
+        form_lay.addLayout(btns)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        form_lay.addWidget(self.status)
+        form_lay.addStretch(1)
         self.start_dir = ""
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        """FYPA's ``_apply_editor_panel_theme``: the panel's background, its
+        inputs themed (else they take the platform's white boxes), and the
+        hint, note and status muted. HETA's panel also has spin boxes and
+        combo boxes, given the same input look."""
+        t = _T()
+        inputs = "QLineEdit, QDoubleSpinBox, QComboBox"
+        self.setStyleSheet(
+            f"QWidget#EditorSidePanel {{ background-color: {t['bg']}; }}"
+            f"QScrollArea#EditorFormScroll, QWidget#EditorFormBody {{"
+            f"            background-color: {t['bg']}; }}"
+            f"{inputs} {{ background-color: {t['bg_input']};"
+            f"            color: {t['fg']};"
+            f"            border: 1px solid {t['border']};"
+            f"            padding: 2px 4px;"
+            f"            selection-background-color: {t['bg_selection']}; }}"
+            f"QLineEdit:focus, QDoubleSpinBox:focus, QComboBox:focus {{"
+            f"            border: 1px solid {t['accent']}; }}"
+            f"QLineEdit {{ placeholder-text-color: {t['fg_hint']}; }}")
+        muted = f"color: {t['fg_muted']};"
+        self.hint.setStyleSheet(muted)
+        self.note.setStyleSheet(f"{muted} font-size: 8pt;")
+        self.status.setStyleSheet(f"{muted} font-size: 8pt;")
+
+    def clear(self) -> None:
+        """No selection: the title and the hint only (FYPA's idle panel)."""
+        self.hint.setText(_DEFAULT_HINT)
+        self.form_host.hide()
+        self._idle_fill.show()
+        self.status.setText("")
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "STEP Model", self.start_dir,
@@ -260,10 +330,13 @@ class PartPanel(_ClickAbsorbingPanel):
 
     def show_part(self, designator: str, placed: PlacedPart | None, comp,
                   setup: PartSetup) -> None:
-        self.title.setText(designator)
-        self.origin.setText("Placed by hand: its pads are the copper under it."
-                            if placed is not None else
-                            "From the design: its position is the design's.")
+        kind = "Placed part" if placed is not None else "Component"
+        self.title.setText(f"{kind} <b>{html.escape(designator)}</b>")
+        self.hint.setText("Placed by hand: its pads are the copper under it. Drag it to "
+                          "move it." if placed is not None else
+                          "From the design: its position is the design's.")
+        self._idle_fill.hide()
+        self.form_host.show()
         self.placement.setEnabled(placed is not None)
         self.delete_btn.setVisible(placed is not None)
         if placed is not None:
@@ -285,6 +358,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.theta_jb.setText(_fmt(setup.theta_jb))
         self.theta_jc_bot.setText(_fmt(setup.theta_jc_bot))
         self.tj_max.setText(_fmt(setup.tj_max_c))
+        self.heat_margin.setText(_fmt(setup.heat_margin_mm))
         self.body_h.setText(_fmt(setup.body_height_mm))
         self.standoff.setText(_fmt(setup.standoff_mm))
         self.step.setText(setup.step_model or "")
@@ -311,6 +385,7 @@ class PartPanel(_ClickAbsorbingPanel):
             "theta_jb": _opt(self.theta_jb.text(), ""),
             "theta_jc_bot": _opt(self.theta_jc_bot.text(), ""),
             "tj_max_c": _opt(self.tj_max.text(), ""),
+            "heat_margin_mm": _opt(self.heat_margin.text(), "mm"),
             "body_height_mm": _opt(self.body_h.text(), ""),
             "standoff_mm": _opt(self.standoff.text(), ""),
             "step_model": self.step.text().strip() or None,
@@ -366,7 +441,18 @@ class PartEditor(QObject):
         self.panel.hide()
         self.panel.applied.connect(self.apply)
         self.panel.deleted.connect(self.delete)
-        self.panel.closed.connect(lambda: self.select(None))
+        self.panel.leftEdgeResized.connect(self._on_panel_resized)
+        self.panel_w = _PANEL_W
+        self.collapsed = False
+        # FYPA's collapse / resize handle on the panel's left edge.
+        self.handle = SidebarToggleButton(v, mirrored=True)
+        self.handle.setToolTip("Drag to resize the editor panel · Click to collapse / "
+                               "expand (Shift+B)")
+        self.handle.clicked.connect(self.toggle_panel)
+        self.handle.pressed.connect(lambda: setattr(self, "_drag_w", self.panel.width()))
+        self.handle.resizedBy.connect(
+            lambda d: self._on_panel_resized(getattr(self, "_drag_w", self.panel_w) - int(d)))
+        self.handle.hide()
         v.editorMarqueeSelected.connect(self._on_marquee)
         v.editorDragStarted.connect(self._on_drag_start)
         v.editorDragMoved.connect(self._on_drag_move)
@@ -387,10 +473,43 @@ class PartEditor(QObject):
         self.place_btn.move(8, 8 + _BTN + 6)
         self.toggle_btn.raise_()
         self.place_btn.raise_()
-        h = max(v.height() - 20, 200)
-        self.panel.setGeometry(max(v.width() - _PANEL_W - 10, 0), 10, _PANEL_W, h)
+        # FYPA's _position_editor_panel: flush right, full height, the width
+        # kept within the view; the handle on its left edge (or the view's
+        # right edge while collapsed); the legend moved clear.
+        w = max(_PANEL_MIN_W, min(self.panel_w, max(_PANEL_MIN_W, v.width() - _VIEW_RESERVE)))
+        if w != self.panel.width():
+            self.panel.setFixedWidth(w)
+        h = max(v.height(), 50)
+        self.panel.setFixedHeight(h)
+        self.panel.move(v.width() - w, 0)
+        self.panel.setVisible(self.active and not self.collapsed)
         self.panel.raise_()
-        v.set_legend_right_inset(_PANEL_W + 10 if self.panel.isVisibleTo(v) else 0)
+        handle_w = 0
+        if self.active:
+            handle_w = self.handle.width()
+            self.handle.setCollapsed(self.collapsed)
+            self.handle.setFixedHeight(h)
+            self.handle.move(v.width() - handle_w - (0 if self.collapsed else w), 0)
+            self.handle.raise_()
+        self.handle.setVisible(self.active)
+        v.set_legend_right_inset(float(handle_w + (w if self.panel.isVisibleTo(v) else 0)))
+
+    def _on_panel_resized(self, proposed: int) -> None:
+        """A dragged panel width, kept between the smallest and the view
+        less a strip (FYPA's _on_editor_panel_resized)."""
+        v = self.viewer
+        w = max(_PANEL_MIN_W, min(int(proposed), max(_PANEL_MIN_W, v.width() - _VIEW_RESERVE)))
+        if w != self.panel.width():
+            self.panel_w = w
+            self.panel.setFixedWidth(w)
+            self.position()
+
+    def toggle_panel(self) -> None:
+        """Collapse or expand the panel (its handle, or Shift+B); editor
+        mode only."""
+        if self.active:
+            self.collapsed = not self.collapsed
+            self.position()
 
     # --- mode -----------------------------------------------------------------------
 
@@ -438,7 +557,7 @@ class PartEditor(QObject):
         self.selected = designator
         self.win.view.set_selected(designator)
         if designator is None or self.win.board is None or self.win.project is None:
-            self.panel.hide()
+            self.panel.clear()
             self.position()
             return
         comp = next((c for c in self.win.board.extract.pcb_components
@@ -447,7 +566,6 @@ class PartEditor(QObject):
         if self.win.design is not None:
             self.panel.start_dir = str(self.win.design.parent)
         self.panel.show_part(designator, self._placed_by_name(designator), comp, setup)
-        self.panel.show()
         self.position()
 
     def click(self, x: float, y: float) -> bool:
@@ -550,6 +668,7 @@ class PartEditor(QObject):
         self.selected = new_des
         self.edited.emit()
         self.select(new_des)
+        self.panel.status.setText(f"Applied to {new_des}. Run (F5) to see the change.")
 
     def delete(self) -> None:
         des = self.selected

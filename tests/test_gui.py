@@ -87,10 +87,22 @@ def test_enter_power_and_run(window, design):
     assert design.with_suffix(".heta").exists()        # saved beside the design
     assert any(p.designator == "U1" and p.dissipates for p in w.parts)
     w.run()
+    # FYPA's solve dialog: modal, with Cancel, closed when the run ends.
+    dlg = w._solve_dialog
+    assert dlg is not None and dlg.isVisible() and dlg.windowTitle() == "Solving"
     assert w.wait_solved(120000)
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+    QApplication.processEvents()
+    assert w._solve_dialog is None and not isValid(dlg)
     a = w.analysis
     assert a is not None
     assert a.result.power_in_w == pytest.approx(0.75)
+    # Cancel in the dialog stops the run and closes it.
+    w.run()
+    w._solve_dialog.canceled.emit()                  # its Cancel button
+    assert w.wait_solved(120000)
+    assert w._solve_dialog is None and w.analysis is a
     assert a.result.t_max_c > a.result.ambient_c
     assert w.temps_tab.parts.rowCount() == 1
     assert w.temps_tab.layers.rowCount() == 2
@@ -383,6 +395,19 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     w.editor_act.setChecked(True)
     assert ed.active and ed.toggle_btn.isChecked() and ed.place_btn.isVisible()
     assert gl._editor_mode
+    # FYPA's panel: open all through editor mode, flush right and full
+    # height, the hint only until a part is selected; resized and collapsed
+    # by its handle.
+    p = ed.panel
+    assert p.isVisible() and not p.form_host.isVisible() and ed.handle.isVisible()
+    assert p.x() + p.width() == gl.width() and p.height() == gl.height()
+    ed._on_panel_resized(10)
+    assert p.width() == 200                              # FYPA's minimum
+    ed._on_panel_resized(300)
+    ed.toggle_panel()
+    assert not p.isVisible() and gl._legend_right_inset == ed.handle.width()
+    ed.toggle_panel()
+    assert p.isVisible()
     x, y = _top_copper_point(w.board)
     ed.place_btn.setChecked(True)
     gl.editorMarqueeSelected.emit(x - 2.0, y - 1.5, x + 2.0, y + 1.5, False, False)

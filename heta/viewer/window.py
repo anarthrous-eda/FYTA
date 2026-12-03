@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -126,7 +127,12 @@ class _LoadWorker(QObject):
 
 
 class _SolveWorker(QObject):
-    progress = Signal(str)
+    """Runs the analysis; its signals are what FYPA's progress dialog
+    (:mod:`heta.viewer.fypa_copies.solve_progress`) listens to."""
+
+    stage_changed = Signal(str)
+    substage_changed = Signal(str)
+    total_stages = Signal(int)
     done = Signal(object)
     failed = Signal(str)
     stopped = Signal()
@@ -142,7 +148,10 @@ class _SolveWorker(QObject):
     def run(self) -> None:
         try:
             a = an.run_analysis(self.board, self.shapes, self.project,
-                                progress=self.progress.emit, cancelled=lambda: self.cancel)
+                                progress=self.stage_changed.emit,
+                                detail=self.substage_changed.emit,
+                                stages=self.total_stages.emit,
+                                cancelled=lambda: self.cancel)
             self.done.emit(a)
         except an.Cancelled:
             self.stopped.emit()
@@ -657,6 +666,7 @@ class HetaWindow(QMainWindow):
                           ("3", lambda: self.view3d_act.setChecked(True)),
                           ("Z", self._hotkey_toggle_relief),
                           ("P", lambda: self.editor.arm_place()),
+                          ("Shift+B", lambda: self.editor.toggle_panel()),
                           ("Escape", self._on_escape)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
@@ -1053,7 +1063,7 @@ class HetaWindow(QMainWindow):
         worker = _SolveWorker(self.board, self.copper.shapes, self.project)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.progress.connect(self._on_solve_progress)
+        worker.stage_changed.connect(self._on_solve_progress)
         worker.done.connect(self._on_solved)
         worker.failed.connect(self._on_solve_failed)
         worker.stopped.connect(self._on_solve_stopped)
@@ -1067,18 +1077,58 @@ class HetaWindow(QMainWindow):
         self.stop_btn.setEnabled(True)
         self.stop_act.setEnabled(True)
         self.run_label.setText("Building the model…")
+        self._open_solve_dialog(worker)
         thread.start()
+
+    def _open_solve_dialog(self, worker: _SolveWorker) -> None:
+        """FYPA's solve dialog (fypa/viewer/file_menu.py, 'Solving'): modal,
+        the stage with its time and a "Currently:" line, the total elapsed
+        time, a bar that fills stage by stage, and Cancel."""
+        from heta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
+        name = self.design.name if self.design is not None else "the board"
+        dlg = QProgressDialog(f"Starting the thermal solve of {name}…", "Cancel", 0, 0, self)
+        dlg.setWindowTitle("Solving")
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        dlg.canceled.connect(self.stop)
+        dlg.show()
+        QApplication.processEvents()
+        # 44 % wider than Qt's own size, as FYPA's, so the stage lines fit.
+        size = dlg.size()
+        dlg.setFixedSize(int(size.width() * 1.44), size.height())
+        self._solve_dialog = dlg
+        self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
+
+    def _close_solve_dialog(self) -> None:
+        dlg = getattr(self, "_solve_dialog", None)
+        upd = getattr(self, "_solve_updater", None)
+        self._solve_dialog = self._solve_updater = None
+        if upd is not None:
+            upd.stop()
+            upd.deleteLater()
+        if dlg is not None:
+            dlg.canceled.disconnect(self.stop)
+            dlg.close()
+            dlg.deleteLater()
 
     def stop(self) -> None:
         if self._solver is not None:
             self._solver.cancel = True
             self.run_label.setText("Stopping after this step…")
+            dlg = getattr(self, "_solve_dialog", None)
+            if dlg is not None:
+                dlg.setLabelText("Stopping after this step…")
+                dlg.setCancelButton(None)
 
     def _on_solve_progress(self, msg: str) -> None:
+        """The sidebar's run line follows the stage (the dialog shows the rest)."""
         self.run_label.setText(msg)
-        self.statusBar().showMessage(msg)
 
     def _on_solve_thread_finished(self) -> None:
+        self._close_solve_dialog()
         if self._solve_thread is not None:
             self._solve_thread.deleteLater()
         if self._solver is not None:
@@ -1091,14 +1141,21 @@ class HetaWindow(QMainWindow):
         self.stop_act.setEnabled(False)
 
     def _on_solve_failed(self, msg: str) -> None:
+        self._close_solve_dialog()
         self.run_label.setText(f"The run failed: {msg}")
-        self.notify(f"The run failed: {msg}", 15000)
+        box = QMessageBox(QMessageBox.Icon.Warning, "Solving",
+                          f"The run failed.\n\n{msg}\n\nMessages has the details.",
+                          QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
     def _on_solve_stopped(self) -> None:
+        self._close_solve_dialog()
         self.run_label.setText("Stopped." + (" The results shown are older." if self.analysis
                                              else ""))
 
     def _on_solved(self, a: an.Analysis) -> None:
+        self._close_solve_dialog()
         self.analysis = a
         self._stale = False
         r = a.result
@@ -1120,8 +1177,6 @@ class HetaWindow(QMainWindow):
         self._fill_part_list()
         self._refresh_tab_strip_state()
         self.checklist.refresh()
-        self.statusBar().showMessage(
-            f"Solved: hottest point {r.t_max_c:.1f} °C ({a.elapsed_s:.1f} s)", 8000)
         self.solved.emit()
 
     # ======================================================================

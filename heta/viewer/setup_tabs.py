@@ -109,12 +109,14 @@ class PartsTab(QWidget):
     autoSetupRequested = Signal()
 
     COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", "θJC (°C/W)",
-            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Exclude", "Sources", "Notes"]
-    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_EX, C_SRC,
-     C_NOTE) = range(13)
+            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heat margin (mm)", "Exclude",
+            "Sources", "Notes"]
+    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HM, C_EX, C_SRC,
+     C_NOTE) = range(14)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
-              C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
-    _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
+              C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C"),
+              C_HM: ("heat_margin_mm", "mm")}
+    _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ, C_HM)
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -160,6 +162,11 @@ class PartsTab(QWidget):
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        _header_tip(self.table, self.C_HM,
+            "Blank: the part's heat enters the board through its pads. A margin: spread "
+            "evenly over its body less this much in each dimension, centred (the die's "
+            "area, roughly; 2 on a 10 x 10 mm part gives the central 8 x 8 mm). 0 uses "
+            "the whole body.")
         _header_tip(self.table, self.C_SIMPLE,
             "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
             "sum over its supply sinks, edited below.")
@@ -247,7 +254,8 @@ class PartsTab(QWidget):
                     (self.C_JC, p.theta_jc, p.theta_jc_from, ".3g"),
                     (self.C_JB, p.theta_jb, p.theta_jb_from, ".3g"),
                     (self.C_JCB, p.theta_jc_bot, p.theta_jc_bot_from, ".3g"),
-                    (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f")):
+                    (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f"),
+                    (self.C_HM, p.heat_margin_mm, p.heat_margin_from, ".3g")):
                 self._value_item(r, c, _fmt(value, spec), value, origin, dim)
             if p.power_mode == POWER_SINKS:
                 it = t.item(r, self.C_P)
@@ -354,7 +362,7 @@ class PartsTab(QWidget):
                 return
             if text:
                 v = parse_quantity(text, unit)
-                if v is None or (c == self.C_P and v < 0):
+                if v is None or (c in (self.C_P, self.C_HM) and v < 0):
                     self.main.statusBar().showMessage(
                         f"{des}: '{text}' is not a value in {unit}", 6000)
                     self.changed.emit()     # refill: the cell goes back

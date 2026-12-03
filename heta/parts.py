@@ -45,6 +45,7 @@ PARAM_THETA_JB = "HETA_THETA_JB"
 PARAM_TJ_MAX = "HETA_TJ_MAX"
 PARAM_PACKAGE = "HETA_PACKAGE"
 PARAM_THETA_JC_BOT = "HETA_THETA_JC_BOT"
+PARAM_HEAT_MARGIN = "HETA_HEAT_MARGIN"
 
 FROM_USER = "entered"
 FROM_DESIGN = "design parameter"
@@ -181,6 +182,11 @@ class PartSetup:
     #: no 3D model.
     body_height_mm: float | None = None
     standoff_mm: float | None = None
+    #: Where the heat enters the board: ``None`` through the pads (or the
+    #: exposed pad); a margin (mm) spreads it evenly over the body less that
+    #: much in each dimension, centred (the die's area, roughly: 10 x 10 mm
+    #: with 2 mm is the central 8 x 8 mm).
+    heat_margin_mm: float | None = None
 
     @property
     def mode(self) -> str:
@@ -228,7 +234,8 @@ class PartSetup:
                    datasheet=str(ds) if ds else None,
                    step_model=str(step) if step else None,
                    step_offset=vec("step_offset"), step_rotate=vec("step_rotate"),
-                   body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"))
+                   body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"),
+                   heat_margin_mm=num("heat_margin_mm"))
 
     def is_empty(self) -> bool:
         return not self.to_dict()
@@ -267,6 +274,8 @@ class ResolvedPart:
     step_rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
     body_height_mm: float | None = None
     standoff_mm: float | None = None
+    heat_margin_mm: float | None = None
+    heat_margin_from: str = FROM_NONE
 
     @property
     def two_resistor(self) -> bool:
@@ -350,6 +359,16 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                      step_rotate=_triple(setup.step_rotate),
                      body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm)
     lib = mt.packages()
+
+    # Heat area: the user's margin, else the design's.
+    if setup.heat_margin_mm is not None:
+        r.heat_margin_mm, r.heat_margin_from = setup.heat_margin_mm, FROM_USER
+    elif (raw := _param(parameters, PARAM_HEAT_MARGIN)) is not None:
+        v = parse_quantity(raw, "mm")
+        if v is None or v < 0:
+            r.notes.append(f"{PARAM_HEAT_MARGIN} = {raw!r} is not a margin (use e.g. 2 or 2mm).")
+        else:
+            r.heat_margin_mm, r.heat_margin_from = v, FROM_DESIGN
 
     # Power.
     if setup.mode == POWER_SINKS:

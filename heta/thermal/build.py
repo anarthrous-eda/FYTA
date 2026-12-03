@@ -96,6 +96,10 @@ class BuildInfo:
     parts_unplaced: list[str] = field(default_factory=list)
     #: Parts joined to the board through their exposed pad (theta_JC bottom).
     parts_exposed_pad: list[str] = field(default_factory=list)
+    #: Parts whose heat is spread over their body less a margin (the user's
+    #: heat area), and parts with no pads on the mesh, spread over their body.
+    parts_heat_area: list[str] = field(default_factory=list)
+    parts_no_pads: list[str] = field(default_factory=list)
     n_scenario_vias: int = 0
     face_length_m: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -238,6 +242,45 @@ def _part_geometry(board, comp_index: int, mount_lid: int,
     return pads, body
 
 
+def heat_region(body: BaseGeometry, margin_mm: float) -> BaseGeometry | None:
+    """The heat area: the body less *margin_mm* in each dimension, centred
+    (a 10 x 10 mm body with a 2 mm margin: the central 8 x 8 mm, 1 mm clear
+    on each side; square corners), or None when the margin leaves nothing."""
+    if body.is_empty:
+        return None
+    if margin_mm <= 0:
+        return body
+    inner = body.buffer(-margin_mm / 2.0, join_style="mitre")
+    return None if inner.is_empty or inner.area <= 0 else inner
+
+
+def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(nodes, weights)`` spreading heat evenly over *region*: each
+    triangle takes the share of the region it overlaps, a third to each
+    corner. Exact whether or not the mesh follows the region's edges;
+    None when the region misses the mesh."""
+    if region.is_empty:
+        return None
+    x0, y0, x1, y1 = region.bounds
+    corners = mesh.xy[mesh.tris]                                 # (n, 3, 2)
+    lo, hi = corners.min(axis=1), corners.max(axis=1)
+    cand = np.nonzero((hi[:, 0] >= x0) & (lo[:, 0] <= x1)
+                      & (hi[:, 1] >= y0) & (lo[:, 1] <= y1))[0]
+    if not len(cand):
+        return None
+    rings = np.concatenate([corners[cand], corners[cand][:, :1]], axis=1)
+    polys = shapely.polygons(rings)
+    share = shapely.area(shapely.intersection(polys, region))
+    keep = share > 0
+    if not keep.any():
+        return None
+    w = np.zeros(mesh.n_nodes)
+    for k in range(3):
+        np.add.at(w, mesh.tris[cand[keep], k], share[keep] / 3.0)
+    nz = np.nonzero(w)[0]
+    return nz, w[nz] / w[nz].sum()
+
+
 def part_shapes(board, comp_index: int, mount_lid: int,
                 body_mm: tuple[float, float] | None
                 ) -> tuple[BaseGeometry, BaseGeometry, BaseGeometry | None]:
@@ -363,12 +406,22 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 ply_materials: Mapping[str, str] | None = None,
                 progress: Callable[[str], None] | None = None,
                 edits: ModelEdits | None = None,
-                bodies: Mapping[str, BodyShape] | None = None
+                bodies: Mapping[str, BodyShape] | None = None,
+                detail: Callable[[str], None] | None = None
                 ) -> tuple[ThermalModel, BuildInfo]:
+    """*progress* hears each stage; *detail*, when given, the lines under
+    a stage (the model's size), which otherwise go to *progress*."""
     def say(msg: str) -> None:
         log.info(msg)
         if progress is not None:
             progress(msg)
+
+    def say_detail(msg: str) -> None:
+        if detail is None:
+            say(msg)
+        else:
+            log.info(msg)
+            detail(msg)
 
     info = BuildInfo()
     ply_materials = ply_materials or {}
@@ -426,24 +479,42 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             continue
         li = _mount_index(rp.side, n_l)
         pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        margin = rp.heat_margin_mm
         use_ep = (settings.exposed_pad_path and rp.two_resistor and ep is not None
-                  and rp.theta_jc_bot is not None)
-        attach = ep if use_ep and ep is not None else pad_geom
-        sel = mesh.tris_in(attach.buffer(1e-3)) if not attach.is_empty else \
-            np.zeros(mesh.n_tris, dtype=bool)
-        if not sel.any():
-            # No pads on the mesh: the node nearest the part's centre.
+                  and rp.theta_jc_bot is not None and margin is None)
+        spread: tuple[np.ndarray, np.ndarray] | None = None
+        if margin is not None:
+            # The user's heat area: the body less the margin, evenly.
+            region = heat_region(body, margin)
+            if region is None:
+                info.notes.append(f"{rp.designator}: a {margin:g} mm heat margin leaves no "
+                                  "area inside its body; its heat goes in at its centre.")
+                region = body.centroid.buffer(1e-3)
+            spread = area_weights(mesh, region)
+            info.parts_heat_area.append(rp.designator)
+        else:
+            attach = ep if use_ep and ep is not None else pad_geom
+            sel = mesh.tris_in(attach.buffer(1e-3)) if not attach.is_empty else \
+                np.zeros(mesh.n_tris, dtype=bool)
+            if sel.any():
+                w = np.zeros(mesh.n_nodes)
+                for k in range(3):
+                    np.add.at(w, mesh.tris[sel, k], area[sel] / 3.0)
+                nz = np.nonzero(w)[0]
+                spread = (nz, w[nz] / w[nz].sum())
+            elif not body.is_empty:
+                # No pads on the mesh (a part placed over bare laminate, or
+                # its pads too small for it): spread over its whole body.
+                spread = area_weights(mesh, body)
+                info.parts_no_pads.append(rp.designator)
+        if spread is None:
+            # Nothing on the mesh at all: the node nearest the part's centre.
             c = board.extract.pcb_components[ci].center
             node = int(np.argmin(np.hypot(mesh.xy[:, 0] - c.x, mesh.xy[:, 1] - c.y)))
-            nodes, weights = np.array([node]), np.array([1.0])
-            info.notes.append(f"{rp.designator}: no pads on the mesh; its heat goes in at "
-                              "its centre.")
-        else:
-            w = np.zeros(mesh.n_nodes)
-            for k in range(3):
-                np.add.at(w, mesh.tris[sel, k], area[sel] / 3.0)
-            nodes = np.nonzero(w)[0]
-            weights = w[nodes] / w[nodes].sum()
+            spread = (np.array([node]), np.array([1.0]))
+            info.notes.append(f"{rp.designator}: neither pads nor body on the mesh; its heat "
+                              "goes in at its centre.")
+        nodes, weights = spread
         foot = body.union(pad_geom) if not pad_geom.is_empty else body
         inside = shapely.contains_xy(foot.buffer(1e-3), mesh.xy[:, 0], mesh.xy[:, 1])
         pt = PartThermal(designator=rp.designator, power_w=float(rp.power_w or 0.0),
@@ -498,6 +569,12 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         if info.bodies_open:
             line += f"; {len(info.bodies_open)} standing clear (open underside)"
         info.notes.append(line + ".")
-    say(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
+    if info.parts_heat_area:
+        info.notes.append("Heat spread over the body less a margin (the heat area): "
+                          + ", ".join(info.parts_heat_area) + ".")
+    if info.parts_no_pads:
+        info.notes.append("No pads on the mesh, heat spread over the whole body: "
+                          + ", ".join(info.parts_no_pads) + ".")
+    say_detail(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
         f"source(s), {len(model_barrels)} barrels.")
     return model, info

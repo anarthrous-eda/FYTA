@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -500,7 +501,13 @@ class ThermalModel:
     # --- solve -------------------------------------------------------------
 
     def solve(self, ambient_c: float = 25.0, *, tol_k: float = 1e-3,
-              max_iter: int = 60) -> ThermalResult:
+              max_iter: int = 60,
+              on_step: Callable[[int, float], None] | None = None) -> ThermalResult:
+        """Solve the steady state, iterating the temperature-dependent
+        convection and radiation until no node moves more than *tol_k*.
+        *on_step* is called after each iteration with ``(iteration,
+        largest change in K)``; an exception from it (a cancel) ends the
+        solve, the factorisation released."""
         t0 = time.perf_counter()
         m = self.mesh
         nn = m.n_nodes
@@ -561,6 +568,13 @@ class ThermalModel:
             new[fixed_u] = fixed_t
             change = float(np.max(np.abs(new - rise))) if n else 0.0
             rise = new
+            if on_step is not None:
+                try:
+                    on_step(iterations, change)
+                except BaseException:
+                    if factor.get("release") is not None:
+                        factor["release"]()
+                    raise
             if change < tol_k:
                 converged = True
                 break

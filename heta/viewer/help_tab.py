@@ -56,7 +56,10 @@ their package so HETA can model the junction. A design parameter <kbd>HETA_POWER
 <kbd>HETA_PACKAGE</kbd>) is read too.</li>
 <li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
 still or moving air, radiation.</li>
-<li><b>Run</b> (F5). The board shows the temperature; the <i>Temperatures</i> tab lists
+<li><b>Run</b> (F5). A window follows the run, as in FYPA: the stage (reading the parts
+and their bodies, meshing, solving, collecting the results) with how long it has taken,
+what it is doing now (each solver iteration's largest change against the tolerance), the
+total time, and Cancel. The board then shows the temperature; the <i>Temperatures</i> tab lists
 every part's margin, each layer's hottest point and where the heat goes.</li>
 </ol>
 <p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
@@ -179,6 +182,14 @@ pad through θJC(bottom) instead of to all its pads through θJB; the Model colu
 <i>FEM + 2R (exposed pad)</i>. On a JEDEC test board this matched the data sheets' θJA
 better for the PowerPAD and QFN packages checked (docs/validation.md). A scenario can
 turn it off.</p>
+<p><b>Heat margin.</b> By default a part's heat enters the board through its pads (or
+its exposed pad). Give it a <i>Heat margin</i> (Parts table or the editor panel) and the
+heat is spread evenly over its body less that margin in each dimension, centred: a
+10 x 10 mm part with 2 mm puts its heat over the central 8 x 8 mm, roughly where the die
+sits. 0 uses the whole body; a design parameter <kbd>HETA_HEAT_MARGIN</kbd> is read too.
+A part with no pads on the board (a placed part over bare laminate) is spread over its
+whole body rather than put in at one point. The spread area is an assumption, not
+validated against measurement.</p>
 <p><b>Supply sinks.</b> Untick <i>Simple</i> and a part's power is the sum over its
 supply sinks: every rail it draws from, with the rail's voltage and the worst-case current
 from that rail (|V| × I each), so a part fed from 3.3 V and 1.8 V is added up rail by rail.

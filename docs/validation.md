@@ -210,6 +210,12 @@ correlations on a small body standing in the board's boundary layer), the
 isothermal body, and the assumed thresholds (a 0.1 mm gap when it is not
 known; an open underside above 1 mm).
 
+Not validated: the heat margin. A part given one has its power spread evenly
+over its body less the margin (centred), each mesh node taking its share of
+the overlapping triangle area; a part with no pads on the mesh is spread
+over its whole body. The uniform flux and the area itself are the user's
+assumption (roughly the die), not compared with measurement.
+
 ## Convection correlations
 
 The correlations are Incropera, DeWitt, Bergman and Lavine, *Fundamentals of

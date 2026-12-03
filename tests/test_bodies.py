@@ -249,7 +249,28 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
     setups = {"HX1": {"power_w": 1.0, "step_model": str(tmp_path / "box.step"),
                       "step_offset": [-10.0, -6.0, -1.0]}}
     s = ThermalSettings(mesh_max_area_mm2=4.0)
-    a = run_analysis(b2, shapes, None, settings=s, part_setups=setups)
+    # The progress protocol of FYPA's solve dialog: the stage count first,
+    # then each stage, with detail lines under them (each solver iteration).
+    heard: list[tuple[str, object]] = []
+    a = run_analysis(b2, shapes, None, settings=s, part_setups=setups,
+                     progress=lambda m: heard.append(("stage", m)),
+                     detail=lambda m: heard.append(("detail", m)),
+                     stages=lambda n: heard.append(("stages", n)))
+    assert heard[0] == ("stages", 5)
+    assert [m for k, m in heard if k == "stage"][0] == "Reading the parts…"
+    assert len([m for k, m in heard if k == "stage"]) == 5
+    steps = [m for k, m in heard if k == "detail" and "iteration" in str(m)]
+    assert len(steps) == a.result.iterations
+    # A cancel between solver iterations ends the solve.
+    from heta.analysis import Cancelled
+    calls: list[str] = []
+
+    def cancel_after_first_step() -> bool:
+        return any("iteration 1" in c for c in calls)
+
+    with pytest.raises(Cancelled):
+        run_analysis(b2, shapes, None, settings=s, part_setups=setups,
+                     detail=calls.append, cancelled=cancel_after_first_step)
     assert a.info.bodies["HX1"] == SOURCE_ASSIGNED
     assert "HX1" in a.info.bodies_gap_assumed or a.bodies["HX1"].z_bottom_mm == 0.0
     r = a.result
@@ -262,3 +283,87 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
                        part_setups=setups)
     # The body is an extra way out: the part runs cooler with it.
     assert r.parts["HX1"].t_junction_c < off.result.parts["HX1"].t_junction_c
+
+
+# --- the heat area: a margin inside the body, and parts with no pads -----------------
+
+def test_heat_region_and_area_weights():
+    """A 10 x 10 mm body less a 2 mm margin is the central 8 x 8 mm; heat
+    over a region splits by the area each triangle overlaps, exactly,
+    whether or not the mesh follows the region's edges."""
+    from heta.thermal.build import area_weights, heat_region
+    body = shapely.box(0, 0, 10, 10)
+    r = heat_region(body, 2.0)
+    assert r is not None and r.bounds == pytest.approx((1, 1, 9, 9)) and r.area == 64.0
+    assert heat_region(body, 0.0).equals(body)
+    assert heat_region(body, 10.0) is None and heat_region(body, 12.0) is None
+    mesh = build_mesh(shapely.box(-20, -20, 30, 30), [shapely.Polygon()], [1],
+                      max_area_mm2=20.0)
+    nodes, w = area_weights(mesh, r)
+    assert w.sum() == pytest.approx(1.0) and len(nodes) > 3
+    # The heat's centre is the region's centre.
+    cx, cy = (mesh.xy[nodes] * w[:, None]).sum(axis=0)
+    assert (cx, cy) == pytest.approx((5.0, 5.0), abs=0.6)
+    assert area_weights(mesh, heat_region(body, 4.0)) is not None
+    # A region inside one triangle still lands on that triangle's corners.
+    tiny = shapely.box(4.9, 4.9, 5.1, 5.1)
+    nodes, w = area_weights(mesh, tiny)
+    assert 1 <= len(nodes) <= 6 and w.sum() == pytest.approx(1.0)
+    assert area_weights(mesh, shapely.box(100, 100, 101, 101)) is None
+
+
+def test_heat_margin_resolves_from_setup_and_design():
+    from heta.parts import FROM_DESIGN, FROM_USER, resolve_part
+    s = PartSetup.from_dict({"power_w": 1.0, "heat_margin_mm": 2})
+    assert s.heat_margin_mm == 2.0 and s.to_dict()["heat_margin_mm"] == 2.0
+    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "1.5mm"}, s)
+    assert r.heat_margin_mm == 2.0 and r.heat_margin_from == FROM_USER
+    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "1.5mm"}, None)
+    assert r.heat_margin_mm == 1.5 and r.heat_margin_from == FROM_DESIGN
+    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "wide"}, None)
+    assert r.heat_margin_mm is None and any("HETA_HEAT_MARGIN" in n for n in r.notes)
+
+
+def _laminate_point(board, lid: int = 1, half: float = 5.5) -> tuple[float, float]:
+    """The centre of a (2 half)-mm square on the board with no copper on
+    layer *lid*."""
+    from heta.thermal.build import board_outline
+    outline = board_outline(board)
+    cu = shapely.union_all([g for (layer, _n), g in board.copper_shapes.items()
+                            if layer == lid and not g.is_empty])
+    x0, y0, x1, y1 = outline.bounds
+    for x in np.arange(x0 + half + 0.5, x1 - half, 1.0):
+        for y in np.arange(y0 + half + 0.5, y1 - half, 1.0):
+            sq = shapely.box(x - half, y - half, x + half, y + half)
+            if outline.contains(sq) and not sq.intersects(cu):
+                return float(x), float(y)
+    raise AssertionError("no bare laminate on the board")
+
+
+def test_heat_margin_spreads_the_heat(kicad_with_copper):
+    """A 10 x 10 mm part placed on bare laminate: with no pads its heat is
+    spread over its body (not one node); a margin spreads it over the
+    centre only, which runs hotter, and the heat's centre stays put."""
+    from heta.analysis import run_analysis
+    from heta.settings import ThermalSettings
+    board, shapes = kicad_with_copper
+    x, y = _laminate_point(board)
+    b2 = with_placed_parts(board, [PlacedPart("HX1", x, y, 10.0, 10.0)])
+    s = ThermalSettings(mesh_max_area_mm2=2.0, part_bodies=False)
+
+    def run(margin):
+        setup = {"power_w": 0.5} | ({} if margin is None else {"heat_margin_mm": margin})
+        return run_analysis(b2, shapes, None, settings=s, part_setups={"HX1": setup})
+
+    whole, inner = run(None), run(6.0)
+    assert "HX1" in whole.info.parts_no_pads and "HX1" in inner.info.parts_heat_area
+    pw = next(p for p in whole.model.parts if p.designator == "HX1")
+    pi = next(p for p in inner.model.parts if p.designator == "HX1")
+    assert len(pw.nodes) > 10 and len(pi.nodes) < len(pw.nodes)
+    for p in (pw, pi):
+        cx, cy = (whole.model.mesh.xy[p.nodes] * p.weights[:, None]).sum(axis=0)
+        assert (cx, cy) == pytest.approx((x, y), abs=1.0)
+    # The heat goes in over 4 x 4 mm instead of 10 x 10 mm: a hotter spot.
+    assert inner.result.parts["HX1"].t_board_c > whole.result.parts["HX1"].t_board_c
+    for a in (whole, inner):
+        assert abs(a.result.balance_error_w) < 1e-3

@@ -268,11 +268,18 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  edits: ModelEdits | None = None,
                  power_scale: float = 1.0,
                  progress: Callable[[str], None] | None = None,
-                 cancelled: Callable[[], bool] | None = None) -> Analysis:
+                 cancelled: Callable[[], bool] | None = None,
+                 detail: Callable[[str], None] | None = None,
+                 stages: Callable[[int], None] | None = None) -> Analysis:
     """Build and solve the board model for *board* with *project*'s setup
     (or explicit *settings* / *part_setups* / *ply_materials*, which win).
     *edits* and *power_scale* (every part's power multiplied) are a
-    scenario's (:mod:`heta.scenarios`)."""
+    scenario's (:mod:`heta.scenarios`).
+
+    *progress* hears each stage; *detail* the lines under one (the model's
+    size, each solver iteration); *stages* the number of stages, once, at
+    the start (FYPA's progress dialog protocol). *cancelled* is polled
+    between stages and between solver iterations."""
     t0 = time.perf_counter()
 
     def check() -> None:
@@ -285,9 +292,15 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         part_setups = project.parts if project else {}
     if ply_materials is None:
         ply_materials = project.ply_materials if project else {}
+    if stages is not None:
+        stages(5 if settings.part_bodies else 4)
+    if progress is not None:
+        progress("Reading the parts…")
     if board.copper_shapes is None and shapes:
         board.attach_copper(shapes)   # placed parts find their pads in it
     parts = resolve_parts(board, part_setups)
+    if detail is not None:
+        detail(f"{sum(1 for p in parts if p.dissipates)} with a power, of {len(parts)}")
     if power_scale != 1.0:
         for p in parts:
             if p.power_w is not None:
@@ -306,13 +319,22 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             project_dir=project_dir)
     check()
     model, info = build_model(board, shapes, parts, settings, ply_materials,
-                              progress=progress, edits=edits, bodies=bodies)
+                              progress=progress, edits=edits, bodies=bodies, detail=detail)
     info.notes.extend(body_notes)
     check()
     if progress is not None:
-        progress("Solving…")
-    result = model.solve(settings.ambient_c, tol_k=settings.tolerance_k)
+        progress("Solving: convection and radiation iterate…")
+    tol = settings.tolerance_k
+
+    def on_step(k: int, change: float) -> None:
+        if detail is not None:
+            detail(f"iteration {k}, largest change {change:.3g} K (stops below {tol:g} K)")
+        check()
+
+    result = model.solve(settings.ambient_c, tol_k=tol, on_step=on_step)
     check()
+    if progress is not None:
+        progress("Collecting the results…")
     if not result.converged:
         log.warning("The convection / radiation iteration did not converge in %d steps.",
                     result.iterations)

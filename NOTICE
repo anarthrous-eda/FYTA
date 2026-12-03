@@ -22,6 +22,9 @@ Copied directly from FYPA at commit e37b443:
   heta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py
   heta/viewer/fypa_copies/scale_controls.py <- fypa/viewer/scale_controls.py
   heta/viewer/fypa_copies/relief_axis.py   <- fypa/viewer/relief_axis.py
+  heta/viewer/fypa_copies/solve_progress.py <- fypa/viewer/solve_worker.py
+                                              (_SolveProgressUpdater, the solve
+                                              dialog's driver)
   heta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
                                               a cross-check in the tests)
   heta/importers/gerber/extract.py         <- fypa/gerber/extract.py (X2 attribute
