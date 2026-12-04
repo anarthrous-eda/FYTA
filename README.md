@@ -43,7 +43,16 @@ much margin each part's junction has, in still or moving air.
   as it passes so parts downstream see warmer air, radiation surroundings at their own
   temperature, and altitude.
 - **Chassis contacts**: regions of a board face held at a temperature or joined to a
-  chassis through a contact resistance (a cold plate, a gap pad, a mounting hole).
+  chassis through a contact resistance (a cold plate, a gap pad, a mounting hole), drawn
+  out on the board in editor mode.
+- **Enclosures and fans**: the board in a box (its air from the power and the walls), a
+  fan's curve against the system's resistance, sideways mixing of the warming air and
+  wakes behind tall parts.
+- **Seeing the air**: air temperature and convection coefficient views, flow arrows, the
+  air's paths, duct walls and animated particles.
+- **More heatsinks**: a library of manufacturers' rated sinks and of interface
+  materials, sinks shared by several parts, sinks read from their STEP model, heat-pipe
+  bases.
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
   the copper under them, move them, and give any part a STEP model.
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
@@ -212,7 +221,8 @@ run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
 `--orientation vertical`, `--h-mode forced --air-speed 2`, `--flow-angle 90`,
 `--air-heating 20` (the air warms in a 20 mm channel), `--surround 40`,
 `--altitude 2000`, `--heatsink U1=6:0.5` (a rated θSA and interface, °C/W;
-repeatable), `--no-radiation`, `--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
+repeatable), `--enclosure 200x150x60` (a closed box, mm), `--wakes`,
+`--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
 assumptions, as one JSON document on stdout; progress on stderr). With
 `--fail-exit`, `run` exits with status 1 when a part is over its limit
 (`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`

@@ -38,10 +38,10 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
     (p, os.path.join('assets', 'modes'))
     for p in glob.glob(os.path.join(_REPO_ROOT, 'assets', 'modes', '*.svg'))
 ] + [
-    # The material and package libraries (heta/thermal/materials.py reads
+    # The material, package and heatsink libraries (heta/thermal/materials.py reads
     # them from heta/data, under _MEIPASS when frozen).
     (os.path.join(_REPO_ROOT, 'heta', 'data', name), os.path.join('heta', 'data'))
-    for name in ('materials.json', 'packages.json')
+    for name in ('materials.json', 'packages.json', 'heatsinks.json')
 ] + [
     # The example designs the launcher opens (heta/examples.py): the shipped
     # source files only, never a project file or cache left beside them.

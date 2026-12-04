@@ -148,6 +148,9 @@ class Face:
     local_x_mm: np.ndarray | None = None
     #: The air warming along the flow over this face, or None.
     stream: AirStream | None = None
+    #: Forced air: a factor on each node's coefficient (the wakes behind
+    #: tall parts), or None.
+    h_factor: np.ndarray | None = None
 
     def h_conv(self, t_surface_c: float, t_ambient_c: float,
                length_m: float | None = None) -> FaceCoefficient:
@@ -164,14 +167,22 @@ class Face:
         """``(the face's coefficient, per node or one value)``: the local
         coefficient along the flow when the face has one, else the face's
         mean."""
-        if self.h_mode == H_FORCED and self.local_x_mm is not None:
-            h = forced_h_local(self.air_speed, self.local_x_mm, t_mean_c, t_ambient_c,
-                               self.p_ratio)
+        if self.h_mode == H_FORCED and (self.local_x_mm is not None
+                                        or self.h_factor is not None):
+            if self.local_x_mm is not None:
+                h = forced_h_local(self.air_speed, self.local_x_mm, t_mean_c, t_ambient_c,
+                                   self.p_ratio)
+                name = "local flat plate along the flow (Incropera eq. 7.23 / 7.36)"
+            else:
+                h = np.full(len(area), self.h_conv(t_mean_c, t_ambient_c).h)
+                name = self.h_conv(t_mean_c, t_ambient_c).correlation
+            if self.h_factor is not None:
+                h = h * self.h_factor
+                name += ", wakes behind tall parts"
             tot = float(area.sum())
             mean = float((h * area).sum() / tot) if tot > 0 else float(h.mean())
             return (FaceCoefficient(mean, float("nan"), float("nan"), self.length_m,
-                                    "local flat plate along the flow (Incropera eq. 7.23 / "
-                                    "7.36), area mean", False), h)
+                                    name + ", area mean", False), h)
         hc = self.h_conv(t_mean_c, t_ambient_c)
         return hc, hc.h
 
@@ -180,41 +191,79 @@ class Face:
 class AirStream:
     """Forced air over a face, warming as it goes. ``s_mm``: each node's
     distance along the flow; ``tube``: the streamline (a strip along the
-    flow) it is in; ``cap_w_k``: each strip's ``m_dot c_p`` (W/K)."""
+    flow) it is in; ``cap_w_k``: each strip's ``m_dot c_p`` (W/K).
+    ``mix_mm``: sideways mixing between neighbouring strips, as a lateral
+    diffusion length (a plume's spread grows as ``sqrt(2 mix_mm s)``; 0: none),
+    across strips ``tube_w_mm`` wide."""
     s_mm: np.ndarray
     tube: np.ndarray
     cap_w_k: np.ndarray
+    mix_mm: float = 0.0
+    tube_w_mm: float = 1.0
+    #: Slices along the flow at whose boundaries the strips mix.
+    n_slices: int = 200
 
     def __post_init__(self) -> None:
-        self._order = np.lexsort((self.s_mm, self.tube))
+        self._order = np.lexsort((self.tube, self.s_mm))
 
     def node_cap(self) -> np.ndarray:
         """Each node's strip capacity C (W/K)."""
         return self.cap_w_k[self.tube]
 
+    def _mix(self, air: np.ndarray, ds_mm: float) -> None:
+        """Mix the strips' air over *ds_mm* of flow, in place: lateral
+        diffusion, ``dA/ds = mix A'' / w^2``, explicit in stable sub-steps,
+        no flux through the outer strips' edges. Conserves sum C A when the
+        strips' capacities are equal."""
+        r = self.mix_mm * ds_mm / max(self.tube_w_mm, 1e-9) ** 2
+        if r <= 0 or len(air) < 2:
+            return
+        steps = int(np.ceil(r / 0.25))
+        k = r / steps
+        for _ in range(steps):
+            lap = np.zeros_like(air)
+            lap[1:] += air[:-1] - air[1:]
+            lap[:-1] += air[1:] - air[:-1]
+            air += k * lap
+
     def march(self, g_w_k: np.ndarray, gt_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """``(air in, air out)`` rise (K) at each node, marching down each
-        strip with the temperatures held: node i exchanges ``g_w_k[i]`` W/K
-        with the air at a rise of ``gt_w[i] / g_w_k[i]`` (several things at
-        one node weighted by their g), ``C (out - in) = g (T - out)``, so
-        ``out = (C in + g T) / (C + g)``. Implicit: stable for any g / C,
-        and the air gains exactly what the nodes give it at their air
-        temperature (each node's air is the air leaving it)."""
+        """``(air in, air out)`` rise (K) at each node, marching down the
+        flow with the temperatures held: node i exchanges ``g_w_k[i]`` W/K
+        with its strip's air at a rise of ``gt_w[i] / g_w_k[i]`` (several
+        things at one node weighted by their g), ``C (out - in) = g (T -
+        out)``, so ``out = (C in + g T) / (C + g)``. Implicit: stable for any
+        g / C, and the air gains exactly what the nodes give it at their air
+        temperature (each node's air is the air leaving it). With mixing, the
+        strips exchange heat at each slice boundary."""
         order = self._order
         to = self.tube[order].tolist()
+        so = self.s_mm[order]
         g = g_w_k[order].tolist()
         gt = gt_w[order].tolist()
         cap = self.cap_w_k.tolist()
+        state = np.zeros(len(cap))
         a_in = [0.0] * len(order)
         a_out = [0.0] * len(order)
-        cur_tube, air = -1, 0.0
+        mixing = self.mix_mm > 0
+        if mixing:
+            s0, s1 = float(so[0]), float(so[-1])
+            step = max((s1 - s0) / self.n_slices, 1e-9)
+            bounds = so.tolist()
+            next_cut = s0 + step
+        air = state.tolist()
         for i, k in enumerate(to):
-            if k != cur_tube:
-                cur_tube, air = k, 0.0
-            a_in[i] = air
+            if mixing and bounds[i] >= next_cut:
+                state[:] = air
+                n_cut = int((bounds[i] - next_cut) // step) + 1
+                self._mix(state, n_cut * step)
+                air = state.tolist()
+                next_cut += n_cut * step
+            a = air[k]
+            a_in[i] = a
             c = cap[k]
-            air = (c * air + gt[i]) / (c + g[i])
-            a_out[i] = air
+            a = (c * a + gt[i]) / (c + g[i])
+            air[k] = a
+            a_out[i] = a
         res_in, res_out = np.empty(len(order)), np.empty(len(order))
         res_in[order] = a_in
         res_out[order] = a_out
@@ -243,6 +292,25 @@ class SinkNode:
     label: str = ""
     air_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     air_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    #: Further parts the same sink sits on (a shared sink), each with its
+    #: own interface and attachment.
+    extra_links: list[SinkLink] = field(default_factory=list)
+
+    def all_links(self) -> list[SinkLink]:
+        return [SinkLink(self.designator, self.link, self.attach, self.board_nodes,
+                         self.board_weights), *self.extra_links]
+
+
+@dataclass
+class SinkLink:
+    """One part a heatsink is joined to: its case or body node (``attach``
+    "case") or the board under it (``board_nodes`` / ``board_weights``),
+    through ``link(g_air)`` C/W."""
+    designator: str
+    link: Callable[[float], float]
+    attach: str = "case"
+    board_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    board_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
 @dataclass
@@ -269,8 +337,10 @@ class SinkResult:
     #: (radiation included, to the surroundings).
     theta_sa: float | None
     how: str
-    #: What it was joined to: "case", "body" or "board".
+    #: What it was joined to: "case", "body" or "board" (the first part's).
     attached: str
+    #: The heat each part it sits on gave it (W), by designator.
+    per_part: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -396,6 +466,12 @@ class ThermalResult:
     bodies_c: dict[str, float] = field(default_factory=dict)
     #: Every heatsink, by its part's designator.
     sinks: dict[str, SinkResult] = field(default_factory=dict)
+    #: Each part with a heatsink on it: ``(the sink's designator, the heat
+    #: the part gives it in W, "case" / "body" / "board")``.
+    sink_parts: dict[str, tuple[str, float, str]] = field(default_factory=dict)
+    #: The convection coefficient at each node of each face (W/(m^2 K); 0
+    #: where the face is covered).
+    h_nodes: dict[str, np.ndarray] = field(default_factory=dict)
     #: The local air temperature over each face ("top", "bottom"), per
     #: node (deg C), where the air warms along the flow.
     air_c: dict[str, np.ndarray] = field(default_factory=dict)
@@ -501,15 +577,16 @@ class ThermalModel:
     def n_unknowns(self) -> int:
         return self._n_before_sinks() + len(self.sinks)
 
-    def sink_nodes(self) -> list[tuple[SinkNode, int, int | None]]:
-        """Every heatsink with its unknown and the unknown it is joined to
-        (a case or body node), None when it is joined to the board."""
+    def sink_nodes(self) -> list[tuple[SinkNode, int, list[int | None]]]:
+        """Every heatsink with its unknown and, for each of its links, the
+        unknown it is joined to (a case or body node), None for the board."""
         by_des = {b.designator: u for b, u in self.body_nodes()}
         base = self._n_before_sinks()
         out = []
         for i, s in enumerate(self.sinks):
-            to = by_des.get(s.designator) if s.attach == "case" else None
-            out.append((s, base + i, to))
+            tos = [by_des.get(lk.designator) if lk.attach == "case" else None
+                   for lk in s.all_links()]
+            out.append((s, base + i, tos))
         return out
 
     def _body_air(self, body: PartBody, t_body_c: float, ambient_c: float,
@@ -674,16 +751,23 @@ class ThermalModel:
 
     # --- solve -------------------------------------------------------------
 
-    def _sink_matrix(self, links: list[tuple[int, int | None, SinkNode, float]]
+    def _link_target(self, s: SinkNode, lk: SinkLink, to: int | None
+                     ) -> tuple[np.ndarray, np.ndarray] | None:
+        if to is not None:
+            return np.array([to]), np.array([1.0])
+        if len(lk.board_nodes):
+            return self.uid(s.layer, lk.board_nodes), lk.board_weights
+        return None
+
+    def _sink_matrix(self, links: list[tuple[int, int | None, SinkNode, SinkLink, float]]
                      ) -> sp.csr_matrix | None:
         """The heatsinks' links (unknown, joined-to unknown or None for the
-        board, sink, conductance W/K) as a matrix."""
+        board, sink, link, conductance W/K) as a matrix."""
         rows, cols, vals = [], [], []
-        for u, to, s, g in links:
-            if to is not None:
-                a, w = np.array([to]), np.array([1.0])
-            elif len(s.board_nodes):
-                a, w = self.uid(s.layer, s.board_nodes), s.board_weights
+        for u, to, s, lk, g in links:
+            target = self._link_target(s, lk, to)
+            if target is not None:
+                a, w = target
             else:
                 continue
             uu = np.full(len(a), u)
@@ -849,12 +933,11 @@ class ThermalModel:
                 else:
                     diag[u] += g_conv
             links = []
-            for s, u, to in sinks:
+            for s, u, tos in sinks:
                 ar = air_at_node(s.layer, s.air_node, s)
                 g_conv, g_rad, r_series, how = s.air(ambient_c + rise[u], ambient_c + ar, t_sur)
                 g_air = g_conv + g_rad
-                g_link = 1.0 / max(s.link(g_air) + r_series, 1e-9)
-                sink_state[u] = (g_conv, g_rad, ar, g_link, how)
+                sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
                 extra[u] += g_rad * sur_rise
                 fn = face_of.get(s.layer, "top")
@@ -862,7 +945,9 @@ class ThermalModel:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
                     diag[u] += g_conv
-                links.append((u, to, s, g_link))
+                for lk, to in zip(s.all_links(), tos, strict=True):
+                    g_link = 1.0 / max(lk.link(g_air) + r_series, 1e-9)
+                    links.append((u, to, s, lk, g_link))
             for c in self.contacts:
                 idx = self.uid(c.layer, c.nodes)
                 g = c.h * c.area_mm2 * 1e-6
@@ -940,6 +1025,10 @@ class ThermalModel:
         # Heat routes, with the coefficients the last solve used (consistent
         # with its temperatures to within the tolerance).
         routes: dict[str, float] = {}
+        h_nodes_out: dict[str, np.ndarray] = {}
+        for name, _face, _layer, area in faces:
+            gc = g_face[name][0]
+            h_nodes_out[name] = np.where(area > 0, gc / np.maximum(area * 1e-6, 1e-30), 0.0)
         for name, _face, layer, _area in faces:
             r = rise[self.uid(layer, np.arange(nn))]
             gc, gr = g_face[name]
@@ -961,28 +1050,43 @@ class ThermalModel:
             gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
                                    and b.gap_mm > 0 and len(b.shade_nodes) else 0.0)
         sinks_out: dict[str, SinkResult] = {}
+        sink_parts: dict[str, tuple[str, float, str]] = {}
         sink_conv = sink_rad = 0.0
-        for s, u, to in sinks:
-            g_conv, g_rad, ar, _g_link, how = sink_state[u]
+        two_r_names = {p.designator for p in self.two_r_parts()}
+        link_heat: dict[tuple[str, str], float] = {}
+        for u, to, s, lk, g in links:
+            target = self._link_target(s, lk, to)
+            if target is None:
+                continue
+            a, w = target
+            link_heat[(s.designator, lk.designator)] = float(g * ((rise[a] * w).sum() - rise[u]))
+        for s, u, tos in sinks:
+            g_conv, g_rad, ar, _g, how = sink_state[u]
             ts = float(rise[u])
             heat_c = g_conv * (ts - ar)
             heat_r = g_rad * (ts - sur_rise)
             sink_conv += heat_c
             sink_rad += heat_r
             heat = heat_c + heat_r
-            attached = ("board" if to is None else
-                        "case" if any(p.designator == s.designator for p in self.two_r_parts())
-                        else "body")
+            per_part = {}
+            kinds = []
+            for lk, to in zip(s.all_links(), tos, strict=True):
+                kind = ("board" if to is None else
+                        "case" if lk.designator in two_r_names else "body")
+                kinds.append(kind)
+                w_in = link_heat.get((s.designator, lk.designator), 0.0)
+                per_part[lk.designator] = w_in
+                sink_parts[lk.designator] = (s.designator, w_in, kind)
             sinks_out[s.designator] = SinkResult(
                 s.designator, ambient_c + ts, float(heat), ambient_c + ar,
-                (ts - ar) / heat if heat > 1e-12 else None, how, attached)
+                (ts - ar) / heat if heat > 1e-12 else None, how, kinds[0], per_part)
         k2 = 0
         for part in self.parts:
             board_t = ambient_c + float((rise[self.uid(part.layer, part.nodes)]
                                          * part.weights).sum())
-            sr = sinks_out.get(part.designator)
-            t_sink = sr.t_c if sr is not None else None
-            sink_w = sr.heat_w if sr is not None else 0.0
+            sp_ = sink_parts.get(part.designator)
+            t_sink = sinks_out[sp_[0]].t_c if sp_ is not None else None
+            sink_w = sp_[1] if sp_ is not None else 0.0
             if part.two_resistor:
                 assert part.theta_jb is not None and part.theta_jc is not None
                 tj = ambient_c + rise[self.n_board + 2 * k2]
@@ -1035,6 +1139,7 @@ class ThermalModel:
             solve_s=solve_s, method=method,
             info={"unknowns": n, "nodes": nn, "layers": self.n_layers,
                   "triangles": m.n_tris}, bodies_c=bodies_c, sinks=sinks_out,
+            sink_parts=sink_parts, h_nodes=h_nodes_out,
             air_c=air_c, surround_c=t_sur)
 
     @staticmethod
@@ -1091,9 +1196,9 @@ class ThermalModel:
         neighbouring part's heat passing through it mixes in, so they add up
         to the part's power only when it is the one heating that area."""
         pr = result.parts[part.designator]
-        sr = result.sinks.get(part.designator)
-        sink_w = float(pr.sink_w) if sr is not None else 0.0
-        from_board = sr is not None and sr.attached == "board"
+        sp_ = result.sink_parts.get(part.designator)
+        sink_w = float(pr.sink_w) if sp_ is not None else 0.0
+        from_board = sp_ is not None and sp_[2] == "board"
         out = {"case to air": float(pr.to_case_w + pr.gap_w - (0.0 if from_board else sink_w)),
                "heatsink": sink_w, "vias": 0.0, "laminate": 0.0, "board face to air": 0.0}
         foot = np.asarray(part.footprint_nodes, dtype=np.int64)
@@ -1165,7 +1270,7 @@ class ThermalModel:
 
 
 __all__ = ["BOARD_PATH_EP", "BOARD_PATH_PADS", "FACE_DOWN", "FACE_UP", "FACE_VERTICAL",
-           "AirStream", "Barrel", "ContactNodes", "Face", "FixedRegion", "SinkNode",
+           "AirStream", "Barrel", "ContactNodes", "Face", "FixedRegion", "SinkLink", "SinkNode",
            "SinkResult",
            "H_FIXED", "H_FORCED", "H_NATURAL", "PartResult", "PartThermal",
            "SheetLayer", "ThermalModel", "ThermalResult"]

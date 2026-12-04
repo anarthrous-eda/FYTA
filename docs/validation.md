@@ -373,6 +373,38 @@ junction, passes (T_sink − T_air) / θSA exactly, and the energy balances; a
 hotter room, altitude, moving air and a cold plate under the board each move
 the junction the way they should.
 
+## Enclosures, fans, mixing, wakes and the sink extras
+
+`tests/test_cooling_extras.py`:
+
+* **Fan operating point**: a straight curve P = 100 (1 − Q/50) Pa against a
+  square-law system of 25 Pa at 25 m³/h meets at Q = (−2 + √20)/0.08 =
+  30.90 m³/h, as the algebra gives (to 1e-6); a tighter system moves it
+  down the curve.
+* **Enclosure**: all the power leaves through the walls (to 1e-4) or through
+  walls and vents together; the walls sit between the room and the box's air;
+  a 200 × 150 × 60 mm box with 5 W inside runs 5 - 25 K above the room, as a
+  hand estimate (about 9 W/(m² K) each side over 0.1 m²) suggests. Not
+  compared with a measured box.
+* **Sideways mixing**: heat put into one strip spreads to its neighbours
+  downstream, and the heat the air carries out equals what the nodes gave it
+  (to 1e-6). The mixing length is a user assumption; nothing here says what
+  it should be for a given board.
+* **Wakes**: the factors land where they should (behind the part, across
+  its width, for the stated distances; nothing upstream or beside it, nothing
+  behind a part under 1 mm). The distances (recirculation to about 2 heights,
+  then reattachment) follow wall-mounted cube studies; the factors (0.7 and
+  1.3 by default) are assumptions, and published results show downstream heat
+  transfer can go either way with geometry and Reynolds number. Not validated.
+* **Shared sinks**: each part's heat into the sink adds up to the sink's
+  heat, the hotter part giving more, and the energy balances.
+* **Libraries**: every heatsink and interface entry has a source; the
+  S819-220-18 entries are the ratings compared above.
+* **A sink read from its STEP model**: a 30 × 20 mm, 3 mm base with five
+  1.5 mm fins, 15 mm overall, reads back as five fins 1.5 mm thick on a
+  3 mm base (to a 60th of the height), and a 3 × 2 grid of posts as a pin-fin
+  sink.
+
 ## Not yet validated
 
 * **Against a measured board.** No comparison with thermocouple or IR
@@ -388,9 +420,11 @@ the junction the way they should.
   manufacturer's calculation; pin-fin sinks are not compared with anything;
   a sink lying flat or with its fins across gravity is modelled as if its fins
   were vertical; the interface default (0.1 mm at 1 W/(m K)) is a guess.
-* **The warming air** against a measured channel or CFD: strips do not mix,
-  nothing models wakes or blockage behind tall parts, and the channel's
-  walls take no heat.
+* **The warming air** against a measured channel or CFD: the mixing length
+  and the wake factors are assumptions, nothing models blockage (air going
+  round a tall part), and the channel's walls take no heat.
+* **The enclosure** against a measured box: its air is one temperature, and
+  heat through mounts and cables is left out.
 * **Against a JEDEC θJA measurement.** The θJA comparison above is against
   the vendors' simulations, with approximate land patterns; the JESD51-3
   (1s) board has not been tried.

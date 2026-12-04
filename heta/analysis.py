@@ -119,6 +119,8 @@ class SinkRow:
     heat_w: float
     theta_sa: float | None
     how: str
+    #: The heat each part it sits on gave it (W).
+    per_part: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -137,6 +139,14 @@ class Analysis:
     #: Each part's 3D body as resolved (:mod:`heta.bodies`).
     bodies: dict[str, Any] = field(default_factory=dict)
     sink_rows: list[SinkRow] = field(default_factory=list)
+    #: The box the board is in (:class:`heta.enclosure.BoxResult`), or None.
+    box: Any = None
+
+    @property
+    def room_c(self) -> float:
+        """The room's air: margins are judged against it (the box's air is
+        the board's ambient when there is a box)."""
+        return self.settings.ambient_c
 
     def air_summary(self) -> list[str]:
         """The warming air in words: each face's hottest air."""
@@ -180,7 +190,12 @@ class Analysis:
     def to_dict(self) -> dict:
         r = self.result
         return {
-            "ambient_c": r.ambient_c,
+            "ambient_c": self.room_c,
+            "board_air_c": r.ambient_c,
+            "enclosure": (None if self.box is None else
+                          {"t_air_c": self.box.t_air_c, "t_wall_in_c": self.box.t_wall_in_c,
+                           "t_wall_out_c": self.box.t_wall_out_c,
+                           "walls_w": self.box.walls_w, "vents_w": self.box.vents_w}),
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
             "counts": self.counts,
@@ -218,9 +233,10 @@ def judge(t_junction_c: float, tj_max_c: float | None, ambient_c: float
 
 
 def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
-               model: ThermalModel | None = None) -> list[PartRow]:
+               model: ThermalModel | None = None, room_c: float | None = None
+               ) -> list[PartRow]:
     rows = []
-    amb = result.ambient_c
+    amb = result.ambient_c if room_c is None else room_c
     by_des = {p.designator: p for p in model.parts} if model is not None else {}
     for rp in parts:
         pr = result.parts.get(rp.designator)
@@ -351,8 +367,26 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             board, [p for p in parts if p.fitted and not p.excluded],
             project_dir=project_dir)
     check()
-    model, info = build_model(board, shapes, parts, settings, ply_materials,
-                              progress=progress, edits=edits, bodies=bodies, detail=detail)
+    box = None
+    solve_settings = settings
+    if settings.enclosure:
+        from dataclasses import replace
+
+        from heta.enclosure import box_air
+        power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)
+        vent = settings.box_vent_m3_h
+        if settings.h_mode == "forced" and settings.flow_m3_h is not None:
+            vent += settings.flow_m3_h       # a fan's flow goes through the box
+        box = box_air(settings, power, vent)
+        solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
+                                 surround_c=box.t_wall_in_c)
+        if detail is not None:
+            detail(box.describe())
+    model, info = build_model(board, shapes, parts, solve_settings, ply_materials,
+                              progress=progress, edits=edits, bodies=bodies, detail=detail,
+                              chassis_c=box.t_wall_in_c if box is not None else None)
+    if box is not None:
+        info.notes.append(box.describe())
     info.notes.extend(body_notes)
     check()
     if progress is not None:
@@ -364,8 +398,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             detail(f"iteration {k}, largest change {change:.3g} K (stops below {tol:g} K)")
         check()
 
-    result = model.solve(settings.ambient_c, tol_k=tol, on_step=on_step,
-                         t_surround_c=settings.t_surround_c)
+    result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
+                         t_surround_c=solve_settings.t_surround_c)
     check()
     if progress is not None:
         progress("Collecting the results…")
@@ -373,10 +407,10 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         log.warning("The convection / radiation iteration did not converge in %d steps.",
                     result.iterations)
     return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
-                    part_rows=_part_rows(parts, result, model),
+                    part_rows=_part_rows(parts, result, model, settings.ambient_c),
                     layer_rows=_layer_rows(model, result),
                     elapsed_s=time.perf_counter() - t0, bodies=bodies,
-                    sink_rows=_sink_rows(parts, result))
+                    sink_rows=_sink_rows(parts, result), box=box)
 
 
 def _sink_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[SinkRow]:
@@ -386,5 +420,5 @@ def _sink_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[SinkRow
         hs = by[des].heatsink if des in by else None
         out.append(SinkRow(des, hs.describe() if hs is not None else "", 
                            hs.mount if hs is not None else "", sr.attached, sr.t_c,
-                           sr.t_air_c, sr.heat_w, sr.theta_sa, sr.how))
+                           sr.t_air_c, sr.heat_w, sr.theta_sa, sr.how, dict(sr.per_part)))
     return out

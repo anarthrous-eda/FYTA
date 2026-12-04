@@ -159,6 +159,18 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
     ]
     if ts.altitude_m:
         conditions.append(("Altitude", f"{ts.altitude_m:g} m"))
+    if ts.h_mode == "forced" and ts.air_input == "fan":
+        from heta.fans import operating_point
+        op = operating_point(ts.fan_curve, ts.system_dp_pa, ts.system_flow_m3_h)
+        conditions.append(("Fan", "no curve given" if op is None else
+                           f"{op.flow_m3_h:.3g} m³/h at {op.pressure_pa:.3g} Pa (its curve "
+                           f"against {ts.system_dp_pa:g} Pa at {ts.system_flow_m3_h:g} m³/h)"))
+    if ts.h_mode == "forced" and ts.wakes:
+        conditions.append(("Wakes", f"behind tall parts: x {ts.wake_factor:g}, then "
+                           f"x {ts.wake_peak:g} at reattachment (assumed factors)"))
+    if a.box is not None:
+        conditions.append(("Enclosure", f"{ts.box_l_mm:g} x {ts.box_w_mm:g} x {ts.box_h_mm:g} mm; "
+                           + a.box.describe()))
     if ts.h_mode == "forced" and ts.air_heating:
         conditions.append(("Air warming", f"channels {ts.channel_top_mm:g} / "
                            f"{ts.channel_bottom_mm:g} mm; " + " ".join(a.air_summary())))

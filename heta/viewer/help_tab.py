@@ -86,7 +86,11 @@ times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
 <tr><td>Air temperature</td><td>The air over the layer's nearer face (°C), where moving air
 warms along the board (Conditions); the ambient everywhere otherwise. Shows which parts sit
-in another's warm air.</td></tr>
+in another's warm air. Faint lines mark the air's paths (the <i>Air paths</i> legend row).
+</td></tr>
+<tr><td>Convection coefficient</td><td>The coefficient off the layer's nearer face (W/m²K):
+the leading edge's high values with a local coefficient, the wakes behind tall parts, and
+0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
 <tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
@@ -114,8 +118,10 @@ height as a value. The height follows the colour scale (narrowing Min / Max clip
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
 board's larger side. In the change view no change is half way up. Hovering reads the
 surface under the cursor. As in FYPA, which the relief view comes from.</p>
-<p>With <b>moving air</b>, cyan arrows outside the board's leading edge show the way it
-flows (the <i>Air flow</i> legend row hides them).</p>
+<p>With <b>moving air</b>, cyan arrows inside the board's leading edge show the way it
+flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
+row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
+coloured by the air's temperature. Chassis contacts are outlined in green.</p>
 <p><b>Part bodies</b> stand on the board in 3D (View &gt; Part Bodies in 3D), coloured
 by their temperature in the Temperature view: a STEP model's own shape, else the body
 extruded to its height. They are hidden in the relief.</p>
@@ -247,6 +253,13 @@ ratings (docs/validation.md) the plate-fin model came within 8 % ducted and with
 in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
 some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
 use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
+<p>The <b>library</b> holds manufacturers' rated sinks with their sources; pick one to fill
+the dialog. <b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
+sink's model. <b>Also on</b> lists other parts the same sink sits on (a bar along a row of
+TO-220s), each joined through its own interface. The interface can come from the library
+of materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
+its maker's effective value; <i>Still-air factor</i> corrects the still-air coefficient if
+you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
 temperature; the Temperatures tab gives its temperature and the heat through it, and the
 part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink (the
@@ -306,11 +319,25 @@ strips do not mix with each other; nothing models blockage or wakes behind tall 
 temperature (an enclosure's walls); emissivity 0.9 suits soldermask and laminate. It is
 often as large as natural convection. <b>Altitude</b> thins the air: convection weakens
 (Re with the pressure, Ra with its square; ISA atmosphere).</p>
+<p><b>A fan</b>: give its data-sheet curve (flow and static pressure) and the system's
+resistance as one point (its pressure drop at a flow; it rises with the flow squared). HETA
+finds where they meet (the operating point) and the speed in the duct from it.</p>
+<p><b>Sideways mixing</b> lets the warming air spread across the flow (a plume widens as
+√(2 × mixing × distance)); <b>wakes</b> lower the coefficient up to 2 heights behind a part
+taller than 1 mm (the recirculation) and raise it where the flow reattaches, falling back
+over 4 more heights. The distances follow wall-mounted cube studies; the factors, and the
+mixing length, are assumptions to set to what you know.</p>
+<p><b>Enclosure</b>: the board in a box. All its heat leaves through the walls (natural
+convection and radiation inside and out) and any air through the box (vents, or the fan's
+flow), so the box's air, one temperature, follows from the power. The board sees that air
+and radiates to the walls; part margins are still judged against the room.</p>
 <p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
 or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
 standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
 gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The face there
-loses nothing to the air. Blank temperature: the ambient.</p>
+loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
+editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
+shown.</p>
 <p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
 assumed unless you set it). The <b>mesh</b> follows every copper edge; a smaller largest
 triangle refines it.</p>

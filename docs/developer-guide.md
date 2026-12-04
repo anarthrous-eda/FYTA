@@ -137,6 +137,9 @@ heta/
                         sink-to-air conductance, placement and drawing
   contacts.py           chassis contacts: board-face regions held at a temperature
                         or joined through a contact resistance
+  enclosure.py          the board in a box: the box's air from the power and walls
+  fans.py               a fan's curve against the system's resistance: the flow
+  data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
   project_file.py       <design>.heta beside the design (setup, never results); for
                         an imported Gerber set the .heta is the design
   board.py, stackup.py  the design as read (from TYSA)
@@ -211,6 +214,15 @@ flow); `ThermalModel._air_terms` makes each node's exchange with its air
 implicit (symmetric, so the SPD solver still applies) and `AirStream.march`
 updates the air after each solve, with Irons-Tuck extrapolation. Bodies and
 sinks exchange over the nodes under them (`air_nodes` / `air_weights`).
+`AirStream.march` goes down the flow in one order for all strips; with
+`mix_mm` the strips diffuse sideways at slice boundaries (conservative,
+explicit in stable sub-steps). `Face.h_factor` carries the wakes
+(`build.wake_factors`). A shared sink is one `SinkNode` with `extra_links`
+(`SinkLink`s); `ThermalResult.sink_parts` gives each part's heat into it.
+With an enclosure, `analysis.run_analysis` solves the box first
+(`enclosure.box_air`: all the power through its walls and vents), then the
+board with the box's air as its ambient and the walls as its surroundings;
+margins stay against the room (`Analysis.room_c`).
 
 **Part bodies.** `heta/bodies.py` resolves each part's body (`BodyShape`:
 plan outline, standoff, height, top / side / bottom areas, and the model's

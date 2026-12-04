@@ -68,6 +68,11 @@ CONDITION_LABELS: dict[str, str] = {
     "surround_c": "surroundings (°C)",
     "altitude_m": "altitude (m)",
     "contacts": "chassis contacts",
+    "air_mixing_mm": "sideways mixing (mm)",
+    "wakes": "wakes behind tall parts",
+    "enclosure": "in a box",
+    "box_vent_m3_h": "air through the box (m³/h)",
+    "fan_curve": "fan curve",
 }
 
 

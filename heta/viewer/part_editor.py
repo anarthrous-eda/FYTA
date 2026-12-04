@@ -111,6 +111,24 @@ def _place_icon() -> QIcon:
     return icon
 
 
+def _contact_icon() -> QIcon:
+    """A hatched rectangle on a base line: a chassis contact."""
+    icon = QIcon()
+    for tint, state in (("#6fdc8c", QIcon.State.Off), ("#1d2128", QIcon.State.On)):
+        pm = QPixmap(40, 40)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(tint), 3.0))
+        p.drawRect(QRectF(8, 9, 24, 14))
+        for x in (13, 20, 27):
+            p.drawLine(QPointF(x, 23), QPointF(x - 5, 31))
+        p.drawLine(QPointF(5, 31), QPointF(35, 31))
+        p.end()
+        icon.addPixmap(pm, QIcon.Mode.Normal, state)
+    return icon
+
+
 def _form() -> QFormLayout:
     f = QFormLayout()
     f.setContentsMargins(0, 0, 0, 0)
@@ -453,6 +471,17 @@ class PartEditor(QObject):
         self.place_btn.setStyleSheet(qss)
         self.place_btn.toggled.connect(self._on_place_armed)
         self.place_btn.hide()
+        self.contact_btn = QToolButton(v)
+        self.contact_btn.setCheckable(True)
+        self.contact_btn.setIcon(_contact_icon())
+        self.contact_btn.setIconSize(QSize(20, 20))
+        self.contact_btn.setFixedSize(_BTN, _BTN)
+        self.contact_btn.setToolTip("Place Chassis Contact: drag a rectangle on the board, on "
+                                    "the face shown. Set its temperature or contact resistance "
+                                    "on the Conditions tab.")
+        self.contact_btn.setStyleSheet(qss)
+        self.contact_btn.toggled.connect(self._on_contact_armed)
+        self.contact_btn.hide()
         self.panel = PartPanel(v)
         self.panel.hide()
         self.panel.applied.connect(self.apply)
@@ -488,8 +517,10 @@ class PartEditor(QObject):
         v = self.viewer
         self.toggle_btn.move(8, 8)
         self.place_btn.move(8, 8 + _BTN + 6)
+        self.contact_btn.move(8, 8 + 2 * (_BTN + 6))
         self.toggle_btn.raise_()
         self.place_btn.raise_()
+        self.contact_btn.raise_()
         # FYPA's _position_editor_panel: flush right, full height, the width
         # kept within the view; the handle on its left edge (or the view's
         # right edge while collapsed); the legend moved clear.
@@ -538,10 +569,12 @@ class PartEditor(QObject):
         self.active = on
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
+        self.contact_btn.setVisible(on)
         # Editor mode outlines every part, so there is something to click.
         self.win._update_part_bodies()
         if not on:
             self.place_btn.setChecked(False)
+            self.contact_btn.setChecked(False)
             self.select(None)
         else:
             self.win.notify("Editor mode: drag a rectangle with Place Part (P) to add a part; "
@@ -556,7 +589,36 @@ class PartEditor(QObject):
         if self.active:
             self.place_btn.toggle()
 
+    def _on_contact_armed(self, on: bool) -> None:
+        if on and self.place_btn.isChecked():
+            self.place_btn.setChecked(False)
+        self._on_place_armed(on or self.place_btn.isChecked())
+
+    def place_contact(self, x0: float, y0: float, x1: float, y1: float) -> str | None:
+        """Add a chassis contact over the rectangle (mm) on the shown face."""
+        w = self.win
+        if w.project is None or w.board is None or abs(x1 - x0) < 0.2 or abs(y1 - y0) < 0.2:
+            return None
+        n_layers = len(w.view.layers)
+        side = "bottom" if n_layers > 1 and w.view.layer_index == n_layers - 1 else "top"
+        ts = dict(w.project.thermal_settings)
+        contacts = [dict(c) for c in ts.get("contacts") or ()]
+        name = f"Contact {len(contacts) + 1}"
+        contacts.append({"name": name, "side": side, "mode": "resistance", "r_k_cm2_w": 1.0,
+                         "rect": [round(min(x0, x1), 3), round(min(y0, y1), 3),
+                                  round(max(x0, x1), 3), round(max(y0, y1), 3)]})
+        ts["contacts"] = contacts
+        w.project.thermal_settings = ts
+        self.contact_btn.setChecked(False)
+        w.conditions_tab.fill()
+        w._on_conditions_changed()
+        w.notify(f"{name} on the {side} face: set it on the Conditions tab (1 K·cm²/W to a "
+                 "chassis at the ambient until you do).")
+        return name
+
     def _on_place_armed(self, on: bool) -> None:
+        if on and self.contact_btn.isChecked() and self.place_btn.isChecked():
+            self.contact_btn.setChecked(False)
         if on:
             self.viewer.setCursor(Qt.CursorShape.CrossCursor)
         else:
@@ -631,13 +693,15 @@ class PartEditor(QObject):
                     _additive: bool, _toggle: bool) -> None:
         if not self.active:
             return
-        if self.place_btn.isChecked():
+        if self.contact_btn.isChecked():
+            self.place_contact(x0, y0, x1, y1)
+        elif self.place_btn.isChecked():
             self.place(x0, y0, x1, y1)
         else:
             self.select(self.win.view.part_at(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
 
     def _hit_placed(self, x: float, y: float) -> bool:
-        if not self.active or self.place_btn.isChecked():
+        if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked():
             return False
         return any(_inside(p, x, y) for p in self._placed())
 

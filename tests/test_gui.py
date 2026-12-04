@@ -581,3 +581,109 @@ def test_heatsink_and_air_conditions(window):
     w.conditions_tab.fill()
     w._on_parts_changed()
     assert Qt is not None
+
+
+def test_coefficient_view_contacts_particles_and_box(window):
+    """The convection coefficient view, air paths, a contact placed in editor
+    mode and drawn, the air animation, the enclosure, and the sink dialog's
+    library."""
+    import numpy as np
+
+    from heta import heatsinks as hsm
+    from heta.viewer.board_view import LEGEND_CONTACT, LEGEND_PATHS, MODE_AIR, MODE_HTC
+    from heta.viewer.heatsink_dialog import HeatsinkDialog
+    w = window
+    saved = dict(w.project.thermal_settings)
+    w.project.parts.setdefault("U1", {})["power_w"] = 0.75
+    w.project.thermal_settings = {**saved, "mesh_max_area_mm2": 4.0, "h_mode": "forced",
+                                  "air_speed_m_s": 1.0, "air_heating": True,
+                                  "air_mixing_mm": 1.0, "wakes": True, "enclosure": True}
+    w.conditions_tab.fill()
+    assert w.conditions_tab.enclosure.isChecked() and w.conditions_tab.wakes.isChecked()
+    # A contact dragged out in editor mode lands in the settings.
+    ed = w.editor
+    ed.set_active(True)
+    ed.contact_btn.setChecked(True)
+    x0, y0, x1, y1 = w.outline.bounds
+    ed._on_marquee(x0 + 1, y0 + 1, x0 + 6, y0 + 6, False, False)
+    assert not ed.contact_btn.isChecked()
+    contacts = w.project.thermal_settings["contacts"]
+    assert contacts[-1]["rect"] == [pytest.approx(x0 + 1), pytest.approx(y0 + 1),
+                                    pytest.approx(x0 + 6), pytest.approx(y0 + 6)]
+    assert w.conditions_tab.contacts.rowCount() == len(contacts)
+    ed.set_active(False)
+    w._on_parts_changed()
+    w.run()
+    assert w.wait_solved(120000)
+    a = w.analysis
+    assert a.box is not None and a.result.ambient_c > a.room_c
+    assert abs(a.result.balance_error_w) < 1e-3
+    # The coefficient view.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_HTC))
+    h = w.view.field(MODE_HTC)
+    assert np.allclose(h[0], a.result.h_nodes["top"]) and h[0].max() > 0
+    rows = [r.key for r in w.view.legend_rows()]
+    assert LEGEND_CONTACT in rows
+    # The air view's paths.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_AIR))
+    assert len(w.view.air_path_segments()) > 0
+    assert LEGEND_PATHS in [r.key for r in w.view.legend_rows()]
+    # Animated air: particles appear after a frame, coloured by the air.
+    w.animate_act.setChecked(True)
+    w.view._step_particles()
+    groups = w.view.particle_groups(0.0)
+    assert groups and sum(len(g.xs) for g in groups) > 10
+    w.animate_act.setChecked(False)
+    assert not w.view._particle_timer.isActive()
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+    # The sink dialog's library and interface pickers.
+    dlg = HeatsinkDialog("U1", None)
+    dlg._on_library(dlg.lib.findData("MyHeatSinks S819-220-18-100"))
+    hs = dlg.heatsink()
+    assert hs.library == "MyHeatSinks S819-220-18-100" and hs.theta_sa == 2.98
+    assert hs.curve[0] == [1.0, 0.43] and hs.length_mm == 100
+    name = next(iter(hsm.interfaces()))
+    dlg._on_tim_library(dlg.tim_lib.findData(name))
+    assert dlg.heatsink().tim_r_k_cm2_w == hsm.interfaces()[name]["r_k_cm2_w"]
+    dlg.close()
+
+    w.project.thermal_settings = saved
+    w.conditions_tab.fill()
+    w._on_parts_changed()
+
+
+def test_outline_that_crosses_itself_by_nanometres():
+    """An outline whose last edge crosses its first 10 nm past a corner: the
+    repair leaves a sliver touching the board at that corner, on which Triangle
+    ended the process. The outline is the board alone, and the picture's
+    triangulation covers it."""
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+    import shapely
+
+    from heta.thermal.build import _board_pieces, board_outline
+    from heta.viewer.board_view import BoardView
+
+    d = 1e-5
+    pts = [(0, 0), (50, 0), (50, 40), (-d, 40), (0, 40 + d)]
+    repaired = shapely.make_valid(shapely.Polygon(pts))
+    assert len(shapely.get_parts(repaired)) == 2        # the board and the sliver
+    board = NS(extract=NS(board_outline=[NS(x=x, y=y) for x, y in pts], regions=[],
+                          shape_based_regions=[]))
+    outline = board_outline(board)
+    assert outline.geom_type == "Polygon"
+    assert outline.area == pytest.approx(2000.0)
+    # The picture's triangulation takes the repaired outline as it was, too.
+    for geom in (outline, repaired):
+        xy, tris = BoardView._outline_mesh(geom)
+        p = xy[tris]
+        area = 0.5 * np.abs((p[:, 1, 0] - p[:, 0, 0]) * (p[:, 2, 1] - p[:, 0, 1])
+                            - (p[:, 2, 0] - p[:, 0, 0]) * (p[:, 1, 1] - p[:, 0, 1])).sum()
+        assert area == pytest.approx(2000.0, rel=1e-6)
+    # Real pieces are kept; lines and points a repair can leave are not board.
+    two = shapely.MultiPolygon([shapely.box(0, 0, 10, 10), shapely.box(20, 0, 30, 10)])
+    assert _board_pieces(two).geom_type == "MultiPolygon"
+    mixed = shapely.GeometryCollection([two, shapely.LineString([(0, 0), (5, 5)])])
+    assert _board_pieces(mixed).area == pytest.approx(200.0)
+    assert _board_pieces(shapely.LineString([(0, 0), (5, 5)])).is_empty

@@ -288,6 +288,12 @@ class HetaWindow(QMainWindow):
         self.bodies_act.setToolTip("3D: draw the parts' bodies, coloured by their temperature")
         self.bodies_act.toggled.connect(self._on_bodies_shown)
         v.addAction(self.bodies_act)
+        self.animate_act = QAction("&Animate Air Flow", self)
+        self.animate_act.setCheckable(True)
+        self.animate_act.setToolTip("Moving air: particles drift along the flow, coloured by "
+                                    "the air's temperature")
+        self.animate_act.toggled.connect(lambda on: self.view.set_animate_air(on))
+        v.addAction(self.animate_act)
         self.editor_act = QAction("&Editor Mode", self)
         self.editor_act.setCheckable(True)
         self.editor_act.setShortcut("E")

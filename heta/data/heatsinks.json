@@ -1,0 +1,272 @@
+{
+  "_about": "Manufacturers' heatsinks as rated sinks (θSA in still air and against air speed). Every entry names its source. Length is along the fins (the flow direction the ratings assume). Edit with care: tests/test_heatsinks.py checks every entry has a source.",
+  "heatsinks": {
+    "MyHeatSinks S819-220-18-100": {
+      "kind": "rated",
+      "length_mm": 100,
+      "width_mm": 220,
+      "height_mm": 18,
+      "theta_sa": 2.98,
+      "curve": [
+        [
+          1,
+          0.43
+        ],
+        [
+          2,
+          0.32
+        ],
+        [
+          3,
+          0.28
+        ],
+        [
+          4,
+          0.26
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only; fins from the part's drawing docs/products/s819/drawings/S819-220-18-100d.png: 30 fins 2.50 mm at 7.50 mm pitch, 4.0 mm base",
+      "fin_count": 30,
+      "fin_thickness_mm": 2.5,
+      "base_mm": 4.0
+    },
+    "MyHeatSinks S819-220-18-200": {
+      "kind": "rated",
+      "length_mm": 200,
+      "width_mm": 220,
+      "height_mm": 18,
+      "theta_sa": 2.63,
+      "curve": [
+        [
+          1,
+          0.3
+        ],
+        [
+          2,
+          0.21
+        ],
+        [
+          3,
+          0.18
+        ],
+        [
+          4,
+          0.16
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only; fins from the part's drawing docs/products/s819/drawings/S819-220-18-100d.png: 30 fins 2.50 mm at 7.50 mm pitch, 4.0 mm base",
+      "fin_count": 30,
+      "fin_thickness_mm": 2.5,
+      "base_mm": 4.0
+    },
+    "MyHeatSinks S819-220-18-300": {
+      "kind": "rated",
+      "length_mm": 300,
+      "width_mm": 220,
+      "height_mm": 18,
+      "theta_sa": 2.17,
+      "curve": [
+        [
+          1,
+          0.23
+        ],
+        [
+          2,
+          0.14
+        ],
+        [
+          3,
+          0.11
+        ],
+        [
+          4,
+          0.09
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only; fins from the part's drawing docs/products/s819/drawings/S819-220-18-100d.png: 30 fins 2.50 mm at 7.50 mm pitch, 4.0 mm base",
+      "fin_count": 30,
+      "fin_thickness_mm": 2.5,
+      "base_mm": 4.0
+    },
+    "MyHeatSinks S819-90-15-050": {
+      "kind": "rated",
+      "length_mm": 50,
+      "width_mm": 90,
+      "height_mm": 15,
+      "theta_sa": 7.2,
+      "curve": [
+        [
+          1,
+          0.77
+        ],
+        [
+          2,
+          0.5
+        ],
+        [
+          3,
+          0.41
+        ],
+        [
+          4,
+          0.37
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block."
+    },
+    "MyHeatSinks S819-90-15-100": {
+      "kind": "rated",
+      "length_mm": 100,
+      "width_mm": 90,
+      "height_mm": 15,
+      "theta_sa": 6.03,
+      "curve": [
+        [
+          1,
+          0.67
+        ],
+        [
+          2,
+          0.4
+        ],
+        [
+          3,
+          0.3
+        ],
+        [
+          4,
+          0.26
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block."
+    },
+    "MyHeatSinks S819-90-30-100": {
+      "kind": "rated",
+      "length_mm": 100,
+      "width_mm": 90,
+      "height_mm": 30,
+      "theta_sa": 2.91,
+      "curve": [
+        [
+          1,
+          0.64
+        ],
+        [
+          2,
+          0.46
+        ],
+        [
+          3,
+          0.46
+        ],
+        [
+          4,
+          0.36
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block. The table gives 0.46 at both 2 and 3 m/s, as printed."
+    },
+    "MyHeatSinks S811-0880-050": {
+      "kind": "rated",
+      "length_mm": 8.8,
+      "width_mm": 8.8,
+      "height_mm": 5,
+      "theta_sa": 106.0,
+      "curve": [
+        [
+          1,
+          36.2
+        ],
+        [
+          2,
+          27.6
+        ],
+        [
+          3,
+          22.1
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block."
+    },
+    "MyHeatSinks S811-1900-095": {
+      "kind": "rated",
+      "length_mm": 19,
+      "width_mm": 19,
+      "height_mm": 9.5,
+      "theta_sa": 26.2,
+      "curve": [
+        [
+          1,
+          9.04
+        ],
+        [
+          2,
+          6.62
+        ],
+        [
+          3,
+          5.35
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block."
+    },
+    "MyHeatSinks S811-9000-150": {
+      "kind": "rated",
+      "length_mm": 90,
+      "width_mm": 90,
+      "height_mm": 15,
+      "theta_sa": 2.24,
+      "curve": [
+        [
+          1,
+          0.68
+        ],
+        [
+          2,
+          0.4
+        ],
+        [
+          3,
+          0.29
+        ]
+      ],
+      "material": "Aluminium 6063-T5",
+      "finish": "Aluminium, oxidised",
+      "source": "MyHeatSinks, 'Plate Fin Heat Sinks' series table, https://myheatsinks.com/plate-fin-heat-sink/ (read 4 Dec 2026); the page marks these RSA values calculated data, for reference only",
+      "fin_count": 0,
+      "base_mm": 2.0,
+      "note": "Fins not given in the table: drawn as a block."
+    }
+  }
+}

@@ -256,6 +256,9 @@ class TemperaturesTab(QWidget):
                          f"{s.t_air_c:.1f} °C air, {s.heat_w:.3g} W{th}; joined to its "
                          f"{s.attached}. {s.how}.")
         lines.extend(f"<b>Air</b>: {x}" for x in a.air_summary())
+        if a.box is not None:
+            lines.append(f"<b>Enclosure</b>: {a.box.describe()} Margins are judged against "
+                         f"the room ({a.room_c:g} °C).")
         info = r.info
         mesh = a.model.mesh
         lines.append(f"<b>Mesh</b>: {mesh.n_nodes} nodes × {len(a.model.layers)} layers, "

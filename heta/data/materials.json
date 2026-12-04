@@ -124,5 +124,22 @@
       "source": "Optris emissivity table, 'aluminium, polished plate' 0.05 at 100 C, https://optris.com/us/technology/emissivity-table/ (search snippet read 4 Dec 2026)",
       "assumption": "Band value used as total hemispherical."
     }
+  },
+  "interfaces": {
+    "Honeywell PTM7950 (phase change)": {
+      "r_k_cm2_w": 0.04,
+      "source": "Honeywell (Solstice) PTM7950 data sheet: thermal impedance below 0.04 °C cm²/W with no shim (ASTM D5470), conductivity 8.5 W/(m K), https://prod-edam.solstice.com/content/dam/honeywell-edam/pmt/oneam/en-us/electronic-materials/thermal-interface-materials/documents/100600-esm-tds-ptm7950-pcm-ltr-en.pdf (search snippet read 4 Dec 2026)",
+      "assumption": "The upper bound is used; it needs heating through its 45 °C phase change to reach it. Other listings give 0.04 - 0.08."
+    },
+    "Bergquist Sil-Pad 900S": {
+      "r_k_cm2_w": 3.94,
+      "source": "Bergquist Sil-Pad selection guide: thermal impedance 0.61 °C in²/W at 50 psi (x 6.4516 = 3.94 K cm²/W), https://media.digikey.com/pdf/Data%20Sheets/Bergquist%20PDFs/Sil-Pad_Selection_Guide.pdf (search snippet read 4 Dec 2026)",
+      "assumption": "At 50 psi; less pressure, more resistance."
+    },
+    "Bergquist Gap Pad 1500, 1.0 mm": {
+      "r_k_cm2_w": 9.6,
+      "source": "Bergquist Gap Pad 1500 data sheet: conductivity 1.5 W/(m K) (ASTM D5470); thermal impedance at 0.040 in 1.33 - 1.62 °C in²/W from 10 to 30 % deflection (8.6 - 10.5 K cm²/W), https://www.mouser.com/datasheet/2/48/GP_1500-EN-1534478.pdf (search snippet read 4 Dec 2026)",
+      "assumption": "The middle of the range (about 20 % deflection)."
+    }
   }
 }

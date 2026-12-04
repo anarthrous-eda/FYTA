@@ -1,103 +1,53 @@
 # Air and cooling: what HETA does, and what it could do next
 
 *Written 4 Dec 2026, after heatsinks, airflow settings, warming air and chassis
-contacts were added. For the numbers behind what exists, see
-[validation.md](validation.md).*
+contacts were added; updated the same day after sections 1 - 5 below were built.
+For the numbers behind what exists, see [validation.md](validation.md).*
 
 ## Where HETA stands
 
 | Area | Now | Main limit |
 |---|---|---|
-| Ambient and surroundings | Air temperature; radiation surroundings at their own temperature; altitude (ISA) | One air temperature in still air |
-| Airflow | Direction in the board's plane, speed or volume through a duct, bottom face's own speed, local coefficient along the flow | Flat-plate correlations: parts in the flow are not obstacles |
-| Warming air | Strips along the flow carry the heat of the board, bodies and sinks under them | No mixing across strips, no wakes, channel walls take no heat |
-| Heatsinks | Rated (θSA or curve), plate fin, pin fin; interface; exact base spreading; case- or board-mounted; drawn in 3D | One sink per part; pin fins not validated; orientation effects not modelled |
-| Chassis contacts | Rectangle or footprint, fixed temperature or area resistance | Edited as a table, not drawn on the board |
+| Ambient and surroundings | Air temperature; radiation surroundings at their own temperature; altitude (ISA); a closed or vented box around the board | The box's air is one temperature |
+| Airflow | Direction, speed, volume through a duct or a fan's curve against the system's resistance; the bottom face's own speed; a local coefficient along the flow; wakes behind tall parts | Flat-plate correlations; wake factors assumed; no blockage |
+| Warming air | Strips along the flow carry the heat of the board, bodies and sinks under them, mixing sideways if asked | Mixing length assumed; channel walls take no heat |
+| Heatsinks | Rated, plate fin, pin fin; a library of rated sinks; interface library; exact base spreading; shared by several parts; heat-pipe bases; read from STEP; drawn in 3D | Pin fins and orientation not validated |
+| Chassis contacts | Rectangle or footprint, fixed temperature or area resistance; drawn out in editor mode and shown on the board | |
+| Seeing it | Air temperature and convection coefficient views; flow arrows, air paths, duct walls, animated particles | |
 
-The rest of this page lists what is missing, roughly in order of value for
-effort. Each item says what it would take, so it can be planned.
+## Done (sections 1 - 5 of the first version)
 
-## 1. Seeing the air (visualiser)
+1. **Seeing the air**: the air temperature and convection coefficient views,
+   flow arrows, the air's paths, duct walls, animated particles (View >
+   Animate Air Flow), chassis contacts drawn and placed in editor mode.
+2. **The air around parts**: sideways mixing between strips; wakes behind
+   tall parts (weaker in the recirculation, stronger at reattachment).
+3. **Enclosures and fans**: the board in a box (one air temperature from the
+   power, the walls and any vents); a fan's curve against the system's
+   resistance. A fan heatsink is a rated sink whose rating is at its own
+   fan's flow (enter that rating; no separate feature was needed).
+4. **Heatsinks, further**: a library of manufacturers' rated sinks; one sink
+   on several parts; a still-air factor for orientation (no published
+   penalty is consistent enough to build in, so it is the user's to set, and
+   the Checklist flags sinks lying flat); an interface library; heat-pipe and
+   vapour-chamber bases as an effective conductivity; a sink's shape read
+   from its STEP model.
+5. **Fan curve operating point** (as 3).
 
-Most of the data is already computed; it is only not shown.
+## Still open
 
-* **Air temperature view** and **flow arrows**: *done* (the Mode combo's
-  "Air temperature"; cyan arrows inside the leading edge whenever the air is
-  forced, hidden from the legend). Still open: faint lines along the strips
-  (`AirStream.tube`) to show the streamlines themselves.
-* **Convection coefficient view.** The coefficient per node (local, or the
-  face's mean) as a map: it shows the leading-edge effect and the covered
-  areas under bodies and contacts. *Small.*
-* **Animated particles.** Dots drifting along the strips at the air speed,
-  coloured by the air's temperature, in 2D and in 3D over the parts. Useful
-  in reviews; it adds no information beyond the two views above.
-  *Medium: a timer and a point overlay in the GL viewer.*
-* **Contacts and duct on the board.** Draw chassis contact regions (and let
-  them be dragged out in editor mode, like a placed part), and the duct's
-  extent when the air is given as a volume. *Medium.*
+* **Validation.** Pin-fin sinks against anything; the plate-fin model
+  against a measured (not calculated) rating; the enclosure against a
+  measured box; the wake factors and the mixing length against a measured
+  board or CFD. Until then those are assumptions the user can see and set.
+* **Blockage.** Air going round and over a tall part (faster beside it, a
+  shadow behind): needs a flow model across the strips, not just along them.
+* **A stratified box.** The box's air warmer at the top and near hot parts;
+  heat through mounts and cables.
+* **More library data**: more heatsink series with their fin geometry, more
+  interface materials, each from its data sheet.
 
-## 2. The air around parts (directionality beyond a flat plate)
-
-Today a tall part changes the air only by warming it. Real flow is blocked
-and diverted.
-
-* **Shadowing behind tall parts.** Parts downstream of a tall body see
-  slower, more turbulent air. A first model: reduce the local coefficient in
-  a wake region behind each body (a length of a few body heights, a width of
-  the body's), from published array-of-blocks correlations (for example the
-  channel-flow block arrays studied by Moffat and co-workers). Body heights
-  and outlines are already known. *Medium; needs a sourced correlation and a
-  validation case.*
-* **Mixing between strips.** Let neighbouring strips exchange a share of
-  their heat per unit length (a turbulent spreading rate), so a hot part's
-  plume widens downstream instead of staying in its own strips. *Small to
-  medium: one more term in `AirStream.march`.*
-* **Natural convection plumes.** On a vertical board in still air, parts
-  above a hot part sit in its plume. The same strip machinery could carry
-  buoyant flow up the board, its speed from a natural-convection boundary
-  layer estimate. *Medium.*
-* **Board-to-board channels.** Cards in a cage: natural convection between
-  parallel boards (the same Bar-Cohen and Rohsenow channel correlation HETA
-  already uses for fins), and radiation between the boards. *Medium.*
-
-## 3. Enclosures and fans
-
-* **A sealed or vented enclosure.** One node for the air inside a box, its
-  walls losing heat to the room outside (natural convection on the box's
-  faces); the board sees that air temperature. This is the most common
-  question after "how hot is the part": "how hot does the box get".
-  *Small to medium; the walls' correlations are already in
-  `convection.py`.*
-* **Fan curve and system impedance.** Give a fan's pressure-flow curve and
-  the duct's loss (vents, filters, the board's own drag) and find the
-  operating point, so the air speed is an output rather than a guess.
-  *Medium; the impedance figures are the hard input.*
-* **Fan heatsinks.** A sink with its own fan, rated by a single θSA at the
-  fan's speed, independent of the board's airflow. *Small: a rated sink
-  flagged as not using the room's air.*
-
-## 4. Heatsinks, further
-
-* **A heatsink library.** Like the package library: common extrusions and
-  clip-on sinks with their rated curves and sources, picked by part number.
-  *Medium; the work is sourcing the data.*
-* **One sink on several parts.** A shared sink joined to more than one case
-  (a bar along a row of TO-220s). The model already allows any links; the
-  setup needs a sink stored on its own rather than on one part. *Medium.*
-* **Orientation.** Natural-convection penalties for a sink lying flat or
-  with its fins across gravity, from published comparisons. *Small once a
-  source is found.*
-* **Pin-fin validation**, and a check of the plate-fin model against a
-  measured (not calculated) rating. *Validation work.*
-* **Interface library.** Gap pads, greases and phase-change materials with
-  their data-sheet resistance against pressure. *Small.*
-* **Heat pipes and vapour chambers** as a high-conductivity base (an
-  effective in-plane conductivity). *Small for a first version.*
-* **A sink from its STEP model alone.** Read fin count, spacing and height
-  from the model's geometry, so a drawn sink needs no typed dimensions.
-  *Medium.*
-
-## 5. Beyond steady state
+## Beyond steady state
 
 * **Transients.** Heat capacity of the board, the parts and the sinks, and a
   power profile over time: warm-up time and peak temperature in a duty
@@ -110,15 +60,12 @@ and diverted.
   weakest, and export HETA's power map as CFD's source. *Medium; mostly file
   formats.*
 * **Uncertainty.** Run the board with the uncertain inputs (convection
-  coefficient, laminate conductivity, interface) varied over their ranges
-  and report a band on each junction, not one number. *Medium; the solver is
-  fast enough for tens of runs.*
+  coefficient, laminate conductivity, interface, the assumed wake and mixing
+  factors) varied over their ranges and report a band on each junction, not
+  one number. *Medium; the solver is fast enough for tens of runs.*
 
 ## Suggested order
 
-1. Coefficient view and streamline lines (the air view and arrows are done).
-2. Enclosure air node (the most common question it cannot answer).
-3. Mixing between strips, then wakes behind tall parts.
-4. Heatsink library, shared sinks, orientation.
-5. Fan curve operating point.
-6. Transients, CFD exchange and uncertainty bands as larger projects.
+1. Validation of what exists (measured sink, box and board).
+2. Uncertainty bands (they make the assumptions above visible in the answer).
+3. Joule heating with FYPA; CFD exchange; transients as the larger projects.

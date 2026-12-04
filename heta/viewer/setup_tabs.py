@@ -784,9 +784,11 @@ class ConditionsTab(QWidget):
         self.flow_angle = spin(-360, 360, 45, 0, " °", "Where the air flows to, in the "
                                "board's plane: 0 along +x, 90 along +y, 180 along -x")
         f.addRow("Flow direction", self.flow_angle)
-        self.air_input = combo([("Air speed", "speed"), ("Volume through a duct", "volume")],
-                               "Give the air as a speed, or as a fan's volume flow through "
-                               "the duct the board sits in (speed = flow / duct area)")
+        self.air_input = combo([("Air speed", "speed"), ("Volume through a duct", "volume"),
+                                ("Fan curve against the system", "fan")],
+                               "Give the air as a speed, as a volume flow through the duct "
+                               "the board sits in (speed = flow / duct area), or as a fan's "
+                               "curve: the flow is where it meets the system's resistance")
         f.addRow("Air given as", self.air_input)
         self.air_volume = spin(0.0, 100000, 5, 1, " m³/h", "Volume flow (1 CFM = 1.699 m³/h)")
         f.addRow("Volume flow", self.air_volume)
@@ -797,6 +799,33 @@ class ConditionsTab(QWidget):
         row.addWidget(QLabel("x"))
         row.addWidget(self.duct_h)
         f.addRow("Duct", row)
+        self.fan = QTableWidget(0, 2)
+        self.fan.setHorizontalHeaderLabels(["Flow (m³/h)", "Pressure (Pa)"])
+        self.fan.verticalHeader().setVisible(False)
+        self.fan.setMaximumHeight(120)
+        self.fan.setToolTip("The fan's data-sheet curve: static pressure against flow, from no "
+                            "flow (shut-off) to free air (1 CFM = 1.699 m³/h; 1 inH2O = "
+                            "249 Pa)")
+        self.fan.itemChanged.connect(self._on_change)
+        f.addRow("Fan curve", self.fan)
+        row = QHBoxLayout()
+        b = QPushButton("Add Point")
+        b.clicked.connect(self._add_fan_point)
+        row.addWidget(b)
+        b = QPushButton("Remove Point")
+        b.clicked.connect(self._remove_fan_point)
+        row.addWidget(b)
+        row.addStretch(1)
+        f.addRow("", row)
+        self.sys_dp = spin(0.01, 100000, 5, 2, " Pa", "The system's pressure drop (duct, "
+                           "filters, vents, boards) at the flow beside it; it rises with "
+                           "the flow squared")
+        self.sys_q = spin(0.01, 100000, 5, 1, " m³/h", "The flow that pressure drop is at")
+        row = QHBoxLayout()
+        row.addWidget(self.sys_dp)
+        row.addWidget(QLabel("at"))
+        row.addWidget(self.sys_q)
+        f.addRow("System resistance", row)
         self.bottom_same = QCheckBox("The bottom face sees the same air")
         self.bottom_same.toggled.connect(self._on_change)
         f.addRow(self.bottom_same)
@@ -819,8 +848,62 @@ class ConditionsTab(QWidget):
         row.addWidget(QLabel("bottom"))
         row.addWidget(self.ch_bot)
         f.addRow("Channel height", row)
+        self.mixing = spin(0.0, 100, 0.5, 2, " mm", "Warming air mixes sideways between strips: "
+                           "a plume widens as sqrt(2 x this x distance). 0: no mixing. An "
+                           "assumption to tune, not a measured value")
+        self.mixing.setSpecialValueText("none")
+        f.addRow("Sideways mixing", self.mixing)
+        self.wakes = QCheckBox("Wakes behind tall parts")
+        self.wakes.setToolTip("Behind parts taller than 1 mm the coefficient drops (the "
+                              "recirculation, about 2 heights) then peaks where the flow "
+                              "reattaches, as wall-mounted cube studies show; the factors are "
+                              "assumptions")
+        self.wakes.toggled.connect(self._on_change)
+        f.addRow(self.wakes)
+        self.wake_factor = spin(0.05, 1.0, 0.05, 2, "", "Factor on the coefficient in the "
+                                "recirculation behind a tall part (assumed)")
+        self.wake_peak = spin(1.0, 3.0, 0.05, 2, "", "Factor where the flow reattaches, "
+                              "falling back to 1 over 4 heights (assumed)")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("behind x"))
+        row.addWidget(self.wake_factor)
+        row.addWidget(QLabel("reattaching x"))
+        row.addWidget(self.wake_peak)
+        f.addRow("Wake factors", row)
         self.speed_note = QLabel("")
         f.addRow("", self.speed_note)
+        lay.addWidget(g)
+
+        g = QGroupBox("Enclosure")
+        f = QFormLayout(g)
+        self.enclosure = QCheckBox("The board is in a box (one air temperature inside)")
+        self.enclosure.setToolTip("All the board's heat leaves through the box's walls (and "
+                                  "any air through it): the box's air, warmer than the room, "
+                                  "is the board's ambient. Margins are still judged against "
+                                  "the room.")
+        self.enclosure.toggled.connect(self._on_change)
+        f.addRow(self.enclosure)
+        self.box_l = spin(1, 5000, 10, 1, " mm", "Outside length")
+        self.box_w = spin(1, 5000, 10, 1, " mm", "Outside width")
+        self.box_h = spin(1, 5000, 5, 1, " mm", "Outside height")
+        row = QHBoxLayout()
+        for wdg in (self.box_l, QLabel("x"), self.box_w, QLabel("x"), self.box_h):
+            row.addWidget(wdg)
+        f.addRow("Size", row)
+        self.box_wall = spin(0.05, 50, 0.5, 2, " mm", "Wall thickness")
+        self.box_k = spin(0.01, 500, 1, 2, " W/m·K", "Wall conductivity: aluminium 167 "
+                          "(6061-T6), steel about 50, ABS / polycarbonate about 0.2")
+        row = QHBoxLayout()
+        row.addWidget(self.box_wall)
+        row.addWidget(self.box_k)
+        f.addRow("Wall", row)
+        self.box_eps = spin(0.01, 1.0, 0.05, 2, "", "Emissivity of the walls, inside and out "
+                            "(anodised aluminium 0.77, painted about 0.9, bare 0.05 - 0.2)")
+        f.addRow("Wall emissivity", self.box_eps)
+        self.box_vent = spin(0.0, 100000, 1, 2, " m³/h", "Room air through the box (vents, a "
+                             "fan); 0: sealed. A fan set under Moving air also counts")
+        self.box_vent.setSpecialValueText("sealed")
+        f.addRow("Air through it", self.box_vent)
         lay.addWidget(g)
 
         g = QGroupBox("Chassis contacts")
@@ -927,6 +1010,24 @@ class ConditionsTab(QWidget):
         self.air_heating.setChecked(s.air_heating)
         self.ch_top.setValue(s.channel_top_mm)
         self.ch_bot.setValue(s.channel_bottom_mm)
+        self.mixing.setValue(s.air_mixing_mm)
+        self.wakes.setChecked(s.wakes)
+        self.wake_factor.setValue(s.wake_factor)
+        self.wake_peak.setValue(s.wake_peak)
+        self.sys_dp.setValue(s.system_dp_pa)
+        self.sys_q.setValue(s.system_flow_m3_h)
+        self.fan.blockSignals(True)
+        self.fan.setRowCount(len(s.fan_curve))
+        for r, (q, pr) in enumerate(s.fan_curve):
+            self.fan.setItem(r, 0, QTableWidgetItem(f"{q:g}"))
+            self.fan.setItem(r, 1, QTableWidgetItem(f"{pr:g}"))
+        self.fan.blockSignals(False)
+        self.enclosure.setChecked(s.enclosure)
+        for wdg, v in ((self.box_l, s.box_l_mm), (self.box_w, s.box_w_mm),
+                       (self.box_h, s.box_h_mm), (self.box_wall, s.box_wall_mm),
+                       (self.box_k, s.box_wall_k), (self.box_eps, s.box_emissivity),
+                       (self.box_vent, s.box_vent_m3_h)):
+            wdg.setValue(v)
         self._fill_contacts(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
         self.h_mode.setCurrentIndex(max(self.h_mode.findData(s.h_mode), 0))
@@ -951,12 +1052,24 @@ class ConditionsTab(QWidget):
     def _enable(self) -> None:
         mode = self.h_mode.currentData()
         forced = mode == "forced"
-        volume = self.air_input.currentData() == "volume"
+        volume = self.air_input.currentData() in ("volume", "fan")
+        fan = self.air_input.currentData() == "fan"
         self.air_speed.setEnabled(forced and not volume)
+        for wdg in (self.fan, self.sys_dp, self.sys_q):
+            wdg.setEnabled(forced and fan)
+        heating = forced and self.air_heating.isChecked()
+        self.mixing.setEnabled(heating)
+        self.wakes.setEnabled(forced)
+        self.wake_factor.setEnabled(forced and self.wakes.isChecked())
+        self.wake_peak.setEnabled(forced and self.wakes.isChecked())
+        for wdg in (self.box_l, self.box_w, self.box_h, self.box_wall, self.box_k,
+                    self.box_eps, self.box_vent):
+            wdg.setEnabled(self.enclosure.isChecked())
         for wdg in (self.flow_angle, self.air_input, self.bottom_same, self.local_h,
                     self.air_heating):
             wdg.setEnabled(forced)
-        for wdg in (self.air_volume, self.duct_w, self.duct_h):
+        self.air_volume.setEnabled(forced and volume and not fan)
+        for wdg in (self.duct_w, self.duct_h):
             wdg.setEnabled(forced and volume)
         self.bottom_speed.setEnabled(forced and not self.bottom_same.isChecked())
         self.ch_top.setEnabled(forced and self.air_heating.isChecked())
@@ -964,8 +1077,18 @@ class ConditionsTab(QWidget):
         self.surround.setEnabled(not self.surround_same.isChecked())
         if forced and volume:
             area = self.duct_w.value() * self.duct_h.value() * 1e-6
-            v = self.air_volume.value() / 3600.0 / max(area, 1e-9)
-            self.speed_note.setText(f"= {v:.3g} m/s in the duct")
+            q = self.air_volume.value()
+            pre = ""
+            if fan:
+                from heta.fans import operating_point
+                op = operating_point(self._read_fan(), self.sys_dp.value(), self.sys_q.value())
+                if op is None:
+                    self.speed_note.setText("Give the fan's curve: at least two points.")
+                    return
+                q = op.flow_m3_h
+                pre = f"The fan runs at {q:.3g} m³/h and {op.pressure_pa:.3g} Pa: "
+            v = q / 3600.0 / max(area, 1e-9)
+            self.speed_note.setText(f"{pre}{v:.3g} m/s in the duct")
         else:
             self.speed_note.setText("")
         self.h_top.setEnabled(mode == "fixed")
@@ -993,6 +1116,18 @@ class ConditionsTab(QWidget):
         s.channel_top_mm = self.ch_top.value()
         s.channel_bottom_mm = self.ch_bot.value()
         s.contacts = self._read_contacts()
+        s.air_mixing_mm = self.mixing.value()
+        s.wakes = self.wakes.isChecked()
+        s.wake_factor = self.wake_factor.value()
+        s.wake_peak = self.wake_peak.value()
+        s.fan_curve = self._read_fan()
+        s.system_dp_pa = self.sys_dp.value()
+        s.system_flow_m3_h = self.sys_q.value()
+        s.enclosure = self.enclosure.isChecked()
+        s.box_l_mm, s.box_w_mm, s.box_h_mm = (self.box_l.value(), self.box_w.value(),
+                                              self.box_h.value())
+        s.box_wall_mm, s.box_wall_k = self.box_wall.value(), self.box_k.value()
+        s.box_emissivity, s.box_vent_m3_h = self.box_eps.value(), self.box_vent.value()
         s.orientation = str(self.orientation.currentData())
         s.h_mode = str(self.h_mode.currentData())
         s.air_speed_m_s = self.air_speed.value()
@@ -1008,6 +1143,35 @@ class ConditionsTab(QWidget):
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()
         return s
+
+    # --- the fan's curve ---------------------------------------------------------------
+
+    def _read_fan(self) -> list[list[float]]:
+        out = []
+        for r in range(self.fan.rowCount()):
+            a, b = self.fan.item(r, 0), self.fan.item(r, 1)
+            if a is None or b is None:
+                continue
+            try:
+                q, p = float(a.text()), float(b.text())
+            except ValueError:
+                continue
+            out.append([q, p])
+        return sorted(out)
+
+    def _add_fan_point(self) -> None:
+        r = self.fan.rowCount()
+        self.fan.blockSignals(True)
+        self.fan.insertRow(r)
+        self.fan.setItem(r, 0, QTableWidgetItem(""))
+        self.fan.setItem(r, 1, QTableWidgetItem(""))
+        self.fan.blockSignals(False)
+
+    def _remove_fan_point(self) -> None:
+        r = self.fan.currentRow()
+        if r >= 0:
+            self.fan.removeRow(r)
+            self._on_change()
 
     # --- chassis contacts -----------------------------------------------------------
 

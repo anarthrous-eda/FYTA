@@ -27,7 +27,7 @@ import logging
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from heta.viewer.colours import THERMAL_CMAP, cmap_lut
@@ -46,10 +46,12 @@ MODE_HEAT_FLOW = "heat_flow"
 MODE_POWER = "power_density"
 MODE_COPPER = "copper"
 MODE_AIR = "air_temperature"
+MODE_HTC = "convection"
 MODES = ((MODE_TEMPERATURE, "Temperature", "Temperature", "°C"),
          (MODE_HEAT_FLOW, "Heat flow", "Heat flow", "W/m"),
          (MODE_POWER, "Power density", "Power density", "W/m²"),
          (MODE_AIR, "Air temperature", "Air temperature", "°C"),
+         (MODE_HTC, "Convection coefficient", "Convection coefficient", "W/m²K"),
          (MODE_COPPER, "Copper", "Copper", ""))
 #: Offered only while a scenario is shown (BoardView.base is set).
 MODE_CHANGE = "change"
@@ -67,8 +69,21 @@ STATUS_LEGEND = (("fail", "Over the limit"), ("warn", "Over 85 % of budget"),
                  ("pass", "Within the limit"), ("unchecked", "No junction model"))
 LEGEND_STAR = "star"
 LEGEND_FLOW = "flow"
+LEGEND_PATHS = "paths"
+LEGEND_CONTACT = "contact"
 #: The flow arrows' colour (a light cyan, apart from the part statuses).
 FLOW_RGB = "#7fd8ff"
+#: The air's paths (faint), and chassis contacts (green).
+PATHS_RGB = "#a9c9de"
+CONTACT_RGB = "#6fdc8c"
+#: Every this many strips of the warming air, a path line is drawn.
+PATH_EVERY = 4
+#: Animated air: particles, frames per second, and the drawn speed (the
+#: board's length along the flow crossed in this many seconds at any air
+#: speed, so slow and fast air are both watchable).
+N_PARTICLES = 400
+PARTICLE_FPS = 25
+PARTICLE_CROSS_S = 6.0
 
 #: Relief modes, in the order of the sidebar's Relief list (FYPA's order).
 RELIEF_OFF = 0
@@ -79,14 +94,22 @@ RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 RELIEF_DEFAULT_PCT = 25
 
 
-#: Share of the board a layer's copper covers above which it counts as a
-#: pour and is drawn faint (TYSA's POUR_FILL, tysa/viewer/window.py).
-POUR_FILL = 0.4
-
-
 def _rgb(h: str) -> tuple[float, float, float]:
     h = h.lstrip("#")
     return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+
+
+def face_field(analysis, per_face: dict, default: float) -> np.ndarray:
+    """(L, N) a per-face quantity shown on each layer: the top face's on the
+    upper half of the stack, the bottom face's on the rest."""
+    r = analysis.result
+    n_l, nn = r.t_nodes.shape
+    out = np.full((n_l, nn), default, dtype=float)
+    for li in range(n_l):
+        face = "top" if li < n_l / 2 or n_l == 1 else "bottom"
+        if face in per_face:
+            out[li] = per_face[face]
+    return out
 
 
 def air_field(analysis) -> np.ndarray:
@@ -120,6 +143,38 @@ def ring_segments(geom) -> np.ndarray:
             seg[1::2] = c[1:]
             out.append(seg)
     return np.concatenate(out) if out else np.zeros((0, 2), np.float32)
+
+
+#: Before a run each part body is hatched at 45 degrees so it stands out from
+#: the copper under it; the hatch pitch is this share of the board's larger
+#: side, closer on a part too small for three lines. After a run the bodies
+#: are outlines only, so the heatmap under them reads true.
+HATCH_PITCH_FRAC = 0.01
+#: How far the hatch's colour is mixed from the outline's toward the board's.
+HATCH_DIM = 0.45
+
+
+def hatch_segments(geom, pitch: float) -> np.ndarray:
+    """45-degree lines *pitch* apart (measured across them) clipped to
+    *geom*, as GL_LINES vertex pairs (N, 2); their phase is fixed to the
+    board's origin, so neighbouring parts' hatches line up."""
+    import shapely
+    if geom is None or geom.is_empty or pitch <= 0:
+        return np.zeros((0, 2), np.float32)
+    x0, y0, x1, y1 = geom.bounds
+    step = pitch * np.sqrt(2.0)          # along x, between lines y = x - q
+    qs = np.arange(np.floor((x0 - y1) / step), np.ceil((x1 - y0) / step) + 1) * step
+    if not len(qs):
+        return np.zeros((0, 2), np.float32)
+    lines = shapely.MultiLineString([[(y0 + q - 1.0, y0 - 1.0), (y1 + q + 1.0, y1 + 1.0)]
+                                     for q in qs])
+    cut = geom.intersection(lines)
+    segs = []
+    for g in getattr(cut, "geoms", [cut]):
+        c = np.asarray(getattr(g, "coords", []))
+        if len(c) >= 2:
+            segs += [c[0][:2], c[-1][:2]]
+    return np.asarray(segs, np.float32).reshape(-1, 2)
 
 
 def change_field(analysis, base) -> np.ndarray | None:
@@ -241,6 +296,12 @@ class BoardView(QWidget):
         #: 3D: draw the parts' bodies (from the analysis), coloured by their
         #: temperature in the Temperature view.
         self.show_bodies = True
+        #: Animated air particles (View > Animate Air Flow).
+        self.animate_air = False
+        self._particles: np.ndarray | None = None
+        self._particle_timer = QTimer(self)
+        self._particle_timer.setInterval(int(1000 / PARTICLE_FPS))
+        self._particle_timer.timeout.connect(self._step_particles)
         #: Editor mode: the selected part (outlined) and parts being edited
         #: before a run (designator -> body polygon, mount layer index).
         self.selected: str | None = None
@@ -252,9 +313,6 @@ class BoardView(QWidget):
         self.layer_colours: list[str] = []
         #: Stackup indices whose copper triangles are on the GPU.
         self._copper_keys: set[int] = set()
-        #: Plane layers and pours (copper over POUR_FILL of the board):
-        #: drawn faint before a run so the layers under them show (TYSA's).
-        self._faint: set[int] = set()
 
     # --- inputs ---------------------------------------------------------------------
 
@@ -272,14 +330,6 @@ class BoardView(QWidget):
             if lm is not None and len(lm.vertices):
                 v.set_copper_geometry(k, lm.vertices)
                 self._copper_keys.add(k)
-        self._faint = set()
-        area = outline.area if outline is not None else 0.0
-        cu = list(getattr(getattr(board, "stackup", None), "copper", ()) or ())
-        for k, (lid, _name) in enumerate(layers):
-            fill = (sum(g.area for (i, _n), g in (shapes or {}).items() if i == lid) / area
-                    if area > 0 else 0.0)
-            if (k < len(cu) and cu[k].is_plane) or fill > POUR_FILL:
-                self._faint.add(k)
         self.shapes = shapes
         self.outline = outline
         self.layers = layers
@@ -333,6 +383,8 @@ class BoardView(QWidget):
             self._fields[MODE_TEMPERATURE] = analysis.result.t_nodes
         self.levels = None
         self.redraw()
+        if self.animate_air:
+            self.set_animate_air(True)
 
     def field(self, mode: str) -> np.ndarray | None:
         """(L, N) values of *mode* (None before a run)."""
@@ -352,6 +404,8 @@ class BoardView(QWidget):
                 self._fields[mode] = d
             elif mode == MODE_AIR:
                 self._fields[mode] = air_field(a)
+            elif mode == MODE_HTC:
+                self._fields[mode] = face_field(a, a.result.h_nodes, 0.0)
             elif mode == MODE_COPPER:
                 mesh = m.mesh
                 out = np.zeros((len(m.layers), mesh.n_nodes))
@@ -369,8 +423,15 @@ class BoardView(QWidget):
         """A plain triangulation of the board for the picture before a run."""
         if outline is None or outline.is_empty:
             return None
+        import shapely
         import triangle
-        polys = getattr(outline, "geoms", [outline])
+
+        from heta.thermal.mesh import GRID_MM
+        # On the mesher's grid, as the thermal mesh's outline is: Triangle ends
+        # the process (an access violation, which the except below cannot
+        # catch) on vertices a few nanometres apart.
+        outline = shapely.set_precision(outline, GRID_MM)
+        polys = [p for p in shapely.get_parts(outline) if p.geom_type == "Polygon"]
         verts: list[np.ndarray] = []
         segs: list[np.ndarray] = []
         holes: list[tuple[float, float]] = []
@@ -439,9 +500,9 @@ class BoardView(QWidget):
 
     def _copper_alpha(self, k: int) -> float:
         """TYSA's base copper opacity (tysa/viewer/canvas.py layer_alpha):
-        the active layer strongest, the others half, planes and pours
-        faint; times the layer's transparency."""
-        a = (0.12 if k in self._faint else 0.85 if k == self.layer_index else 0.45)
+        the active layer strongest, the others half; times the layer's
+        transparency."""
+        a = 0.85 if k == self.layer_index else 0.45
         return a * self._layer_alpha(k)
 
     def _push_copper_draws(self) -> None:
@@ -575,7 +636,12 @@ class BoardView(QWidget):
         hx, hy = mesh.xy[k]
         peak = values[li][k]
         txt = f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
-        if self.mode == MODE_AIR:
+        if self.mode == MODE_HTC:
+            face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1 \
+                else "bottom"
+            txt += (f"<br>convection off the {face} face (radiation not included); "
+                    f"highest {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm; 0 where covered")
+        elif self.mode == MODE_AIR:
             face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1                 else "bottom"
             if face in a.result.air_c:
                 txt += (f"<br>the air over the {face} face; warmest "
@@ -704,15 +770,17 @@ class BoardView(QWidget):
         """The star, on the relief surface when the relief is on (markers
         carry their z, so this re-runs when the colour window moves)."""
         st = self._star
+        z_layer = (-self.layer_index * self._z_spacing()) if self.three_d else 0.0
+        particles = self.particle_groups(z_layer)
         if (st is None or self.mode == MODE_COPPER or self.analysis is None
                 or LEGEND_STAR in self.hidden_legend):
-            self.viewer.set_markers([])
+            self.viewer.set_markers(particles)
             return
         x, y, val, z = st
         z = self.relief_surface_z(z, val)
-        self.viewer.set_markers([MarkerGroup(xs=np.array([x]), ys=np.array([y]),
-                                             color="#ffffff", symbol="star", size=16,
-                                             zs=np.array([z]), occludable=False)])
+        self.viewer.set_markers(particles + [
+            MarkerGroup(xs=np.array([x]), ys=np.array([y]), color="#ffffff", symbol="star",
+                        size=16, zs=np.array([z]), occludable=False)])
 
     # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ----------------------
 
@@ -793,11 +861,19 @@ class BoardView(QWidget):
             rows.append(LegendRow(key=LEGEND_STAR, glyph="★", color="#ffffff",
                                   label="Largest change" if self.mode == MODE_CHANGE
                                   else "Warmest air" if self.mode == MODE_AIR
+                                  else "Highest coefficient" if self.mode == MODE_HTC
                                   else "Hottest point",
                                   hidden=LEGEND_STAR in self.hidden_legend))
         if self.flow_angle() is not None:
             rows.append(LegendRow(key=LEGEND_FLOW, glyph="➜", color=FLOW_RGB,
                                   label="Air flow", hidden=LEGEND_FLOW in self.hidden_legend))
+        if self.mode == MODE_AIR and self._streamed():
+            rows.append(LegendRow(key=LEGEND_PATHS, glyph="―", color=PATHS_RGB,
+                                  label="Air paths", hidden=LEGEND_PATHS in self.hidden_legend))
+        if self._contact_regions():
+            rows.append(LegendRow(key=LEGEND_CONTACT, glyph="■", color=CONTACT_RGB,
+                                  label="Chassis contact",
+                                  hidden=LEGEND_CONTACT in self.hidden_legend))
         used = {status for _li, _body, status in self.part_bodies.values()}
         rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
                            hidden=k in self.hidden_legend)
@@ -895,12 +971,23 @@ class BoardView(QWidget):
         if self.analysis is not None and self._layer_filled(self.layer_index):
             # (else filled in its colour, or drawn by _layer_outlines)
             parts.append((copper_e, _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08)))
+        hatch = self.analysis is None and self.outline is not None
+        if hatch:
+            bx0, by0, bx1, by1 = self.outline.bounds
+            board_pitch = HATCH_PITCH_FRAC * max(bx1 - bx0, by1 - by0)
+            board_rgb = np.asarray(_rgb(_BOARD_RGB))
         for des, (li, body, status) in self.part_bodies.items():
             if li != self.layer_index:
                 continue
             if status in self.hidden_legend and des != self.highlight:
                 continue
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
+            if hatch:
+                # (before a run there is no relief, so the lines stay flat)
+                bb = body.bounds
+                pitch = min(board_pitch, min(bb[2] - bb[0], bb[3] - bb[1]) / 3.0)
+                dim = (1.0 - HATCH_DIM) * np.asarray(_rgb(colour)) + HATCH_DIM * board_rgb
+                parts.append((hatch_segments(body, pitch), tuple(dim)))
             segs = ring_segments(body)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
         # Heatsinks: their plan outline, in a light steel blue.
@@ -915,6 +1002,16 @@ class BoardView(QWidget):
         arrows = self.flow_arrow_segments()
         if len(arrows):
             flat.append((arrows, _rgb(FLOW_RGB), z))
+        duct = self.duct_segments()
+        if len(duct):
+            flat.append((duct, _rgb(FLOW_RGB), z))
+        paths = self.air_path_segments()
+        if len(paths):
+            flat.append((paths, _rgb(PATHS_RGB), z))
+        if LEGEND_CONTACT not in self.hidden_legend:
+            for _name, cli, region in self._contact_regions():
+                if cli == self.layer_index:
+                    flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
         self._push_outlines([(p, c, z) for p, c in parts], flat, relief_on)
 
     # --- the air's direction ----------------------------------------------------------
@@ -927,6 +1024,147 @@ class BoardView(QWidget):
         if st is None or st.h_mode != "forced":
             return None
         return float(st.flow_angle_deg)
+
+    def _streamed(self) -> bool:
+        a = self.analysis
+        return a is not None and bool(getattr(a.result, "air_c", None))
+
+    def _contact_regions(self) -> list:
+        a = self.analysis
+        return list(getattr(getattr(a, "info", None), "contact_regions", None) or [])
+
+    def _flow_frame(self):
+        """``(d, n, s range, n range, size)`` of the flow over the board's
+        hull, or None when the air is still."""
+        ang = self.flow_angle()
+        if ang is None or self.outline is None:
+            return None
+        t = np.radians(ang)
+        d = np.array([np.cos(t), np.sin(t)])
+        nrm = np.array([-np.sin(t), np.cos(t)])
+        ring = np.asarray(self.outline.convex_hull.exterior.coords)[:, :2]
+        ps, pn = ring @ d, ring @ nrm
+        size = float(max(ps.max() - ps.min(), pn.max() - pn.min()))
+        return d, nrm, (float(ps.min()), float(ps.max())), (float(pn.min()),
+                                                              float(pn.max())), size
+
+    def _clipped_lines(self, d, nrm, s_rng, n_values) -> np.ndarray:
+        """Lines along the flow at each of *n_values*, clipped to the board."""
+        import shapely
+        segs = []
+        if self.outline is None:
+            return np.zeros((0, 2), np.float32)
+        for n_at in n_values:
+            a0 = (s_rng[0] - 1.0) * d + n_at * nrm
+            a1 = (s_rng[1] + 1.0) * d + n_at * nrm
+            cut = self.outline.intersection(shapely.LineString([a0, a1]))
+            for g in getattr(cut, "geoms", [cut]):
+                c = np.asarray(getattr(g, "coords", []))
+                if len(c) >= 2:
+                    segs += [c[0][:2], c[-1][:2]]
+        return np.asarray(segs, np.float32).reshape(-1, 2)
+
+    def air_path_segments(self) -> np.ndarray:
+        """Faint lines along the warming air's strips (every
+        :data:`PATH_EVERY`-th), in the Air temperature view."""
+        if (self.mode != MODE_AIR or not self._streamed()
+                or LEGEND_PATHS in self.hidden_legend):
+            return np.zeros((0, 2), np.float32)
+        fr = self._flow_frame()
+        if fr is None:
+            return np.zeros((0, 2), np.float32)
+        from heta.thermal.build import N_TUBES
+        d, nrm, s_rng, n_rng, _size = fr
+        w = (n_rng[1] - n_rng[0]) / N_TUBES
+        ns = [n_rng[0] + (k + 0.5) * w for k in range(PATH_EVERY // 2, N_TUBES, PATH_EVERY)]
+        return self._clipped_lines(d, nrm, s_rng, ns)
+
+    def duct_segments(self) -> np.ndarray:
+        """The duct's side walls, when the air is a volume or a fan's: two
+        lines along the flow the duct's width apart, centred on the board."""
+        a = self.analysis
+        st = getattr(a, "settings", None)
+        fr = self._flow_frame()
+        if (st is None or fr is None or st.flow_m3_h is None
+                or LEGEND_FLOW in self.hidden_legend):
+            return np.zeros((0, 2), np.float32)
+        d, nrm, s_rng, n_rng, size = fr
+        mid = 0.5 * (n_rng[0] + n_rng[1])
+        half = 0.5 * st.duct_width_mm
+        segs = []
+        for n_at in (mid - half, mid + half):
+            segs += [(s_rng[0] - 0.05 * size) * d + n_at * nrm,
+                     (s_rng[1] + 0.05 * size) * d + n_at * nrm]
+        return np.asarray(segs, np.float32)
+
+    # --- animated air ----------------------------------------------------------------
+
+    def set_animate_air(self, on: bool) -> None:
+        self.animate_air = on
+        self._particles = None
+        if on and self.flow_angle() is not None:
+            self._particle_timer.start()
+        else:
+            self._particle_timer.stop()
+            self.push_markers()
+
+    def _step_particles(self) -> None:
+        """Move the particles one frame along the flow; ones leaving the
+        board start again at its leading edge, anywhere across it."""
+        fr = self._flow_frame()
+        if fr is None or self.analysis is None or not self.animate_air:
+            self._particle_timer.stop()
+            return
+        d, nrm, s_rng, n_rng, _size = fr
+        rng = np.random.default_rng()
+        length = max(s_rng[1] - s_rng[0], 1e-6)
+        if self._particles is None:
+            self._particles = np.column_stack([
+                rng.uniform(s_rng[0], s_rng[1], N_PARTICLES),
+                rng.uniform(n_rng[0], n_rng[1], N_PARTICLES)])
+        p = self._particles
+        p[:, 0] += length / (PARTICLE_CROSS_S * PARTICLE_FPS)
+        gone = p[:, 0] > s_rng[1]
+        p[gone, 0] = s_rng[0]
+        p[gone, 1] = rng.uniform(n_rng[0], n_rng[1], int(gone.sum()))
+        self.push_markers()
+
+    def particle_groups(self, z: float) -> list:
+        """The particles inside the board as marker groups, coloured by the
+        air's temperature where they are (8 bands of the colour scale)."""
+        a = self.analysis
+        fr = self._flow_frame()
+        if not self.animate_air or self._particles is None or a is None or fr is None:
+            return []
+        import shapely
+        d, nrm, *_rest = fr
+        xy = self._particles[:, :1] * d + self._particles[:, 1:2] * nrm
+        inside = shapely.contains_xy(self.outline, xy[:, 0], xy[:, 1])
+        xy = xy[inside]
+        if not len(xy):
+            return []
+        air = air_field(a)[self.layer_index]
+        mesh = a.model.mesh
+        tree = getattr(self, "_node_tree", None)
+        if tree is None or tree[0] is not mesh:
+            from scipy.spatial import KDTree
+            tree = (mesh, KDTree(mesh.xy))
+            self._node_tree = tree
+        _dist, idx = tree[1].query(xy)
+        vals = air[idx]
+        lo, hi = float(air.min()), float(air.max())
+        lut = cmap_lut(self.cmap)
+        bands = np.clip(((vals - lo) / max(hi - lo, 1e-9) * 8).astype(int), 0, 7)
+        out = []
+        for b in range(8):
+            sel = bands == b
+            if not sel.any():
+                continue
+            c = lut[int(round((b + 0.5) / 8 * 255))]
+            color = f"#{int(c[0]):02x}{int(c[1]):02x}{int(c[2]):02x}"
+            out.append(MarkerGroup(xs=xy[sel, 0], ys=xy[sel, 1], color=color, symbol="o",
+                                   size=5, zs=np.full(int(sel.sum()), z), occludable=False))
+        return out
 
     def flow_arrow_segments(self) -> np.ndarray:
         """Three arrows (GL_LINES vertex pairs) on the board just inside its
@@ -1188,7 +1426,7 @@ class BoardView(QWidget):
 
 
 __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
-           "MODE_AIR", "MODE_HEAT_FLOW", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
+           "MODE_AIR", "MODE_HEAT_FLOW", "MODE_HTC", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]
 

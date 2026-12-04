@@ -78,6 +78,14 @@ class HeatsinkDialog(QDialog):
 
         g = QGroupBox("Kind")
         f = QFormLayout(g)
+        self.lib = QComboBox()
+        self.lib.addItem("Pick a library heatsink…", None)
+        for name in hsm.library():
+            self.lib.addItem(name, name)
+        self.lib.setToolTip("Manufacturers' rated heatsinks (heta/data/heatsinks.json, each "
+                            "with its source): fills the size and rating")
+        self.lib.activated.connect(self._on_library)
+        f.addRow("Library", self.lib)
         self.kind = QComboBox()
         for label, k in (("Rated (data sheet θSA)", hsm.KIND_RATED),
                          ("Plate fins (computed)", hsm.KIND_PLATE),
@@ -93,6 +101,13 @@ class HeatsinkDialog(QDialog):
         self.label = QLineEdit(hs.label)
         self.label.setPlaceholderText("e.g. its part number")
         f.addRow("Name", self.label)
+        self.also_on = QLineEdit(", ".join(hs.also_on))
+        self.also_on.setPlaceholderText("other parts it sits on, e.g. Q2, Q3 (blank: none)")
+        self.also_on.setToolTip("One sink across several parts (a bar along a row of "
+                                "TO-220s): each is joined to it through its own interface; "
+                                "the sink is centred over them all")
+        f.addRow("Also on", self.also_on)
+        self.library_name = hs.library
         lay.addWidget(g)
 
         g = QGroupBox("Size")
@@ -179,13 +194,39 @@ class HeatsinkDialog(QDialog):
         self.ducted = QCheckBox("Ducted: all the air goes between the fins")
         self.ducted.setChecked(hs.ducted)
         f.addRow(self.ducted)
+        self.nat = _spin(0.1, 3.0, 0.05, 2, "", "A factor on the still-air coefficient: "
+                         "below 1 for a sink lying flat or with its fins across gravity, if "
+                         "you know by how much (published comparisons differ by geometry)")
+        self.nat.setValue(hs.natural_factor)
+        f.addRow("Still-air factor", self.nat)
+        self.base_k = QLineEdit("" if hs.base_k is None else f"{hs.base_k:g}")
+        self.base_k.setPlaceholderText("W/m·K (blank: the material's)")
+        self.base_k.setToolTip("The base's own conductivity: a heat-pipe or vapour-chamber "
+                               "base as its maker's effective in-plane value")
+        f.addRow("Base conductivity", self.base_k)
+        b = QPushButton("Read Shape from STEP…")
+        b.setToolTip("Read the size, base and fins (or pins) from the sink's STEP model, z up "
+                     "from its base")
+        b.clicked.connect(self._read_step)
+        f.addRow("", b)
         lay.addWidget(self.fins_box)
 
         g = QGroupBox("Interface (between the part and the sink)")
         f = QFormLayout(g)
+        self.tim_lib = QComboBox()
+        self.tim_lib.addItem("Pick a material…", None)
+        for name, e in hsm.interfaces().items():
+            self.tim_lib.addItem(f"{name} ({e['r_k_cm2_w']:g} K·cm²/W)", name)
+        self.tim_lib.setToolTip("Interface materials with their data sheets' resistance "
+                                "(heta/data/materials.json)")
+        self.tim_lib.activated.connect(self._on_tim_library)
+        f.addRow("Library", self.tim_lib)
         self.tim_r = QLineEdit("" if hs.tim_r_c_w is None else f"{hs.tim_r_c_w:g}")
         self.tim_r.setPlaceholderText("°C/W (or give the material below)")
         f.addRow("Resistance", self.tim_r)
+        self.tim_area = QLineEdit("" if hs.tim_r_k_cm2_w is None else f"{hs.tim_r_k_cm2_w:g}")
+        self.tim_area.setPlaceholderText("K·cm²/W, over the contact area")
+        f.addRow("Area resistance", self.tim_area)
         self.tim_t = QLineEdit("" if hs.tim_thickness_mm is None else f"{hs.tim_thickness_mm:g}")
         self.tim_t.setPlaceholderText(f"mm (blank: {hsm.DEFAULT_TIM_MM:g} assumed)")
         self.tim_k = QLineEdit("" if hs.tim_k is None else f"{hs.tim_k:g}")
@@ -227,7 +268,7 @@ class HeatsinkDialog(QDialog):
             w.valueChanged.connect(self._update)
         for w in (self.fin_count, self.pins_x, self.pins_y):
             w.valueChanged.connect(self._update)
-        for w in (self.theta, self.tim_r, self.tim_t, self.tim_k):
+        for w in (self.theta, self.tim_r, self.tim_t, self.tim_k, self.tim_area, self.base_k):
             w.textChanged.connect(self._update)
         self.ducted.toggled.connect(self._update)
         self.curve.itemChanged.connect(self._update)
@@ -271,8 +312,70 @@ class HeatsinkDialog(QDialog):
             material=str(self.material.currentData()), finish=str(self.finish.currentData()),
             ducted=self.ducted.isChecked(), tim_r_c_w=_opt(self.tim_r.text()),
             tim_thickness_mm=_opt(self.tim_t.text()), tim_k=_opt(self.tim_k.text()),
-            step_model=self.step.text().strip() or None, label=self.label.text().strip())
+            step_model=self.step.text().strip() or None, label=self.label.text().strip(),
+            also_on=[x.strip() for x in self.also_on.text().replace(";", ",").split(",")
+                     if x.strip()],
+            natural_factor=self.nat.value(), base_k=_opt(self.base_k.text()),
+            tim_r_k_cm2_w=_opt(self.tim_area.text()), library=self.library_name)
         return hs
+
+    def _set_from(self, hs: Heatsink) -> None:
+        """Fill the form from *hs* (a library entry, or a STEP model's shape)."""
+        self.kind.setCurrentIndex(max(self.kind.findData(hs.kind), 0))
+        for w, v in ((self.size_l, hs.length_mm), (self.size_w, hs.width_mm),
+                     (self.size_h, hs.height_mm), (self.base, hs.base_mm),
+                     (self.fin_t, hs.fin_thickness_mm), (self.pin_d, hs.pin_diameter_mm)):
+            w.setValue(v)
+        self.fin_count.setValue(max(hs.fin_count, 1))
+        self.pins_x.setValue(hs.pins_x)
+        self.pins_y.setValue(hs.pins_y)
+        self.theta.setText("" if hs.theta_sa is None else f"{hs.theta_sa:g}")
+        self.curve.setRowCount(0)
+        for sp, th in hs.curve:
+            self._curve_row(f"{sp:g}", f"{th:g}")
+        self.material.setCurrentIndex(max(self.material.findData(hs.material), 0))
+        self.finish.setCurrentIndex(max(self.finish.findData(hs.finish), 0))
+        if hs.step_model:
+            self.step.setText(hs.step_model)
+        self._update()
+
+    def _on_library(self, index: int) -> None:
+        name = self.lib.itemData(index)
+        if not name:
+            return
+        hs = hsm.from_library(name)
+        if hs is None:
+            return
+        self.library_name = name
+        if not self.label.text().strip():
+            self.label.setText(name)
+        self._set_from(hs)
+        if hs.fin_count < 2:
+            self.fin_count.setValue(1)
+
+    def _on_tim_library(self, index: int) -> None:
+        name = self.tim_lib.itemData(index)
+        entry = hsm.interfaces().get(name) if name else None
+        if entry is None:
+            return
+        self.tim_r.setText("")
+        self.tim_area.setText(f"{entry['r_k_cm2_w']:g}")
+
+    def _read_step(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
+                                              "STEP models (*.step *.stp *.STEP *.STP)")
+        if not path:
+            return
+        try:
+            got = hsm.from_step(path)
+        except Exception as e:  # noqa: BLE001 - reported, the form is unchanged
+            self.preview.setText(f"<b>Could not read it</b>: {e}")
+            return
+        self._set_from(got.heatsink)
+        self.step.setText(path)
+        if got.notes:
+            self.preview.setText(self.preview.text() + "<br><i>" + " ".join(got.notes)
+                                 + "</i>")
 
     def _update(self, *_a) -> None:
         kind = self.kind.currentData()

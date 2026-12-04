@@ -76,9 +76,21 @@ source's centre (:func:`spreading_psi_max`) reproduces the paper's worked
 case (eps = tau = 0.1, Bi = 1: 0.641; isothermal 0.376) and Lee's 1998
 Electronics Cooling example (0.66 C/W), in ``tests/test_heatsinks.py``.
 
-**Interface.** ``tim_r_c_w`` when given; else ``tim_thickness_mm`` /
-``tim_k`` over the contact area (the smaller of the case top and the base).
-With neither, :data:`DEFAULT_TIM_MM` of :data:`DEFAULT_TIM_K` is assumed.
+**Interface.** ``tim_r_c_w`` when given; else an area resistance
+``tim_r_k_cm2_w`` (K cm^2/W, as interface data sheets give it; the
+material library's ``interfaces``) over the contact area; else
+``tim_thickness_mm`` / ``tim_k`` over it (the contact: the smaller of the case
+top and the base). With none, :data:`DEFAULT_TIM_MM` of :data:`DEFAULT_TIM_K`
+is assumed.
+
+**Further.** A sink can sit on several parts (``also_on``: a bar along a row
+of TO-220s), joined to each through its own interface. ``natural_factor``
+scales the still-air coefficient (a sink lying flat or with its fins across
+gravity: published comparisons differ by geometry, so it is the user's to
+set). ``base_k`` gives the base its own conductivity (a heat pipe or vapour
+chamber base, as an effective in-plane value from its maker). The sink
+library (``heta/data/heatsinks.json``) holds manufacturers' rated sinks;
+:func:`from_step` reads a sink's size, base and fins from its STEP model.
 """
 from __future__ import annotations
 
@@ -153,6 +165,17 @@ class Heatsink:
     step_rotate: list[float] = field(default_factory=list)
     #: The part's name for it, shown in the report.
     label: str = ""
+    #: Further parts the same sink sits on (designators).
+    also_on: list[str] = field(default_factory=list)
+    #: A factor on the still-air coefficient of a computed sink.
+    natural_factor: float = 1.0
+    #: The base's own conductivity (W/(m K)), e.g. a vapour chamber's
+    #: effective in-plane value; None: the material's.
+    base_k: float | None = None
+    #: The interface as an area resistance, K cm^2/W.
+    tim_r_k_cm2_w: float | None = None
+    #: The library entry it came from, if any.
+    library: str = ""
 
     # --- persistence ---------------------------------------------------------
 
@@ -177,11 +200,14 @@ class Heatsink:
                     v = sorted(p for p in pts if p[0] >= 0 and p[1] > 0)
                 elif k in ("offset_mm", "step_offset", "step_rotate"):
                     v = [float(x) for x in v][:3]
+                elif k == "also_on":
+                    v = [str(x).strip() for x in v if str(x).strip()]
                 elif isinstance(cur, bool):
                     v = bool(v)
                 elif isinstance(cur, int):
                     v = int(v)
-                elif k in ("theta_sa", "tim_r_c_w", "tim_thickness_mm", "tim_k"):
+                elif k in ("theta_sa", "tim_r_c_w", "tim_thickness_mm", "tim_k", "base_k",
+                           "tim_r_k_cm2_w"):
                     v = float(v)
                 elif isinstance(cur, float):
                     v = float(v)
@@ -212,7 +238,12 @@ class Heatsink:
         else:
             what = (f"pin fin, {self.pins_x} x {self.pins_y} pins ⌀{self.pin_diameter_mm:g} "
                     f"mm, base {self.base_mm:g} mm")
-        return f"{what}, {size}, {where}"
+        out = f"{what}, {size}, {where}"
+        if self.also_on:
+            out += ", also on " + ", ".join(self.also_on)
+        if self.library:
+            out = f"{self.library}: " + out
+        return out
 
     @property
     def fin_height_mm(self) -> float:
@@ -247,11 +278,15 @@ class Heatsink:
 
     @property
     def tim_assumed(self) -> bool:
-        return self.tim_r_c_w is None and (self.tim_thickness_mm is None or self.tim_k is None)
+        return (self.tim_r_c_w is None and self.tim_r_k_cm2_w is None
+                and (self.tim_thickness_mm is None or self.tim_k is None))
 
     def k(self) -> float:
         c = mt.conductors().get(self.material) or mt.conductors()[DEFAULT_MATERIAL]
         return c.k
+
+    def k_base(self) -> float:
+        return self.base_k if self.base_k and self.base_k > 0 else self.k()
 
     def emissivity(self) -> float:
         e = mt.emissivities().get(self.finish) or mt.emissivities()[DEFAULT_FINISH]
@@ -271,6 +306,8 @@ def interface_resistance(hs: Heatsink, contact_area_mm2: float) -> float:
     """The interface's resistance (C/W) over *contact_area_mm2*."""
     if hs.tim_r_c_w is not None:
         return max(hs.tim_r_c_w, 0.0)
+    if hs.tim_r_k_cm2_w is not None:
+        return max(hs.tim_r_k_cm2_w, 0.0) / max(contact_area_mm2 / 100.0, 1e-9)
     t = hs.tim_thickness_mm if hs.tim_thickness_mm is not None else DEFAULT_TIM_MM
     k = hs.tim_k if hs.tim_k is not None else DEFAULT_TIM_K
     return max(t, 0.0) * 1e-3 / (max(k, 1e-6) * max(contact_area_mm2, 1e-6) * 1e-6)
@@ -395,7 +432,7 @@ def _plate_h(hs: Heatsink, dt: float, t_air_c: float, air: AirState) -> tuple[fl
     ra_b = G_STANDARD * a.beta * max(dt, 1e-3) * b ** 3 / (a.nu * a.alpha)
     el = ra_b * b / max(lv, 1e-6)
     nu_n = (576.0 / el ** 2 + 2.873 / math.sqrt(el)) ** -0.5
-    h_n = nu_n * a.k / b
+    h_n = nu_n * a.k / b * hs.natural_factor
     if not air.forced or air.speed_m_s <= 0:
         return h_n, "plate fin, natural: Bar-Cohen and Rohsenow (Incropera eq. 9.37)"
     v = air.speed_m_s * abs(math.cos(math.radians(air.flow_to_fins_deg)))
@@ -433,6 +470,7 @@ def _pin_h(hs: Heatsink, dt: float, t_air_c: float, air: AirState) -> tuple[floa
         ra = G_STANDARD * a.beta * max(dt, 1e-3) * fin_h ** 3 / (a.nu * a.alpha)
         h_n = churchill_chu_nu(ra, a.pr) * a.k / max(fin_h, 1e-6)
         name_n = "pins as vertical plates (Incropera eq. 9.26)"
+    h_n *= hs.natural_factor
     if not air.forced or air.speed_m_s <= 0:
         return h_n, f"pin fin, natural: {name_n}"
     pitch = min(hs.length_mm / max(hs.pins_x, 1), hs.width_mm / max(hs.pins_y, 1)) * 1e-3
@@ -492,7 +530,7 @@ def sink_conductance(hs: Heatsink, t_sink_c: float, t_air_c: float, t_surround_c
         height = hs.height_mm * 1e-3
         envelope = length * width + 2.0 * (length + width) * height
         g_rad = radiation_h(hs.emissivity(), t_sink_c, t_surround_c) * envelope
-    r_base = hs.base_mm * 1e-3 / (k * max(length * width, 1e-12))
+    r_base = hs.base_mm * 1e-3 / (hs.k_base() * max(length * width, 1e-12))
     return SinkAir(g_conv, g_rad, f"{how}; fin efficiency {eta:.2f}", r_base)
 
 
@@ -535,7 +573,9 @@ def local_triangles(hs: Heatsink) -> np.ndarray:
     lx, ly = hs.length_mm / 2.0, hs.width_mm / 2.0
     parts = [_box(-lx, lx, -ly, ly, 0.0, max(hs.base_mm, 0.05))]
     top = max(hs.height_mm, hs.base_mm)
-    if hs.kind == KIND_PLATE and hs.fin_count >= 1:
+    plate_like = hs.kind == KIND_PLATE or (hs.kind == KIND_RATED and hs.fin_count >= 2
+                                           and fin_gap_mm(hs) > 0)
+    if plate_like and hs.fin_count >= 1:
         t = hs.fin_thickness_mm
         pitch = (hs.width_mm - t) / max(hs.fin_count - 1, 1)
         for i in range(hs.fin_count):
@@ -548,15 +588,15 @@ def local_triangles(hs: Heatsink) -> np.ndarray:
                 parts.append(_prism(-lx + (i + 0.5) * px, -ly + (j + 0.5) * py,
                                     hs.pin_diameter_mm / 2.0, hs.base_mm, top))
     elif hs.kind == KIND_RATED and top > hs.base_mm:
-        # A rated sink with a height: drawn as a block of fins, nominally.
-        parts.append(_box(-lx, lx, -ly, ly, hs.base_mm, top) * [1, 1, 1])
+        # A rated sink with no fins described: a block.
+        parts.append(_box(-lx, lx, -ly, ly, hs.base_mm, top))
     return np.concatenate(parts)
 
 
 __all__ = ["DEFAULT_FINISH", "DEFAULT_MATERIAL", "KINDS", "KIND_NONE", "KIND_PIN",
            "KIND_PLATE", "KIND_RATED", "MOUNTS", "MOUNT_BOARD", "MOUNT_CASE", "AirState",
            "Heatsink", "SinkAir", "fin_gap_mm", "interface_resistance", "local_triangles",
-           "sink_conductance", "spreading_psi", "spreading_psi_max", "spreading_resistance", "theta_sa"]
+           "from_library", "from_step", "interfaces", "library", "sink_conductance", "spreading_psi", "spreading_psi_max", "spreading_resistance", "theta_sa"]
 
 
 # --- placing a sink on the board -----------------------------------------------------
@@ -623,3 +663,136 @@ def place_sink(hs: Heatsink, designator: str, cx: float, cy: float, part_rot_deg
     angle = part_rot_deg + (180.0 - hs.rotation_deg if bottom else hs.rotation_deg)
     return SinkPlacement(designator, float(c[0]), float(c[1]), float(angle % 360.0), bottom,
                          z0_mm, outline, tri.astype(np.float64), source)
+
+
+# --- the library ---------------------------------------------------------------------
+
+def library() -> dict[str, dict[str, Any]]:
+    """Manufacturers' heatsinks (``heta/data/heatsinks.json``): name ->
+    a :class:`Heatsink` dict with its ``source``."""
+    return dict(mt._load("heatsinks.json")["heatsinks"])
+
+
+def from_library(name: str) -> Heatsink | None:
+    entry = library().get(name)
+    if entry is None:
+        return None
+    hs = Heatsink.from_dict({k: v for k, v in entry.items() if k not in ("source", "note")})
+    if hs is not None:
+        hs.library = name
+    return hs
+
+
+def interfaces() -> dict[str, dict[str, Any]]:
+    """Interface materials (``materials.json`` ``interfaces``): name ->
+    ``{"r_k_cm2_w", "source", "assumption"}``."""
+    return dict(mt._load("materials.json").get("interfaces", {}))
+
+
+# --- a sink from its STEP model ------------------------------------------------------
+
+@dataclass
+class StepSink:
+    """What :func:`from_step` read: the sink's dimensions and fins, and how
+    sure it is."""
+    heatsink: Heatsink
+    notes: list[str] = field(default_factory=list)
+
+
+def _section(xyz: np.ndarray, tris: np.ndarray, z: float):
+    """The cross-section of a closed mesh at height *z* as polygons."""
+    import shapely
+    from shapely.ops import polygonize
+    p = xyz[tris]
+    zs = p[:, :, 2] - z
+    segs = []
+    for t, d in zip(p, zs, strict=True):
+        above = d > 0
+        if above.all() or (~above).all():
+            continue
+        pts = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            if (d[i] > 0) != (d[j] > 0):
+                f = d[i] / (d[i] - d[j])
+                pts.append(tuple((t[i] + f * (t[j] - t[i]))[:2].round(6)))
+        if len(pts) == 2 and pts[0] != pts[1]:
+            segs.append(shapely.LineString(pts))
+    if not segs:
+        return []
+    merged = shapely.union_all(segs)
+    return [g for g in polygonize(merged) if g.area > 1e-6]
+
+
+def from_step(path, *, rotate_deg=(0.0, 0.0, 0.0)) -> StepSink:
+    """A plate- or pin-fin sink's dimensions from its STEP model: the
+    bounding box (length along the fins' direction), the base's thickness
+    (the lowest height at which the section is no longer the whole
+    footprint) and the fins or pins counted in a section half-way up them.
+    The model's z must be up from its base; *rotate_deg* turns it first."""
+    from heta.geometry.step_model import placement_matrix, read_step
+    m = read_step(path)
+    xyz = np.asarray(m.vertices, dtype=np.float64)
+    tris = np.asarray(m.triangles)
+    if any(rotate_deg):
+        mat = placement_matrix(translate=(0, 0, 0), rotate_deg=rotate_deg)
+        xyz = xyz @ mat[:3, :3].T
+    lo, hi = xyz.min(axis=0), xyz.max(axis=0)
+    xyz = xyz - [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), lo[2]]
+    ext = hi - lo
+    notes: list[str] = []
+    height = float(ext[2])
+    full = float(ext[0] * ext[1])
+    base = None
+    steps = 60
+    for k in range(1, steps):
+        z = height * k / steps
+        polys = _section(xyz, tris, z)
+        area = sum(p.area for p in polys)
+        if area < 0.85 * full:
+            base = height * (k - 0.5) / steps
+            break
+    hs = Heatsink(kind=KIND_PLATE, height_mm=round(height, 3))
+    if base is None:
+        notes.append("No base found: the section is the whole footprint all the way up "
+                     "(a block, not a finned sink).")
+        hs.kind = KIND_RATED
+        hs.length_mm, hs.width_mm = round(float(ext[0]), 3), round(float(ext[1]), 3)
+        hs.base_mm = round(height, 3)
+        hs.fin_count = 0
+        return StepSink(hs, notes)
+    hs.base_mm = round(base, 3)
+    polys = _section(xyz, tris, base + 0.5 * (height - base))
+    if not polys:
+        notes.append("No fins found in a section half-way up.")
+        return StepSink(hs, notes)
+    shapes = []
+    for p in polys:
+        x0, y0, x1, y1 = p.bounds
+        shapes.append((x1 - x0, y1 - y0, p))
+    long_x = sum(1 for dx, dy, _ in shapes if dx > 3 * dy)
+    long_y = sum(1 for dx, dy, _ in shapes if dy > 3 * dx)
+    if long_x >= 2 or long_y >= 2:
+        along_x = long_x >= long_y
+        fins = [s for s in shapes if (s[0] > 3 * s[1] if along_x else s[1] > 3 * s[0])]
+        thick = float(np.median([s[1] if along_x else s[0] for s in fins]))
+        hs.kind = KIND_PLATE
+        hs.fin_count = len(fins)
+        hs.fin_thickness_mm = round(thick, 3)
+        hs.length_mm = round(float(ext[0] if along_x else ext[1]), 3)
+        hs.width_mm = round(float(ext[1] if along_x else ext[0]), 3)
+        if not along_x:
+            notes.append("The fins run along the model's y: length and width swapped "
+                         "(turn the sink 90° on the part if it is drawn the other way).")
+    else:
+        hs.kind = KIND_PIN
+        d = float(np.median([0.5 * (s[0] + s[1]) for s in shapes]))
+        cx = sorted({round(s[2].centroid.x, 1) for s in shapes})
+        cy = sorted({round(s[2].centroid.y, 1) for s in shapes})
+        hs.pins_x, hs.pins_y = len(cx), len(cy)
+        hs.pin_diameter_mm = round(d, 3)
+        hs.length_mm, hs.width_mm = round(float(ext[0]), 3), round(float(ext[1]), 3)
+        if hs.pins_x * hs.pins_y != len(shapes):
+            notes.append(f"{len(shapes)} pins found, not a full {hs.pins_x} x {hs.pins_y} "
+                         "grid: the grid is an approximation.")
+    hs.step_model = str(path)
+    return StepSink(hs, notes)

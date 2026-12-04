@@ -159,6 +159,18 @@ def _apply_overrides(args, project: ProjectFile):
     if args.air_heating is not None:
         settings.air_heating = True
         settings.channel_top_mm = settings.channel_bottom_mm = args.air_heating
+    if args.enclosure:
+        try:
+            dims = [float(x) for x in args.enclosure.lower().split("x")]
+            settings.box_l_mm, settings.box_w_mm, settings.box_h_mm = dims
+        except ValueError:
+            raise SystemExit("HETA: --enclosure wants LxWxH in mm, e.g. 200x150x60, got "
+                             f"{args.enclosure!r}") from None
+        settings.enclosure = True
+    if args.wakes:
+        settings.wakes = True
+    if args.air_mixing is not None:
+        settings.air_mixing_mm = args.air_mixing
     if args.surround is not None:
         settings.surround_same, settings.surround_c = False, args.surround
     for spec in args.heatsink or ():
@@ -424,6 +436,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Forced air warms along the board, in a channel this high (mm)")
     sp.add_argument("--surround", type=float, help="Radiation surroundings, C")
     sp.add_argument("--altitude", type=float, help="Altitude, m")
+    sp.add_argument("--enclosure", metavar="LxWxH",
+                    help="The board in a closed box this size (mm), e.g. 200x150x60")
+    sp.add_argument("--wakes", action="store_true",
+                    help="Forced air: wakes behind tall parts change the coefficient")
+    sp.add_argument("--air-mixing", type=float, metavar="MM",
+                    help="Warming air mixes sideways (a diffusion length, mm)")
     sp.add_argument("--heatsink", action="append", metavar="DES=THETA[:R]",
                     help="A rated heatsink on a part: θSA and optionally the interface, "
                          "C/W (repeatable)")

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import Any
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -86,8 +87,24 @@ EP_AREA_RATIO = 2.5
 #: Label of a barrel a scenario added.
 SCENARIO_VIA = "scenario via"
 #: Strips across the flow the warming air is followed in (each takes the
-#: heat of the board under it; no mixing between strips).
+#: heat of the board under it; mixing between them only when asked).
 N_TUBES = 48
+#: Wakes behind tall parts (forced air): the recirculation behind a
+#: wall-mounted block reaches about 2 block heights downstream, where the
+#: flow reattaches and the local heat transfer peaks before decaying
+#: (wall-mounted cube studies: "Experimental study of the local convection
+#: heat transfer from a wall-mounted cube in turbulent channel flow", J. Heat
+#: Transfer 1999; "Wall-mounted perforated cubes in a boundary layer: local
+#: heat transfer enhancement and control", Int. J. Heat Mass Transfer,
+#: https://www.sciencedirect.com/science/article/abs/pii/S0017931017344022,
+#: reattachment about 2 cube sides behind the cube; read 4 Dec 2026).
+#: HETA lowers the coefficient by the settings' factor over those 2 heights
+#: and raises it by the peak factor at reattachment, falling back to 1 over
+#: :data:`WAKE_DECAY_H` more. The factors are assumptions; only parts taller
+#: than :data:`WAKE_MIN_H_MM` cast a wake.
+WAKE_RECIRC_H = 2.0
+WAKE_DECAY_H = 4.0
+WAKE_MIN_H_MM = 1.0
 
 
 @dataclass
@@ -134,14 +151,38 @@ class BuildInfo:
     #: on a part with no case node (joined to the board under it instead);
     #: those left out (with why).
     sinks: dict[str, str] = field(default_factory=dict)
-    sink_places: dict[str, object] = field(default_factory=dict)
+    sink_places: dict[str, Any] = field(default_factory=dict)
     sinks_on_board: list[str] = field(default_factory=list)
     sinks_skipped: list[str] = field(default_factory=list)
-    #: Chassis contacts with no region on the board.
+    #: Chassis contacts with no region on the board, and the regions of
+    #: those modelled: ``(name, stack layer, region)``.
     contacts_missing: list[str] = field(default_factory=list)
+    contact_regions: list[tuple[str, int, BaseGeometry]] = field(default_factory=list)
     #: The flow's direction (deg), the board's length along it (mm).
     flow_angle_deg: float = 0.0
     flow_length_mm: float = 0.0
+
+
+#: A piece of board smaller than this (mm^2: a square micrometre) is dropped
+#: from the outline. A design's outline can cross itself by a few nanometres
+#: where an arc meets a line; repairing it then leaves a second piece of that
+#: size touching the board at a point, which no consumer wants and which ends
+#: the process in Triangle (an access violation, not an exception).
+OUTLINE_SLIVER_MM2 = 1e-6
+
+
+def _board_pieces(geom: BaseGeometry) -> BaseGeometry:
+    """*geom*'s polygons, less slivers (:data:`OUTLINE_SLIVER_MM2`), as a
+    Polygon when one is left (a MultiPolygon for several, empty for none)."""
+    def polygons(g):
+        if g.geom_type == "Polygon":
+            return [g]
+        return [p for s in getattr(g, "geoms", ()) for p in polygons(s)]
+
+    parts = [p for p in polygons(geom) if p.area > OUTLINE_SLIVER_MM2]
+    if not parts:
+        return shapely.Polygon()
+    return parts[0] if len(parts) == 1 else shapely.MultiPolygon(parts)
 
 
 def board_outline(board) -> BaseGeometry:
@@ -151,7 +192,7 @@ def board_outline(board) -> BaseGeometry:
     pts = [(p.x, p.y) for p in board.extract.board_outline]
     if len(pts) < 3:
         raise ValueError("the design has no board outline")
-    poly = shapely.make_valid(shapely.Polygon(pts))
+    poly = _board_pieces(shapely.make_valid(shapely.Polygon(pts)))
     cuts = []
     for r in board.extract.regions:
         if getattr(r, "is_board_cutout", False) and len(r.outline) >= 3:
@@ -164,7 +205,7 @@ def board_outline(board) -> BaseGeometry:
             if g is not None and not g.is_empty:
                 cuts.append(g)
     if cuts:
-        poly = poly.difference(shapely.union_all(cuts))
+        poly = _board_pieces(poly.difference(shapely.union_all(cuts)))
     return poly
 
 
@@ -341,9 +382,14 @@ def part_shapes(board, comp_index: int, mount_lid: int,
     pad_geom = shapely.union_all(pads) if pads else shapely.Polygon()
     cx, cy = comp.center.x, comp.center.y
     bx, by = cx, cy
+    pad_box = None
     if not pad_geom.is_empty:
         local = affinity.rotate(pad_geom, -comp.rotation_deg, origin=(cx, cy))
         x0, y0, x1, y1 = local.bounds
+        # The pads' extent in the part's own frame, square to the part (a
+        # minimum rotated rectangle of a round pad turns to any angle).
+        pad_box = affinity.rotate(shapely.box(x0, y0, x1, y1), comp.rotation_deg,
+                                  origin=(cx, cy))
         mid = affinity.rotate(shapely.Point(0.5 * (x0 + x1), 0.5 * (y0 + y1)),
                               comp.rotation_deg, origin=(cx, cy))
         bx, by = mid.x, mid.y
@@ -352,8 +398,8 @@ def part_shapes(board, comp_index: int, mount_lid: int,
         body = shapely.box(-lx / 2, -ly / 2, lx / 2, ly / 2)
         body = affinity.rotate(body, comp.rotation_deg, origin=(0, 0))
         body = affinity.translate(body, bx, by)
-    elif not pad_geom.is_empty:
-        body = pad_geom.minimum_rotated_rectangle
+    elif pad_box is not None:
+        body = pad_box
     else:
         body = shapely.Point(cx, cy).buffer(0.5)
     return pad_geom, body, exposed_pad(pads)
@@ -415,6 +461,33 @@ def flow_coordinates(outline: BaseGeometry, xy: np.ndarray, angle_deg: float
             float(pn.max() - pn.min()))
 
 
+def wake_factors(s_mm: np.ndarray, n_mm: np.ndarray, obstacles, outline: BaseGeometry,
+                 angle_deg: float, factor: float, peak: float) -> np.ndarray:
+    """A factor on each node's coefficient from the wakes of *obstacles*
+    (``(plan outline, height mm)``): see :data:`WAKE_RECIRC_H`."""
+    out = np.ones(len(s_mm))
+    a = math.radians(angle_deg)
+    d = np.array([math.cos(a), math.sin(a)])
+    nrm = np.array([-math.sin(a), math.cos(a)])
+    ring = np.asarray(outline.exterior.coords if outline.geom_type == "Polygon"
+                      else shapely.convex_hull(outline).exterior.coords)
+    s_off, n_off = float((ring @ d).min()), float((ring @ nrm).min())
+    for geom, height in obstacles:
+        if height < WAKE_MIN_H_MM or geom is None or geom.is_empty:
+            continue
+        pts = np.asarray(shapely.convex_hull(geom).exterior.coords)
+        ps, pn = pts @ d - s_off, pts @ nrm - n_off
+        across = (n_mm >= pn.min()) & (n_mm <= pn.max())
+        x = s_mm - ps.max()
+        rec = across & (x > 0) & (x <= WAKE_RECIRC_H * height)
+        out[rec] *= factor
+        dec = across & (x > WAKE_RECIRC_H * height) & (
+            x <= (WAKE_RECIRC_H + WAKE_DECAY_H) * height)
+        frac = 1.0 - (x[dec] - WAKE_RECIRC_H * height) / (WAKE_DECAY_H * height)
+        out[dec] *= 1.0 + (peak - 1.0) * frac
+    return out
+
+
 def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.ndarray,
                info: BuildInfo, two_resistor: bool) -> PartBody | None:
     """The model's body for *b* on stack layer *li*: shades the board under
@@ -463,10 +536,13 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 progress: Callable[[str], None] | None = None,
                 edits: ModelEdits | None = None,
                 bodies: Mapping[str, BodyShape] | None = None,
-                detail: Callable[[str], None] | None = None
+                detail: Callable[[str], None] | None = None,
+                chassis_c: float | None = None
                 ) -> tuple[ThermalModel, BuildInfo]:
     """*progress* hears each stage; *detail*, when given, the lines under
-    a stage (the model's size), which otherwise go to *progress*."""
+    a stage (the model's size), which otherwise go to *progress*.
+    *chassis_c*: the temperature of a chassis contact that gives none
+    (None: the ambient; a box's wall when the board is in one)."""
     def say(msg: str) -> None:
         log.info(msg)
         if progress is not None:
@@ -601,7 +677,8 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     sinks = _sinks(board, parts, mesh, layer_ids, settings, model_bodies,
                    {p.designator for p in model_parts if p.theta_jc is not None
                     and p.theta_jb is not None}, top_open, bottom_open, bodies, info)
-    contacts, fixed = _contacts(board, mesh, n_l, settings, top_open, bottom_open, info)
+    contacts, fixed = _contacts(board, mesh, n_l, settings, top_open, bottom_open, info,
+                                chassis_c)
 
     minx, miny, maxx, maxy = outline.bounds
     if settings.orientation == "vertical":
@@ -634,7 +711,19 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             tube = np.clip((n_mm / w).astype(np.int64), 0, N_TUBES - 1)
             a = air_at(settings.ambient_c + KELVIN, p_ratio)
             cap = a.rho * a.cp * speed * channel * 1e-3 * w * 1e-3
-            f.stream = AirStream(s_mm=s_mm, tube=tube, cap_w_k=np.full(N_TUBES, cap))
+            f.stream = AirStream(s_mm=s_mm, tube=tube, cap_w_k=np.full(N_TUBES, cap),
+                                 mix_mm=settings.air_mixing_mm, tube_w_mm=w)
+        if forced and settings.wakes:
+            li_face = 0 if not faces else n_l - 1
+            obstacles = [(b.outline, b.z_top_mm) for des, b in (bodies or {}).items()
+                         if des in model_bodies and model_bodies[des].layer == li_face]
+            obstacles += [(sp.outline, sp.z0_mm + _sink_height(parts, des))
+                          for des, sp in info.sink_places.items()
+                          if (n_l - 1 if sp.bottom else 0) == li_face]
+            if obstacles:
+                f.h_factor = wake_factors(s_mm, n_mm, obstacles, outline,
+                                          settings.flow_angle_deg, settings.wake_factor,
+                                          settings.wake_peak)
         faces.append(f)
     model = ThermalModel(mesh=mesh, layers=layers, r_between=r_between, top=faces[0],
                          bottom=faces[1], barrels=model_barrels, parts=model_parts,
@@ -682,6 +771,11 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     return model, info
 
 
+def _sink_height(parts: list[ResolvedPart], des: str) -> float:
+    rp = next((p for p in parts if p.designator == des), None)
+    return float(rp.heatsink.height_mm) if rp is not None and rp.heatsink is not None else 0.0
+
+
 def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
            settings: ThermalSettings, model_bodies: dict[str, PartBody], two_r: set[str],
            top_open: np.ndarray, bottom_open: np.ndarray,
@@ -689,12 +783,38 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
     """The parts' heatsinks as model nodes (see the module doc)."""
     from heta import heatsinks as hsm
     from heta.thermal.convection import pressure_ratio
+    from heta.thermal.fem import SinkLink
 
     comps = board.extract.pcb_components
     comp_index = {c.designator: i for i, c in enumerate(comps)}
+    by_des = {p.designator: p for p in parts}
     n_l = len(layer_ids)
     out: list[SinkNode] = []
     forced = settings.h_mode == "forced"
+
+    def case_link(rp: ResolvedPart, li: int, body, base_a: float, hs
+                  ) -> tuple[str, np.ndarray, np.ndarray, float] | None:
+        """``(attach, board nodes, weights, contact area)`` of a case-mounted
+        sink on *rp*: its case or body node, else the board under it."""
+        shape = (bodies or {}).get(rp.designator)
+        case_a = shape.top_area_mm2 if shape is not None and shape.top_area_mm2 > 0             else float(body.area)
+        contact = min(case_a, base_a)
+        if rp.designator in model_bodies or rp.designator in two_r:
+            return "case", np.zeros(0, dtype=np.int64), np.zeros(0), contact
+        info.sinks_on_board.append(rp.designator)
+        spread = area_weights(mesh, body)
+        if spread is None:
+            return None
+        return "board", spread[0], spread[1], contact
+
+    def link_fn_for(hs, contact: float, base_a: float):
+        k_base = hs.k_base()
+
+        def link_fn(g_air, hs=hs, contact=contact, base_a=base_a, k=k_base):
+            return (hsm.interface_resistance(hs, contact)
+                    + hsm.spreading_resistance(contact, base_a, hs.base_mm, k, g_air))
+        return link_fn
+
     for rp in parts:
         hs = rp.heatsink
         if hs is None or not rp.fitted or rp.excluded:
@@ -712,12 +832,30 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
         bottom = li != 0
         pad_geom, body, _ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
         shape = (bodies or {}).get(rp.designator)
+        # The other parts a shared sink sits on, on the same side.
+        others = []
+        for des in hs.mount == hsm.MOUNT_CASE and hs.also_on or []:
+            orp, oci = by_des.get(des), comp_index.get(des)
+            if orp is None or oci is None or not orp.fitted or orp.excluded:
+                info.sinks_skipped.append(f"{rp.designator}'s sink on {des} (not on the board)")
+                continue
+            if _mount_index(orp.side, n_l) != li:
+                info.sinks_skipped.append(f"{rp.designator}'s sink on {des} (other side)")
+                continue
+            _p, obody, _e = part_shapes(board, oci, layer_ids[li], orp.body_mm)
+            others.append((orp, obody))
         if hs.mount == hsm.MOUNT_CASE:
-            z0 = shape.z_top_mm if shape is not None and shape.height_known else (
-                rp.body_height_mm or 1.0)
+            tops = [shape.z_top_mm if shape is not None and shape.height_known
+                    else (rp.body_height_mm or 1.0)]
+            for orp, _ob in others:
+                osh = (bodies or {}).get(orp.designator)
+                tops.append(osh.z_top_mm if osh is not None and osh.height_known
+                            else (orp.body_height_mm or 1.0))
+            z0 = max(tops)
         else:
             z0 = 0.0
-        c = body.centroid
+        c = (shapely.union_all([body] + [ob for _r, ob in others]).centroid if others
+             else body.centroid)
         place = hsm.place_sink(hs, rp.designator, c.x, c.y, comp.rotation_deg, bottom, z0)
         info.sink_places[rp.designator] = place
         speed = settings.top_speed_m_s if li == 0 else settings.bottom_speed_m_s
@@ -726,32 +864,24 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
                            base_vertical=settings.orientation == "vertical",
                            p_ratio=pressure_ratio(settings.altitude_m),
                            radiation=settings.radiation)
-        k = hs.k()
         base_a = hs.base_area_mm2
-        case_a = shape.top_area_mm2 if shape is not None and shape.top_area_mm2 > 0 \
-            else float(body.area)
-        attach = "case"
-        nodes = np.zeros(0, dtype=np.int64)
-        weights = np.zeros(0)
         if hs.mount == hsm.MOUNT_BOARD:
             attach = "board"
             region = pad_geom if not pad_geom.is_empty else place.outline
             contact = float(region.area)
             spread = area_weights(mesh, region)
-            if spread is not None:
-                nodes, weights = spread
+            nodes, weights = spread if spread is not None else (np.zeros(0, np.int64),
+                                                                 np.zeros(0))
             # The sink is this part's body now; it covers the board under it.
             model_bodies.pop(rp.designator, None)
             covered = mesh.tris_in(place.outline)
             (top_open if li == 0 else bottom_open)[covered] = 0.0
         else:
-            contact = min(case_a, base_a)
-            if rp.designator not in model_bodies and rp.designator not in two_r:
-                attach = "board"
-                info.sinks_on_board.append(rp.designator)
-                spread = area_weights(mesh, body)
-                if spread is not None:
-                    nodes, weights = spread
+            got = case_link(rp, li, body, base_a, hs)
+            if got is None:
+                info.sinks_skipped.append(f"{rp.designator} (nothing under it on the mesh)")
+                continue
+            attach, nodes, weights, contact = got
         if attach == "board" and not len(nodes):
             info.sinks_skipped.append(f"{rp.designator} (nothing under it on the mesh)")
             continue
@@ -760,13 +890,16 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
             r = hsm.sink_conductance(hs, t_s, t_a, t_sur, air)
             return r.g_conv, r.g_rad, r.r_base, r.how
 
-        def link_fn(g_air, hs=hs, contact=contact, base_a=base_a, k=k):
-            return (hsm.interface_resistance(hs, contact)
-                    + hsm.spreading_resistance(contact, base_a, hs.base_mm, k, g_air))
-
-        sn = SinkNode(rp.designator, li, air_fn, link_fn, attach=attach,
-                      board_nodes=nodes, board_weights=weights,
+        sn = SinkNode(rp.designator, li, air_fn, link_fn_for(hs, contact, base_a),
+                      attach=attach, board_nodes=nodes, board_weights=weights,
                       air_node=nearest_node(mesh, place.cx, place.cy), label=hs.label)
+        for orp, obody in others:
+            got = case_link(orp, li, obody, base_a, hs)
+            if got is None:
+                continue
+            o_attach, o_nodes, o_w, o_contact = got
+            sn.extra_links.append(SinkLink(orp.designator, link_fn_for(hs, o_contact, base_a),
+                                           o_attach, o_nodes, o_w))
         under = area_weights(mesh, place.outline)
         if under is not None:
             sn.air_nodes, sn.air_weights = under
@@ -776,7 +909,7 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
 
 
 def _contacts(board, mesh, n_l: int, settings: ThermalSettings, top_open: np.ndarray,
-              bottom_open: np.ndarray, info: BuildInfo
+              bottom_open: np.ndarray, info: BuildInfo, chassis_c: float | None = None
               ) -> tuple[list[ContactNodes], list[FixedRegion]]:
     from heta.contacts import MODE_FIXED, contact_region, load_contacts
     contacts: list[ContactNodes] = []
@@ -791,9 +924,12 @@ def _contacts(board, mesh, n_l: int, settings: ThermalSettings, top_open: np.nda
         (top_open if li == 0 else bottom_open)[covered] = 0.0
         area = mesh.node_area(covered.astype(np.float64))
         nodes = np.nonzero(area > 0)[0]
+        t_c = c.t_c if c.t_c is not None else chassis_c
+        if region is not None:
+            info.contact_regions.append((c.name, li, region))
         if c.mode == MODE_FIXED:
             fixed.append(FixedRegion(c.name, li, nodes,
-                                     c.t_c if c.t_c is not None else settings.ambient_c))
+                                     t_c if t_c is not None else settings.ambient_c))
         else:
-            contacts.append(ContactNodes(c.name, li, nodes, area[nodes], c.h_w_m2k, c.t_c))
+            contacts.append(ContactNodes(c.name, li, nodes, area[nodes], c.h_w_m2k, t_c))
     return contacts, fixed

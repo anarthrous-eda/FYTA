@@ -14,7 +14,7 @@ from heta.thermal import materials as mt
 
 ORIENTATIONS = ("horizontal", "vertical")
 H_MODES = ("natural", "forced", "fixed")
-AIR_INPUTS = ("speed", "volume")
+AIR_INPUTS = ("speed", "volume", "fan")
 
 #: Plated barrel wall thickness assumed when the design gives none (mm).
 #: Assumption: 25 um is a common fabrication-drawing value; IPC-6012 class
@@ -36,9 +36,15 @@ class ThermalSettings:
     #: Where the air comes from, in the board's plane: degrees from +x
     #: (0: flowing along +x, 90: along +y).
     flow_angle_deg: float = 0.0
-    #: "speed" (``air_speed_m_s``) or "volume" (``air_volume_m3_h`` through a
-    #: duct ``duct_width_mm`` x ``duct_height_mm``: speed = flow / area).
+    #: "speed" (``air_speed_m_s``), "volume" (``air_volume_m3_h`` through a
+    #: duct ``duct_width_mm`` x ``duct_height_mm``: speed = flow / area) or
+    #: "fan" (the flow where ``fan_curve`` meets the system's resistance,
+    #: ``system_dp_pa`` at ``system_flow_m3_h``, through the duct).
     air_input: str = "speed"
+    #: A fan's curve: ``[[flow m^3/h, static pressure Pa], ...]``.
+    fan_curve: list = field(default_factory=list)
+    system_dp_pa: float = 20.0
+    system_flow_m3_h: float = 30.0
     air_volume_m3_h: float = 30.0
     duct_width_mm: float = 100.0
     duct_height_mm: float = 30.0
@@ -54,6 +60,24 @@ class ThermalSettings:
     air_heating: bool = False
     channel_top_mm: float = 20.0
     channel_bottom_mm: float = 20.0
+    #: Sideways mixing of the warming air between strips (mm, a lateral
+    #: diffusion length; 0: none).
+    air_mixing_mm: float = 0.0
+    #: Forced air: wakes behind tall parts change the coefficient downstream
+    #: (weaker in the recirculation, stronger where the flow reattaches).
+    wakes: bool = False
+    wake_factor: float = 0.7
+    wake_peak: float = 1.3
+    #: The board in a closed box (one air temperature inside), its walls
+    #: losing heat to the room; ``box_vent_m3_h`` of air through it.
+    enclosure: bool = False
+    box_l_mm: float = 200.0
+    box_w_mm: float = 150.0
+    box_h_mm: float = 60.0
+    box_wall_mm: float = 2.0
+    box_wall_k: float = 167.0
+    box_emissivity: float = 0.77
+    box_vent_m3_h: float = 0.0
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
@@ -103,6 +127,15 @@ class ThermalSettings:
                     pass
         if out.air_input not in AIR_INPUTS:
             out.air_input = "speed"
+        curve = []
+        for pt in out.fan_curve:
+            try:
+                q, p = float(pt[0]), float(pt[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if q >= 0 and p >= 0:
+                curve.append([q, p])
+        out.fan_curve = sorted(curve)
         out.contacts = [dict(c) for c in out.contacts if isinstance(c, dict)]
         if out.orientation not in ORIENTATIONS:
             out.orientation = "horizontal"
@@ -117,11 +150,24 @@ class ThermalSettings:
     # --- derived -------------------------------------------------------------
 
     @property
+    def flow_m3_h(self) -> float | None:
+        """The volume flow through the duct (m^3/h), when the air is given as
+        a volume or a fan; None for a speed."""
+        if self.air_input == "volume":
+            return self.air_volume_m3_h
+        if self.air_input == "fan":
+            from heta.fans import operating_point
+            op = operating_point(self.fan_curve, self.system_dp_pa, self.system_flow_m3_h)
+            return op.flow_m3_h if op is not None else 0.0
+        return None
+
+    @property
     def top_speed_m_s(self) -> float:
         """The free-stream speed over the top face (m/s)."""
-        if self.air_input == "volume":
+        q = self.flow_m3_h
+        if q is not None:
             area = max(self.duct_width_mm * self.duct_height_mm, 1e-6) * 1e-6
-            return self.air_volume_m3_h / 3600.0 / area
+            return q / 3600.0 / area
         return self.air_speed_m_s
 
     @property
@@ -148,8 +194,13 @@ class ThermalSettings:
             out.append(f"Natural convection in still air, board {self.orientation}; "
                        "coefficients from correlations at each face's mean temperature.")
         elif self.h_mode == "forced":
-            src = (f"{self.air_volume_m3_h:g} m^3/h through a {self.duct_width_mm:g} x "
-                   f"{self.duct_height_mm:g} mm duct" if self.air_input == "volume" else "")
+            q = self.flow_m3_h
+            src = (f"{q:.3g} m^3/h through a {self.duct_width_mm:g} x "
+                   f"{self.duct_height_mm:g} mm duct" if q is not None else "")
+            if self.air_input == "fan":
+                src += (f", where the fan's curve meets the system's resistance "
+                        f"({self.system_dp_pa:g} Pa at {self.system_flow_m3_h:g} m^3/h, "
+                        "pressure drop with the flow squared)")
             speed = f"{self.top_speed_m_s:.3g} m/s" + (f" ({src})" if src else "")
             if not self.bottom_air_same:
                 speed += f" over the top, {self.air_speed_bottom_m_s:g} m/s under the bottom"
@@ -161,8 +212,16 @@ class ThermalSettings:
             if self.air_heating:
                 out.append(f"The air warms as it passes the board: channels {self.channel_top_mm:g}"
                            f" mm (top) and {self.channel_bottom_mm:g} mm (bottom) high, each "
-                           "streamline taking the heat of the board under it, no mixing "
-                           "across the flow.")
+                           "streamline taking the heat of the board under it, "
+                           + (f"mixing sideways with a {self.air_mixing_mm:g} mm diffusion "
+                              "length (assumed)." if self.air_mixing_mm > 0
+                              else "no mixing across the flow."))
+            if self.wakes:
+                out.append(f"Wakes behind parts taller than 1 mm: the coefficient x "
+                           f"{self.wake_factor:g} up to 2 heights downstream (the "
+                           f"recirculation), then x {self.wake_peak:g} at reattachment "
+                           "falling back to 1 over 4 more heights. The distances follow "
+                           "wall-mounted cube studies; the factors are assumptions.")
         else:
             out.append(f"Convection coefficients entered: top {self.h_top:g}, bottom "
                        f"{self.h_bottom:g} W/(m^2 K).")
@@ -196,6 +255,14 @@ class ThermalSettings:
         else:
             out.append("Part bodies off: a two-resistor part's case loses heat from its top "
                        "only, and the board under it is covered.")
+        if self.enclosure:
+            vent = (f", {self.box_vent_m3_h:g} m^3/h of room air through it"
+                    if self.box_vent_m3_h > 0 else ", sealed")
+            out.append(f"In a {self.box_l_mm:g} x {self.box_w_mm:g} x {self.box_h_mm:g} mm box"
+                       f"{vent}: its air is one temperature, its walls ({self.box_wall_mm:g} mm, "
+                       f"k {self.box_wall_k:g}, emissivity {self.box_emissivity:g}) cool to the "
+                       "room by natural convection and radiation; the board sees the box's "
+                       "air and radiates to its walls.")
         if self.contacts:
             out.append(f"{len(self.contacts)} chassis contact region(s) on the board faces "
                        "(see the Conditions tab).")

@@ -228,6 +228,27 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                            "they are left out.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
                            "Give each a rectangle or a part on the Conditions tab.",
                            _few(missing)))
+    lying = (list(computed) if settings.orientation == "horizontal"
+             and settings.h_mode != "forced" else [])
+    if lying:
+        out.append(Gap("sink-orientation", LOW, "Computed heatsinks lying flat in still air",
+                       "The still-air model is for fins running up a vertical base, as "
+                       "data sheets rate them. On a horizontal board the fins stand up "
+                       "from a flat base; published comparisons differ by geometry (from "
+                       "somewhat worse to better), so HETA does not correct it.",
+                       (JUNCTIONS,), TAB_PARTS, "If you know the penalty, set the sink's "
+                       "still-air factor; else treat its θSA as optimistic.", _few(lying)))
+    if forced and settings.air_input == "fan" and len(settings.fan_curve) < 2:
+        out.append(Gap("no-fan-curve", HIGH, "No fan curve", "The air is set to come from a "
+                       "fan's curve, but the curve has fewer than two points: there is no "
+                       "air flow.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Enter the fan's data-sheet curve (flow and pressure)."))
+    if settings.enclosure:
+        out.append(Gap("enclosure-mixed", LOW, "The box's air is one temperature",
+                       "Inside a box the air is warmer at the top and near hot parts; HETA "
+                       "takes it as well mixed, and leaves out heat through mounts and "
+                       "cables.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Check against a measurement of the box's inside air if it matters."))
     if forced and settings.air_heating is False and sum(1 for p in parts if p.dissipates) > 1:
         out.append(Gap("air-not-warming", LOW, "Moving air does not warm along the board",
                        "Every part sees air at the ambient temperature; in a box or a card "
