@@ -43,7 +43,19 @@ def window(qapp, design):
     assert w.wait_loaded(120000)
     assert w.board is not None
     yield w
+    w.editor._baseline = None            # no Unsaved Changes box on closing
     w.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_dialogs(monkeypatch):
+    """A message box nobody answers would hang the run: fail instead
+    (tests that expect one answer it, :func:`_answer_unsaved`)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def refuse(box):
+        raise AssertionError(f"a dialog opened in a test: {box.windowTitle()}: {box.text()}")
+    monkeypatch.setattr(QMessageBox, "exec", refuse)
 
 
 def _row(table, text: str) -> int:
@@ -471,7 +483,13 @@ def test_editor_asks_before_leaving_unapplied_edits(window, monkeypatch):
     assert asked and ed.active and ed.toggle_btn.isChecked() and w.editor_act.isChecked()
     _answer_unsaved(monkeypatch, "Discard")
     w.editor_act.setChecked(False)
-    assert not ed.active
+    assert not ed.active and not ed.toggle_btn.isChecked() and not w.editor_act.isChecked()
+    # Leave the shared window as found: the power applied above undone.
+    if old_power is None:
+        w.project.parts[a].pop("power_w", None)
+    else:
+        w.project.parts[a]["power_w"] = old_power
+    w._on_parts_changed()
 
 
 def test_editor_mode_places_parts_and_models(window, design, tmp_path):
@@ -535,6 +553,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     # A design part: its position is the design's; a STEP model for its body.
     step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     ed.select("U1")
+    power_before = dict(w.project.parts.get("U1") or {}).get("power_w")
     assert not ed.panel.placement.isEnabled() and not ed.panel.delete_btn.isVisible()
     assert not ed.panel.heat_margin.isVisible()          # placed parts only
     assert not ed.panel.heat_margin_help.isVisible()
@@ -543,7 +562,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
         wgt.setValue(v)
     ed.apply()
     assert w.project.parts["U1"]["step_model"] == str(step)
-    assert w.project.parts["U1"]["power_w"] == pytest.approx(0.75)   # kept
+    assert w.project.parts["U1"].get("power_w") == power_before     # kept
     w.run()
     assert w.wait_solved(120000)
     a = w.analysis

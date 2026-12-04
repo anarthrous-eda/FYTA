@@ -256,9 +256,9 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
                      progress=lambda m: heard.append(("stage", m)),
                      detail=lambda m: heard.append(("detail", m)),
                      stages=lambda n: heard.append(("stages", n)))
-    assert heard[0] == ("stages", 5)
+    assert heard[0] == ("stages", 6)
     assert [m for k, m in heard if k == "stage"][0] == "Reading the parts…"
-    assert len([m for k, m in heard if k == "stage"]) == 5
+    assert len([m for k, m in heard if k == "stage"]) == 6
     steps = [m for k, m in heard if k == "detail" and "iteration" in str(m)]
     assert len(steps) == a.result.iterations
     # A cancel between solver iterations ends the solve.

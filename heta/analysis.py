@@ -79,6 +79,18 @@ class PartRow:
     routes: dict[str, float] = field(default_factory=dict)
     #: Its heatsink's temperature (deg C), when it has one.
     t_sink_c: float | None = None
+    #: The board at the package's edge (deg C): the middle of its body's
+    #: long sides, just outside it, where JESD51-8 puts the thermocouple.
+    t_board_edge_c: float | None = None
+    #: The characterisation parameters as mounted here (C/W, JESD51-2A):
+    #: (Tj - T case) / power and (Tj - T board edge) / power. With them a
+    #: measured case or board temperature gives the junction: Tj = T + psi x P.
+    psi_jt: float | None = None
+    psi_jb: float | None = None
+    #: The package's data-sheet values (C/W; a JEDEC board in still air),
+    #: for comparison, when its package is in the library with them.
+    psi_jt_sheet: float | None = None
+    psi_jb_sheet: float | None = None
 
     @property
     def via_share(self) -> float | None:
@@ -91,7 +103,8 @@ class PartRow:
         return {k: getattr(self, k) for k in (
             "designator", "footprint", "side", "power_w", "level", "t_board_c", "t_case_c",
             "t_junction_c", "tj_max_c", "budget_used", "status", "to_board_w", "to_case_w",
-            "accuracy", "sources", "routes", "t_sink_c")}
+            "accuracy", "sources", "routes", "t_sink_c", "t_board_edge_c", "psi_jt",
+            "psi_jb", "psi_jt_sheet", "psi_jb_sheet")}
 
 
 @dataclass
@@ -141,6 +154,8 @@ class Analysis:
     sink_rows: list[SinkRow] = field(default_factory=list)
     #: The box the board is in (:class:`heta.enclosure.BoxResult`), or None.
     box: Any = None
+    #: How long each stage of the run took: ``(stage, seconds)``.
+    stage_times: list[tuple[str, float]] = field(default_factory=list)
 
     @property
     def room_c(self) -> float:
@@ -249,11 +264,16 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
             tj: float | None = pr.t_junction_c
             ep = pt is not None and pt.board_path == BOARD_PATH_EP
             level, acc = (LEVEL_2R_EP if ep else LEVEL_2R), ACCURACY_2R
+            psi = {"t_board_edge_c": pr.t_board_edge_c, "psi_jt": pr.psi_jt,
+                   "psi_jb": pr.psi_jb,
+                   "psi_jt_sheet": rp.package.psi_jt if rp.package else None,
+                   "psi_jb_sheet": rp.package.psi_jb if rp.package else None}
         else:
             used, status, tj = None, UNCHECKED, None
             level, acc = LEVEL_BOARD, ACCURACY_BOARD
+            psi = {}
         rows.append(PartRow(
-            t_sink_c=pr.t_sink_c,
+            **psi, t_sink_c=pr.t_sink_c,
             designator=rp.designator, footprint=rp.footprint, side=rp.side,
             power_w=float(rp.power_w or 0.0), level=level, t_board_c=pr.t_board_c,
             t_case_c=pr.t_case_c, t_junction_c=tj, tj_max_c=rp.tj_max_c,
@@ -330,6 +350,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     the start (FYPA's progress dialog protocol). *cancelled* is polled
     between stages and between solver iterations."""
     t0 = time.perf_counter()
+    timer = StageTimer(progress)
+    progress = timer.stage
 
     def check() -> None:
         if cancelled is not None and cancelled():
@@ -342,7 +364,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     if ply_materials is None:
         ply_materials = project.ply_materials if project else {}
     if stages is not None:
-        stages(5 if settings.part_bodies else 4)
+        stages(6 if settings.part_bodies else 5)
     if progress is not None:
         progress("Reading the parts…")
     if board.copper_shapes is None and shapes:
@@ -401,16 +423,52 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
                          t_surround_c=solve_settings.t_surround_c)
     check()
-    if progress is not None:
-        progress("Collecting the results…")
+    progress("Collecting the results…")
     if not result.converged:
         log.warning("The convection / radiation iteration did not converge in %d steps.",
                     result.iterations)
-    return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
-                    part_rows=_part_rows(parts, result, model, settings.ambient_c),
-                    layer_rows=_layer_rows(model, result),
-                    elapsed_s=time.perf_counter() - t0, bodies=bodies,
-                    sink_rows=_sink_rows(parts, result), box=box)
+    out = Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
+                   part_rows=_part_rows(parts, result, model, settings.ambient_c),
+                   layer_rows=_layer_rows(model, result),
+                   elapsed_s=time.perf_counter() - t0, bodies=bodies,
+                   sink_rows=_sink_rows(parts, result), box=box)
+    timer.finish(f"{result.info['unknowns']} unknowns, {model.mesh.n_tris} triangles "
+                 f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
+    out.stage_times = timer.times
+    return out
+
+
+class StageTimer:
+    """Times the stages of a run: each new stage (a *progress* message)
+    ends the one before, whose time goes to the log; :meth:`finish` logs
+    them all in one line. Wraps *say*, which still hears every stage."""
+
+    def __init__(self, say: Callable[[str], None] | None) -> None:
+        self.say = say
+        self.times: list[tuple[str, float]] = []
+        self._name: str | None = None
+        self._t0 = self._t = time.perf_counter()
+
+    def _close(self) -> None:
+        now = time.perf_counter()
+        if self._name is not None:
+            dt = now - self._t
+            self.times.append((self._name, dt))
+            log.info("%s done in %.1f s", self._name.rstrip("…. "), dt)
+        self._t = now
+
+    def stage(self, msg: str) -> None:
+        self._close()
+        self._name = msg
+        if self.say is not None:
+            self.say(msg)
+
+    def finish(self, what: str = "") -> None:
+        self._close()
+        self._name = None
+        total = time.perf_counter() - self._t0
+        parts = ", ".join(f"{n.rstrip('…. ')} {dt:.1f} s" for n, dt in self.times)
+        log.info("Run finished in %.1f s%s: %s", total, f" ({what})" if what else "", parts)
 
 
 def _sink_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[SinkRow]:

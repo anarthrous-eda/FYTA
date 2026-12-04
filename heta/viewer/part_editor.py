@@ -616,17 +616,13 @@ class PartEditor(QObject):
 
     def set_active(self, on: bool) -> None:
         on = bool(on)
-        if self.toggle_btn.isChecked() != on:
-            self.toggle_btn.setChecked(on)
-            return
+        # Ask first, then set the button and the menu action together with
+        # their signals blocked: letting one set the other re-entered this
+        # with the old state after a Cancel, which asked again and again.
         if not on and self.active and not self.confirm_leave():
-            # Cancelled: stay in editor mode, the button and action checked
-            # again without re-entering it.
-            for b in (self.toggle_btn, getattr(self.win, "editor_act", None)):
-                if b is not None:
-                    b.blockSignals(True)
-                    b.setChecked(True)
-                    b.blockSignals(False)
+            on = True                      # cancelled: stay in editor mode
+        self._show_active(on)
+        if on == self.active:
             return
         self.active = on
         self.viewer.set_editor_mode(on)
@@ -644,6 +640,15 @@ class PartEditor(QObject):
             self.win.notify("Editor mode: drag a rectangle with Place Part (P) to add a part; "
                           "click a part to set its values or STEP model.", 8000)
         self.position()
+
+    def _show_active(self, on: bool) -> None:
+        """The editor button and the View menu's action checked as *on*,
+        without their signals."""
+        for b in (self.toggle_btn, getattr(self.win, "editor_act", None)):
+            if b is not None and b.isChecked() != on:
+                b.blockSignals(True)
+                b.setChecked(on)
+                b.blockSignals(False)
 
     def toggle(self) -> None:
         if self.win.board is not None:

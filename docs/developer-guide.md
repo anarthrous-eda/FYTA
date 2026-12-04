@@ -151,7 +151,8 @@ heta/
                         bom.py (pick-and-place and BOM readers), placement_parts.py;
                         geometry/step_model.py (STEP -> triangles, via cascadio)
   thermal/
-    mesh.py             one Triangle mesh conforming to every layer's copper
+    mesh.py             one Triangle mesh: conforming to every layer's copper, or by
+                        copper share on a dense board; refined near the heat
     fem.py              the layered P1 model, faces, barrels, 2R parts, solver
     build.py            board + parts + settings -> ThermalModel
     convection.py, air.py  correlations and air properties (Incropera)
@@ -170,15 +171,28 @@ heta/
 
 **The model.** `thermal/mesh.py` meshes the board outline once, with every
 copper edge of every layer as a constraint (so a triangle is either copper
-or not on each layer) and every barrel's centre as a node. `thermal/fem.py` assembles
+or not on each layer) and every barrel's centre as a node, with a lattice of
+seed vertices for small triangles within 3 mm of each hot part. A board too
+dense for that (more than 40 000 copper edge vertices: many layers with
+thousands of vias make millions of triangles) is meshed by coverage instead:
+the mesh follows the outline, the vias and the hot parts' pads and bodies,
+and each triangle carries the exact share of its area that is copper on each
+layer (`mesh.coverage`, threaded per layer). Each barrel joins the layers over
+the nodes inside its drilled hole (`build.disc_weights`): a barrel at one node
+is a point contact, whose resistance grows as the mesh is refined. `thermal/fem.py` assembles
 one sheet per copper layer (copper plus half of each neighbouring ply in the
 plane), couples neighbouring layers node by node through the plies, adds
 barrels and the two-resistor part nodes, and solves for the rise over
 ambient. The convection and radiation coefficients depend on the face
 temperature, so the solve repeats: the first two steps factorise the matrix
 (MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
-conjugate gradients preconditioned by that factorisation. The tolerance is
-1 mK. `docs/validation.md` has the checks.
+conjugate gradients preconditioned by that factorisation, to a relative
+residual of a thousandth of the tolerance on the largest rise (at most 1e-8).
+PARDISO runs with parallel METIS reordering and without iterative refinement
+(`fem.PARDISO_IPARM`), which halves each back-substitution. The tolerance is
+1 mK. Each stage's time goes to the log (`analysis.StageTimer`), and STEP
+bodies are cached on disk by content (`.cache/step-meshes`). `docs/validation.md`
+has the checks.
 
 **Scenarios.** A scenario never edits the design. `heta/scenarios.py` turns
 one into the same inputs `run_analysis` already takes: merged

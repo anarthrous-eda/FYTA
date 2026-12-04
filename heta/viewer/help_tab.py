@@ -57,7 +57,8 @@ their package so HETA can model the junction. A design parameter <kbd>HETA_POWER
 <li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
 still or moving air, radiation.</li>
 <li><b>Run</b> (F5). A window follows the run, as in FYPA: the stage (reading the parts
-and their bodies, meshing, solving, collecting the results) with how long it has taken,
+and their bodies, meshing, placing them on the mesh, solving, collecting the results)
+with how long it has taken,
 what it is doing now (each solver iteration's largest change against the tolerance), the
 total time, and Cancel. The board then shows the temperature; the <i>Temperatures</i> tab lists
 every part's margin, each layer's hottest point and where the heat goes.</li>
@@ -339,8 +340,11 @@ loses nothing to the air. Blank temperature: the ambient (the box's wall inside 
 editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
 shown.</p>
 <p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
-assumed unless you set it). The <b>mesh</b> follows every copper edge; a smaller largest
-triangle refines it.</p>
+assumed unless you set it). The <b>mesh</b> follows every copper edge and is fine near
+the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
+copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
+triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
+the mesh</i> chooses. Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
 <p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise

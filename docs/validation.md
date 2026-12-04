@@ -16,12 +16,17 @@ and no comparison with a measured board has been made yet (see the end).
 ## The model in one paragraph
 
 Each copper layer is a conducting sheet over one shared triangle mesh that
-follows every copper edge of every layer (Triangle, quality 25°). A triangle's
-sheet conductance is `k_Cu t_Cu` where it has copper plus `k_xy t` of the
-laminate beside the layer (half of each neighbouring ply). Neighbouring layers
-are joined node to node through the plies between them (`A / R''`, with
-`R'' = Σ t / k_z` plus half of each copper layer). Plated barrels join the
-layers they span (`k_Cu A_wall / dz`). The outer faces lose heat by convection
+follows every copper edge of every layer (Triangle, quality 25°), with small
+triangles (0.005 mm²) within 3 mm of each hot part. A triangle's sheet
+conductance is `k_Cu t_Cu` times its copper share plus `k_xy t` of the
+laminate beside the layer (half of each neighbouring ply). On a board too
+dense to follow every edge (many layers of fine copper) the mesh follows only
+the outline, the vias and the hot parts' pads and bodies, and each triangle's
+copper share is the exact fraction of its area that is copper (between 0
+and 1). Neighbouring layers are joined node to node through the plies between
+them (`A / R''`, with `R'' = Σ t / k_z` plus half of each copper layer).
+Plated barrels join the layers they span (`k_Cu A_wall / dz`), each spread
+over the nodes inside its drilled hole by area. The outer faces lose heat by convection
 (a correlation or a fixed `h`) and by radiation, linearised as
 `h_r = ε σ (T_s + T_∞)(T_s² + T_∞²)`, which is exact for `q = h_r (T_s − T_∞)`;
 the coefficients depend on the face temperature, so the solve repeats until
@@ -115,6 +120,12 @@ thin).
 
 ## JEDEC θJA
 
+(December 2026: these moved by 0.5 to 5 % when the mesh was made fine near the
+heat and each via barrel was joined over its drilled hole instead of at one
+node. Before, the default mesh left them up to 8 % low and the exposed-pad
+results kept rising as the mesh was refined; now each is within about 1 % of
+its fine-mesh value.)
+
 The whole chain (board model, convection, radiation and the two-resistor
 package model) against data-sheet θJA. Each library package
 (`heta/data/packages.json`, one example part each, all Texas Instruments
@@ -137,41 +148,41 @@ vendors' θJA come from their own detailed simulations of this board.
 
 | Package (JESD51-7, still air) | Data sheet θJA | HETA θJA | Error | Model | All-pads θJB path |
 |---|---|---|---|---|---|
-| SOT-23-5 | 181.9 | 161.0 | −11.5 % | FEM + 2R | |
-| SOT-23-6 | 92.6 | 81.7 | −11.8 % | FEM + 2R | |
-| SOIC-8 | 124.7 | 109.8 | −12.0 % | FEM + 2R | |
-| VSSOP-8 | 181.4 | 156.7 | −13.6 % | FEM + 2R | |
-| TSSOP-14 | 124.7 | 115.6 | −7.3 % | FEM + 2R | |
-| TSSOP-16 | 103.1 | 83.3 | −19.2 % | FEM + 2R | |
-| TSSOP-20 | 99.7 | 80.6 | −19.1 % | FEM + 2R | |
-| HTSSOP-16 PowerPAD + vias | 40.5 | 38.8 | −4.2 % | FEM + 2R (exposed pad) | 53.8 (+33 %) |
-| WQFN-16 4x4 + vias | 37.2 | 46.3 | +24.5 % | FEM + 2R (exposed pad) | 46.4 (+25 %) |
-| VQFN-16 3x3 + vias | 45.0 | 51.7 | +15.0 % | FEM + 2R (exposed pad) | 50.6 (+12 %) |
-| VQFN-20 5x5 + vias | 32.5 | 34.8 | +7.2 % | FEM + 2R (exposed pad) | 37.4 (+15 %) |
-| SOT-223 | 61.6 | 61.3 | −0.4 % | FEM + 2R | |
-| TO-252 (DPAK) + vias | 45.1 | 26.0 | −42.4 % | FEM + 2R (exposed pad) | 51.2 (+14 %) |
-| TO-252 (DPAK), no vias | 45.1 | 49.6 | +10.1 % | FEM + 2R (exposed pad) | 67.5 (+50 %) |
-| TO-263 (D2PAK) + vias | 41.3 | 19.6 | −52.6 % | FEM + 2R (exposed pad) | 39.7 (−4 %) |
-| TO-263 (D2PAK), no vias | 41.3 | 29.8 | −28.0 % | FEM + 2R (exposed pad) | 47.6 (+15 %) |
+| SOT-23-5 | 181.9 | 164.7 | −9.5 % | FEM + 2R | |
+| SOT-23-6 | 92.6 | 84.8 | −8.4 % | FEM + 2R | |
+| SOIC-8 | 124.7 | 111.7 | −10.4 % | FEM + 2R | |
+| VSSOP-8 | 181.4 | 158.6 | −12.6 % | FEM + 2R | |
+| TSSOP-14 | 124.7 | 116.4 | −6.7 % | FEM + 2R | |
+| TSSOP-16 | 103.1 | 84.0 | −18.5 % | FEM + 2R | |
+| TSSOP-20 | 99.7 | 81.0 | −18.7 % | FEM + 2R | |
+| HTSSOP-16 PowerPAD + vias | 40.5 | 38.7 | −4.5 % | FEM + 2R (exposed pad) | 53.9 (+33 %) |
+| WQFN-16 4x4 + vias | 37.2 | 46.7 | +25.5 % | FEM + 2R (exposed pad) | 46.5 (+25 %) |
+| VQFN-16 3x3 + vias | 45.0 | 50.0 | +11.2 % | FEM + 2R (exposed pad) | 50.1 (+11 %) |
+| VQFN-20 5x5 + vias | 32.5 | 34.8 | +7.1 % | FEM + 2R (exposed pad) | 37.4 (+15 %) |
+| SOT-223 | 61.6 | 64.8 | +5.2 % | FEM + 2R | |
+| TO-252 (DPAK) + vias | 45.1 | 26.0 | −42.4 % | FEM + 2R (exposed pad) | 51.3 (+14 %) |
+| TO-252 (DPAK), no vias | 45.1 | 51.1 | +13.3 % | FEM + 2R (exposed pad) | 68.6 (+52 %) |
+| TO-263 (D2PAK) + vias | 41.3 | 19.5 | −52.7 % | FEM + 2R (exposed pad) | 39.7 (−4 %) |
+| TO-263 (D2PAK), no vias | 41.3 | 30.2 | −26.9 % | FEM + 2R (exposed pad) | 48.0 (+16 %) |
 
 (°C/W. The last column is the same part with its junction joined to all its
 pads through θJB instead of to its exposed pad through θJC(bottom).)
 
 What it shows:
 
-* **Leaded packages** come out 0 to 19 % below the data sheet: HETA runs a
-  little cool on this board. Likely causes, in no established order: the
+* **Leaded packages** come out 7 to 19 % below the data sheet (SOT-223 5 %
+  above): HETA runs a little cool on this board. Likely causes, in no established order: the
   assumed land patterns and straight traces (the vendors' fan-out differs),
   the plane depth, the FR-4 conductivity, the correlations, and the
   two-resistor model itself (θJB is measured to the board near the package,
   so joining it to the pads counts some board spreading twice).
-* **Exposed-pad packages** with JESD51-5 vias land within −4 to +25 %. The
+* **Exposed-pad packages** with JESD51-5 vias land within −5 to +26 %. The
   exposed-pad path (θJC(bottom) to the pad) is clearly better than the
   all-pads θJB path for the PowerPAD and the VQFN-20 and about even for the
   others, so it is HETA's default (`exposed_pad_path`).
 * **DPAK and D2PAK** depend on what is under the tab, which the data sheet
   does not say. With JESD51-5 vias the exposed-pad path is far too cool
-  (−42 and −53 %); without vias it gives +10 and −28 %. The board under a
+  (−42 and −53 %); without vias it gives +13 and −27 %. The board under a
   tab dominates its θJA, so for these packages HETA's answer is only as good
   as the board you give it.
 

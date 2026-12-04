@@ -107,6 +107,11 @@ class ThermalSettings:
     mesh_max_area_mm2: float = 0.0
     #: Copper edges are simplified by this much before meshing (mm).
     mesh_simplify_mm: float = 0.01
+    #: How the mesh meets the copper (:mod:`heta.thermal.mesh`): "auto"
+    #: follows every copper edge unless the board is too dense, then
+    #: "coverage" (each triangle its share of copper); "conforming" always
+    #: follows every edge.
+    mesh_mode: str = "auto"
     #: Iteration tolerance on the temperature (K).
     tolerance_k: float = 1e-3
 
@@ -127,6 +132,8 @@ class ThermalSettings:
                     pass
         if out.air_input not in AIR_INPUTS:
             out.air_input = "speed"
+        if out.mesh_mode not in ("auto", "conforming", "coverage"):
+            out.mesh_mode = "auto"
         curve = []
         for pt in out.fan_curve:
             try:
@@ -266,7 +273,12 @@ class ThermalSettings:
         if self.contacts:
             out.append(f"{len(self.contacts)} chassis contact region(s) on the board faces "
                        "(see the Conditions tab).")
-        out.append(f"Mesh: copper edges simplified by {self.mesh_simplify_mm:g} mm"
+        how = {"conforming": "following every copper edge",
+               "coverage": "each triangle a mix of copper and laminate by its copper share",
+               }.get(self.mesh_mode, "following every copper edge unless the board is too "
+                     "dense for it, then each triangle a mix of copper and laminate by its "
+                     "copper share")
+        out.append(f"Mesh: {how}; copper edges simplified by {self.mesh_simplify_mm:g} mm"
                    + (f", triangles up to {self.mesh_max_area_mm2:g} mm^2."
                       if self.mesh_max_area_mm2 > 0 else ", automatic size."))
         return out

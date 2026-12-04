@@ -992,8 +992,17 @@ class ConditionsTab(QWidget):
 
         g = QGroupBox("Mesh")
         f = QFormLayout(g)
+        self.mesh_mode = combo([("Automatic", "auto"),
+                                ("Follow every copper edge", "conforming"),
+                                ("Copper share of each triangle", "coverage")],
+                               "Automatic follows every copper edge unless the board is too "
+                               "dense for it (many layers of fine copper), then gives each "
+                               "triangle its exact share of copper on each layer. Near the "
+                               "hot parts the mesh is fine either way.")
+        f.addRow("Copper in the mesh", self.mesh_mode)
         self.mesh_area = spin(0, 100, 0.1, 3, " mm²", "Largest triangle; 0 picks one for "
-                              "about 30 000 triangles over the board")
+                              "about 30 000 triangles over the board (40 000 when meshed "
+                              "by copper share)")
         self.mesh_area.setSpecialValueText("automatic")
         f.addRow("Largest triangle", self.mesh_area)
         self.simplify = spin(0.0, 0.5, 0.005, 3, " mm", "Copper edges are simplified by "
@@ -1058,6 +1067,7 @@ class ConditionsTab(QWidget):
         self.include_vias.setChecked(s.include_vias)
         self.plating.setValue(s.via_plating_mm)
         self.part_bodies.setChecked(s.part_bodies)
+        self.mesh_mode.setCurrentIndex(max(self.mesh_mode.findData(s.mesh_mode), 0))
         self.mesh_area.setValue(s.mesh_max_area_mm2)
         self.simplify.setValue(s.mesh_simplify_mm)
         self._filling = False
@@ -1157,6 +1167,7 @@ class ConditionsTab(QWidget):
         s.include_vias = self.include_vias.isChecked()
         s.via_plating_mm = self.plating.value()
         s.part_bodies = self.part_bodies.isChecked()
+        s.mesh_mode = self.mesh_mode.currentData() or "auto"
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()
         return s

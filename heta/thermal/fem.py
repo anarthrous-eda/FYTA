@@ -346,12 +346,27 @@ class SinkResult:
 @dataclass
 class Barrel:
     """A plated barrel at mesh node ``node`` joining stack layers
-    ``top`` .. ``bottom`` (inclusive), with copper wall area ``area_mm2``."""
+    ``top`` .. ``bottom`` (inclusive), with copper wall area ``area_mm2``.
+
+    ``nodes`` / ``weights`` (summing to 1), when given, spread its joint
+    with each layer over its drilled hole, where its wall meets the copper,
+    instead of the one node at its centre: a sheet joined at a single node
+    is a point contact, whose spreading resistance grows without limit as
+    the mesh is refined (logarithmically), so the answer would depend on
+    the mesh."""
     node: int
     top: int
     bottom: int
     area_mm2: float
     label: str = ""
+    nodes: np.ndarray | None = None
+    weights: np.ndarray | None = None
+
+    def spread(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(nodes, weights)`` its joint with a layer goes through."""
+        if self.nodes is not None and self.weights is not None and len(self.nodes):
+            return np.asarray(self.nodes), np.asarray(self.weights)
+        return np.array([self.node]), np.array([1.0])
 
 
 @dataclass
@@ -379,6 +394,11 @@ class PartThermal:
     #: (:data:`BOARD_PATH_PADS`) or through its exposed pad by theta_JC
     #: bottom (:data:`BOARD_PATH_EP`; ``theta_jb`` then holds that value).
     board_path: str = "pads"
+    #: Mesh nodes and their shares (sum 1) of the board reference point of
+    #: psi_JB: the board at the middle of the package's long sides, just
+    #: outside its body (JESD51-8's thermocouple). Empty: off the board.
+    ref_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    ref_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
     @property
     def two_resistor(self) -> bool:
@@ -442,6 +462,27 @@ class PartResult:
     #: Its heatsink's temperature and the heat through it (W).
     t_sink_c: float | None = None
     sink_w: float = 0.0
+    #: The board at the package's edge (:attr:`PartThermal.ref_nodes`), the
+    #: reference of psi_JB; None where the part has none.
+    t_board_edge_c: float | None = None
+
+    @property
+    def psi_jt(self) -> float | None:
+        """Junction-to-top characterisation parameter (JESD51-2A), as
+        mounted: (Tj - T case top) / the part's whole power, C/W. Only a
+        two-resistor part has a junction and a case to take it from."""
+        if self.t_case_c is None or self.power_w <= 0:
+            return None
+        return (self.t_junction_c - self.t_case_c) / self.power_w
+
+    @property
+    def psi_jb(self) -> float | None:
+        """Junction-to-board characterisation parameter (JESD51-2A /
+        JESD51-8), as mounted: (Tj - the board at the package's edge) / the
+        part's whole power, C/W."""
+        if self.t_case_c is None or self.t_board_edge_c is None or self.power_w <= 0:
+            return None
+        return (self.t_junction_c - self.t_board_edge_c) / self.power_w
 
 
 @dataclass
@@ -486,14 +527,50 @@ class ThermalResult:
         return max(temps) if temps else self.ambient_c
 
 
+#: The coefficient iteration factorises its matrix on this many first
+#: iterations, then reuses the last factorisation as the preconditioner of
+#: a conjugate-gradient solve (:meth:`ThermalModel._solve_step`).
+FACTOR_ITERATIONS = 2
+#: The loosest relative residual the conjugate-gradient solve stops at.
+CG_RTOL_MAX = 1e-8
+
+
+#: PARDISO's settings (1-based ``iparm`` numbers, as MKL's manual): MKL's
+#: own defaults except the reordering, METIS on all cores (2 = 3), and no
+#: iterative refinement after each back-substitution (8 = 0). The
+#: refinement doubled every solve's time for a residual already ~1e-10,
+#: and the conjugate-gradient solve that reuses the factorisation refines
+#: its answer anyway. Measured on a 1.4 million unknown board: factorise
+#: 5.0 s either way, each solve 0.41 s -> 0.17 s.
+PARDISO_IPARM = {1: 1, 2: 3, 8: 0, 10: 8, 11: 0, 13: 0, 21: 1, 24: 0, 25: 0, 27: 0}
+
+
+def _new_pardiso(mtype: int):
+    """A ``pypardiso`` solver with :data:`PARDISO_IPARM`. pypardiso looks for
+    MKL's runtime on every construction and on Windows globs the whole Python
+    install for it (about 0.35 s); the first one found goes into
+    ``PYPARDISO_MKL_RT``, which it reads first (as FYPA's
+    ``pdnsolver.fem.new_pardiso_solver``)."""
+    import os
+
+    import pypardiso
+    ps = pypardiso.PyPardisoSolver(mtype=mtype)
+    if not os.environ.get("PYPARDISO_MKL_RT"):
+        name = getattr(getattr(ps, "libmkl", None), "_name", None)
+        if name:
+            os.environ["PYPARDISO_MKL_RT"] = str(name)
+    for k, v in PARDISO_IPARM.items():
+        ps.set_iparm(k, v)
+    return ps
+
+
 def _solver(a: sp.csr_matrix):
     """``(solve(b), method)`` for the SPD matrix *a*: MKL PARDISO when it is
     installed, as FYPA, else SuperLU."""
     try:
-        import pypardiso
         upper = sp.triu(a, format="csr")
         upper.sort_indices()
-        ps = pypardiso.PyPardisoSolver(mtype=2)
+        ps = _new_pardiso(2)
         ps.factorize(upper)
 
         def solve(b):
@@ -703,10 +780,11 @@ class ThermalModel:
         for br in self.barrels:
             if br.node < 0 or br.area_mm2 <= 0:
                 continue
+            bn, bw = br.spread()
             for li in range(max(br.top, 0), min(br.bottom, self.n_layers - 1)):
                 dz = self.layer_pitch_mm(li)
                 g = self.k_copper_barrel * 1e-3 * br.area_mm2 / max(dz, 1e-6)
-                couple(self.uid(li, br.node), self.uid(li + 1, br.node), g)
+                couple(self.uid(li, bn), self.uid(li + 1, bn), g * bw)
         for k, part in enumerate(self.two_r_parts()):
             j = self.n_board + 2 * k
             cnode = j + 1
@@ -970,7 +1048,12 @@ class ThermalModel:
             if len(fixed_u):
                 rhs = rhs - a_full[free][:, fixed_u] @ fixed_t
             new = np.empty(n)
-            new[free] = self._solve_step(a_ff, rhs, rise[free], factor, iterations)
+            # The inner solve to a thousandth of the tolerance on the largest
+            # rise: far inside the iteration's own test, without the dozen
+            # digits a tighter one would cost in back-substitutions.
+            peak = float(np.max(np.abs(rise))) if n else 0.0
+            rtol = min(CG_RTOL_MAX, max(1e-12, 1e-3 * tol_k / max(peak, 1.0)))
+            new[free] = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol)
             method = factor["method"]
             new[fixed_u] = fixed_t
             change = float(np.max(np.abs(new - rise))) if n else 0.0
@@ -1087,6 +1170,9 @@ class ThermalModel:
             sp_ = sink_parts.get(part.designator)
             t_sink = sinks_out[sp_[0]].t_c if sp_ is not None else None
             sink_w = sp_[1] if sp_ is not None else 0.0
+            edge_t = (ambient_c + float((rise[self.uid(part.layer, part.ref_nodes)]
+                                         * part.ref_weights).sum())
+                      if len(part.ref_nodes) else None)
             if part.two_resistor:
                 assert part.theta_jb is not None and part.theta_jc is not None
                 tj = ambient_c + rise[self.n_board + 2 * k2]
@@ -1096,7 +1182,7 @@ class ThermalModel:
                     part.designator, part.power_w, float(tj), float(tc), board_t,
                     to_board_w=float(part.power_w - to_case), to_case_w=float(to_case),
                     t_body_c=float(tc), gap_w=gap_w.get(part.designator, 0.0),
-                    t_sink_c=t_sink, sink_w=sink_w)
+                    t_sink_c=t_sink, sink_w=sink_w, t_board_edge_c=edge_t)
                 k2 += 1
             else:
                 parts_out[part.designator] = PartResult(
@@ -1144,7 +1230,7 @@ class ThermalModel:
 
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,
-                    iteration: int) -> np.ndarray:
+                    iteration: int, rtol: float = 1e-12) -> np.ndarray:
         """One solve of the coefficient iteration.
 
         Only the diagonal (the face coefficients) changes between iterations,
@@ -1154,7 +1240,7 @@ class ThermalModel:
         new factorisation. Falls back to a fresh factorisation if CG stalls."""
         import scipy.sparse.linalg as spla
 
-        if iteration > 2 and factor.get("solve") is not None:
+        if iteration > FACTOR_ITERATIONS and factor.get("solve") is not None:
             solve = factor["solve"]
 
             class _Factor(spla.LinearOperator):
@@ -1165,7 +1251,7 @@ class ThermalModel:
                     return solve(x)
 
             prec = _Factor()
-            x, status = spla.cg(a, b, x0=x0, M=prec, rtol=1e-12, atol=0.0, maxiter=50)
+            x, status = spla.cg(a, b, x0=x0, M=prec, rtol=rtol, atol=0.0, maxiter=50)
             if status == 0:
                 factor["cg"] = factor.get("cg", 0) + 1
                 return np.asarray(x)
@@ -1218,7 +1304,8 @@ class ThermalModel:
                     if br.node in in_foot and br.top <= lo and br.bottom >= lo + 1:
                         gb = (self.k_copper_barrel * 1e-3 * br.area_mm2
                               / max(self.layer_pitch_mm(lo), 1e-6))
-                        via += gb * (t[li][br.node] - t[other][br.node])
+                        bn, bw = br.spread()
+                        via += gb * float((bw * (t[li][bn] - t[other][bn])).sum())
                 out["vias"] = float(via)
             name, face = (("top", self.top) if li == 0 else ("bottom", self.bottom))
             a_open = self.face_areas()[0 if li == 0 else 1][foot] * 1e-6

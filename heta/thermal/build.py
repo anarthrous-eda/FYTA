@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from typing import Any
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -74,7 +75,7 @@ from heta.thermal.fem import (
     SinkNode,
     ThermalModel,
 )
-from heta.thermal.mesh import build_mesh
+from heta.thermal.mesh import MODE_COVERAGE, build_mesh, each_layer
 
 log = logging.getLogger(__name__)
 
@@ -161,6 +162,8 @@ class BuildInfo:
     #: The flow's direction (deg), the board's length along it (mm).
     flow_angle_deg: float = 0.0
     flow_length_mm: float = 0.0
+    #: How the board was meshed (:data:`heta.thermal.mesh.MESH_MODES`).
+    mesh_mode: str = ""
 
 
 #: A piece of board smaller than this (mm^2: a square micrometre) is dropped
@@ -211,13 +214,13 @@ def board_outline(board) -> BaseGeometry:
 
 def layer_copper(shapes: Mapping[tuple[int, str], BaseGeometry],
                  layer_ids: list[int]) -> list[BaseGeometry]:
-    """All nets' copper on each layer, unioned."""
-    out = []
-    for lid in layer_ids:
-        parts = [g for (l_, _n), g in shapes.items() if l_ == lid and g is not None
-                 and not g.is_empty]
-        out.append(shapely.union_all(parts, grid_size=1e-4) if parts else shapely.Polygon())
-    return out
+    """All nets' copper on each layer, unioned (the layers on threads)."""
+    by: dict[int, list[BaseGeometry]] = {lid: [] for lid in layer_ids}
+    for (l_, _n), g in shapes.items():
+        if l_ in by and g is not None and not g.is_empty:
+            by[l_].append(g)
+    return each_layer(lambda parts: shapely.union_all(parts, grid_size=1e-4) if parts
+                      else shapely.Polygon(), [by[lid] for lid in layer_ids])
 
 
 def ply_material(ply, settings: ThermalSettings, ply_materials: Mapping[str, str]
@@ -281,9 +284,9 @@ def _barrel_area(hole_mm: float, plating_mm: float) -> float:
 
 
 def _barrels(board, layer_ids: list[int], settings: ThermalSettings
-             ) -> list[tuple[float, float, int, int, float, str]]:
-    """``(x, y, top index, bottom index, wall area mm^2, label)`` of each
-    plated barrel."""
+             ) -> list[tuple[float, float, int, int, float, str, float]]:
+    """``(x, y, top index, bottom index, wall area mm^2, label, hole
+    diameter mm)`` of each plated barrel."""
     if not settings.include_vias:
         return []
     index = {lid: i for i, lid in enumerate(layer_ids)}
@@ -295,11 +298,13 @@ def _barrels(board, layer_ids: list[int], settings: ThermalSettings
         a, b = min(a, b), max(a, b)
         if b > a:
             out.append((v.center.x, v.center.y, a, b,
-                        _barrel_area(v.hole_diameter_mm, settings.via_plating_mm), "via"))
+                        _barrel_area(v.hole_diameter_mm, settings.via_plating_mm), "via",
+                        v.hole_diameter_mm))
     for p in board.extract.pads:
         if p.is_through_hole and getattr(p, "is_plated", True) and p.hole_mm > 0:
             out.append((p.center.x, p.center.y, 0, len(layer_ids) - 1,
-                        _barrel_area(p.hole_mm, settings.via_plating_mm), "pad"))
+                        _barrel_area(p.hole_mm, settings.via_plating_mm), "pad",
+                        p.hole_mm))
     return out
 
 
@@ -334,14 +339,11 @@ def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | 
     None when the region misses the mesh."""
     if region.is_empty:
         return None
-    x0, y0, x1, y1 = region.bounds
-    corners = mesh.xy[mesh.tris]                                 # (n, 3, 2)
-    lo, hi = corners.min(axis=1), corners.max(axis=1)
-    cand = np.nonzero((hi[:, 0] >= x0) & (lo[:, 0] <= x1)
-                      & (hi[:, 1] >= y0) & (lo[:, 1] <= y1))[0]
+    cand = mesh.tris_near(region.bounds)
     if not len(cand):
         return None
-    rings = np.concatenate([corners[cand], corners[cand][:, :1]], axis=1)
+    corners = mesh.xy[mesh.tris[cand]]                           # (n, 3, 2)
+    rings = np.concatenate([corners, corners[:, :1]], axis=1)
     polys = shapely.polygons(rings)
     share = shapely.area(shapely.intersection(polys, region))
     keep = share > 0
@@ -352,6 +354,40 @@ def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | 
         np.add.at(w, mesh.tris[cand[keep], k], share[keep] / 3.0)
     nz = np.nonzero(w)[0]
     return nz, w[nz] / w[nz].sum()
+
+
+def disc_weights(mesh, discs: list[tuple[float, float, float]]
+                 ) -> list[tuple[np.ndarray | None, np.ndarray | None]]:
+    """For each ``(x, y, radius)``, :func:`area_weights` over that disc,
+    all at once; ``(None, None)`` for a disc that misses the mesh or has no
+    radius (the caller keeps the centre node)."""
+    out: list[tuple[np.ndarray | None, np.ndarray | None]] = [(None, None)] * len(discs)
+    if not discs:
+        return out
+    d = np.asarray(discs, dtype=np.float64).reshape(-1, 3)
+    ok = np.nonzero(d[:, 2] > 0)[0]
+    if not len(ok):
+        return out
+    circles = shapely.buffer(shapely.points(d[ok, :2]), d[ok, 2], quad_segs=8)
+    polys = mesh.tri_polygons()
+    di, ti = shapely.STRtree(polys).query(circles, predicate="intersects")
+    if not len(di):
+        return out
+    share = shapely.area(shapely.intersection(circles[di], polys[ti]))
+    keep = share > 0
+    di, ti, share = di[keep], ti[keep], share[keep]
+    import scipy.sparse as sp
+    rows = np.repeat(di, 3)
+    cols = mesh.tris[ti].ravel()
+    w = sp.csr_matrix((np.repeat(share / 3.0, 3), (rows, cols)),
+                      shape=(len(ok), mesh.n_nodes))
+    w.sum_duplicates()
+    for k in range(len(ok)):
+        a, b = w.indptr[k], w.indptr[k + 1]
+        if b > a:
+            vals = w.data[a:b]
+            out[int(ok[k])] = (w.indices[a:b].astype(np.int64), vals / vals.sum())
+    return out
 
 
 def part_shapes(board, comp_index: int, mount_lid: int,
@@ -442,6 +478,52 @@ def exposed_pad(pads: list[BaseGeometry]) -> BaseGeometry | None:
     return None
 
 
+#: The board reference point of psi_JB sits this far outside the package
+#: body (JESD51-8: on the board within 1 mm of the body, mid-side), and is
+#: read over a disc of this radius (a thermocouple bead).
+BOARD_REF_OFFSET_MM = 0.5
+BOARD_REF_RADIUS_MM = 0.25
+
+
+def board_reference_points(body: BaseGeometry) -> list[tuple[float, float]]:
+    """Where JESD51-8 puts the board thermocouple of a package: the middle
+    of each long side of its body, :data:`BOARD_REF_OFFSET_MM` outside it (a
+    square body: all four sides)."""
+    if body is None or body.is_empty:
+        return []
+    rect = body.minimum_rotated_rectangle
+    if rect.geom_type != "Polygon":
+        return []
+    c = np.asarray(rect.exterior.coords)[:4]
+    centre = c.mean(axis=0)
+    sides = [(c[i], c[(i + 1) % 4]) for i in range(4)]
+    lengths = np.array([float(np.hypot(*(b - a))) for a, b in sides])
+    out = []
+    for (a, b), ln in zip(sides, lengths, strict=True):
+        if ln < 0.98 * lengths.max():
+            continue
+        mid = 0.5 * (a + b)
+        away = mid - centre
+        d = float(np.hypot(*away))
+        if d <= 0:
+            continue
+        p = mid + away / d * BOARD_REF_OFFSET_MM
+        out.append((float(p[0]), float(p[1])))
+    return out
+
+
+def board_reference(mesh, body: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(nodes, weights)`` of a part's board reference temperature for
+    psi_JB (:func:`board_reference_points`, each read over a small disc and
+    averaged); None when they all miss the board."""
+    pts = board_reference_points(body)
+    if not pts:
+        return None
+    discs = shapely.union_all([shapely.Point(x, y).buffer(BOARD_REF_RADIUS_MM, quad_segs=8)
+                               for x, y in pts])
+    return area_weights(mesh, discs)
+
+
 def nearest_node(mesh, x: float, y: float) -> int:
     return int(np.argmin(np.hypot(mesh.xy[:, 0] - x, mesh.xy[:, 1] - y)))
 
@@ -530,6 +612,22 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
     return pb
 
 
+#: The mesh is refined within this distance (mm) of a hot part's pads and
+#: body, where the heat crowds into the copper and the gradients are steep.
+NEAR_HEAT_MM = 3.0
+#: ... to triangles of at most this area (mm^2) ...
+NEAR_HEAT_AREA_MM2 = 0.005
+#: ... or larger, so the refined zones hold about this many triangles at most.
+NEAR_HEAT_TRIANGLES = 100_000
+
+
+def _near_heat(keep: list[BaseGeometry]) -> BaseGeometry | None:
+    if not keep:
+        return None
+    return shapely.union_all([shapely.envelope(g) for g in keep]).buffer(
+        NEAR_HEAT_MM, quad_segs=4, join_style="mitre")
+
+
 def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 parts: list[ResolvedPart], settings: ThermalSettings,
                 ply_materials: Mapping[str, str] | None = None,
@@ -571,20 +669,61 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                                   "(scenario).")
         for x, y, drill in edits.vias:
             barrels.append((x, y, 0, n_l - 1, _barrel_area(drill, settings.via_plating_mm),
-                            SCENARIO_VIA))
+                            SCENARIO_VIA, drill))
         info.n_scenario_vias = len(edits.vias)
     info.n_barrels = len(barrels)
 
     # Part geometry first: pad edges and bodies are already in the copper,
-    # so they only need their nodes found after meshing.
+    # so they only need their nodes found after meshing. A coverage mesh
+    # (a dense board) follows the hot parts' pads, bodies and heat areas
+    # only, so the heat still goes in where it does.
     comp_index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
     active = [p for p in parts if p.dissipates]
+    geo: dict[str, tuple[int, BaseGeometry, BaseGeometry, BaseGeometry | None]] = {}
+    keep: list[BaseGeometry] = []
+    for rp in active:
+        ci = comp_index.get(rp.designator)
+        if ci is None:
+            continue
+        li = _mount_index(rp.side, n_l)
+        pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        geo[rp.designator] = (li, pad_geom, body, ep)
+        keep += [g for g in (pad_geom, body) if g is not None and not g.is_empty]
+        if rp.heat_margin_mm is not None:
+            region = heat_region(body, rp.heat_margin_mm)
+            if region is not None:
+                keep.append(region)
+        b = (bodies or {}).get(rp.designator)
+        if b is not None and not b.outline.is_empty:
+            keep.append(b.outline)
+    near = _near_heat(keep)
+    near_area = None
+    if near is not None:
+        near = shapely.intersection(near, outline)
+        near_area = max(NEAR_HEAT_AREA_MM2, near.area / NEAR_HEAT_TRIANGLES)
     say(f"Meshing the board ({n_l} layers, {len(barrels)} barrels)…")
+    t_mesh = time.perf_counter()
     mesh = build_mesh(outline, copper, layer_ids, [(b[0], b[1]) for b in barrels],
                       max_area_mm2=settings.mesh_max_area_mm2 or None,
-                      simplify_mm=settings.mesh_simplify_mm)
+                      simplify_mm=settings.mesh_simplify_mm, keep=keep,
+                      refine=near, refine_area_mm2=near_area,
+                      mode=settings.mesh_mode, timing=lambda m: say_detail(f"mesh: {m}"))
+    mi = mesh.info
+    say_detail(f"Mesh ({mi['mode']}): {mi['nodes']} nodes, {mi['triangles']} triangles, "
+               f"{n_l * mi['nodes']} board unknowns, in {time.perf_counter() - t_mesh:.1f} s")
+    info.mesh_mode = mi["mode"]
+    if mi["mode"] == MODE_COVERAGE:
+        info.notes.append(
+            "Dense board: the mesh follows the outline, the vias and the hot parts' pads and "
+            "bodies, and each triangle mixes copper and laminate by the share of its area "
+            "that is copper on each layer (exact); copper narrower than a triangle "
+            f"(~{math.sqrt(2 * mi['max_area_mm2']):.2g} mm) is spread over it"
+            + (f" ({mi['why']})." if mi["why"] else "."))
+    say("Placing the parts, heatsinks and air on the mesh…")
+    hole_spread = disc_weights(mesh, [(b[0], b[1], 0.5 * b[6]) for b in barrels])
     model_barrels = [Barrel(node=int(mesh.points[i]), top=b[2], bottom=b[3],
-                            area_mm2=b[4], label=b[5])
+                            area_mm2=b[4], label=b[5], nodes=hole_spread[i][0],
+                            weights=hole_spread[i][1])
                      for i, b in enumerate(barrels) if mesh.points[i] >= 0]
 
     top_open = np.ones(mesh.n_tris)
@@ -609,8 +748,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         if ci is None:
             info.parts_unplaced.append(rp.designator)
             continue
-        li = _mount_index(rp.side, n_l)
-        pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        li, pad_geom, body, ep = geo[rp.designator]
         margin = rp.heat_margin_mm
         if margin is not None and rp.two_resistor:
             # θJB is junction to board through the leads, balls or exposed
@@ -659,6 +797,9 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                          case_emissivity=em_case, footprint_nodes=np.nonzero(inside)[0])
         if rp.two_resistor:
             pt.theta_jc, pt.theta_jb = rp.theta_jc, rp.theta_jb
+            ref = board_reference(mesh, body)
+            if ref is not None:
+                pt.ref_nodes, pt.ref_weights = ref
             if use_ep:
                 pt.theta_jb = rp.theta_jc_bot
                 pt.board_path = BOARD_PATH_EP

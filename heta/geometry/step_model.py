@@ -30,7 +30,9 @@ What cascadio 0.1.1 emits (checked against the synthetic models in
   :class:`StepReadError`.
 
 Meshes are cached in memory by (sha256 of the file bytes, tolerances), so a
-model used by fifty parts is converted once. Cached meshes' arrays are
+model used by fifty parts is converted once, and on disk under the same key
+(with the converter's version), so the next run does not convert it again
+(OpenCASCADE takes seconds on a detailed model). Cached meshes' arrays are
 read-only.
 
 Placement
@@ -69,6 +71,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import struct
 import threading
 from collections import OrderedDict
@@ -78,6 +82,8 @@ from pathlib import Path
 import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "BodyMetrics",
@@ -194,7 +200,10 @@ def read_step(
             _stats["hits"] += 1
             return hit
 
-    mesh = _convert(data, label, linear_deflection_mm, angular_deflection_rad)
+    mesh = _disk_get(key)
+    if mesh is None:
+        mesh = _convert(data, label, linear_deflection_mm, angular_deflection_rad)
+        _disk_put(key, mesh)
 
     with _cache_lock:
         _stats["misses"] += 1
@@ -203,6 +212,56 @@ def read_step(
         while len(_cache) > CACHE_SIZE:
             _cache.popitem(last=False)
     return mesh
+
+
+#: Bump when the conversion or its rounding changes, so old files are not read.
+_DISK_SCHEMA = 1
+
+
+def _disk_path(key: tuple[str, float, float]) -> Path | None:
+    try:
+        from importlib.metadata import version
+
+        from heta.board import _writable_cache_root
+        try:
+            conv = version("cascadio")
+        except Exception:  # noqa: BLE001 - not installed: nothing to convert with
+            conv = "none"
+        name = f"{key[0]}_{key[1]:g}_{key[2]:g}_{conv}_{_DISK_SCHEMA}.npz"
+        return _writable_cache_root() / "step-meshes" / name
+    except Exception:  # noqa: BLE001 - a cache, never a failure
+        log.debug("No STEP mesh cache folder", exc_info=True)
+        return None
+
+
+def _disk_get(key: tuple[str, float, float]) -> Mesh | None:
+    path = _disk_path(key)
+    if path is None or not path.is_file():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            v = np.array(z["vertices"], dtype=np.float64)
+            t = np.array(z["triangles"])
+        v.setflags(write=False)
+        t.setflags(write=False)
+        return Mesh(vertices=v, triangles=t)
+    except Exception:  # noqa: BLE001 - a damaged file is converted again
+        log.debug("Unreadable STEP mesh cache %s", path, exc_info=True)
+        return None
+
+
+def _disk_put(key: tuple[str, float, float], mesh: Mesh) -> None:
+    path = _disk_path(key)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
+        with open(tmp, "wb") as f:
+            np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles)
+        os.replace(tmp, path)
+    except OSError:
+        log.debug("Could not write the STEP mesh cache %s", path, exc_info=True)
 
 
 def _convert(data: bytes, label: str, tol_linear: float, tol_angular: float) -> Mesh:
