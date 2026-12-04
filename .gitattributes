@@ -1,0 +1,5 @@
+# The STEP test fixtures are compared byte for byte with what
+# tests/data/step/generate.py writes (LF line ends): keep Git from turning
+# them into CRLF on a Windows checkout (CI's windows-latest runner
+# included, where core.autocrlf is on).
+tests/data/step/*.step -text
