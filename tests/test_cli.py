@@ -106,3 +106,23 @@ def test_import_placement_then_run(tmp_path, capsys):
     doc = json.loads(capsys.readouterr().out)
     assert code == 0
     assert any(p["designator"] == "PX1" for p in doc["parts"])
+
+
+def test_run_with_heatsink_and_air(capsys):
+    """A rated heatsink on the SOT-223 and moving air that warms: cooler than
+    without, and the sink and the air are in the JSON."""
+    base = ["run", str(KICAD_SANDBOX), "--json", "--power", "U1=1.5", "--package",
+            "U1=SOT-223", "--mesh-area", "4", "--h-mode", "forced", "--air-speed", "1"]
+    assert main(base) == 0
+    bare = json.loads(capsys.readouterr().out)
+    assert main([*base, "--heatsink", "U1=6:0.5", "--flow-angle", "90",
+                 "--air-heating", "15", "--altitude", "1000"]) == 0
+    sunk = json.loads(capsys.readouterr().out)
+    t = {d["parts"][0]["designator"]: d["parts"][0]["t_junction_c"] for d in (bare, sunk)}
+    assert sunk["parts"][0]["t_junction_c"] < bare["parts"][0]["t_junction_c"] - 3.0, t
+    (hs,) = sunk["heatsinks"]
+    assert hs["designator"] == "U1" and hs["theta_sa"] == pytest.approx(6.0, rel=1e-6)
+    assert sunk["air"]["top"]["t_max_c"] > sunk["ambient_c"]
+    assert abs(sunk["solver"]["balance_error_w"]) < 1e-3
+    with pytest.raises(SystemExit):
+        main([*base, "--heatsink", "U1=lots"])

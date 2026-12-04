@@ -141,7 +141,8 @@ def _apply_overrides(args, project: ProjectFile):
     settings = ThermalSettings.from_dict(project.thermal_settings)
     for key, value in (("ambient_c", args.ambient), ("orientation", args.orientation),
                        ("h_mode", args.h_mode), ("air_speed_m_s", args.air_speed),
-                       ("mesh_max_area_mm2", args.mesh_area)):
+                       ("mesh_max_area_mm2", args.mesh_area),
+                       ("flow_angle_deg", args.flow_angle), ("altitude_m", args.altitude)):
         if value is not None:
             setattr(settings, key, value)
     if args.no_radiation:
@@ -154,6 +155,26 @@ def _apply_overrides(args, project: ProjectFile):
             raise SystemExit(f"HETA: --power wants DESIGNATOR=WATTS, got {spec!r}")
         s = PartSetup.from_dict(setups.get(des))
         s.power_w = w
+        setups[des] = s.to_dict()
+    if args.air_heating is not None:
+        settings.air_heating = True
+        settings.channel_top_mm = settings.channel_bottom_mm = args.air_heating
+    if args.surround is not None:
+        settings.surround_same, settings.surround_c = False, args.surround
+    for spec in args.heatsink or ():
+        des, _, val = spec.partition("=")
+        theta, _, tim = val.partition(":")
+        try:
+            hs = {"theta_sa": float(theta)}
+            if tim:
+                hs["tim_r_c_w"] = float(tim)
+        except ValueError:
+            raise SystemExit("HETA: --heatsink wants DESIGNATOR=THETA_SA[:R_INTERFACE] "
+                             f"(C/W), got {spec!r}") from None
+        if not des:
+            raise SystemExit(f"HETA: --heatsink wants a designator, got {spec!r}")
+        s = PartSetup.from_dict(setups.get(des))
+        s.heatsink = {**(s.heatsink or {}), "kind": "rated", **hs}
         setups[des] = s.to_dict()
     for spec in args.package or ():
         des, _, name = spec.partition("=")
@@ -397,6 +418,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--h-mode", choices=("natural", "forced", "fixed"))
     sp.add_argument("--air-speed", type=float, help="Air speed for --h-mode forced, m/s")
     sp.add_argument("--no-radiation", action="store_true", help="Leave radiation out")
+    sp.add_argument("--flow-angle", type=float,
+                    help="Forced air's direction, degrees from the board's +x axis")
+    sp.add_argument("--air-heating", type=float, metavar="MM",
+                    help="Forced air warms along the board, in a channel this high (mm)")
+    sp.add_argument("--surround", type=float, help="Radiation surroundings, C")
+    sp.add_argument("--altitude", type=float, help="Altitude, m")
+    sp.add_argument("--heatsink", action="append", metavar="DES=THETA[:R]",
+                    help="A rated heatsink on a part: θSA and optionally the interface, "
+                         "C/W (repeatable)")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
     sp.add_argument("--power", action="append", metavar="DES=W",
                     help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")

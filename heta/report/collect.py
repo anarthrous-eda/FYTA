@@ -39,6 +39,15 @@ _ACCURACY = [
 ]
 
 
+_SINK_ACCURACY = (
+    "Heatsinks: a rated sink is as good as its rating (one temperature rise, one source "
+    "size). A sink computed from its shape came within 8 % of a manufacturer's ratings for "
+    "a ducted plate-fin sink 100 - 200 mm long, 10 - 50 % conservative for a 300 mm one, "
+    "and within 6 % in still air (docs/validation.md); an open sink in moving air is "
+    "taken at the approach speed (10 - 30 % conservative against those ratings). Pin-fin "
+    "sinks are not validated.")
+
+
 def _findings(a: an.Analysis, gaps) -> list[Finding]:
     out: list[Finding] = []
     for r in a.part_rows:
@@ -132,16 +141,30 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                        "theta_jb": p.theta_jb, "theta_from": p.theta_jb_from,
                        "tj_max_c": p.tj_max_c, "tj_max_from": p.tj_max_from,
                        "library_source": p.package.source if p.package else ""})
+    forced = (f"forced, {ts.top_speed_m_s:.3g} m/s"
+              + (f" ({ts.air_volume_m3_h:g} m³/h through {ts.duct_width_mm:g} x "
+                 f"{ts.duct_height_mm:g} mm)" if ts.air_input == "volume" else "")
+              + ("" if ts.bottom_air_same else f", bottom {ts.air_speed_bottom_m_s:g} m/s")
+              + f", from {ts.flow_angle_deg:g}° (+x = 0°)"
+              + (", local coefficient" if ts.local_h else ""))
     conditions = [
         ("Ambient", f"{ts.ambient_c:g} °C"),
         ("Orientation", ts.orientation),
-        ("Convection", {"natural": "natural (still air)",
-                        "forced": f"forced, {ts.air_speed_m_s:g} m/s",
+        ("Convection", {"natural": "natural (still air)", "forced": forced,
                         "fixed": f"fixed, h {ts.h_top:g} / {ts.h_bottom:g} W/m²K"}[ts.h_mode]),
-        ("Radiation", f"emissivity {ts.emissivity:g}" if ts.radiation else "off"),
+        ("Radiation", (f"emissivity {ts.emissivity:g}, surroundings {ts.t_surround_c:g} °C"
+                       if ts.radiation else "off")),
         ("Via plating", f"{ts.via_plating_mm * 1000:g} µm" if ts.include_vias
          else "vias not modelled"),
     ]
+    if ts.altitude_m:
+        conditions.append(("Altitude", f"{ts.altitude_m:g} m"))
+    if ts.h_mode == "forced" and ts.air_heating:
+        conditions.append(("Air warming", f"channels {ts.channel_top_mm:g} / "
+                           f"{ts.channel_bottom_mm:g} mm; " + " ".join(a.air_summary())))
+    from heta.contacts import load_contacts
+    for c in load_contacts(ts):
+        conditions.append(("Chassis contact", c.describe(ts.ambient_c)))
     convection = [f"{name} face: convection {fh.h:.2f} W/m²K ({fh.correlation}"
                   f"{', outside its range' if fh.extrapolated else ''}), radiation "
                   f"{r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K"
@@ -175,5 +198,6 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                 "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s},
         conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
         findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
-        accuracy=list(_ACCURACY), figures=figures,
-        scenarios=[sr.to_dict() for sr in scenario_results or ()])
+        accuracy=list(_ACCURACY) + ([_SINK_ACCURACY] if a.sink_rows else []), figures=figures,
+        scenarios=[sr.to_dict() for sr in scenario_results or ()],
+        heatsinks=[s.to_dict() for s in a.sink_rows])

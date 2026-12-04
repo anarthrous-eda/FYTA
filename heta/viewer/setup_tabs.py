@@ -109,10 +109,10 @@ class PartsTab(QWidget):
     autoSetupRequested = Signal()
 
     COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", "θJC (°C/W)",
-            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heat margin (mm)", "Exclude",
-            "Sources", "Notes"]
-    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HM, C_EX, C_SRC,
-     C_NOTE) = range(14)
+            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heat margin (mm)", "Heatsink",
+            "Exclude", "Sources", "Notes"]
+    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HM, C_HS, C_EX,
+     C_SRC, C_NOTE) = range(15)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
               C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C"),
               C_HM: ("heat_margin_mm", "mm")}
@@ -146,6 +146,11 @@ class PartsTab(QWidget):
                                  "folder of data sheets. You review the suggestions first.")
         self.auto_btn.clicked.connect(self.autoSetupRequested)
         bar.addWidget(self.auto_btn)
+        self.sink_btn = QPushButton("Heatsink…")
+        self.sink_btn.setToolTip("Add, change or remove the selected part's heatsink: its "
+                                 "rating or its fins, the interface, how it is mounted")
+        self.sink_btn.clicked.connect(self._on_heatsink)
+        bar.addWidget(self.sink_btn)
         self.only_hot = QCheckBox("Parts with power only")
         self.only_hot.toggled.connect(self._apply_filter)
         bar.addWidget(self.only_hot)
@@ -167,6 +172,9 @@ class PartsTab(QWidget):
             "evenly over its body inset by this much on every side (the die's area, "
             "roughly; 2 on a 10 x 10 mm part gives the central 6 x 6 mm). 0 uses the "
             "whole body. Not used for a part with a package model (θJC and θJB).")
+        _header_tip(self.table, self.C_HS,
+            "The part's heatsink, if it has one. Double-click (or select the part and press "
+            "Heatsink…) to add, change or remove one.")
         _header_tip(self.table, self.C_SIMPLE,
             "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
             "sum over its supply sinks, edited below.")
@@ -275,6 +283,9 @@ class PartsTab(QWidget):
                 pkg_item.setToolTip(f"{pkg_item.toolTip()}\n\nLibrary entry: "
                                     f"{p.package.example_part}, {p.package.source}")
             self._evidence_tips(r, p)
+            hs = _ro(p.heatsink.describe() if p.heatsink is not None else "")
+            hs.setToolTip("Double-click to add, change or remove its heatsink")
+            t.setItem(r, self.C_HS, hs)
             ex = QTableWidgetItem("")
             ex.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                         | Qt.ItemFlag.ItemIsSelectable)
@@ -327,7 +338,28 @@ class PartsTab(QWidget):
             show = self.filter.accepts(r) and (hot or not self.only_hot.isChecked())
             self.table.setRowHidden(r, not show)
 
+    def selected_part(self) -> str | None:
+        rows = {i.row() for i in self.table.selectedItems()}
+        if len(rows) != 1:
+            return None
+        it = self.table.item(rows.pop(), self.C_DES)
+        return it.text() if it is not None else None
+
+    def _on_heatsink(self) -> None:
+        des = self.selected_part()
+        if des is None:
+            self.main.statusBar().showMessage("Select a part first.", 5000)
+            return
+        from heta.viewer.heatsink_dialog import edit_heatsink
+        edit_heatsink(self.main, des)
+
     def _on_double(self, row: int, col: int) -> None:
+        if col == self.C_HS:
+            it = self.table.item(row, self.C_DES)
+            if it is not None:
+                from heta.viewer.heatsink_dialog import edit_heatsink
+                edit_heatsink(self.main, it.text())
+            return
         if col in (self.C_DES, self.C_FP, self.C_SIDE, self.C_SRC, self.C_NOTE):
             it = self.table.item(row, self.C_DES)
             if it is not None:
@@ -719,6 +751,15 @@ class ConditionsTab(QWidget):
                                  "Sets the natural-convection correlations: hot face up / "
                                  "down for a horizontal board, a vertical plate otherwise")
         f.addRow("Board orientation", self.orientation)
+        self.surround_same = QCheckBox("Radiate to surroundings at the ambient")
+        self.surround_same.toggled.connect(self._on_change)
+        f.addRow(self.surround_same)
+        self.surround = spin(-60, 300, 1, 1, " °C", "Temperature of what the board radiates "
+                             "to (an enclosure's walls), when not the air's")
+        f.addRow("Surroundings", self.surround)
+        self.altitude = spin(-400, 11000, 250, 0, " m", "Height above sea level: thinner air "
+                             "convects less (ISA atmosphere)")
+        f.addRow("Altitude", self.altitude)
         lay.addWidget(g)
 
         g = QGroupBox("Convection")
@@ -736,6 +777,77 @@ class ConditionsTab(QWidget):
         self.h_bottom = spin(0, 10000, 1, 2, " W/m²K", "Bottom-face convection coefficient")
         f.addRow("h top (fixed)", self.h_top)
         f.addRow("h bottom (fixed)", self.h_bottom)
+        lay.addWidget(g)
+
+        g = QGroupBox("Moving air (forced convection)")
+        f = QFormLayout(g)
+        self.flow_angle = spin(-360, 360, 45, 0, " °", "Where the air flows to, in the "
+                               "board's plane: 0 along +x, 90 along +y, 180 along -x")
+        f.addRow("Flow direction", self.flow_angle)
+        self.air_input = combo([("Air speed", "speed"), ("Volume through a duct", "volume")],
+                               "Give the air as a speed, or as a fan's volume flow through "
+                               "the duct the board sits in (speed = flow / duct area)")
+        f.addRow("Air given as", self.air_input)
+        self.air_volume = spin(0.0, 100000, 5, 1, " m³/h", "Volume flow (1 CFM = 1.699 m³/h)")
+        f.addRow("Volume flow", self.air_volume)
+        self.duct_w = spin(1, 10000, 10, 1, " mm", "The duct's width across the flow")
+        self.duct_h = spin(1, 1000, 5, 1, " mm", "The duct's height")
+        row = QHBoxLayout()
+        row.addWidget(self.duct_w)
+        row.addWidget(QLabel("x"))
+        row.addWidget(self.duct_h)
+        f.addRow("Duct", row)
+        self.bottom_same = QCheckBox("The bottom face sees the same air")
+        self.bottom_same.toggled.connect(self._on_change)
+        f.addRow(self.bottom_same)
+        self.bottom_speed = spin(0.0, 50, 0.5, 2, " m/s", "Air speed under the board")
+        f.addRow("Bottom air speed", self.bottom_speed)
+        self.local_h = QCheckBox("Local coefficient along the flow (highest at the leading edge)")
+        self.local_h.toggled.connect(self._on_change)
+        f.addRow(self.local_h)
+        self.air_heating = QCheckBox("Air warms along the board (parts downstream see warmer "
+                                     "air)")
+        self.air_heating.toggled.connect(self._on_change)
+        f.addRow(self.air_heating)
+        self.ch_top = spin(0.5, 1000, 1, 1, " mm", "Height of the air channel over the top "
+                           "face: to the lid, or the next card")
+        self.ch_bot = spin(0.5, 1000, 1, 1, " mm", "Height of the air channel under the "
+                           "bottom face")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("top"))
+        row.addWidget(self.ch_top)
+        row.addWidget(QLabel("bottom"))
+        row.addWidget(self.ch_bot)
+        f.addRow("Channel height", row)
+        self.speed_note = QLabel("")
+        f.addRow("", self.speed_note)
+        lay.addWidget(g)
+
+        g = QGroupBox("Chassis contacts")
+        v = QVBoxLayout(g)
+        v.addWidget(QLabel("Where a board face touches a chassis, a cold plate or a gap pad: "
+                           "a rectangle (mm) or a part's footprint (a mounting hole), held at "
+                           "a temperature or joined through an area resistance (K·cm²/W, as "
+                           "gap-pad data sheets give). Blank temperature: the ambient."))
+        self.contacts = QTableWidget(0, len(self.CONTACT_COLS))
+        self.contacts.setHorizontalHeaderLabels(self.CONTACT_COLS)
+        self.contacts.verticalHeader().setVisible(False)
+        self.contacts.setItemDelegateForColumn(
+            1, _ComboDelegate(lambda _r: ["top", "bottom"], self.contacts))
+        self.contacts.setItemDelegateForColumn(
+            4, _ComboDelegate(lambda _r: ["resistance", "fixed"], self.contacts))
+        self.contacts.itemChanged.connect(self._on_contact_edit)
+        self.contacts.setMinimumHeight(110)
+        v.addWidget(self.contacts)
+        row = QHBoxLayout()
+        add = QPushButton("Add Contact")
+        add.clicked.connect(self._add_contact)
+        rem = QPushButton("Remove Contact")
+        rem.clicked.connect(self._remove_contact)
+        row.addWidget(add)
+        row.addWidget(rem)
+        row.addStretch(1)
+        v.addLayout(row)
         lay.addWidget(g)
 
         g = QGroupBox("Radiation")
@@ -793,11 +905,29 @@ class ConditionsTab(QWidget):
         lay.addWidget(self.note)
         lay.addStretch(1)
 
+    CONTACT_COLS = ["Name", "Face", "Part (or blank)", "Rectangle x0 y0 x1 y1 (mm)", "Mode",
+                    "K·cm²/W", "Chassis °C"]
+
     def fill(self) -> None:
         w = self.main
         s = ThermalSettings.from_dict(w.project.thermal_settings if w.project else None)
         self._filling = True
         self.ambient.setValue(s.ambient_c)
+        self.surround_same.setChecked(s.surround_same)
+        self.surround.setValue(s.surround_c)
+        self.altitude.setValue(s.altitude_m)
+        self.flow_angle.setValue(s.flow_angle_deg)
+        self.air_input.setCurrentIndex(max(self.air_input.findData(s.air_input), 0))
+        self.air_volume.setValue(s.air_volume_m3_h)
+        self.duct_w.setValue(s.duct_width_mm)
+        self.duct_h.setValue(s.duct_height_mm)
+        self.bottom_same.setChecked(s.bottom_air_same)
+        self.bottom_speed.setValue(s.air_speed_bottom_m_s)
+        self.local_h.setChecked(s.local_h)
+        self.air_heating.setChecked(s.air_heating)
+        self.ch_top.setValue(s.channel_top_mm)
+        self.ch_bot.setValue(s.channel_bottom_mm)
+        self._fill_contacts(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
         self.h_mode.setCurrentIndex(max(self.h_mode.findData(s.h_mode), 0))
         self.air_speed.setValue(s.air_speed_m_s)
@@ -820,7 +950,24 @@ class ConditionsTab(QWidget):
 
     def _enable(self) -> None:
         mode = self.h_mode.currentData()
-        self.air_speed.setEnabled(mode == "forced")
+        forced = mode == "forced"
+        volume = self.air_input.currentData() == "volume"
+        self.air_speed.setEnabled(forced and not volume)
+        for wdg in (self.flow_angle, self.air_input, self.bottom_same, self.local_h,
+                    self.air_heating):
+            wdg.setEnabled(forced)
+        for wdg in (self.air_volume, self.duct_w, self.duct_h):
+            wdg.setEnabled(forced and volume)
+        self.bottom_speed.setEnabled(forced and not self.bottom_same.isChecked())
+        self.ch_top.setEnabled(forced and self.air_heating.isChecked())
+        self.ch_bot.setEnabled(forced and self.air_heating.isChecked())
+        self.surround.setEnabled(not self.surround_same.isChecked())
+        if forced and volume:
+            area = self.duct_w.value() * self.duct_h.value() * 1e-6
+            v = self.air_volume.value() / 3600.0 / max(area, 1e-9)
+            self.speed_note.setText(f"= {v:.3g} m/s in the duct")
+        else:
+            self.speed_note.setText("")
         self.h_top.setEnabled(mode == "fixed")
         self.h_bottom.setEnabled(mode == "fixed")
         self.emissivity.setEnabled(self.radiation.isChecked())
@@ -831,6 +978,21 @@ class ConditionsTab(QWidget):
         w = self.main
         s = ThermalSettings.from_dict(w.project.thermal_settings if w.project else None)
         s.ambient_c = self.ambient.value()
+        s.surround_same = self.surround_same.isChecked()
+        s.surround_c = self.surround.value()
+        s.altitude_m = self.altitude.value()
+        s.flow_angle_deg = self.flow_angle.value()
+        s.air_input = str(self.air_input.currentData())
+        s.air_volume_m3_h = self.air_volume.value()
+        s.duct_width_mm = self.duct_w.value()
+        s.duct_height_mm = self.duct_h.value()
+        s.bottom_air_same = self.bottom_same.isChecked()
+        s.air_speed_bottom_m_s = self.bottom_speed.value()
+        s.local_h = self.local_h.isChecked()
+        s.air_heating = self.air_heating.isChecked()
+        s.channel_top_mm = self.ch_top.value()
+        s.channel_bottom_mm = self.ch_bot.value()
+        s.contacts = self._read_contacts()
         s.orientation = str(self.orientation.currentData())
         s.h_mode = str(self.h_mode.currentData())
         s.air_speed_m_s = self.air_speed.value()
@@ -846,6 +1008,67 @@ class ConditionsTab(QWidget):
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()
         return s
+
+    # --- chassis contacts -----------------------------------------------------------
+
+    def _fill_contacts(self, s: ThermalSettings) -> None:
+        from heta.contacts import load_contacts
+        t = self.contacts
+        cs = load_contacts(s)
+        t.blockSignals(True)
+        t.setRowCount(len(cs))
+        for r, c in enumerate(cs):
+            vals = [c.name, c.side, c.designator, " ".join(f"{v:g}" for v in c.rect), c.mode,
+                    f"{c.r_k_cm2_w:g}", "" if c.t_c is None else f"{c.t_c:g}"]
+            for col, v in enumerate(vals):
+                t.setItem(r, col, QTableWidgetItem(v))
+        t.blockSignals(False)
+        t.resizeColumnsToContents()
+
+    def _read_contacts(self) -> list[dict]:
+        from heta.contacts import Contact
+        out = []
+        t = self.contacts
+        for r in range(t.rowCount()):
+            def cell(col: int, r: int = r) -> str:
+                it = t.item(r, col)
+                return it.text().strip() if it is not None else ""
+            d: dict = {"name": cell(0) or f"Contact {r + 1}", "side": cell(1) or "bottom",
+                       "designator": cell(2), "mode": cell(4) or "resistance"}
+            try:
+                rect = [float(x) for x in cell(3).replace(",", " ").split()]
+                if len(rect) == 4:
+                    d["rect"] = rect
+            except ValueError:
+                pass
+            for key, col in (("r_k_cm2_w", 5), ("t_c", 6)):
+                try:
+                    if cell(col):
+                        d[key] = float(cell(col))
+                except ValueError:
+                    pass
+            out.append(Contact.from_dict(d).to_dict())
+        return out
+
+    def _on_contact_edit(self, _item) -> None:
+        self._on_change()
+
+    def _add_contact(self) -> None:
+        t = self.contacts
+        r = t.rowCount()
+        t.blockSignals(True)
+        t.insertRow(r)
+        for col, v in enumerate([f"Contact {r + 1}", "bottom", "", "", "resistance", "1",
+                                 ""]):
+            t.setItem(r, col, QTableWidgetItem(v))
+        t.blockSignals(False)
+        self._on_change()
+
+    def _remove_contact(self) -> None:
+        r = self.contacts.currentRow()
+        if r >= 0:
+            self.contacts.removeRow(r)
+            self._on_change()
 
     def _on_emis_pick(self, index: int) -> None:
         v = self.emis_pick.itemData(index)

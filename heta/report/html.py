@@ -208,7 +208,25 @@ def _inputs(r: Report, n: int) -> str:
                '<th class="num">θJB (°C/W)</th><th class="num">Tj max (°C)</th>'
                "<th>Library source</th></tr></thead><tbody>"
                + rows + "</tbody></table></div>")
+    out.append(_heatsinks(r))
     return "\n".join(out)
+
+
+def _heatsinks(r: Report) -> str:
+    if not r.heatsinks:
+        return ""
+    rows = "".join(
+        f'<tr><td>{esc(s["designator"])}</td><td>{esc(s["description"])}</td>'
+        f'<td>{esc(s["attached"])}</td><td class="num">{s["t_sink_c"]:.1f}</td>'
+        f'<td class="num">{s["t_air_c"]:.1f}</td><td class="num">{s["heat_w"]:.3g}</td>'
+        f'<td class="num">{_f(s["theta_sa"], ".3g")}</td>'
+        f'<td class="muted">{esc(s["how"])}</td></tr>' for s in r.heatsinks)
+    return ("<h3>Heatsinks</h3><p class='muted'>θSA here is the sink's own: its rise over "
+            "the air it sits in over the heat through it, radiation included.</p>"
+            '<div class="scroll"><table><thead><tr><th>Part</th><th>Heatsink</th>'
+            '<th>Joined to</th><th class="num">T sink (°C)</th><th class="num">T air (°C)'
+            '</th><th class="num">Heat (W)</th><th class="num">θSA (°C/W)</th><th>Model</th>'
+            "</tr></thead><tbody>" + rows + "</tbody></table></div>")
 
 
 def _maps(r: Report, n: int) -> str:
@@ -272,7 +290,7 @@ def _part_routes(r: Report) -> str:
             + "".join(rows) + "</tbody></table></div>")
 
 
-_ROUTE_KEYS = ("case to air", "vias", "laminate", "board face to air", "sideways")
+_ROUTE_KEYS = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
 
 
 def _scenarios(r: Report, n: int) -> str:

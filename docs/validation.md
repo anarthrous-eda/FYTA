@@ -309,6 +309,70 @@ regulator's loss is only as good as the loads found on its output. Each
 value is shown with its text for review, and `tests/test_autosetup.py`
 checks the parsers on synthetic data sheets in this layout.
 
+## Heatsinks and the air
+
+`tests/test_heatsinks.py` checks each new path against a published number, a
+hand calculation or the energy balance.
+
+**Spreading in a heatsink's base** (Lee, Song, Au and Moran, "Constriction/
+spreading resistance model for electronics packaging", ASME/JSME 1995). HETA
+evaluates the paper's exact series (a uniform-flux disc on a plate cooled by
+a uniform coefficient on its far face, sides adiabatic) rather than its
+closed-form fit. The series for the source's centre reproduces the paper's
+worked case and Lee's 1998 Electronics Cooling example; the model uses the
+series for the source's average, which is lower:
+
+| Case | HETA | Published |
+|---|---|---|
+| ε = τ = 0.1, Bi = 1, centre | 0.6416 | 0.641 (paper) |
+| ε = τ = 0.1, isothermal far face, centre | 0.3770 | 0.376 (paper, Kennedy) |
+| 25 mm source on a 100 mm, 1.3 mm, k 200 plate, R0 1.0 °C/W | 0.668 °C/W | 0.66 °C/W (Lee 1998) |
+| ε 0.01, τ 10, Bi 10⁶ (half-space), average | 0.4716 | 0.479 (1 − ε)^1.5 = 0.472 |
+
+**A plate-fin sink against a manufacturer's ratings.** MyHeatSinks
+S819-220-18 (https://myheatsinks.com/plate-fin-heat-sink/ and the part's
+drawing, read 4 Dec 2026): 220 mm wide, 18 mm high, 4.0 mm base, 30 fins
+2.50 mm thick at 7.50 mm pitch, 6063-T5. The page marks its RSA values
+"calculated data": they are another model's numbers, not a measurement.
+HETA's θSA at a 50 K rise (forced) or 30 K (natural), against the rating;
+positive is HETA's θSA higher (conservative):
+
+| Length | Natural (bare, ε 0.2) | 1 m/s ducted / open | 2 m/s | 3 m/s | 4 m/s |
+|---|---|---|---|---|---|
+| 100 mm | −3 % | +2 % / +21 % | +5 % / +23 % | +2 % / +19 % | −2 % / +15 % |
+| 200 mm | −6 % | +1 % / +25 % | +6 % / +26 % | +5 % / +24 % | +6 % / +24 % |
+| 300 mm | +3 % | +10 % / +40 % | +27 % / +54 % | +36 % / +61 % | +47 % / +74 % |
+
+Ducted (all the air between the fins, the channel model's own assumption)
+the forced model is within 8 % for the 100 and 200 mm sinks; the ratings
+behave like the no-bypass case. Open, HETA takes the channel velocity as the
+approach velocity, 15 - 26 % conservative here. The 300 mm sink is
+conservative by up to 47 % at speed: the composite channel model's fully
+developed limit is reached sooner than the ratings assume. In still air the
+model (Bar-Cohen and Rohsenow, the channel as long as the fins, vertical fins)
+is within 6 % for a bare sink at a 30 K rise; at 60 K it is 31 - 38 % lower
+than the rating, and black anodising roughly halves the still-air θSA through
+radiation, so the rating's finish and rise matter. The first version took the
+channel length of a sink lying flat as the fin height; that made it 3.5 times
+too optimistic in still air and was dropped.
+
+**The air.** A warming stream is marched down strips along the flow,
+implicit at each node (`out = (C in + g T) / (C + g)`), with the node's own
+exchange implicit in the linear system and the upstream air lagging one
+iteration, accelerated by Irons-Tuck extrapolation. The air leaving the
+board carries the convected heat to 0.1 % (exact up to the tolerance); a
+strip carrying 25 times less than its face exchanges (where an explicit
+update diverges) converges in 38 iterations; a typical one in 8. The local
+coefficient along the flow integrates to the plate's average (to 0.5 % with
+the leading edge's first 0.5 mm taken exactly; HETA holds x at 0.5 mm, 3.5 %
+low over 100 mm). Altitude scales the forced coefficient by (p/p0)^½, as the
+laminar flat plate should.
+
+**End to end** (the JEDEC D2PAK board): a rated sink on the tab lowers the
+junction, passes (T_sink − T_air) / θSA exactly, and the energy balances; a
+hotter room, altitude, moving air and a cold plate under the board each move
+the junction the way they should.
+
 ## Not yet validated
 
 * **Against a measured board.** No comparison with thermocouple or IR
@@ -320,6 +384,13 @@ checks the parsers on synthetic data sheets in this layout.
 * **Part bodies** against a measured board or a detailed CFD model: the
   side area's contribution, and the gap path under parts without a package
   model.
+* **Heatsinks** against a measured assembly: the ratings above are a
+  manufacturer's calculation; pin-fin sinks are not compared with anything;
+  a sink lying flat or with its fins across gravity is modelled as if its fins
+  were vertical; the interface default (0.1 mm at 1 W/(m K)) is a guess.
+* **The warming air** against a measured channel or CFD: strips do not mix,
+  nothing models wakes or blockage behind tall parts, and the channel's
+  walls take no heat.
 * **Against a JEDEC θJA measurement.** The θJA comparison above is against
   the vendors' simulations, with approximate land patterns; the JESD51-3
   (1s) board has not been tried.

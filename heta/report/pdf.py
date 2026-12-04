@@ -130,6 +130,15 @@ def render_pdf(r: Report) -> bytes:
               _f(i["tj_max_c"], ".0f"), i["library_source"]] for i in r.inputs],
             widths=[16 * mm, 18 * mm, 30 * mm, 30 * mm, 30 * mm, 18 * mm, 18 * mm, 18 * mm,
                     None]))
+    if r.heatsinks:
+        story.append(Paragraph("Heatsinks", st["h3"]))
+        story.append(_table(
+            ["Part", "Heatsink", "Joined to", "T sink (°C)", "T air (°C)", "Heat (W)",
+             "θSA (°C/W)", "Model"],
+            [[s["designator"], s["description"], s["attached"], f"{s['t_sink_c']:.1f}",
+              f"{s['t_air_c']:.1f}", f"{s['heat_w']:.3g}", _f(s["theta_sa"], ".3g"),
+              s["how"]] for s in r.heatsinks],
+            widths=[14 * mm, 60 * mm, 16 * mm, 16 * mm, 16 * mm, 14 * mm, 16 * mm, None]))
 
     story.append(Paragraph("4 · Temperature maps", st["h2"]))
     for f in r.figures:
@@ -156,7 +165,7 @@ def render_pdf(r: Report) -> bytes:
         f"({sv['iterations']} iterations, "
         f"{'converged' if sv['converged'] else 'NOT converged'}); energy balance error "
         f"{sv['balance_error_w']:.2g} W.", st["muted"]))
-    keys = ("case to air", "vias", "laminate", "board face to air", "sideways")
+    keys = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
     route_rows = [[p["designator"], f"{p['power_w']:.3g}"]
                   + [f"{p['routes'].get(k, 0.0):.3g}" for k in keys]
                   + [f"{100 * p['routes'].get('vias', 0.0) / p['power_w']:.0f} %"]
@@ -167,7 +176,7 @@ def render_pdf(r: Report) -> bytes:
             "Net flows out of each part's footprint on its mounting layer; a neighbour's heat "
             "passing through mixes in. Via share: the share of its power going down its vias.",
             st["muted"]))
-        story.append(_table(["Part", "Power", "Case to air", "Vias", "Laminate",
+        story.append(_table(["Part", "Power", "Case to air", "Heatsink", "Vias", "Laminate",
                              "Board face", "Sideways", "Via share"], route_rows))
 
     n = 6

@@ -131,7 +131,12 @@ heta/
                         matching and the table parsers), classify.py (sinks, regulators,
                         thermal columns -> PartSuggestion), pins.py (pin-name rules)
   parts.py              each part's power / package / theta values and their origin
-  settings.py           operating conditions (ambient, airflow, radiation, mesh)
+  settings.py           operating conditions (ambient, airflow and its direction,
+                        warming air, surroundings, altitude, radiation, contacts, mesh)
+  heatsinks.py          a part's heatsink: rating or fins, interface, spreading,
+                        sink-to-air conductance, placement and drawing
+  contacts.py           chassis contacts: board-face regions held at a temperature
+                        or joined through a contact resistance
   project_file.py       <design>.heta beside the design (setup, never results); for
                         an imported Gerber set the .heta is the design
   board.py, stackup.py  the design as read (from TYSA)
@@ -193,6 +198,19 @@ the star (`relief_surface_z`), the outlines (mesh edges with the node values,
 part bodies cut short and sampled) and the hover pick (a ray march, FYPA's
 `_relief_ray_hit`). The colour strip is the sidebar's `ScaleController`'s
 own bar, moved onto the view's corner as FYPA does.
+
+**Heatsinks and the air.** A part's `PartSetup.heatsink` (a
+`heatsinks.Heatsink` dict) becomes a `fem.SinkNode` in `build._sinks`: one
+unknown after the bodies', joined to the part's case or body node (or the
+board under it, by area weights) through `link(g_air)` (interface plus Lee's
+spreading series) and losing heat by `air(t_sink, t_air, t_surround)`, both
+re-evaluated every iteration (`ThermalModel._sink_matrix`). Chassis contacts
+are `fem.ContactNodes` (a Robin term) or `FixedRegion`s. Forced faces carry
+`local_x_mm` (a local coefficient) and an `AirStream` (strips along the
+flow); `ThermalModel._air_terms` makes each node's exchange with its air
+implicit (symmetric, so the SPD solver still applies) and `AirStream.march`
+updates the air after each solve, with Irons-Tuck extrapolation. Bodies and
+sinks exchange over the nodes under them (`air_nodes` / `air_weights`).
 
 **Part bodies.** `heta/bodies.py` resolves each part's body (`BodyShape`:
 plan outline, standoff, height, top / side / bottom areas, and the model's

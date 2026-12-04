@@ -20,6 +20,11 @@
       "k": 167.0,
       "source": "Protolabs material data sheet, aluminium 6061-T651/T6, 'Thermal Conductivity' row, https://www.protolabs.com/media/h54d0gnp/2026-026-cnc-material-data-sheet_aluminum-6061-t651_t6.pdf",
       "assumption": ""
+    },
+    "Aluminium 6063-T5": {
+      "k": 209.0,
+      "source": "Aluminum Association typical value, as listed by Quickparts, 'Aluminium 6063 T5' data sheet, https://quickparts.com/wp-content/uploads/2024/05/Aluminium-6063-T5.pdf (search snippet read 4 Dec 2026; Gabrian and Alliance give the same 209)",
+      "assumption": "The usual extruded heatsink alloy. Other sources give 200 - 218 W/(m K)."
     }
   },
   "dielectrics": {
@@ -98,6 +103,26 @@
       "value": 0.9,
       "source": "No source found for epoxy moulding compound; taken equal to the laminate value above (Optris, glass fibre laminate 0.91).",
       "assumption": "Assumed, not sourced."
+    },
+    "Aluminium, black anodised": {
+      "value": 0.88,
+      "source": "Engineering ToolBox, 'Emissivity coefficients of common materials', 'Anodize black' 0.88, https://www.engineeringtoolbox.com/emissivity-coefficients-d_447.html (search snippet read 4 Dec 2026)",
+      "assumption": "Other tables give 0.9 - 0.95 (Optris: black dull anodised 0.95 at 70 C). Band value used as total hemispherical."
+    },
+    "Aluminium, anodised": {
+      "value": 0.77,
+      "source": "Engineering ToolBox, 'Emissivity coefficients of common materials', 'Aluminum Anodized' 0.77, https://www.engineeringtoolbox.com/emissivity-coefficients-d_447.html (search snippet read 4 Dec 2026)",
+      "assumption": "Clear or coloured anodising; depends on the coating thickness."
+    },
+    "Aluminium, oxidised": {
+      "value": 0.2,
+      "source": "Wikipedia, 'Greybody' table, 'Aluminium, rough, oxidized' 0.2, https://wikipedia.com/wiki/Greybody (search snippet read 4 Dec 2026)",
+      "assumption": "Heavily oxidised surfaces reach 0.31 (Engineering ToolBox). A bare extrusion in service."
+    },
+    "Aluminium, polished": {
+      "value": 0.05,
+      "source": "Optris emissivity table, 'aluminium, polished plate' 0.05 at 100 C, https://optris.com/us/technology/emissivity-table/ (search snippet read 4 Dec 2026)",
+      "assumption": "Band value used as total hemispherical."
     }
   }
 }

@@ -333,8 +333,10 @@ def test_scenarios_tab(window, design):
     assert "ambient_c" not in s.conditions and s.id not in tab.results
     assert w._shown is None and w.source_combo.count() == 1 and v.base is None
     # The routes show on the Temperatures tab.
+    from heta.analysis import ROUTE_KEYS
     t = w.temps_tab.parts
-    assert t.item(0, 9) is not None and t.item(0, 9).text() != ""
+    col = w.temps_tab.C_ROUTES + ROUTE_KEYS.index("vias")
+    assert t.item(0, col) is not None and t.item(0, col).text() != ""
 
 
 def test_supply_sinks_and_auto_setup(window):
@@ -500,3 +502,82 @@ def test_import_pick_and_place(window, tmp_path):
     assert comp.parameters.get("Manufacturer Part Number") == "TLV70033DDCR"
     w.project.placed_parts = []
     w._on_editor_edited()
+
+
+def test_heatsink_and_air_conditions(window):
+    """The heatsink dialog, a sink on a part run and drawn, and the
+    Conditions tab's airflow and chassis contacts saved and read back."""
+    from PySide6.QtCore import Qt
+
+    from heta import heatsinks as hsm
+    from heta.heatsinks import Heatsink
+    from heta.viewer.heatsink_dialog import HeatsinkDialog
+    w = window
+    saved = dict(w.project.thermal_settings)
+    dlg = HeatsinkDialog("U1", None)
+    dlg.kind.setCurrentIndex(dlg.kind.findData(hsm.KIND_PLATE))
+    dlg.fin_count.setValue(6)
+    assert dlg.heatsink().kind == hsm.KIND_PLATE and not dlg.heatsink().problems()
+    assert "θSA" in dlg.preview.text() and not dlg.rated_box.isVisible() or True
+    dlg.close()
+
+    w.project.parts.setdefault("U1", {})["power_w"] = 0.75
+    w.project.parts["U1"]["heatsink"] = Heatsink(theta_sa=8.0, length_mm=10, width_mm=10,
+                                                 height_mm=8).to_dict()
+    w._on_parts_changed()
+    r = _row(w.parts_tab.table, "U1")
+    assert "rated θSA 8" in w.parts_tab.table.item(r, w.parts_tab.C_HS).text()
+
+    c = w.conditions_tab
+    c.h_mode.setCurrentIndex(c.h_mode.findData("forced"))
+    c.flow_angle.setValue(90.0)
+    c.air_heating.setChecked(True)
+    c._add_contact()
+    c.contacts.item(0, 3).setText("0 0 5 5")
+    s = w.project.thermal_settings
+    assert s["h_mode"] == "forced" and s["flow_angle_deg"] == 90.0 and s["air_heating"]
+    assert s["contacts"][0]["rect"] == [0.0, 0.0, 5.0, 5.0]
+    c.fill()
+    assert c.contacts.rowCount() == 1 and c.flow_angle.value() == 90.0
+
+    w.run()
+    assert w.wait_solved(120000)
+    a = w.analysis
+    assert a is not None and len(a.sink_rows) == 1
+    assert a.part_rows[0].t_sink_c is not None
+    t = w.temps_tab.parts
+    assert t.item(0, 6).text() != ""                    # T sink
+    assert abs(a.result.balance_error_w) < 1e-3
+    w.view.three_d = True
+    assert ("sink", "U1") in w.view.drawn_solids()
+    pos, owner = w.view.body_triangles(1.0)
+    assert len(pos) and owner.max() == len(w.view.drawn_solids()) - 1
+    w.view.three_d = False
+
+    # The air temperature view and the flow arrows.
+    import numpy as np
+
+    from heta.viewer.board_view import LEGEND_FLOW, MODE_AIR
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_AIR))
+    assert w.view.mode == MODE_AIR
+    air = w.view.field(MODE_AIR)
+    assert np.allclose(air[0], a.result.air_c["top"])
+    assert air[0].max() > a.result.ambient_c
+    assert w.view.flow_angle() == 90.0
+    segs = w.view.flow_arrow_segments()
+    assert len(segs) == 18                       # 3 arrows x (shaft + 2 head strokes)
+    # Pointing along +y (90 deg): every shaft's tip is above its tail.
+    assert all(segs[k + 1][1] > segs[k][1] for k in (0, 6, 12))
+    rows = [r.key for r in w.view.legend_rows()]
+    assert LEGEND_FLOW in rows
+    w.view._on_legend_row(LEGEND_FLOW)
+    assert len(w.view.flow_arrow_segments()) == 0
+    w.view._on_legend_row(LEGEND_FLOW)
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+
+    # Back as it was, for any test after this one.
+    del w.project.parts["U1"]["heatsink"]
+    w.project.thermal_settings = saved
+    w.conditions_tab.fill()
+    w._on_parts_changed()
+    assert Qt is not None

@@ -28,7 +28,17 @@ settings (:class:`heta.settings.ThermalSettings`).
   the whole board, and copper layers made solid copper over the board.
 * **Faces:** horizontal boards have a hot-face-up top and hot-face-down
   bottom with L = area / perimeter; vertical boards use Churchill-Chu with
-  the outline's height (y extent) as L.
+  the outline's height (y extent) as L. Forced air uses the board's length
+  along the flow direction, each face its own speed, and optionally a local
+  coefficient and air that warms along the flow (:class:`AirStream`, the
+  board cut into :data:`N_TUBES` strips along the flow, each carrying its
+  share of a channel of the set height).
+* **Heatsinks** (:mod:`heta.heatsinks`): one node each, joined to the
+  part's case or body node, else to the board under the part; a
+  board-mounted sink replaces its part's body and is joined to the copper
+  under its pads.
+* **Chassis contacts** (:mod:`heta.contacts`): the face under the region
+  covered and held at a temperature or joined to the chassis.
 """
 from __future__ import annotations
 
@@ -52,11 +62,15 @@ from heta.thermal.fem import (
     BOARD_PATH_EP,
     MIN_GAP_MM,
     OPEN_GAP_MM,
+    AirStream,
     Barrel,
+    ContactNodes,
     Face,
+    FixedRegion,
     PartBody,
     PartThermal,
     SheetLayer,
+    SinkNode,
     ThermalModel,
 )
 from heta.thermal.mesh import build_mesh
@@ -71,6 +85,9 @@ MULTI_LAYER_ID = 74
 EP_AREA_RATIO = 2.5
 #: Label of a barrel a scenario added.
 SCENARIO_VIA = "scenario via"
+#: Strips across the flow the warming air is followed in (each takes the
+#: heat of the board under it; no mixing between strips).
+N_TUBES = 48
 
 
 @dataclass
@@ -113,6 +130,18 @@ class BuildInfo:
     bodies_gap_assumed: list[str] = field(default_factory=list)
     bodies_no_height: list[str] = field(default_factory=list)
     bodies_open: list[str] = field(default_factory=list)
+    #: Heatsinks modelled: designator -> description; where they sit; those
+    #: on a part with no case node (joined to the board under it instead);
+    #: those left out (with why).
+    sinks: dict[str, str] = field(default_factory=dict)
+    sink_places: dict[str, object] = field(default_factory=dict)
+    sinks_on_board: list[str] = field(default_factory=list)
+    sinks_skipped: list[str] = field(default_factory=list)
+    #: Chassis contacts with no region on the board.
+    contacts_missing: list[str] = field(default_factory=list)
+    #: The flow's direction (deg), the board's length along it (mm).
+    flow_angle_deg: float = 0.0
+    flow_length_mm: float = 0.0
 
 
 def board_outline(board) -> BaseGeometry:
@@ -367,6 +396,25 @@ def exposed_pad(pads: list[BaseGeometry]) -> BaseGeometry | None:
     return None
 
 
+def nearest_node(mesh, x: float, y: float) -> int:
+    return int(np.argmin(np.hypot(mesh.xy[:, 0] - x, mesh.xy[:, 1] - y)))
+
+
+def flow_coordinates(outline: BaseGeometry, xy: np.ndarray, angle_deg: float
+                     ) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """``(s, n, length, width)``: each point's distance along the flow from
+    the board's leading edge and across it from its edge (mm), and the
+    board's extent along and across the flow."""
+    a = math.radians(angle_deg)
+    d = np.array([math.cos(a), math.sin(a)])
+    nrm = np.array([-math.sin(a), math.cos(a)])
+    ring = np.asarray(outline.exterior.coords if outline.geom_type == "Polygon"
+                      else shapely.convex_hull(outline).exterior.coords)
+    ps, pn = ring @ d, ring @ nrm
+    return (xy @ d - ps.min(), xy @ nrm - pn.min(), float(ps.max() - ps.min()),
+            float(pn.max() - pn.min()))
+
+
 def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.ndarray,
                info: BuildInfo, two_resistor: bool) -> PartBody | None:
     """The model's body for *b* on stack layer *li*: shades the board under
@@ -379,6 +427,11 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
                   height_mm=b.height_mm, perimeter_mm=b.perimeter_mm,
                   emissivity=emissivity, source=b.source)
     info.bodies[b.designator] = b.source
+    c = b.outline.centroid
+    pb.air_node = nearest_node(mesh, c.x, c.y)
+    spread = area_weights(mesh, b.outline)
+    if spread is not None:
+        pb.air_nodes, pb.air_weights = spread
     if not b.height_known:
         info.bodies_no_height.append(b.designator)
     if not b.gap_assumed and b.z_bottom_mm > OPEN_GAP_MM:
@@ -545,6 +598,11 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         model_parts.append(pt)
         info.parts_modelled.append(rp.designator)
 
+    sinks = _sinks(board, parts, mesh, layer_ids, settings, model_bodies,
+                   {p.designator for p in model_parts if p.theta_jc is not None
+                    and p.theta_jb is not None}, top_open, bottom_open, bodies, info)
+    contacts, fixed = _contacts(board, mesh, n_l, settings, top_open, bottom_open, info)
+
     minx, miny, maxx, maxy = outline.bounds
     if settings.orientation == "vertical":
         length = (maxy - miny) * 1e-3
@@ -554,19 +612,36 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                                     else outline.length, 1e-9) * 1e-3
         top_kind, bottom_kind = FACE_UP, FACE_DOWN
     info.face_length_m = length
+    s_mm, n_mm, flow_len, flow_wid = flow_coordinates(outline, mesh.xy, settings.flow_angle_deg)
+    info.flow_angle_deg = settings.flow_angle_deg
+    info.flow_length_mm = flow_len
+    forced = settings.h_mode == "forced"
+    from heta.thermal.convection import KELVIN, air_at, pressure_ratio
+    p_ratio = pressure_ratio(settings.altitude_m)
     faces = []
-    for kind, h_fixed in ((top_kind, settings.h_top), (bottom_kind, settings.h_bottom)):
-        faces.append(Face(kind=kind, h_mode=settings.h_mode, h_fixed=h_fixed,
-                          air_speed=settings.air_speed_m_s,
-                          length_m=(maxx - minx) * 1e-3 if settings.h_mode == "forced"
-                          else length,
-                          emissivity=settings.emissivity, radiation=settings.radiation))
+    for kind, h_fixed, speed, channel in (
+            (top_kind, settings.h_top, settings.top_speed_m_s, settings.channel_top_mm),
+            (bottom_kind, settings.h_bottom, settings.bottom_speed_m_s,
+             settings.channel_bottom_mm)):
+        f = Face(kind=kind, h_mode=settings.h_mode, h_fixed=h_fixed, air_speed=speed,
+                 length_m=flow_len * 1e-3 if forced else length,
+                 emissivity=settings.emissivity, radiation=settings.radiation,
+                 p_ratio=p_ratio)
+        if forced and settings.local_h:
+            f.local_x_mm = s_mm
+        if forced and settings.air_heating and speed > 0 and channel > 0:
+            w = max(flow_wid, 1e-6) / N_TUBES
+            tube = np.clip((n_mm / w).astype(np.int64), 0, N_TUBES - 1)
+            a = air_at(settings.ambient_c + KELVIN, p_ratio)
+            cap = a.rho * a.cp * speed * channel * 1e-3 * w * 1e-3
+            f.stream = AirStream(s_mm=s_mm, tube=tube, cap_w_k=np.full(N_TUBES, cap))
+        faces.append(f)
     model = ThermalModel(mesh=mesh, layers=layers, r_between=r_between, top=faces[0],
                          bottom=faces[1], barrels=model_barrels, parts=model_parts,
                          bodies=list(model_bodies.values()),
                          top_open=top_open, bottom_open=bottom_open,
                          k_copper_barrel=mt.conductors()[settings.conductor].k,
-                         pitch_mm=pitch)
+                         pitch_mm=pitch, sinks=sinks, contacts=contacts, fixed=fixed)
     if info.bodies:
         by: dict[str, int] = {}
         for src in info.bodies.values():
@@ -587,6 +662,138 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     if info.parts_no_pads:
         info.notes.append("No pads on the mesh, heat spread over the whole body: "
                           + ", ".join(info.parts_no_pads) + ".")
+    if info.sinks:
+        info.notes.append("Heatsinks: " + "; ".join(f"{d} {t}" for d, t in info.sinks.items())
+                          + ".")
+    if info.sinks_on_board:
+        info.notes.append("Heatsinks on parts with no case model (no θJC and no body): "
+                          "joined to the board under the part instead of its case: "
+                          + ", ".join(info.sinks_on_board) + ".")
+    if info.sinks_skipped:
+        info.notes.append("Heatsinks left out: " + "; ".join(info.sinks_skipped) + ".")
+    if info.contacts_missing:
+        info.notes.append("Chassis contacts with no region on the board, left out: "
+                          + ", ".join(info.contacts_missing) + ".")
     say_detail(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
-        f"source(s), {len(model_barrels)} barrels.")
+        f"source(s), {len(model_barrels)} barrels"
+        + (f", {len(sinks)} heatsink(s)" if sinks else "")
+        + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
+        + ".")
     return model, info
+
+
+def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
+           settings: ThermalSettings, model_bodies: dict[str, PartBody], two_r: set[str],
+           top_open: np.ndarray, bottom_open: np.ndarray,
+           bodies: Mapping[str, BodyShape] | None, info: BuildInfo) -> list[SinkNode]:
+    """The parts' heatsinks as model nodes (see the module doc)."""
+    from heta import heatsinks as hsm
+    from heta.thermal.convection import pressure_ratio
+
+    comps = board.extract.pcb_components
+    comp_index = {c.designator: i for i, c in enumerate(comps)}
+    n_l = len(layer_ids)
+    out: list[SinkNode] = []
+    forced = settings.h_mode == "forced"
+    for rp in parts:
+        hs = rp.heatsink
+        if hs is None or not rp.fitted or rp.excluded:
+            continue
+        probs = hs.problems()
+        if probs:
+            info.sinks_skipped.append(f"{rp.designator} ({'; '.join(probs)})")
+            continue
+        ci = comp_index.get(rp.designator)
+        if ci is None:
+            info.sinks_skipped.append(f"{rp.designator} (not on the board)")
+            continue
+        comp = comps[ci]
+        li = _mount_index(rp.side, n_l)
+        bottom = li != 0
+        pad_geom, body, _ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        shape = (bodies or {}).get(rp.designator)
+        if hs.mount == hsm.MOUNT_CASE:
+            z0 = shape.z_top_mm if shape is not None and shape.height_known else (
+                rp.body_height_mm or 1.0)
+        else:
+            z0 = 0.0
+        c = body.centroid
+        place = hsm.place_sink(hs, rp.designator, c.x, c.y, comp.rotation_deg, bottom, z0)
+        info.sink_places[rp.designator] = place
+        speed = settings.top_speed_m_s if li == 0 else settings.bottom_speed_m_s
+        air = hsm.AirState(speed_m_s=speed, forced=forced,
+                           flow_to_fins_deg=settings.flow_angle_deg - place.angle_deg,
+                           base_vertical=settings.orientation == "vertical",
+                           p_ratio=pressure_ratio(settings.altitude_m),
+                           radiation=settings.radiation)
+        k = hs.k()
+        base_a = hs.base_area_mm2
+        case_a = shape.top_area_mm2 if shape is not None and shape.top_area_mm2 > 0 \
+            else float(body.area)
+        attach = "case"
+        nodes = np.zeros(0, dtype=np.int64)
+        weights = np.zeros(0)
+        if hs.mount == hsm.MOUNT_BOARD:
+            attach = "board"
+            region = pad_geom if not pad_geom.is_empty else place.outline
+            contact = float(region.area)
+            spread = area_weights(mesh, region)
+            if spread is not None:
+                nodes, weights = spread
+            # The sink is this part's body now; it covers the board under it.
+            model_bodies.pop(rp.designator, None)
+            covered = mesh.tris_in(place.outline)
+            (top_open if li == 0 else bottom_open)[covered] = 0.0
+        else:
+            contact = min(case_a, base_a)
+            if rp.designator not in model_bodies and rp.designator not in two_r:
+                attach = "board"
+                info.sinks_on_board.append(rp.designator)
+                spread = area_weights(mesh, body)
+                if spread is not None:
+                    nodes, weights = spread
+        if attach == "board" and not len(nodes):
+            info.sinks_skipped.append(f"{rp.designator} (nothing under it on the mesh)")
+            continue
+
+        def air_fn(t_s, t_a, t_sur, hs=hs, air=air):
+            r = hsm.sink_conductance(hs, t_s, t_a, t_sur, air)
+            return r.g_conv, r.g_rad, r.r_base, r.how
+
+        def link_fn(g_air, hs=hs, contact=contact, base_a=base_a, k=k):
+            return (hsm.interface_resistance(hs, contact)
+                    + hsm.spreading_resistance(contact, base_a, hs.base_mm, k, g_air))
+
+        sn = SinkNode(rp.designator, li, air_fn, link_fn, attach=attach,
+                      board_nodes=nodes, board_weights=weights,
+                      air_node=nearest_node(mesh, place.cx, place.cy), label=hs.label)
+        under = area_weights(mesh, place.outline)
+        if under is not None:
+            sn.air_nodes, sn.air_weights = under
+        out.append(sn)
+        info.sinks[rp.designator] = hs.describe()
+    return out
+
+
+def _contacts(board, mesh, n_l: int, settings: ThermalSettings, top_open: np.ndarray,
+              bottom_open: np.ndarray, info: BuildInfo
+              ) -> tuple[list[ContactNodes], list[FixedRegion]]:
+    from heta.contacts import MODE_FIXED, contact_region, load_contacts
+    contacts: list[ContactNodes] = []
+    fixed: list[FixedRegion] = []
+    for c in load_contacts(settings):
+        region = contact_region(board, c)
+        covered = mesh.tris_in(region) if region is not None else None
+        if covered is None or not covered.any():
+            info.contacts_missing.append(c.name)
+            continue
+        li = 0 if c.side == "top" else n_l - 1
+        (top_open if li == 0 else bottom_open)[covered] = 0.0
+        area = mesh.node_area(covered.astype(np.float64))
+        nodes = np.nonzero(area > 0)[0]
+        if c.mode == MODE_FIXED:
+            fixed.append(FixedRegion(c.name, li, nodes,
+                                     c.t_c if c.t_c is not None else settings.ambient_c))
+        else:
+            contacts.append(ContactNodes(c.name, li, nodes, area[nodes], c.h_w_m2k, c.t_c))
+    return contacts, fixed

@@ -97,6 +97,8 @@ class Report:
     figures: list[Figure] = field(default_factory=list)
     #: heta.scenarios.ScenarioResult.to_dict() of each scenario included.
     scenarios: list[dict] = field(default_factory=list)
+    #: heta.analysis.SinkRow.to_dict() of each heatsink.
+    heatsinks: list[dict] = field(default_factory=list)
 
     def count(self, severity: str) -> int:
         return sum(1 for f in self.findings if f.severity == severity)

@@ -48,7 +48,7 @@ LEVEL_2R = "FEM + 2R"
 #: The two-resistor model with the board path through the exposed pad.
 LEVEL_2R_EP = "FEM + 2R (exposed pad)"
 #: Keys of a part's heat routes (:meth:`ThermalModel.part_routes`), in order.
-ROUTE_KEYS = ("case to air", "vias", "laminate", "board face to air", "sideways")
+ROUTE_KEYS = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
 ACCURACY_2R = "two-resistor package model: typically 10-30 % on the junction rise"
 ACCURACY_BOARD = ("board temperature under the part; its junction is hotter by an "
                   "unknown amount")
@@ -77,6 +77,8 @@ class PartRow:
     sources: dict[str, str] = field(default_factory=dict)
     #: Where its heat goes (W), keyed by :data:`ROUTE_KEYS`.
     routes: dict[str, float] = field(default_factory=dict)
+    #: Its heatsink's temperature (deg C), when it has one.
+    t_sink_c: float | None = None
 
     @property
     def via_share(self) -> float | None:
@@ -89,7 +91,7 @@ class PartRow:
         return {k: getattr(self, k) for k in (
             "designator", "footprint", "side", "power_w", "level", "t_board_c", "t_case_c",
             "t_junction_c", "tj_max_c", "budget_used", "status", "to_board_w", "to_case_w",
-            "accuracy", "sources", "routes")}
+            "accuracy", "sources", "routes", "t_sink_c")}
 
 
 @dataclass
@@ -106,6 +108,23 @@ class LayerRow:
 
 
 @dataclass
+class SinkRow:
+    """A heatsink's result, for the tables and the report."""
+    designator: str
+    description: str
+    mount: str
+    attached: str
+    t_sink_c: float
+    t_air_c: float
+    heat_w: float
+    theta_sa: float | None
+    how: str
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+@dataclass
 class Analysis:
     settings: ThermalSettings
     parts: list[ResolvedPart]
@@ -117,6 +136,16 @@ class Analysis:
     elapsed_s: float
     #: Each part's 3D body as resolved (:mod:`heta.bodies`).
     bodies: dict[str, Any] = field(default_factory=dict)
+    sink_rows: list[SinkRow] = field(default_factory=list)
+
+    def air_summary(self) -> list[str]:
+        """The warming air in words: each face's hottest air."""
+        out = []
+        for name, t in self.result.air_c.items():
+            if len(t):
+                out.append(f"Air over the {name} face leaves at up to {float(t.max()):.1f} °C "
+                           f"({float(t.max()) - self.result.ambient_c:+.1f} K).")
+        return out
 
     @property
     def counts(self) -> dict[str, int]:
@@ -167,6 +196,9 @@ class Analysis:
                        "seconds": self.elapsed_s, **r.info,
                        "mesh": self.model.mesh.info},
             "materials": dict(self.info.materials),
+            "heatsinks": [s.to_dict() for s in self.sink_rows],
+            "air": {k: {"t_max_c": float(v.max()), "t_mean_c": float(v.mean())}
+                    for k, v in r.air_c.items() if len(v)},
             "assumptions": self.settings.assumptions(),
         }
 
@@ -205,6 +237,7 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
             used, status, tj = None, UNCHECKED, None
             level, acc = LEVEL_BOARD, ACCURACY_BOARD
         rows.append(PartRow(
+            t_sink_c=pr.t_sink_c,
             designator=rp.designator, footprint=rp.footprint, side=rp.side,
             power_w=float(rp.power_w or 0.0), level=level, t_board_c=pr.t_board_c,
             t_case_c=pr.t_case_c, t_junction_c=tj, tj_max_c=rp.tj_max_c,
@@ -331,7 +364,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             detail(f"iteration {k}, largest change {change:.3g} K (stops below {tol:g} K)")
         check()
 
-    result = model.solve(settings.ambient_c, tol_k=tol, on_step=on_step)
+    result = model.solve(settings.ambient_c, tol_k=tol, on_step=on_step,
+                         t_surround_c=settings.t_surround_c)
     check()
     if progress is not None:
         progress("Collecting the results…")
@@ -341,4 +375,16 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     return Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
                     part_rows=_part_rows(parts, result, model),
                     layer_rows=_layer_rows(model, result),
-                    elapsed_s=time.perf_counter() - t0, bodies=bodies)
+                    elapsed_s=time.perf_counter() - t0, bodies=bodies,
+                    sink_rows=_sink_rows(parts, result))
+
+
+def _sink_rows(parts: list[ResolvedPart], result: ThermalResult) -> list[SinkRow]:
+    by = {p.designator: p for p in parts}
+    out = []
+    for des, sr in sorted(result.sinks.items()):
+        hs = by[des].heatsink if des in by else None
+        out.append(SinkRow(des, hs.describe() if hs is not None else "", 
+                           hs.mount if hs is not None else "", sr.attached, sr.t_c,
+                           sr.t_air_c, sr.heat_w, sr.theta_sa, sr.how))
+    return out

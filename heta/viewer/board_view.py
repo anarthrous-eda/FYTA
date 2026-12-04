@@ -45,9 +45,11 @@ MODE_TEMPERATURE = "temperature"
 MODE_HEAT_FLOW = "heat_flow"
 MODE_POWER = "power_density"
 MODE_COPPER = "copper"
+MODE_AIR = "air_temperature"
 MODES = ((MODE_TEMPERATURE, "Temperature", "Temperature", "°C"),
          (MODE_HEAT_FLOW, "Heat flow", "Heat flow", "W/m"),
          (MODE_POWER, "Power density", "Power density", "W/m²"),
+         (MODE_AIR, "Air temperature", "Air temperature", "°C"),
          (MODE_COPPER, "Copper", "Copper", ""))
 #: Offered only while a scenario is shown (BoardView.base is set).
 MODE_CHANGE = "change"
@@ -64,6 +66,9 @@ STATUS_RGB = {"fail": "#d9443a", "warn": "#d99a1c", "pass": "#2e9e5b", "unchecke
 STATUS_LEGEND = (("fail", "Over the limit"), ("warn", "Over 85 % of budget"),
                  ("pass", "Within the limit"), ("unchecked", "No junction model"))
 LEGEND_STAR = "star"
+LEGEND_FLOW = "flow"
+#: The flow arrows' colour (a light cyan, apart from the part statuses).
+FLOW_RGB = "#7fd8ff"
 
 #: Relief modes, in the order of the sidebar's Relief list (FYPA's order).
 RELIEF_OFF = 0
@@ -82,6 +87,20 @@ POUR_FILL = 0.4
 def _rgb(h: str) -> tuple[float, float, float]:
     h = h.lstrip("#")
     return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+
+
+def air_field(analysis) -> np.ndarray:
+    """(L, N) air temperature over each layer's nearer face (deg C): the
+    top's for the upper half of the stack, the bottom's for the rest; the
+    ambient where the air does not warm."""
+    r = analysis.result
+    n_l, nn = r.t_nodes.shape
+    out = np.full((n_l, nn), r.ambient_c)
+    for li in range(n_l):
+        face = "top" if li < n_l / 2 or n_l == 1 else "bottom"
+        if face in r.air_c:
+            out[li] = r.air_c[face]
+    return out
 
 
 def ring_segments(geom) -> np.ndarray:
@@ -331,6 +350,8 @@ class BoardView(QWidget):
                 if d is None:
                     return None
                 self._fields[mode] = d
+            elif mode == MODE_AIR:
+                self._fields[mode] = air_field(a)
             elif mode == MODE_COPPER:
                 mesh = m.mesh
                 out = np.zeros((len(m.layers), mesh.n_nodes))
@@ -554,7 +575,15 @@ class BoardView(QWidget):
         hx, hy = mesh.xy[k]
         peak = values[li][k]
         txt = f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
-        if change:
+        if self.mode == MODE_AIR:
+            face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1                 else "bottom"
+            if face in a.result.air_c:
+                txt += (f"<br>the air over the {face} face; warmest "
+                        f"{peak:.4g} at ({hx:.1f}, {hy:.1f}) mm")
+            else:
+                txt += ("<br>the air does not warm in this run: ambient everywhere "
+                        "(Conditions: moving air that warms along the board)")
+        elif change:
             txt += f"<br>largest {peak:+.3g} K at ({hx:.1f}, {hy:.1f}) mm"
         elif self.mode != MODE_COPPER:
             txt += f"<br>max {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm"
@@ -578,17 +607,44 @@ class BoardView(QWidget):
 
     # --- part bodies in 3D ------------------------------------------------------------
 
-    def body_triangles(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
-        """``(positions (3k, 3), body index per triangle)`` of every part body
-        of the shown analysis, standing on its mounting layer at its true
-        height (mm): a STEP model's own triangles, else the outline extruded."""
+    def drawn_solids(self) -> list[tuple[str, str]]:
+        """``(kind, designator)`` of each solid drawn in 3D, in the order of
+        :meth:`body_triangles`' owner index: the part bodies, then the
+        heatsinks."""
         a = self.analysis
+        if a is None:
+            return []
         bodies = getattr(a, "bodies", None) or {}
-        if a is None or not bodies:
+        sinks = getattr(getattr(a, "info", None), "sink_places", None) or {}
+        return ([("body", d) for d in sorted(bodies)]
+                + [("sink", d) for d in sorted(sinks)])
+
+    def body_triangles(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
+        """``(positions (3k, 3), solid index per triangle)`` of every part body
+        and heatsink of the shown analysis (:meth:`drawn_solids`), standing on
+        its mounting layer at its true height (mm): a STEP model's own
+        triangles, else the outline extruded; a sink's generated fins."""
+        a = self.analysis
+        solids = self.drawn_solids()
+        if a is None or not solids:
             return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
+        bodies = getattr(a, "bodies", None) or {}
+        sinks = a.info.sink_places
         n_l = len(a.model.layers)
         pos, owner = [], []
-        for k, (des, b) in enumerate(sorted(bodies.items())):
+        for k, (kind, des) in enumerate(solids):
+            if kind == "sink":
+                sp = sinks[des]
+                if not self.layer_shown(n_l - 1 if sp.bottom else 0):
+                    continue
+                base = -(n_l - 1) * dz if sp.bottom else 0.0
+                sign = -1.0 if sp.bottom else 1.0
+                tri = np.array(sp.triangles, dtype=np.float64)
+                tri[:, 2] = base + sign * np.maximum(tri[:, 2], 0.0)
+                pos.append(tri)
+                owner.append(np.full(len(tri) // 3, k))
+                continue
+            b = bodies[des]
             row = next((r for r in a.part_rows if r.designator == des), None)
             bottom = row is not None and str(row.side).upper().startswith("B")
             if not self.layer_shown(n_l - 1 if bottom else 0):
@@ -613,20 +669,25 @@ class BoardView(QWidget):
         v = self.viewer
         a = self.analysis
         if not (self.three_d and self.show_bodies and not self.relief_active()
-                and a is not None and getattr(a, "bodies", None)):
+                and a is not None and self.drawn_solids()):
             v.clear_overlay_fills()
             return
         pos, owner = self.body_triangles(dz)
         if not len(pos):
             v.clear_overlay_fills()
             return
-        names = sorted(a.bodies)
-        rgba = np.tile(np.array([0.62, 0.64, 0.68, 1.0], np.float32), (len(names), 1))
+        solids = self.drawn_solids()
+        rgba = np.tile(np.array([0.62, 0.64, 0.68, 1.0], np.float32), (len(solids), 1))
+        for k, (kind, _des) in enumerate(solids):
+            if kind == "sink":
+                rgba[k] = (0.72, 0.74, 0.78, 1.0)       # bare aluminium grey
         if self.mode == MODE_TEMPERATURE:
             lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
             lo, hi = self.levels if self.levels is not None else self.data_range()
-            for k, des in enumerate(names):
-                t = a.result.bodies_c.get(des)
+            for k, (kind, des) in enumerate(solids):
+                sr = a.result.sinks.get(des) if kind == "sink" else None
+                t = sr.t_c if sr is not None else (
+                    a.result.bodies_c.get(des) if kind == "body" else None)
                 if t is not None:
                     f = 0.0 if hi <= lo else min(max((t - lo) / (hi - lo), 0.0), 1.0)
                     rgba[k] = lut[int(round(f * 255))]
@@ -731,8 +792,12 @@ class BoardView(QWidget):
         if self.mode != MODE_COPPER:
             rows.append(LegendRow(key=LEGEND_STAR, glyph="★", color="#ffffff",
                                   label="Largest change" if self.mode == MODE_CHANGE
+                                  else "Warmest air" if self.mode == MODE_AIR
                                   else "Hottest point",
                                   hidden=LEGEND_STAR in self.hidden_legend))
+        if self.flow_angle() is not None:
+            rows.append(LegendRow(key=LEGEND_FLOW, glyph="➜", color=FLOW_RGB,
+                                  label="Air flow", hidden=LEGEND_FLOW in self.hidden_legend))
         used = {status for _li, _body, status in self.part_bodies.values()}
         rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
                            hidden=k in self.hidden_legend)
@@ -838,7 +903,68 @@ class BoardView(QWidget):
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
             segs = ring_segments(body)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
-        self._push_outlines([(p, c, z) for p, c in parts], self._layer_outlines(), relief_on)
+        # Heatsinks: their plan outline, in a light steel blue.
+        n_l = len(self.layers)
+        places = getattr(getattr(self.analysis, "info", None), "sink_places", None) or {}
+        for sp in places.values():
+            if (n_l - 1 if sp.bottom else 0) != self.layer_index:
+                continue
+            segs = ring_segments(sp.outline)
+            parts.append((self._densify(segs, step) if relief_on else segs, _rgb("#8fb3d9")))
+        flat = self._layer_outlines()
+        arrows = self.flow_arrow_segments()
+        if len(arrows):
+            flat.append((arrows, _rgb(FLOW_RGB), z))
+        self._push_outlines([(p, c, z) for p, c in parts], flat, relief_on)
+
+    # --- the air's direction ----------------------------------------------------------
+
+    def flow_angle(self) -> float | None:
+        """The shown run's flow direction (degrees from +x), or None when its
+        air is not forced."""
+        a = self.analysis
+        st = getattr(a, "settings", None)
+        if st is None or st.h_mode != "forced":
+            return None
+        return float(st.flow_angle_deg)
+
+    def flow_arrow_segments(self) -> np.ndarray:
+        """Three arrows (GL_LINES vertex pairs) on the board just inside its
+        leading edge, pointing along the flow, spread across its width (each
+        starts where its line enters the outline): none when the air is
+        still or the legend row is hidden."""
+        ang = self.flow_angle()
+        if ang is None or self.outline is None or LEGEND_FLOW in self.hidden_legend:
+            return np.zeros((0, 2), np.float32)
+        import shapely
+        t = np.radians(ang)
+        d = np.array([np.cos(t), np.sin(t)])
+        nrm = np.array([-np.sin(t), np.cos(t)])
+        ring = np.asarray(self.outline.convex_hull.exterior.coords)[:, :2]
+        ps, pn = ring @ d, ring @ nrm
+        size = float(max(ps.max() - ps.min(), pn.max() - pn.min()))
+        length = 0.12 * size
+        inset = 0.03 * size
+        head = 0.3 * length
+        mid_n = 0.5 * (pn.min() + pn.max())
+        width = pn.max() - pn.min()
+        segs = []
+        for f in (-1 / 3, 0.0, 1 / 3):
+            n_at = mid_n + f * width
+            a0 = (ps.min() - size) * d + n_at * nrm
+            a1 = (ps.max() + size) * d + n_at * nrm
+            cut = self.outline.intersection(shapely.LineString([a0, a1]))
+            if cut.is_empty:
+                continue
+            entry = min(float((np.asarray(g.coords)[:, :2] @ d).min())
+                        for g in getattr(cut, "geoms", [cut]))
+            tail = (entry + inset) * d + n_at * nrm
+            tip = tail + length * d
+            segs += [tail, tip]
+            for side in (1.0, -1.0):
+                back = -d * np.cos(np.radians(25)) + side * nrm * np.sin(np.radians(25))
+                segs += [tip, tip + head * back]
+        return np.asarray(segs, np.float32).reshape(-1, 2)
 
     def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
         """Copper outlines in the layers' colours, each on its own plane (not
@@ -1062,7 +1188,7 @@ class BoardView(QWidget):
 
 
 __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
-           "MODE_HEAT_FLOW", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
+           "MODE_AIR", "MODE_HEAT_FLOW", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]
 

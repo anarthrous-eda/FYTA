@@ -84,6 +84,9 @@ in the project file.</p>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
+<tr><td>Air temperature</td><td>The air over the layer's nearer face (°C), where moving air
+warms along the board (Conditions); the ambient everywhere otherwise. Shows which parts sit
+in another's warm air.</td></tr>
 <tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
@@ -111,6 +114,8 @@ height as a value. The height follows the colour scale (narrowing Min / Max clip
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
 board's larger side. In the change view no change is half way up. Hovering reads the
 surface under the cursor. As in FYPA, which the relief view comes from.</p>
+<p>With <b>moving air</b>, cyan arrows outside the board's leading edge show the way it
+flows (the <i>Air flow</i> legend row hides them).</p>
 <p><b>Part bodies</b> stand on the board in 3D (View &gt; Part Bodies in 3D), coloured
 by their temperature in the Temperature view: a STEP model's own shape, else the body
 extruded to its height. They are hidden in the relief.</p>
@@ -221,6 +226,32 @@ with none of these, its package's size with no sides. A model's areas come from 
 triangles, so fins count; the gap is the height of its underside, so short leads do not
 close it. Unknown gaps are taken as 0.1 mm (assumed, a typical solder joint).</p>
 """),
+    ("Heatsinks", """
+<p>Any part can have a heatsink: select it on the Parts tab and press <i>Heatsink…</i>
+(or double-click its Heatsink cell), or use <i>Heatsink…</i> in editor mode's part panel.
+A sink is one temperature, joined to what it sits on through its <b>interface</b> (a
+resistance, or a thickness and conductivity; 0.1 mm at 1 W/m·K is assumed when you give
+neither) and the <b>spreading</b> resistance of its base when the part is smaller than it
+(Lee et al. 1995, exact series), and losing heat to the air around it and by radiation.</p>
+<p><b>Mounted on its case</b>: joined to the part's case node, which needs its θJC (pick the
+package or enter θJC and θJB); without one it takes heat from the part's body, or from
+the board under the part (the Checklist says so). <b>Board-mounted</b>: the part itself is
+the heatsink (a clip-on or board-level extrusion), joined to the copper under its pads;
+give it no power.</p>
+<p>How it reaches the air: <b>Rated</b> takes the data sheet's θSA, and its curve against
+air speed when you give one (used in moving air; the single θSA otherwise). <b>Plate
+fins</b> and <b>pin fins</b> are computed from the shape: Teertstra et al.'s channel model
+for plate fins in moving air, Bar-Cohen and Rohsenow's in still air, cylinders for pins,
+with fin efficiency and radiation from the sink's envelope. Against a manufacturer's
+ratings (docs/validation.md) the plate-fin model came within 8 % ducted and within 6 %
+in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
+some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
+use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
+<p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
+temperature; the Temperatures tab gives its temperature and the heat through it, and the
+part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink (the
+Scenarios tab's Heatsinks box).</p>
+"""),
     ("Auto Setup", """
 <p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's sinks and
 thermal values; you review them and apply the ticked ones. It needs the schematic's pin
@@ -261,8 +292,25 @@ correlation with the air speed along the board. <b>Fixed</b> uses your coefficie
 These correlations are empirical fits for isolated flat plates; their error on a
 real board (in an enclosure, near other boards, with components in the air flow) is
 not quantified by HETA and can be tens of percent.</p>
-<p><b>Radiation</b> is to surroundings at ambient, as a black enclosure; emissivity 0.9
-suits soldermask and laminate. It is often as large as natural convection.</p>
+<p><b>Moving air</b>: its <i>direction</i> in the board's plane (0° along +x, 90° along
++y) sets the length the flat-plate correlation uses and which parts are downstream. Give
+it as a speed, or as a fan's <i>volume flow through a duct</i> (speed = flow / duct
+area). The bottom face can have its own speed. <i>Local coefficient</i> replaces the
+plate's average with the local one along the flow (Incropera eq. 7.23 / 7.36): highest at
+the leading edge, so a part near it runs cooler than the average says. <i>Air warms
+along the board</i> follows the air in strips along the flow, in a channel of the height
+you give over each face (to the lid, or the next card): each strip carries the heat of
+the board, the parts and the heatsinks under it, so parts downstream see warmer air. The
+strips do not mix with each other; nothing models blockage or wakes behind tall parts.</p>
+<p><b>Radiation</b> is to surroundings at ambient, as a black enclosure, or at their own
+temperature (an enclosure's walls); emissivity 0.9 suits soldermask and laminate. It is
+often as large as natural convection. <b>Altitude</b> thins the air: convection weakens
+(Re with the pressure, Ra with its square; ISA atmosphere).</p>
+<p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
+or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
+standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
+gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The face there
+loses nothing to the air. Blank temperature: the ambient.</p>
 <p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
 assumed unless you set it). The <b>mesh</b> follows every copper edge; a smaller largest
 triangle refines it.</p>

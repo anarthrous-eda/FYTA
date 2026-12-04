@@ -66,16 +66,21 @@ class TemperaturesTab(QWidget):
     layerPicked = Signal(int)
 
     PART_COLS = ["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)", "T case (°C)",
-                 "T board (°C)", "Power (W)", "Case to air (W)", "Vias (W)", "Laminate (W)",
-                 "Board face (W)", "Sideways (W)", "Via share", "Model", "Footprint", "Side"]
-    NUMERIC = tuple(range(2, 14))
+                 "T sink (°C)", "T board (°C)", "Power (W)", "Case to air (W)", "Heatsink (W)",
+                 "Vias (W)", "Laminate (W)", "Board face (W)", "Sideways (W)", "Via share",
+                 "Model", "Footprint", "Side"]
+    NUMERIC = tuple(range(2, 16))
+    #: The first heat-route column (:data:`heta.analysis.ROUTE_KEYS` in order).
+    C_ROUTES = 9
     ROUTE_TIPS = {
-        8: "Through θJC and off the case top (two-resistor parts)",
-        9: "Down the plated vias inside the part's footprint to the next copper layer",
-        10: "Through the laminate under the footprint to the next copper layer",
-        11: "Off the board's own face inside the footprint",
-        12: "Out of the footprint sideways in the mounting layer's copper (the rest)",
-        13: "Share of the part's power going down its vias: how much they do",
+        9: "Through θJC and off the case top (two-resistor parts), less what goes on into "
+           "a heatsink",
+        10: "Through the part's heatsink to the air",
+        11: "Down the plated vias inside the part's footprint to the next copper layer",
+        12: "Through the laminate under the footprint to the next copper layer",
+        13: "Off the board's own face inside the footprint",
+        14: "Out of the footprint sideways in the mounting layer's copper (the rest)",
+        15: "Share of the part's power going down its vias: how much they do",
     }
     LAYER_COLS = ["Layer", "T max (°C)", "T mean (°C)", "Hotspot x (mm)", "Hotspot y (mm)"]
     ROUTE_COLS = ["Heat leaves by", "Power (W)", "Share"]
@@ -194,23 +199,28 @@ class TemperaturesTab(QWidget):
             tj.setToolTip(f"From the {p.sources.get('tj_max') or 'nowhere'}")
             t.setItem(i, 4, tj)
             t.setItem(i, 5, _num(_f(p.t_case_c), p.t_case_c))
-            t.setItem(i, 6, _num(_f(p.t_board_c), p.t_board_c))
+            t.setItem(i, 6, _num(_f(p.t_sink_c), p.t_sink_c))
+            t.setItem(i, 7, _num(_f(p.t_board_c), p.t_board_c))
             pw = _num(f"{p.power_w:.3g}", p.power_w)
             pw.setToolTip(f"From the {p.sources.get('power') or 'nowhere'}")
-            t.setItem(i, 7, pw)
-            for col, key in zip(range(8, 13), an.ROUTE_KEYS, strict=True):
+            t.setItem(i, 8, pw)
+            c0 = self.C_ROUTES
+            for col, key in zip(range(c0, c0 + len(an.ROUTE_KEYS)), an.ROUTE_KEYS,
+                                strict=True):
                 v = p.routes.get(key)
+                if key == "heatsink" and not v:
+                    v = None
                 t.setItem(i, col, _num(_f(v, ".3g"), v))
             vs = p.via_share
-            t.setItem(i, 13, _num("" if vs is None else f"{100 * vs:.0f} %",
+            t.setItem(i, 15, _num("" if vs is None else f"{100 * vs:.0f} %",
                                   None if vs is None else 100 * vs))
             m = _txt(p.level)
             pkg = p.sources.get("package_name")
             m.setToolTip(p.accuracy + (f"\nPackage: {pkg} (from the "
                                        f"{p.sources.get('package')})" if pkg else ""))
-            t.setItem(i, 14, m)
-            t.setItem(i, 15, _txt(p.footprint))
-            t.setItem(i, 16, _txt(p.side))
+            t.setItem(i, 16, m)
+            t.setItem(i, 17, _txt(p.footprint))
+            t.setItem(i, 18, _txt(p.side))
         t.resizeColumnsToContents()
         self._apply_filter()
 
@@ -240,6 +250,12 @@ class TemperaturesTab(QWidget):
             lines.append(f"<b>{name} face</b>: convection {fh.h:.2f} W/m²K "
                          f"({fh.correlation}{', outside its range' if fh.extrapolated else ''}"
                          f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K")
+        for s in a.sink_rows:
+            th = f", θSA {s.theta_sa:.3g} °C/W" if s.theta_sa is not None else ""
+            lines.append(f"<b>Heatsink on {s.designator}</b>: {s.t_sink_c:.1f} °C in "
+                         f"{s.t_air_c:.1f} °C air, {s.heat_w:.3g} W{th}; joined to its "
+                         f"{s.attached}. {s.how}.")
+        lines.extend(f"<b>Air</b>: {x}" for x in a.air_summary())
         info = r.info
         mesh = a.model.mesh
         lines.append(f"<b>Mesh</b>: {mesh.n_nodes} nodes × {len(a.model.layers)} layers, "

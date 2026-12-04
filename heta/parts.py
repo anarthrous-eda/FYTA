@@ -187,6 +187,9 @@ class PartSetup:
     #: that much on every side (the die's area, roughly: 10 x 10 mm with 2 mm
     #: is the central 6 x 6 mm). Not used for a part with a package model.
     heat_margin_mm: float | None = None
+    #: A heatsink on the part (:meth:`heta.heatsinks.Heatsink.to_dict`), or
+    #: ``{"kind": "none"}`` in a scenario to take the design's away.
+    heatsink: dict[str, Any] | None = None
 
     @property
     def mode(self) -> str:
@@ -235,7 +238,9 @@ class PartSetup:
                    step_model=str(step) if step else None,
                    step_offset=vec("step_offset"), step_rotate=vec("step_rotate"),
                    body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"),
-                   heat_margin_mm=num("heat_margin_mm"))
+                   heat_margin_mm=num("heat_margin_mm"),
+                   heatsink=dict(d["heatsink"]) if isinstance(d.get("heatsink"), Mapping)
+                   else None)
 
     def is_empty(self) -> bool:
         return not self.to_dict()
@@ -276,6 +281,8 @@ class ResolvedPart:
     standoff_mm: float | None = None
     heat_margin_mm: float | None = None
     heat_margin_from: str = FROM_NONE
+    #: Its heatsink (:class:`heta.heatsinks.Heatsink`), or None.
+    heatsink: Any = None
 
     @property
     def two_resistor(self) -> bool:
@@ -358,6 +365,11 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                      step_offset=_triple(setup.step_offset),
                      step_rotate=_triple(setup.step_rotate),
                      body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm)
+    if setup.heatsink:
+        from heta.heatsinks import Heatsink
+        r.heatsink = Heatsink.from_dict(setup.heatsink)
+        if r.heatsink is not None:
+            r.notes.extend(f"Heatsink: {p}." for p in r.heatsink.problems())
     lib = mt.packages()
 
     # Heat area: the user's margin, else the design's.

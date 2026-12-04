@@ -138,6 +138,7 @@ class ScenariosTab(QWidget):
         el.addWidget(self._build_stackup())
         el.addWidget(self._build_copper())
         el.addWidget(self._build_vias())
+        el.addWidget(self._build_sinks())
         el.addStretch(1)
         scroll.setWidget(editor)
         right.addWidget(scroll)
@@ -219,6 +220,10 @@ class ScenariosTab(QWidget):
             ("emissivity", "Emissivity", spin(0.01, 1.0, 0.05, 2, "")),
             ("via_plating_mm", "Via plating", spin(0.005, 0.1, 0.005, 3, " mm")),
             ("exposed_pad_path", "Exposed-pad path", combo([("on", True), ("off", False)])),
+            ("flow_angle_deg", "Flow direction", spin(-360, 360, 45, 0, " °")),
+            ("air_heating", "Air warms along the board", combo([("on", True), ("off", False)])),
+            ("altitude_m", "Altitude", spin(-400, 11000, 500, 0, " m")),
+            ("surround_c", "Surroundings", spin(-55, 300, 5, 1, " °C")),
         ]
         for key, label, w in editors:
             box = QCheckBox(label)
@@ -315,6 +320,109 @@ class ScenariosTab(QWidget):
         v.addWidget(rem, 0, Qt.AlignmentFlag.AlignLeft)
         return g
 
+    def _build_sinks(self) -> QGroupBox:
+        g = QGroupBox("Heatsinks: add, replace or take away a part's heatsink")
+        v = QVBoxLayout(g)
+        row = QHBoxLayout()
+        self.sink_part = QComboBox()
+        self.sink_theta = QDoubleSpinBox()
+        self.sink_theta.setRange(0.01, 500)
+        self.sink_theta.setValue(10.0)
+        self.sink_theta.setSuffix(" °C/W")
+        self.sink_theta.setToolTip("The heatsink's rated θSA")
+        self.sink_tim = QDoubleSpinBox()
+        self.sink_tim.setRange(0.0, 50)
+        self.sink_tim.setValue(0.5)
+        self.sink_tim.setDecimals(2)
+        self.sink_tim.setSuffix(" °C/W")
+        self.sink_tim.setToolTip("The interface between the part and the sink")
+        add = QPushButton("Rated Sink")
+        add.setToolTip("Give the part a rated heatsink in this scenario")
+        add.clicked.connect(self._add_sink)
+        copy = QPushButton("Edit…")
+        copy.setToolTip("Describe the scenario's heatsink in full (fins, size, interface)")
+        copy.clicked.connect(self._edit_sink)
+        none = QPushButton("No Sink")
+        none.setToolTip("Take the design's heatsink off this part in this scenario")
+        none.clicked.connect(self._no_sink)
+        for wdg in (QLabel("part"), self.sink_part, QLabel("θSA"), self.sink_theta,
+                    QLabel("interface"), self.sink_tim, add, copy, none):
+            row.addWidget(wdg)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.sink_list = QListWidget()
+        self.sink_list.setMaximumHeight(80)
+        v.addWidget(self.sink_list)
+        rem = QPushButton("As designed")
+        rem.setToolTip("Drop the selected part's heatsink change from the scenario")
+        rem.clicked.connect(self._drop_sink)
+        v.addWidget(rem, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
+    def _fill_sinks(self, s: Scenario) -> None:
+        from heta.scenarios import _part_change
+        self.sink_list.clear()
+        for des, d in sorted(s.parts.items()):
+            if "heatsink" in d:
+                self.sink_list.addItem(f"{des}: {_part_change('heatsink', d['heatsink'])}")
+        w = self.main
+        names = sorted({p.designator for p in w.parts
+                        if p.dissipates or p.heatsink is not None or p.designator in s.parts})
+        cur = self.sink_part.currentText()
+        self.sink_part.clear()
+        self.sink_part.addItems(names)
+        if cur in names:
+            self.sink_part.setCurrentText(cur)
+
+    def _set_sink(self, des: str, value: dict | None) -> None:
+        s = self.current()
+        if s is None or not des:
+            return
+        d = dict(s.parts.get(des, {}))
+        if value is None:
+            d.pop("heatsink", None)
+        else:
+            d["heatsink"] = value
+        if d:
+            s.parts[des] = d
+        else:
+            s.parts.pop(des, None)
+        self._fill_sinks(s)
+        self._save(s)
+
+    def _add_sink(self) -> None:
+        from heta.heatsinks import Heatsink
+        self._set_sink(self.sink_part.currentText(),
+                       Heatsink(theta_sa=self.sink_theta.value(),
+                                tim_r_c_w=self.sink_tim.value()).to_dict())
+
+    def _edit_sink(self) -> None:
+        from heta.heatsinks import Heatsink
+        from heta.parts import PartSetup
+        from heta.viewer.heatsink_dialog import HeatsinkDialog
+        des = self.sink_part.currentText()
+        s = self.current()
+        if s is None or not des:
+            return
+        raw = s.parts.get(des, {}).get("heatsink")
+        if raw is None and self.main.project is not None:
+            raw = PartSetup.from_dict(self.main.project.parts.get(des)).heatsink
+        current = Heatsink.from_dict(raw) if raw else None
+        base = ThermalSettings.from_dict({**(self.main.project.thermal_settings
+                                             if self.main.project else {}), **s.conditions})
+        dlg = HeatsinkDialog(des, current, base, self)
+        if dlg.exec():
+            self._set_sink(des, {"kind": "none"} if dlg.removed else dlg.heatsink().to_dict())
+
+    def _no_sink(self) -> None:
+        self._set_sink(self.sink_part.currentText(), {"kind": "none"})
+
+    def _drop_sink(self) -> None:
+        row = self.sink_list.currentRow()
+        it = self.sink_list.item(row) if row >= 0 else None
+        if it is not None:
+            self._set_sink(it.text().split(":", 1)[0], None)
+
     # --- data --------------------------------------------------------------------------
 
     def set_design(self) -> None:
@@ -362,7 +470,7 @@ class ScenariosTab(QWidget):
 
     def _set_enabled(self, on: bool) -> None:
         for wdg in (self.scale, self.parts, self.stack, self.via_list, self.run_btn,
-                    self.via_part):
+                    self.via_part, self.sink_part, self.sink_list):
             wdg.setEnabled(on)
         for box, _w in self.cond.values():
             box.setEnabled(on)
@@ -398,6 +506,7 @@ class ScenariosTab(QWidget):
             for b in self.fill_boxes:
                 b.setChecked(b.text() in names)
             self._fill_vias(s)
+            self._fill_sinks(s)
         finally:
             self._filling = False
         self._show_result(self.results.get(s.id))
@@ -468,6 +577,11 @@ class ScenariosTab(QWidget):
             else:  # pragma: no cover
                 continue
             s.conditions[key] = value
+        # Surroundings of their own need the switch that says so.
+        if "surround_c" in s.conditions:
+            s.conditions["surround_same"] = False
+        else:
+            s.conditions.pop("surround_same", None)
         self._save(s)
 
     def _on_scale(self, v: float) -> None:

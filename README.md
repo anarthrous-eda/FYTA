@@ -34,6 +34,16 @@ much margin each part's junction has, in still or moving air.
   from STEP models (the design's own, embedded or linked, or one you assign), an
   Altium extruded body, a Gerber X3 height or a height you enter, and are drawn
   on the board in 3D coloured by their temperature.
+- **Heatsinks** on any part: rated (a data sheet's θSA, or its curve against air
+  speed) or computed from plate or pin fins, on the part's case through an interface
+  or board-mounted, with the base's spreading resistance; drawn in 3D from the fins or
+  a STEP model. Computed plate-fin sinks are checked against a manufacturer's ratings.
+- **Airflow and surroundings**: the air's direction, a speed or a fan's volume through a
+  duct, the bottom face's own air, a local coefficient along the flow, air that warms
+  as it passes so parts downstream see warmer air, radiation surroundings at their own
+  temperature, and altitude.
+- **Chassis contacts**: regions of a board face held at a temperature or joined to a
+  chassis through a contact resistance (a cold plate, a gap pad, a mounting hole).
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
   the copper under them, move them, and give any part a STEP model.
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
@@ -85,7 +95,9 @@ somewhere permanent and double-click `HETA.exe`.
    (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
    its data sheet.
 3. **Set the conditions** on the *Conditions* tab: ambient, board orientation,
-   still or moving air, radiation.
+   still or moving air (its direction, speed or volume, whether it warms), radiation,
+   altitude and any chassis contacts. Give a hot part a heatsink with *Heatsink…* on
+   the Parts tab.
 4. **Press Run** (`F5`). Read the heatmap, then the *Temperatures* tab for
    each part's margin, each layer's hotspot and where the heat goes.
 
@@ -126,8 +138,10 @@ every copper edge on every layer, so a 0.2 mm trace is a 0.2 mm strip of
 copper. Neighbouring layers are joined through the laminate between them,
 and plated vias and through-hole pads join the layers they span. The faces
 lose heat by convection, from textbook correlations at the face temperature
-(Incropera; natural or forced air) or from a coefficient you give, and by
-radiation to the room. A part with θJC and θJB becomes a junction node joined
+(Incropera; natural or forced air, optionally local along the flow) or from a
+coefficient you give, to air that may warm as it crosses the board, and by
+radiation to the room. A heatsink is a node joined to its part's case (or the
+board) through its interface and base, losing heat by its rating or by its fins. A part with θJC and θJB becomes a junction node joined
 to the board under its pads and to its own case. A part's body (its case)
 loses heat from its top and sides; the board under it is covered and, for parts
 without a two-resistor model, joined to it across the air gap.
@@ -195,8 +209,10 @@ python HETA.py gui     [YourBoard.PrjPcb]   # the viewer
 
 `run` uses the setup saved beside the design and takes overrides for one
 run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
-`--orientation vertical`, `--h-mode forced --air-speed 2`, `--no-radiation`,
-`--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
+`--orientation vertical`, `--h-mode forced --air-speed 2`, `--flow-angle 90`,
+`--air-heating 20` (the air warms in a 20 mm channel), `--surround 40`,
+`--altitude 2000`, `--heatsink U1=6:0.5` (a rated θSA and interface, °C/W;
+repeatable), `--no-radiation`, `--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
 assumptions, as one JSON document on stdout; progress on stderr). With
 `--fail-exit`, `run` exits with status 1 when a part is over its limit
 (`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`

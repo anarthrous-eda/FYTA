@@ -165,6 +165,7 @@ class PartPanel(_ClickAbsorbingPanel):
 
     applied = Signal()
     deleted = Signal()
+    heatsinkRequested = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -276,6 +277,17 @@ class PartPanel(_ClickAbsorbingPanel):
         self.note.setWordWrap(True)
         form_lay.addWidget(self.note)
 
+        form_lay.addWidget(QLabel("<b>Heatsink</b>"))
+        row = QHBoxLayout()
+        self.sink_info = QLabel("None")
+        self.sink_info.setWordWrap(True)
+        self.sink_btn = QPushButton("Heatsink…")
+        self.sink_btn.setToolTip("Add, change or remove this part's heatsink")
+        self.sink_btn.clicked.connect(self.heatsinkRequested.emit)
+        row.addWidget(self.sink_info, 1)
+        row.addWidget(self.sink_btn)
+        form_lay.addLayout(row)
+
         btns = QHBoxLayout()
         self.apply_btn = QPushButton("Apply")
         self.apply_btn.clicked.connect(self.applied.emit)
@@ -363,6 +375,9 @@ class PartPanel(_ClickAbsorbingPanel):
         self.body_h.setText(_fmt(setup.body_height_mm))
         self.standoff.setText(_fmt(setup.standoff_mm))
         self.step.setText(setup.step_model or "")
+        from heta.heatsinks import Heatsink
+        hs = Heatsink.from_dict(setup.heatsink) if setup.heatsink else None
+        self.sink_info.setText(hs.describe() if hs is not None else "None")
         for ws, vals in ((self.off, setup.step_offset), (self.rotm, setup.step_rotate)):
             for w, v in zip(ws, list(vals or ()) + [0.0] * (3 - len(vals or ())), strict=True):
                 w.setValue(v)
@@ -442,6 +457,7 @@ class PartEditor(QObject):
         self.panel.hide()
         self.panel.applied.connect(self.apply)
         self.panel.deleted.connect(self.delete)
+        self.panel.heatsinkRequested.connect(self._on_heatsink)
         self.panel.leftEdgeResized.connect(self._on_panel_resized)
         self.panel_w = _PANEL_W
         self.collapsed = False
@@ -553,6 +569,14 @@ class PartEditor(QObject):
 
     def _placed_by_name(self, des: str) -> PlacedPart | None:
         return next((p for p in self._placed() if p.designator == des), None)
+
+    def _on_heatsink(self) -> None:
+        des = self.selected
+        if des is None:
+            return
+        from heta.viewer.heatsink_dialog import edit_heatsink
+        if edit_heatsink(self.win, des):
+            self.select(des)
 
     def select(self, designator: str | None) -> None:
         self.selected = designator

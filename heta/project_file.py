@@ -260,10 +260,13 @@ def _abs(p: str | None, base: Path) -> str | None:
 
 
 def _part_to_disk(setup: dict[str, Any], base: Path) -> dict[str, Any]:
-    """A part setup with its STEP model's path relative to the file."""
+    """A part setup with its STEP models' paths (its own and its
+    heatsink's) relative to the file."""
     d = dict(setup)
     if d.get("step_model"):
         d["step_model"] = _rel(d["step_model"], base)
+    if isinstance(d.get("heatsink"), dict) and d["heatsink"].get("step_model"):
+        d["heatsink"] = {**d["heatsink"], "step_model": _rel(d["heatsink"]["step_model"], base)}
     return d
 
 
@@ -271,4 +274,6 @@ def _part_from_disk(setup: dict[str, Any], base: Path) -> dict[str, Any]:
     d = dict(setup)
     if d.get("step_model"):
         d["step_model"] = _abs(d["step_model"], base)
+    if isinstance(d.get("heatsink"), dict) and d["heatsink"].get("step_model"):
+        d["heatsink"] = {**d["heatsink"], "step_model": _abs(d["heatsink"]["step_model"], base)}
     return d

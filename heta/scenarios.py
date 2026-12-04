@@ -12,7 +12,12 @@ A :class:`Scenario` holds only what it changes:
   ply's thickness is its copper weight);
 * **copper**: copper layers made solid copper over the board;
 * **thermal vias**: arrays of plated vias through the board under a part
-  (:class:`ViaArray`), centred on its largest pad.
+  (:class:`ViaArray`), centred on its largest pad;
+* **heatsinks**: a part's ``heatsink`` in its per-part changes adds or
+  replaces one; ``{"kind": "none"}`` takes the design's away;
+* **airflow and chassis contacts**: the air's direction, speed or volume,
+  its warming, the surroundings, the altitude and the contacts are
+  conditions like any other.
 
 :func:`run_scenario` solves the design as it is (unless given that
 analysis) and with the scenario, through the same compute core
@@ -50,6 +55,19 @@ CONDITION_LABELS: dict[str, str] = {
     "include_vias": "vias modelled",
     "dielectric": "default dielectric",
     "exposed_pad_path": "exposed-pad path",
+    "flow_angle_deg": "flow direction (deg)",
+    "air_input": "air given as",
+    "air_volume_m3_h": "air volume (m³/h)",
+    "bottom_air_same": "bottom air as top",
+    "air_speed_bottom_m_s": "bottom air speed (m/s)",
+    "local_h": "local coefficient",
+    "air_heating": "air warms along the board",
+    "channel_top_mm": "channel over top (mm)",
+    "channel_bottom_mm": "channel under bottom (mm)",
+    "surround_same": "surroundings at ambient",
+    "surround_c": "surroundings (°C)",
+    "altitude_m": "altitude (m)",
+    "contacts": "chassis contacts",
 }
 
 
@@ -147,7 +165,7 @@ class Scenario:
         if self.power_scale != 1.0:
             out.append(f"every part's power x{self.power_scale:g}")
         for des, d in sorted(self.parts.items()):
-            bits = [f"{k.replace('_', ' ')} {_fmt(v)}" for k, v in d.items()]
+            bits = [_part_change(k, v) for k, v in d.items()]
             out.append(f"{des}: {', '.join(bits)}")
         for ply, mat in self.ply_materials.items():
             out.append(f"{ply}: {mat}")
@@ -163,9 +181,19 @@ class Scenario:
         return "; ".join(c) if c else "no changes yet (the design as it is)"
 
 
+def _part_change(key: str, value: Any) -> str:
+    if key == "heatsink":
+        from heta.heatsinks import Heatsink
+        hs = Heatsink.from_dict(value)
+        return "heatsink removed" if hs is None else f"heatsink {hs.describe()}"
+    return f"{key.replace('_', ' ')} {_fmt(value)}"
+
+
 def _fmt(v: Any) -> str:
     if isinstance(v, bool):
         return "on" if v else "off"
+    if isinstance(v, list):
+        return f"{len(v)} item(s)"
     if isinstance(v, float):
         return f"{v:g}"
     return str(v)

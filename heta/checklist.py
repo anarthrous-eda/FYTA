@@ -133,6 +133,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            "0.1 mm gap.", (BOARD, JUNCTIONS), TAB_PARTS,
                            "Give the part a STEP model or its body height on the Parts "
                            "tab, or add a 3D body to its footprint.", _few(flat)))
+    out.extend(_sink_gaps(board, parts, settings))
     notes = [f"{p.designator}: {n}" for p in parts for n in p.notes]
     if notes:
         out.append(Gap("bad-parameters", MEDIUM, "Part parameters HETA could not read",
@@ -168,6 +169,71 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     out = [replace(g, dismissed=g.id in dismissed) for g in out]
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}
     out.sort(key=lambda g: (g.dismissed, order[g.priority]))
+    return out
+
+
+def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> list[Gap]:
+    """Heatsinks, chassis contacts and the air."""
+    from heta.heatsinks import KIND_RATED, MOUNT_CASE
+    out: list[Gap] = []
+    sunk = [p for p in parts if p.heatsink is not None and p.fitted and not p.excluded
+            and not p.heatsink.problems()]
+    no_case = [p.designator for p in sunk if p.heatsink.mount == MOUNT_CASE
+               and not p.two_resistor]
+    if no_case:
+        out.append(Gap("sink-no-case", MEDIUM, "Heatsinks on parts without a package model",
+                       "With no θJC, HETA does not know how the part's heat reaches its "
+                       "case, so the sink takes heat from the part's body (or, with no body, "
+                       "from the board under the part): it under-credits the sink.",
+                       (BOARD, JUNCTIONS), TAB_PARTS,
+                       "Enter θJC and θJB (or pick the package) for these parts.",
+                       _few(no_case)))
+    tim = [p.designator for p in sunk if p.heatsink.tim_assumed]
+    if tim:
+        out.append(Gap("sink-tim-assumed", LOW, "Heatsink interfaces assumed",
+                       "No interface is described, so 0.1 mm of a 1 W/(m K) material is "
+                       "assumed: about 1 °C/W over 1 cm².", (JUNCTIONS,), TAB_PARTS,
+                       "Enter the interface's resistance, or its thickness and "
+                       "conductivity (the pad's or grease's data sheet).", _few(tim)))
+    forced = settings.h_mode == "forced"
+    still_rating = [p.designator for p in sunk if forced and p.heatsink.kind == KIND_RATED
+                    and not p.heatsink.curve]
+    if still_rating:
+        out.append(Gap("sink-rating-still-air", LOW, "Rated heatsinks without a curve in "
+                       "moving air", "Their single θSA is used in moving air: usually a "
+                       "still-air rating, so the sink is under-credited.", (JUNCTIONS,),
+                       TAB_PARTS, "Enter the data sheet's θSA against air speed.",
+                       _few(still_rating)))
+    computed = [p.designator for p in sunk if p.heatsink.kind != KIND_RATED]
+    if computed:
+        out.append(Gap("sink-computed", LOW, "Heatsinks computed from their shape",
+                       "Their θSA comes from textbook correlations (docs/validation.md: "
+                       "within 8 % of a manufacturer's ratings for a ducted plate-fin sink, "
+                       "conservative for long sinks; pin fins not validated). A data-sheet "
+                       "rating, where there is one, is the better number.", (JUNCTIONS,),
+                       TAB_PARTS, "Check against the sink's data sheet, or enter its "
+                       "rating instead.", _few(computed)))
+    if settings.contacts:
+        from heta.contacts import contact_region, load_contacts
+        missing = []
+        for c in load_contacts(settings):
+            try:
+                if contact_region(board, c) is None:
+                    missing.append(c.name)
+            except Exception:  # noqa: BLE001 - a bad region is reported, not raised
+                missing.append(c.name)
+        if missing:
+            out.append(Gap("contact-no-region", MEDIUM, "Chassis contacts with no region",
+                           "Their rectangle is empty or their part is not on the board, so "
+                           "they are left out.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                           "Give each a rectangle or a part on the Conditions tab.",
+                           _few(missing)))
+    if forced and settings.air_heating is False and sum(1 for p in parts if p.dissipates) > 1:
+        out.append(Gap("air-not-warming", LOW, "Moving air does not warm along the board",
+                       "Every part sees air at the ambient temperature; in a box or a card "
+                       "cage, parts downstream of hot ones see warmer air.",
+                       (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Tick 'Air warms along the board' and give the channel height."))
     return out
 
 
