@@ -1,0 +1,493 @@
+# Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/help_tab.py at commit
+# 4999f4b, with FYTA's own help text. AGPL-3.0-or-later; see NOTICE.
+"""The Help tab: a reference with one collapsible section per tab.
+
+The layout and styling are FYPA's (``fypa/viewer/tabs/help.py`` at commit
+9a991e6, AGPL-3.0-or-later; see NOTICE): a theme-aware style block and a
+heading per section that expands or collapses when clicked. The content is
+FYTA's.
+"""
+from __future__ import annotations
+
+from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
+
+from fyta.viewer.fypa_copies.theme import _T
+
+
+def _style() -> str:
+    t = _T()
+    return (
+        "<style>"
+        f"  body {{ font-family: Segoe UI, sans-serif; font-size: 11pt;"
+        f"         color: {t['fg']}; background-color: {t['bg']}; }}"
+        f"  h2 {{ margin-top: 18px; color: {t['fg_strong']};"
+        f"       border-bottom: 1px solid {t['border']}; padding-bottom: 2px; }}"
+        f"  h3 {{ margin-top: 14px; color: {t['accent']}; }}"
+        f"  p, li {{ color: {t['fg']}; }}"
+        f"  table {{ border-collapse: collapse; margin: 6px 0;"
+        f"          color: {t['fg']}; background-color: {t['bg']}; }}"
+        f"  th, td {{ border: 1px solid {t['border']}; padding: 4px 10px;"
+        f"           text-align: left; vertical-align: top; }}"
+        f"  th {{ background-color: {t['bg_header']}; color: {t['fg_strong']};"
+        f"       font-weight: 600; }}"
+        f"  kbd {{ background-color: {t['bg_input']}; color: {t['code']};"
+        f"        border: 1px solid {t['border']}; border-radius: 3px;"
+        f"        padding: 1px 6px; font-family: Consolas, monospace; font-size: 10pt; }}"
+        f"  .muted {{ color: {t['fg_dim']}; }}"
+        "</style>"
+    )
+
+
+#: One section per tab, in tab-strip order, then the menus and the command line.
+SECTIONS: tuple[tuple[str, str], ...] = (
+    ("Getting started", """
+<p>FYTA computes the steady-state temperature of a printed circuit board from its
+design: the copper of every layer, the laminate between them, the vias, and the power
+each part dissipates. From the board temperature under each part and the part's
+package model it estimates the junction temperature and how much of its thermal budget
+it uses.</p>
+<ol>
+<li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc
+or a KiCad .kicad_pcb / .kicad_pro; or make one from Gerber files (File &gt; Import
+Gerber Files…).</li>
+<li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
+their package so FYTA can model the junction. A design parameter <kbd>FYTA_POWER</kbd>
+(and <kbd>FYTA_THETA_JC</kbd>, <kbd>FYTA_THETA_JB</kbd>, <kbd>FYTA_TJ_MAX</kbd>,
+<kbd>FYTA_PACKAGE</kbd>) is read too, as are the same names starting <kbd>HETA_</kbd>,
+from before the tool was renamed.</li>
+<li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
+still or moving air, radiation.</li>
+<li><b>Run</b> (F5). A window follows the run, as in FYPA: the stage (reading the parts
+and their bodies, meshing, placing them on the mesh, solving, collecting the results)
+with how long it has taken,
+what it is doing now (each solver iteration's largest change against the tolerance), the
+total time, and Cancel. The board then shows the temperature; the <i>Temperatures</i> tab lists
+every part's margin, each layer's hottest point and where the heat goes.</li>
+</ol>
+<p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
+in a project file beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
+"""),
+    ("Board", """
+<p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
+outline; after a run it is coloured by the <b>Display</b> quantity:</p>
+<p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
+(Shift+click: only this layer; again: the rest), the transparency button fades it a
+quarter at a click, and the wire-mesh / solid button draws it as its copper outline
+instead of filled. Click a row to make that layer the active one. Before a run every
+shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
+view colours the active layer by the Display quantity, with the other shown layers as
+outlines in their colours; in 3D every shown layer is coloured, and the active one
+carries the outlines and the star. The <i>All layers</i> row sets every layer at once. A
+hidden top or bottom layer hides the part bodies standing on it. These settings are kept
+in the project file.</p>
+<table>
+<tr><th>Display</th><th>Meaning</th></tr>
+<tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
+<tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
+times the temperature gradient: it shows the paths heat takes.</td></tr>
+<tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
+<tr><td>Air temperature</td><td>The air over the layer's nearer face (°C), where moving air
+warms along the board (Conditions); the ambient everywhere otherwise. Shows which parts sit
+in another's warm air. Faint lines mark the air's paths (the <i>Air paths</i> legend row).
+</td></tr>
+<tr><td>Convection coefficient</td><td>The coefficient off the layer's nearer face (W/m²K):
+the leading edge's high values with a local coefficient, the wakes behind tall parts, and
+0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
+<tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
+<tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
+the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
+</table>
+<p><b>Showing</b> picks what the board shows: the design, or any scenario solved on the
+<i>Scenarios</i> tab (or press <i>Show on Board</i> there). The heatmap, the part outlines
+and <i>Hot parts</i> then follow that scenario; the <i>Temperatures</i> tab stays on the
+design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
+and the design's temperatures are interpolated linearly onto the scenario's mesh for the
+change.</p>
+<p>The colour scale sits on the board's bottom-left corner; drag its end handles to
+narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
+exact values). The legend at the top right names the star and the outline colours in
+use; click a row to hide or show those marks.</p>
+<p>The star marks the layer's hottest point (in the change view, the largest change). The outlines of parts with a power are
+coloured by their status: red over the limit, amber over 85 % of the budget, green
+within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
+to find it.</p>
+<p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
+each point of the board is raised by its value on the colour scale, so a hotspot is a
+peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
+its own plane; <i>Ignoring layers</i> raises every layer from one base, so height is the
+value alone, and <i>Show relief axis</i> stands a ruler beside the board that reads a
+height as a value. The height follows the colour scale (narrowing Min / Max clips the
+peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
+board's larger side. In the change view no change is half way up. Hovering reads the
+surface under the cursor. As in FYPA, which the relief view comes from.</p>
+<p>With <b>moving air</b>, cyan arrows inside the board's leading edge show the way it
+flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
+row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
+coloured by the air's temperature. Chassis contacts are outlined in green.</p>
+<p><b>Part bodies</b> stand on the board in 3D (View &gt; Part Bodies in 3D), coloured
+by their temperature in the Temperature view: a STEP model's own shape, else the body
+extruded to its height. They are hidden in the relief.</p>
+<p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
+as in FYPA): the board turns bluish with a millimetre grid, and every part is outlined
+(parts without a power, and placed parts at any time, in grey).</p>
+<ul>
+<li><b>Place Part</b> (<kbd>P</kbd>, the rectangle button): drag a rectangle on the board.
+It becomes a part (PP1, PP2, …) on the side shown (the bottom layer shown: the bottom;
+otherwise the top). Its pads are the copper under it, and the largest piece of that
+copper is its exposed pad when it is clearly the largest, so a part placed over a
+thermal pad works like a QFN. Drag a placed part to move it.</li>
+<li><b>Click a part</b> (any part, placed or from the design) to open its panel on the
+right: power, package, θ values, Tj max, its body's height and standoff, and a
+<b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
+from the board; offset and rotate it there. A design part keeps the design's position;
+a placed part's position, size and side can be edited, or the part deleted.</li>
+</ul>
+<p>Placed parts and every value are kept in the project file, never in the design.</p>
+<p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
+3D, <kbd>Z</kbd> relief, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
+<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
+<kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
+<kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
+not to scale.</p>
+"""),
+    ("Gerber and pick-and-place", """
+<p><b>File &gt; Import Gerber Files…</b> makes a design from Gerber and drill files, as
+FYPA does: pick the files, check each one's layer (from its X2 file function, a
+<kbd>.gbrjob</kbd> job file, or its name) and the stackup, and FYTA writes a
+<kbd>.fyta</kbd> design that opens like any other.</p>
+<p>Gerber X2 attributes give the pads their nets and parts (<kbd>.N</kbd>, <kbd>.C</kbd>,
+<kbd>.P</kbd>); X3 component layers give each part's position, rotation, footprint,
+manufacturer part number and height (a body with an assumed gap); a job file gives the
+stackup and the board thickness. Plain Gerbers have copper but no parts: place them in
+editor mode, or import a pick-and-place file.</p>
+<p><b>File &gt; Import Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
+placement file, or any CSV with designator, X, Y, rotation and side columns, and
+optionally a BOM (values, manufacturer part numbers for Auto Setup). Each part the
+design lacks becomes a placed part: its size is its package's when the footprint names
+one in the library (otherwise 3 x 3 mm, to set in the editor), and its pads are the
+copper under it. If the file's frame does not match the board, FYTA tries Y mirrored and
+moved onto the board, and says which it used.</p>
+"""),
+    ("Checklist", """
+<p>What the design still needs before its results mean much: parts with no power, hot
+parts with no package model, packages guessed from footprint names, junction limits
+taken from the library's example parts, laminate materials assumed, conditions left at
+their defaults, via plating assumed. <b>High</b>: no meaningful result until it is
+done. <b>Medium</b>: computed on a default that often matters. <b>Low</b>: a refinement.
+<i>Fix on</i> opens the tab where it is set; an item you accept can be dismissed.</p>
+"""),
+    ("Parts", """
+<p>One row per part. Type the power (W; <kbd>500mW</kbd> works), pick a package from the
+library, or enter θJC, θJB and Tj max from the data sheet. A value in grey italics comes
+from the design or the library: hover it for its source; typing over it makes it yours
+and clearing the cell gives it back.</p>
+<p><b>Package models.</b> A part with θJC and θJB is a two-resistor model (JEDEC
+JESD15-3): a junction node joined to the board under its pads through θJB and to its
+top surface through θJC, which convects and radiates. Without them the part's heat goes
+straight into the board under its pads and only the board temperature is known.</p>
+<p>The library holds one example part per package, each value taken from that part's
+data sheet (the source is in the tooltip and in <kbd>fyta/data/packages.json</kbd>). A
+different part in the same package can differ widely: prefer your part's own data sheet.
+Data-sheet θJB and θJC are measured on JEDEC test boards; on your board the real values
+differ, which is why the two-resistor model is typically good to 10-30 %.</p>
+<p><b>Exposed pads.</b> When a package has a θJC(bottom) and its footprint has an exposed
+pad or tab (one pad several times larger than the rest), the junction is joined to that
+pad through θJC(bottom) instead of to all its pads through θJB; the Model column says
+<i>FEM + 2R (exposed pad)</i>. On a JEDEC test board this matched the data sheets' θJA
+better for the PowerPAD and QFN packages checked (docs/validation.md). A scenario can
+turn it off.</p>
+<p><b>Heat margin.</b> A part's heat enters the board through its pads (or its exposed
+pad). A part placed by hand in Editor mode has no real pads, only the copper under its
+rectangle, so it can be given a <i>Heat margin</i> instead (in the editor panel): its
+heat is then spread evenly over its rectangle inset by that margin on every side, so a
+10 x 10 mm part with 2 mm puts its heat over the central 6 x 6 mm, roughly where the die
+sits. 0 uses the whole rectangle. Parts from the design do not take a margin. Nor does a
+placed part with θJC and θJB: it keeps its heat on its pads, since θJB is measured
+from the junction to the board through the leads, balls or exposed pad.
+A part with no pads on the board (a placed part over bare laminate) is spread over its
+whole body rather than put in at one point. The spread area is an assumption, not
+validated against measurement.</p>
+<p><b>Supply sinks.</b> Untick <i>Simple</i> and a part's power is the sum over its
+supply sinks: every rail it draws from, with the rail's voltage and the worst-case current
+from that rail (|V| × I each), so a part fed from 3.3 V and 1.8 V is added up rail by rail.
+Select the part to edit its sinks below the table; <i>Find Supply Pins</i> adds one per
+rail it has a VCC / VDD / VS-style pin on. A sink ticked <i>Output</i> is a rail the part
+feeds (a regulator's output) and is subtracted: a regulator dissipates what it draws less
+what it delivers. The sum assumes everything a part draws is dissipated in it, an upper
+bound for a part that drives an outside load (a motor or LED driver), whose output should
+be entered as an Output, or its power set as one figure. Tick <i>Simple</i> to use the
+single figure again; the sinks are kept.</p>
+<p><b>Part bodies.</b> Each part's 3D body is one temperature that loses heat from its
+top and its sides to the air, by convection (the top as a plate facing up or down, the
+sides as a vertical plate as tall as the body) and radiation. The board under it is
+covered: it loses nothing to the air there. For a part without a two-resistor model
+(and for parts with no power) the board under the body is joined to it across the air
+gap, still air conducting plus radiation between the faces, so a tall part takes heat
+off the board like a small heatsink. A two-resistor part's body is its case: its θJB
+already includes what crosses into the board under it, so no gap path is added. A body
+standing more than 1 mm clear has an open underside instead (assumed threshold).</p>
+<p>Where the body comes from, in order: a STEP model you assign (editor mode); the
+design's own 3D model (an Altium 3D body's embedded or linked STEP, or a KiCad
+footprint's model, its <kbd>.wrl</kbd> looked for as <kbd>.step</kbd>); the design's
+extruded body, a Gerber X3 height, or a height you enter; and, for a two-resistor part
+with none of these, its package's size with no sides. A model's areas come from its
+triangles, so fins count; the gap is the height of its underside, so short leads do not
+close it. Unknown gaps are taken as 0.1 mm (assumed, a typical solder joint).</p>
+"""),
+    ("Heatsinks", """
+<p>Any part can have a heatsink: select it on the Parts tab and press <i>Heatsink…</i>
+(or double-click its Heatsink cell), or use <i>Heatsink…</i> in editor mode's part panel.
+A sink is one temperature, joined to what it sits on through its <b>interface</b> (a
+resistance, or a thickness and conductivity; 0.1 mm at 1 W/m·K is assumed when you give
+neither) and the <b>spreading</b> resistance of its base when the part is smaller than it
+(Lee et al. 1995, exact series), and losing heat to the air around it and by radiation.</p>
+<p><b>Mounted on its case</b>: joined to the part's case node, which needs its θJC (pick the
+package or enter θJC and θJB); without one it takes heat from the part's body, or from
+the board under the part (the Checklist says so). <b>Board-mounted</b>: the part itself is
+the heatsink (a clip-on or board-level extrusion), joined to the copper under its pads;
+give it no power.</p>
+<p>How it reaches the air: <b>Rated</b> takes the data sheet's θSA, and its curve against
+air speed when you give one (used in moving air; the single θSA otherwise). <b>Plate
+fins</b> and <b>pin fins</b> are computed from the shape: Teertstra et al.'s channel model
+for plate fins in moving air, Bar-Cohen and Rohsenow's in still air, cylinders for pins,
+with fin efficiency and radiation from the sink's envelope. Against a manufacturer's
+ratings (docs/validation.md) the plate-fin model came within 8 % ducted and within 6 %
+in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
+some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
+use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
+<p>The <b>library</b> holds manufacturers' rated sinks with their sources; pick one to fill
+the dialog. <b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
+sink's model. <b>Also on</b> lists other parts the same sink sits on (a bar along a row of
+TO-220s), each joined through its own interface. The interface can come from the library
+of materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
+its maker's effective value; <i>Still-air factor</i> corrects the still-air coefficient if
+you know the penalty for a sink lying flat.</p>
+<p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
+temperature; the Temperatures tab gives its temperature and the heat through it, and the
+part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink (the
+Scenarios tab's Heatsinks box).</p>
+"""),
+    ("Auto Setup", """
+<p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's sinks and
+thermal values; you review them and apply the ticked ones. It needs the schematic's pin
+names (an Altium project's compiled netlist, or a KiCad board's pin functions).</p>
+<p><b>From the design:</b> each rail a part has a supply-named pin on is a sink, its
+voltage from the rail's name (<kbd>+3V3</kbd> 3.3 V, <kbd>-12V</kbd> -12 V). A part with
+input and output pins (VIN, VOUT) on different rails, or input and switch pins (SW, LX)
+with an inductor to the output rail, is a regulator; its load is the sum of the sinks on
+its output rail, and it dissipates (Vin − Vout) × Iout + Vin × Iq (linear) or
+Pout × (1/η − 1) + Vin × Iq (switching).</p>
+<p><b>From a data-sheet folder</b> (PDFs, matched by part number, file name first): each
+sink's worst-case current, the largest value in the electrical characteristics' supply
+current rows that name that supply (sleep and shutdown rows are not used; a per-channel
+figure is multiplied by the channels the title gives); a switcher's efficiency (else
+85 %, assumed); θJC(top), θJB and θJC(bottom) from the thermal information table, in the
+column whose package matches the footprint (choose another in the review); and Tj max,
+the recommended operating maximum where given, else the absolute maximum. Every value
+shows the data-sheet text it came from; values not found are left for you.</p>
+<p>Values you entered by hand are kept unless you tick <i>Replace</i>; values Auto Setup
+set show as <i>from the data sheet</i> and become yours when you edit them. Data sheets
+are laid out for people, so check what it found.</p>
+"""),
+    ("Stackup", """
+<p>Every ply of the stackup with its thermal conductivity in the plane of the board and
+through it. Copper uses the conductor of the Conditions tab; laminate and soldermask
+plies use the material you choose, or the default dielectric. The published FR-4
+values in FYTA's library conduct about three times better in-plane than through the
+thickness (0.81 / 0.29 and 1.06 / 0.34 W/(m·K)), and they differ from each other: choose
+the laminate maker's value where you know it. A thickness
+can be overridden (✎).</p>
+"""),
+    ("Conditions", """
+<p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
+(Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
+hot-face-up and hot-face-down plate correlations with the length scale area / perimeter,
+for a vertical board Churchill and Chu's correlation. <b>Forced</b> uses the flat-plate
+correlation with the air speed along the board. <b>Fixed</b> uses your coefficients.
+These correlations are empirical fits for isolated flat plates; their error on a
+real board (in an enclosure, near other boards, with components in the air flow) is
+not quantified by FYTA and can be tens of percent.</p>
+<p><b>Moving air</b>: its <i>direction</i> in the board's plane (0° along +x, 90° along
++y) sets the length the flat-plate correlation uses and which parts are downstream. Give
+it as a speed, or as a fan's <i>volume flow through a duct</i> (speed = flow / duct
+area). The bottom face can have its own speed. <i>Local coefficient</i> replaces the
+plate's average with the local one along the flow (Incropera eq. 7.23 / 7.36): highest at
+the leading edge, so a part near it runs cooler than the average says. <i>Air warms
+along the board</i> follows the air in strips along the flow, in a channel of the height
+you give over each face (to the lid, or the next card): each strip carries the heat of
+the board, the parts and the heatsinks under it, so parts downstream see warmer air. The
+strips do not mix with each other; nothing models blockage or wakes behind tall parts.</p>
+<p><b>Radiation</b> is to surroundings at ambient, as a black enclosure, or at their own
+temperature (an enclosure's walls); emissivity 0.9 suits soldermask and laminate. It is
+often as large as natural convection. <b>Altitude</b> thins the air: convection weakens
+(Re with the pressure, Ra with its square; ISA atmosphere).</p>
+<p><b>A fan</b>: give its data-sheet curve (flow and static pressure) and the system's
+resistance as one point (its pressure drop at a flow; it rises with the flow squared). FYTA
+finds where they meet (the operating point) and the speed in the duct from it.</p>
+<p><b>Sideways mixing</b> lets the warming air spread across the flow (a plume widens as
+√(2 × mixing × distance)); <b>wakes</b> lower the coefficient up to 2 heights behind a part
+taller than 1 mm (the recirculation) and raise it where the flow reattaches, falling back
+over 4 more heights. The distances follow wall-mounted cube studies; the factors, and the
+mixing length, are assumptions to set to what you know.</p>
+<p><b>Enclosure</b>: the board in a box. All its heat leaves through the walls (natural
+convection and radiation inside and out) and any air through the box (vents, or the fan's
+flow), so the box's air, one temperature, follows from the power. The board sees that air
+and radiates to the walls; part margins are still judged against the room.</p>
+<p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
+or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
+standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
+gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The face there
+loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
+editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
+shown.</p>
+<p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
+assumed unless you set it). The <b>mesh</b> follows every copper edge and is fine near
+the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
+copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
+triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
+the mesh</i> chooses. Messages lists how long each stage of a run took.</p>
+"""),
+    ("Temperatures", """
+<p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
+over the rise its limit allows, (Tj - ambient) / (Tj max - ambient): over 100 % fails,
+85 % and over warns. <b>Model</b> says what produced the number: <i>FEM</i> the board
+model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
+<p><b>Where the heat goes</b> splits the power between convection and radiation from each
+face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
+mesh and solver, and every assumption the numbers rest on.</p>
+<p>When the setup changes the results stay on screen marked <i>out of date</i> until you
+run again.</p>
+<p><b>Each part's heat routes</b> (the columns after Power): the net heat leaving the
+part's footprint off its case top, down the vias inside the footprint, through the
+laminate under it, off the board's face there, and sideways in the copper (the rest).
+<b>Via share</b> is the part of its power its vias carry: how much they do. These are net
+flows, so a neighbour's heat passing through mixes in.</p>
+<p><b>ΨJT and ΨJB</b> are the JEDEC characterisation parameters (JESD51-2A) of each part
+with a junction model, as mounted on <i>this</i> board: (Tj - T case) / power and
+(Tj - T board) / power, where T board is read on the lead's pad at the middle of the
+package's longest side, as JESD51-8 places the thermocouple. They turn a measurement into a
+junction temperature: Tj = T measured + Ψ × power. Unlike θ values they depend on the board,
+so they differ from the data sheet's (its JEDEC board, still air); the cell's tooltip gives
+the data sheet's value where the package library has one. ΨJB is close to the data sheet
+for leaded parts; ΨJT comes from the two-resistor model's single case node, which runs
+almost at the junction's temperature, so it is smaller than the data sheet's and only its
+size is meaningful.</p>
+"""),
+    ("Scenarios", """
+<p>What-if versions of the setup, each solved and compared part by part with the design
+as it is. A scenario changes only what it lists: conditions you tick (ambient, air,
+radiation, via plating ...), every part's power by a factor or single parts' power and
+package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
+layers made solid over the whole board, and arrays of thermal vias through the board
+under a part's largest pad.</p>
+<p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
+date) and lists each part's temperature before and after. When vias are the only change,
+the summary gives the change per via. <b>Show on Board</b> colours the board by the
+scenario's change from the design (see <i>Board</i>). Scenarios are saved in the project
+file; the design
+is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
+there already).</p>
+"""),
+    ("Accuracy", """
+<p>The board model is a finite-element model of the copper layers as conducting sheets
+joined through the laminate and the vias. On closed-form cases (a slab, a fin, an
+annular fin, a convecting and radiating plate, spreading from a small source in a thin
+plate) it agrees to better than 0.2 %, and with FYPA's thermal solver to 0.04 % on a
+shared case. Spreading through a thick slab needs the slab cut into several sheets: with
+eight it matches the exact answer to 0.1 %. On a JEDEC 2s2p test board its θJA came
+within about 20 % of the data sheets for most packages checked; see
+<kbd>docs/validation.md</kbd>.</p>
+<p>The answer is only as good as its inputs: the convection coefficients (empirical
+correlations, error not quantified here), the laminate's conductivity, the package model
+(typically 10-30 %, ROHM), and the power you enter. FYTA is a design-aid tool: treat its results as guidance and validate against
+measurement.</p>
+"""),
+    ("Command line", """
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><kbd>FYTA.py summary &lt;design&gt;</kbd></td><td>Layers, stackup, parts and
+outline</td></tr>
+<tr><td><kbd>FYTA.py stackup &lt;design&gt;</kbd></td><td>Plies and their thermal
+materials</td></tr>
+<tr><td><kbd>FYTA.py parts &lt;design&gt;</kbd></td><td>Each part's power and package
+model, with their sources</td></tr>
+<tr><td><kbd>FYTA.py gaps &lt;design&gt;</kbd></td><td>The Checklist</td></tr>
+<tr><td><kbd>FYTA.py run &lt;design&gt; [--power U1=0.8] [--ambient 40]</kbd></td>
+<td>Solve: temperatures and margins</td></tr>
+<tr><td><kbd>FYTA.py scenarios &lt;design&gt; [--name N] [--json]</kbd></td><td>Solve
+the saved scenarios and compare each with the design as it is</td></tr>
+<tr><td><kbd>FYTA.py autosetup &lt;design&gt; [--datasheets DIR] [--apply]
+[--overwrite] [--json]</kbd></td><td>Auto Setup: each part's sinks and thermal values;
+--apply writes them to the project file</td></tr>
+<tr><td><kbd>FYTA.py report &lt;design&gt; -o report.html|.pdf [--scenarios]</kbd></td>
+<td>The report (with the scenarios solved, if asked)</td></tr>
+<tr><td><kbd>FYTA.py import-gerber FILES… -o board.fyta</kbd></td><td>A design from
+Gerber, drill and job files</td></tr>
+<tr><td><kbd>FYTA.py import-placement &lt;design&gt; pnp.csv [--bom bom.csv]</kbd></td>
+<td>Add a pick-and-place file's parts as placed parts</td></tr>
+<tr><td><kbd>FYTA.py gui [&lt;design&gt;]</kbd></td><td>This window</td></tr>
+</table>
+<p><kbd>run</kbd> and <kbd>gaps</kbd> take <kbd>--json</kbd>: the whole result as one
+JSON document on standard output (progress on standard error). With
+<kbd>--fail-exit</kbd> <kbd>run</kbd> exits with status 1 when a part is over its limit
+(<kbd>--fail-on-warn</kbd>: also over 85 % or unmodelled), for scripts and CI. A missing
+design exits with 2.</p>
+"""),
+)
+
+
+def help_html(expanded: set[str], sections=None) -> str:
+    """The page: only the titles in *expanded* show their body; each heading
+    is a ``toggle:<title>`` link (``toggle:*`` all, ``toggle:-`` none).
+    *sections* defaults to FYTA's."""
+    sections = SECTIONS if sections is None else sections
+    t = _T()
+    link = f"color:{t['accent']}; text-decoration:none;"
+    parts = [_style(),
+             f"<p class='muted'><a href='toggle:*' style='{link}'>Expand all</a> "
+             f"&nbsp;&middot;&nbsp; <a href='toggle:-' style='{link}'>Collapse all</a></p>"]
+    for title, body in sections:
+        is_open = title in expanded
+        arrow = "&#9662;" if is_open else "&#9656;"
+        parts.append(f"<h2><a href='toggle:{title}' style='color:{t['fg_strong']};"
+                     f" text-decoration:none;'>{arrow} {title}</a></h2>")
+        if is_open:
+            parts.append(body)
+    return "".join(parts)
+
+
+class HelpTab(QWidget):
+    """Collapsible help sections (*sections* as ``(title, html)``);
+    *expanded* opens to start."""
+
+    def __init__(self, parent=None, *, sections=None, expanded: set[str] | None = None) -> None:
+        super().__init__(parent)
+        self.sections = SECTIONS if sections is None else sections
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        self.expanded: set[str] = set(expanded) if expanded is not None else {"Getting started"}
+        self.browser = QTextBrowser()
+        self.browser.setOpenExternalLinks(False)
+        self.browser.setOpenLinks(False)
+        self.browser.anchorClicked.connect(self._on_anchor)
+        t = _T()
+        self.browser.setStyleSheet(
+            f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; }}")
+        self.browser.setHtml(help_html(self.expanded, self.sections))
+        lay.addWidget(self.browser)
+
+    def _on_anchor(self, url) -> None:
+        href = url.toString()
+        if not href.startswith("toggle:"):
+            return
+        key = href[len("toggle:"):]
+        if key == "*":
+            self.expanded = {title for title, _ in self.sections}
+        elif key == "-":
+            self.expanded = set()
+        else:
+            self.expanded ^= {key}
+        bar = self.browser.verticalScrollBar()
+        pos = bar.value()
+        self.browser.setHtml(help_html(self.expanded, self.sections))
+        bar.setValue(pos)

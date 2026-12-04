@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- FYTA mark (chosen 4 Dec 2026, option "Diamondback"). Nine diamond scales
+     shaded as a board's thermal map: one hot part at the centre and the heat
+     it spreads to its neighbours, in the hot-to-cool ramp of the old chip mark.
+     Drawn by fyta/viewer/logo.py (paint_mark), which must match this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="450" height="450" viewBox="0 0 450 450">
+<defs><radialGradient id="g" cx="0" cy="0" r="176" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e8261b"/><stop offset="0.26" stop-color="#ff7a1a"/><stop offset="0.48" stop-color="#ffe14d"/><stop offset="0.72" stop-color="#00a6d6"/><stop offset="1" stop-color="#1b2a8c"/></radialGradient></defs>
+<g transform="translate(225 225) rotate(45)" fill="url(#g)" stroke="#000" stroke-width="10"><rect x="-132" y="-132" width="80" height="80" rx="15"/><rect x="-132" y="-40" width="80" height="80" rx="15"/><rect x="-132" y="52" width="80" height="80" rx="15"/><rect x="-40" y="-132" width="80" height="80" rx="15"/><rect x="-40" y="-40" width="80" height="80" rx="15"/><rect x="-40" y="52" width="80" height="80" rx="15"/><rect x="52" y="-132" width="80" height="80" rx="15"/><rect x="52" y="-40" width="80" height="80" rx="15"/><rect x="52" y="52" width="80" height="80" rx="15"/></g>
+</svg>

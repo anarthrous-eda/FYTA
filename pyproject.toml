@@ -1,8 +1,8 @@
-# Project + tooling configuration for HETA, set up the way FYPA's is.
+# Project + tooling configuration for FYTA, set up the way FYPA's is.
 #
-# HETA is run from the working copy (HETA.py + the heta/ package) rather than
+# FYTA is run from the working copy (FYTA.py + the fyta/ package) rather than
 # installed. `[project]` exists so uv can resolve the dependency tree;
-# `[tool.uv] package = false` tells uv not to build HETA itself as a wheel.
+# `[tool.uv] package = false` tells uv not to build FYTA itself as a wheel.
 #
 # Day-to-day commands:
 #   uv sync                  # runtime + dev deps (default)
@@ -13,11 +13,11 @@
 # Dependencies are added when a phase needs them, at the same pins FYPA uses.
 
 [project]
-name = "heta"
+name = "fyta"
 version = "0.0.0"
-description = "Hotspot & Electro-Thermal Analyser - PCB thermal analysis for Altium and KiCad designs."
+description = "FEM Ψ-parameter Thermal Analyser - PCB thermal analysis for Altium and KiCad designs."
 license = "AGPL-3.0-or-later"
-# altium_monkey pins `>=3.12,<3.13`; HETA tracks the same window (as FYPA).
+# altium_monkey pins `>=3.12,<3.13`; FYTA tracks the same window (as FYPA).
 requires-python = ">=3.12,<3.13"
 dependencies = [
     # --- Altium project parser (same release as FYPA) ---
@@ -26,19 +26,19 @@ dependencies = [
     "shapely==2.1.2",
     # shapely's array dependency, pinned to FYPA's version.
     "numpy==2.2.3",
-    # --- Per-(layer, net) copper polygons (heta/geometry, from FYPA) ---
+    # --- Per-(layer, net) copper polygons (fyta/geometry, from FYPA) ---
     # In-process Clipper2 union, the fast path of the copper fuse; shapely
     # is the fallback.
     "pyclipr==0.1.8",
-    # --- Gerber + Excellon import (heta/importers/gerber), FYPA's pin ---
+    # --- Gerber + Excellon import (fyta/importers/gerber), FYPA's pin ---
     "gerbonara==1.5.0",
-    # --- Thermal FEM (heta/thermal): mesher and sparse solve, FYPA's pins ---
+    # --- Thermal FEM (fyta/thermal): mesher and sparse solve, FYPA's pins ---
     "triangle==20250106",
     "scipy==1.17.1",
     # Fast direct sparse solver (MKL PARDISO), as FYPA. Optional at run time:
-    # heta.thermal.solve falls back to scipy when it is absent.
+    # fyta.thermal.solve falls back to scipy when it is absent.
     "pypardiso==0.4.7",
-    # --- Design report PDF (Reports > Generate Report..., and `HETA report`) ---
+    # --- Design report PDF (Reports > Generate Report..., and `FYTA report`) ---
     "reportlab==4.4.4",
     # --- Qt + GUI (same releases as FYPA) ---
     "PySide6==6.11.1",
@@ -48,12 +48,12 @@ dependencies = [
     # Colour ramps, the hover-probe interpolator and the report's charts
     # (pulls Pillow, which FYPA's grid model rasterises coverage with).
     "matplotlib==3.10.9",
-    # --- Auto setup: reading data sheets (heta/autosetup), FYPA's pins ---
+    # --- Auto setup: reading data sheets (fyta/autosetup), FYPA's pins ---
     "pypdf==5.4.0",
     # AES decryption for pypdf: many vendor data sheets are encrypted against
     # editing / printing only (readable by anyone).
     "cryptography==44.0.2",
-    # --- STEP models of part bodies (heta.geometry.step_model) ---
+    # --- STEP models of part bodies (fyta.geometry.step_model) ---
     # OpenCASCADE's STEP reader and mesher, STEP -> GLB, prebuilt wheels.
     "cascadio==0.1.1",
 ]
@@ -83,7 +83,7 @@ build = [
 package = false
 
 [tool.pytest.ini_options]
-# Tests import `heta` and shell out to HETA.py, so the repo root must be on
+# Tests import `fyta` and shell out to FYTA.py, so the repo root must be on
 # sys.path.
 pythonpath = ["."]
 testpaths = ["tests"]
@@ -99,7 +99,7 @@ extend-exclude = [".venv", "build", "dist"]
 
 [tool.ruff.lint]
 # FYPA's rule set (bug-class checks plus comprehension / upgrade hygiene),
-# with flake8-bugbear on from the start since HETA has no legacy code of its
+# with flake8-bugbear on from the start since FYTA has no legacy code of its
 # own to clean up.
 select = ["F", "E4", "E9", "C4", "UP", "PIE", "B"]
 ignore = [
@@ -108,23 +108,23 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Modules copied from FYPA / TYSA: kept close to their originals so they can
-# be diffed against them. Lint them with FYPA's rules, not HETA's extras.
-"heta/importers/altium/extract.py" = ["B"]
-"heta/importers/kicad/*.py" = ["B"]
-"heta/units.py" = ["B"]
-"heta/geometry/*.py" = ["B"]
-"heta/viewer/fypa_copies/*.py" = ["B"]
-"heta/thermal/fypa_grid.py" = ["B"]
-"heta/importers/gerber/extract.py" = ["B"]
+# Modules copied from FYPA / FYSA: kept close to their originals so they can
+# be diffed against them. Lint them with FYPA's rules, not FYTA's extras.
+"fyta/importers/altium/extract.py" = ["B"]
+"fyta/importers/kicad/*.py" = ["B"]
+"fyta/units.py" = ["B"]
+"fyta/geometry/*.py" = ["B"]
+"fyta/viewer/fypa_copies/*.py" = ["B"]
+"fyta/thermal/fypa_grid.py" = ["B"]
+"fyta/importers/gerber/extract.py" = ["B"]
 
 [tool.ty.src]
 # FYPA excludes its importers and geometry from ty too (pre-typed code), and
-# its Qt modules (enum stubs). HETA's own modules are checked.
+# its Qt modules (enum stubs). FYTA's own modules are checked.
 exclude = [
-    "heta/importers/altium/extract.py",
-    "heta/geometry/altium_geometry.py",
-    "heta/viewer/fypa_copies/**",
-    "heta/viewer/recent_panel.py",   # adapted FYPA copy (short Qt enum names)
+    "fyta/importers/altium/extract.py",
+    "fyta/geometry/altium_geometry.py",
+    "fyta/viewer/fypa_copies/**",
+    "fyta/viewer/recent_panel.py",   # adapted FYPA copy (short Qt enum names)
     "tests/**",
 ]

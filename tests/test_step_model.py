@@ -1,4 +1,4 @@
-"""STEP part-body models (heta.geometry.step_model) on synthetic STEP files
+"""STEP part-body models (fyta.geometry.step_model) on synthetic STEP files
 written by tests/data/step/generate.py: units, axes, assembly transforms,
 surface metrics, winding repair, placement and the cache."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from heta.geometry import step_model as sm
+from fyta.geometry import step_model as sm
 
 DATA = Path(__file__).resolve().parent / "data" / "step"
 BOX = DATA / "box_10x6x2.step"  # x 5..15, y 3..9, z 1..3 mm

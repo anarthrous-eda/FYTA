@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from heta.parts import (
+from fyta.parts import (
     FROM_DESIGN,
     FROM_GUESS,
     FROM_LIBRARY,
@@ -39,7 +39,7 @@ def test_guess_package(fp, key):
 
 
 def test_origins_user_beats_design_beats_library():
-    params = {"HETA_POWER": "250mW", "HETA_THETA_JB": "20", "HETA_PACKAGE": "SOIC-8"}
+    params = {"FYTA_POWER": "250mW", "FYTA_THETA_JB": "20", "FYTA_PACKAGE": "SOIC-8"}
     r = resolve_part("U1", "SOIC-8", "TOP", True, params, PartSetup(theta_jc=10.0))
     assert (r.power_w, r.power_from) == (0.25, FROM_DESIGN)
     assert (r.theta_jc, r.theta_jc_from) == (10.0, FROM_USER)
@@ -63,7 +63,7 @@ def test_generic_power_parameter_is_not_read():
 
 
 def test_bad_parameter_is_noted():
-    r = resolve_part("U3", "X", "TOP", True, {"HETA_POWER": "lots"}, None)
+    r = resolve_part("U3", "X", "TOP", True, {"FYTA_POWER": "lots"}, None)
     assert r.power_w is None and r.notes
 
 

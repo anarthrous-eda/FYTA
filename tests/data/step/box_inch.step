@@ -1,7 +1,7 @@
 ISO-10303-21;
 HEADER;
-FILE_DESCRIPTION(('HETA synthetic test model'),'2;1');
-FILE_NAME('box_inch.step','2026-01-01T00:00:00',('HETA'),('HETA'),'tests/data/step/generate.py','HETA','');
+FILE_DESCRIPTION(('FYTA synthetic test model'),'2;1');
+FILE_NAME('box_inch.step','2026-01-01T00:00:00',('FYTA'),('FYTA'),'tests/data/step/generate.py','FYTA','');
 FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
 ENDSEC;
 DATA;

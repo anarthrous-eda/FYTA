@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from heta.thermal import materials as mt
+from fyta.thermal import materials as mt
 
 
 def test_every_material_has_a_source():

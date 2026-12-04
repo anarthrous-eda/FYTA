@@ -1,5 +1,5 @@
 """A JEDEC JESD51-7 high-effective-conductivity (2s2p) test board, built in
-code, for comparing HETA's junction temperatures with data-sheet theta_JA
+code, for comparing FYTA's junction temperatures with data-sheet theta_JA
 (docs/validation.md, "JEDEC theta_JA").
 
 The board, as vendor application notes summarise the standards (the JEDEC
@@ -30,7 +30,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-from heta.importers.altium.extract import (
+from fyta.importers.altium.extract import (
     Pt2D,
     RawPad,
     RawPcbComponent,
@@ -123,7 +123,7 @@ LANDS: dict[str, tuple[list[Land], bool]] = {
 def jedec_board(package: str, vias: bool | None = None):
     """The board with one part ``U1`` of *package* at its centre; *vias*
     overrides whether its exposed pad gets JESD51-5 vias."""
-    from heta.thermal import materials as mt
+    from fyta.thermal import materials as mt
     lands, default_vias = LANDS[package]
     vias = default_vias if vias is None else vias
     body = mt.packages()[package].body_mm or (3.0, 3.0)
@@ -165,12 +165,12 @@ def jedec_board(package: str, vias: bool | None = None):
 
 def theta_ja(package: str, *, exposed_pad_path: bool = True, rise_k: float = 40.0,
              mesh_max_area_mm2: float = 0.0, vias: bool | None = None) -> tuple[float, float, str]:
-    """``(HETA's theta_JA, the data sheet's, model level)``: U1 dissipating
+    """``(FYTA's theta_JA, the data sheet's, model level)``: U1 dissipating
     the power that gives about *rise_k* at the data sheet's theta_JA."""
-    from heta.analysis import run_analysis
-    from heta.copper import build_copper
-    from heta.settings import ThermalSettings
-    from heta.thermal import materials as mt
+    from fyta.analysis import run_analysis
+    from fyta.copper import build_copper
+    from fyta.settings import ThermalSettings
+    from fyta.thermal import materials as mt
     pkg = mt.packages()[package]
     assert pkg.theta_ja is not None
     power = rise_k / pkg.theta_ja

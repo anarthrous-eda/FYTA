@@ -1,4 +1,4 @@
-"""HETA's junction temperature on a JEDEC JESD51-7 (2s2p) board in still air
+"""FYTA's junction temperature on a JEDEC JESD51-7 (2s2p) board in still air
 against the data sheets' theta_JA (docs/validation.md, "JEDEC theta_JA").
 
 This checks the whole chain - board model, convection, radiation and the

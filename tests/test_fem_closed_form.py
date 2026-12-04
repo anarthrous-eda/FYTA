@@ -13,10 +13,10 @@ import numpy as np
 import pytest
 import shapely
 
-from heta.thermal import closed_form as cf
-from heta.thermal.convection import FACE_VERTICAL, SIGMA_SB, radiation_h
-from heta.thermal.fem import H_FIXED, H_NATURAL, Face, FixedRegion, SheetLayer, ThermalModel
-from heta.thermal.mesh import build_mesh
+from fyta.thermal import closed_form as cf
+from fyta.thermal.convection import FACE_VERTICAL, SIGMA_SB, radiation_h
+from fyta.thermal.fem import H_FIXED, H_NATURAL, Face, FixedRegion, SheetLayer, ThermalModel
+from fyta.thermal.mesh import build_mesh
 
 K_CU = 390.0
 
@@ -216,7 +216,7 @@ def test_spreading_in_a_thin_plate():
 
 
 def slab_case(n_layers: int, max_area: float = 0.05) -> tuple[float, float]:
-    """``(HETA's mean source rise, the exact series')`` for a 1.6 mm thick
+    """``(FYTA's mean source rise, the exact series')`` for a 1.6 mm thick
     disc of k = 1 W/mK, r 20 mm, a 1 mm source on top, h = 10 below: the
     disc cut into *n_layers* sheets (the layered model's representation of
     through-thickness spreading). Each sheet's node stands for its

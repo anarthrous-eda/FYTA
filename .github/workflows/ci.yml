@@ -9,7 +9,7 @@ on:
 
 jobs:
   lint-and-test:
-    # Windows matches HETA's target platform.
+    # Windows matches FYTA's target platform.
     runs-on: windows-latest
 
     steps:

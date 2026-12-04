@@ -170,14 +170,14 @@ def x2_set(tmp_path_factory) -> list[Path]:
 
 @pytest.fixture(scope="module")
 def x2_board(x2_set, tmp_path_factory):
-    from heta.board import load_board
-    from heta.importers.gerber import create_gerber_design
-    out = create_gerber_design(x2_set, x2_set[0].parent / "board.heta")
+    from fyta.board import load_board
+    from fyta.importers.gerber import create_gerber_design
+    out = create_gerber_design(x2_set, x2_set[0].parent / "board.fyta")
     return load_board(out, use_cache=False)
 
 
 def test_classification(x2_set):
-    from heta.importers.gerber.design import (
+    from fyta.importers.gerber.design import (
         FROM_JOB,
         ROLE_COMPONENT_TOP,
         ROLE_DRILL,
@@ -197,7 +197,7 @@ def test_classification(x2_set):
 
 
 def test_x2_without_job_reads_file_functions(x2_set):
-    from heta.importers.gerber.design import FROM_X2, classify_paths
+    from fyta.importers.gerber.design import FROM_X2, classify_paths
     got, job, _ = classify_paths([p for p in x2_set if p.suffix != ".gbrjob"])
     roles = {c.path.name: (c.role, c.source) for c in got}
     assert job is None
@@ -206,8 +206,8 @@ def test_x2_without_job_reads_file_functions(x2_set):
 
 
 def test_design_file(x2_set, x2_board):
-    from heta.importers.design_source import is_design_path, kind_of_path
-    from heta.project_file import ProjectFile, load_beside
+    from fyta.importers.design_source import is_design_path, kind_of_path
+    from fyta.project_file import ProjectFile, load_beside
     path = x2_board.path
     assert is_design_path(path) and kind_of_path(path) == "gerber"
     pf = ProjectFile.load(path)
@@ -217,16 +217,16 @@ def test_design_file(x2_set, x2_board):
     assert raw["gerber"]["files"][0] == "board-a.gbr"          # relative on disk
     assert raw["gerber"]["soldermask_mm"] == {"top": 0.02, "bottom": 0.02}
     assert load_beside(path).gerber["roles"] == pf.gerber["roles"]
-    from heta.importers.gerber.design import gerber_source_files
+    from fyta.importers.gerber.design import gerber_source_files
     assert {p.name for p in gerber_source_files(path)} == {p.name for p in x2_set}
     # A project file beside another design is not a design.
-    other = path.with_name("other.heta")
+    other = path.with_name("other.fyta")
     ProjectFile(design_path=str(path.with_name("other.PrjPcb"))).save(other)
     assert not is_design_path(other)
 
 
 def test_copper_vias_outline(x2_board):
-    from heta.copper import build_copper
+    from fyta.copper import build_copper
     b = x2_board
     assert b.kind == "gerber"
     x = b.extract
@@ -298,7 +298,7 @@ def test_component_body(x2_board):
 
 
 def test_autosetup_sees_pin_names(x2_board):
-    from heta.autosetup.design import design_parts
+    from fyta.autosetup.design import design_parts
     parts = {p.designator: p for p in design_parts(x2_board)}
     u1 = parts["U1"]
     assert u1.mpn == "TPS62840DLCR"
@@ -306,9 +306,9 @@ def test_autosetup_sees_pin_names(x2_board):
 
 
 def test_plain_rs274x(tmp_path):
-    from heta.board import load_board
-    from heta.importers.gerber import create_gerber_design
-    from heta.importers.gerber.design import ROLE_DRILL, ROLE_OUTLINE, classify_paths
+    from fyta.board import load_board
+    from fyta.importers.gerber import create_gerber_design
+    from fyta.importers.gerber.design import ROLE_DRILL, ROLE_OUTLINE, classify_paths
     files = {"board.GTL": top_copper(False), "board.GBL": bottom_copper(False),
              "board.GKO": profile(False), "board.drl": drill(False)}
     paths = []
@@ -323,7 +323,7 @@ def test_plain_rs274x(tmp_path):
          "dielectric_thickness_mm": 1.5},
         {"layer_id": 32, "name": "BOTTOM", "copper_thickness_mm": 0.035,
          "dielectric_thickness_mm": 0.0}])
-    assert out.suffix == ".heta"
+    assert out.suffix == ".fyta"
     b = load_board(out, use_cache=False)
     assert b.components == () and b.nets == ()
     assert len(b.extract.vias) == 2
@@ -333,27 +333,27 @@ def test_plain_rs274x(tmp_path):
 
 
 def test_bad_mapping_refused(tmp_path):
-    from heta.importers.gerber import create_gerber_design
+    from fyta.importers.gerber import create_gerber_design
     p = tmp_path / "top.gtl"
     p.write_text(top_copper(False), encoding="ascii")
     with pytest.raises(ValueError, match="Bottom copper"):
-        create_gerber_design([p], tmp_path / "x.heta")
+        create_gerber_design([p], tmp_path / "x.fyta")
 
 
 def test_cache_and_stamp(x2_set, tmp_path, monkeypatch):
     """The extract is cached; the copper cache's stamp follows the Gerber
-    files, not the .heta (which changes whenever a setup is saved)."""
-    from heta.board import load_board
-    from heta.importers.gerber import create_gerber_design
-    from heta.importers.gerber.design import EXTRACT_CACHE_NAME, INPUTS_STAMP_NAME
-    monkeypatch.setattr("heta.board.CACHE_ROOT", tmp_path / "cache")
-    out = create_gerber_design(x2_set, tmp_path / "cached.heta")
+    files, not the .fyta (which changes whenever a setup is saved)."""
+    from fyta.board import load_board
+    from fyta.importers.gerber import create_gerber_design
+    from fyta.importers.gerber.design import EXTRACT_CACHE_NAME, INPUTS_STAMP_NAME
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
+    out = create_gerber_design(x2_set, tmp_path / "cached.fyta")
     b1 = load_board(out)
     stamp = Path(b1.extract.pcbdoc_path)
     assert stamp.name == INPUTS_STAMP_NAME
     assert (stamp.parent / EXTRACT_CACHE_NAME).is_file()
     t1 = stamp.stat().st_mtime_ns
-    from heta.project_file import ProjectFile
+    from fyta.project_file import ProjectFile
     pf = ProjectFile.load(out)
     pf.parts = {"U1": {"power_w": 0.5}}
     pf.save(out)
@@ -364,9 +364,9 @@ def test_cache_and_stamp(x2_set, tmp_path, monkeypatch):
 
 
 def test_analysis_solves(x2_board):
-    from heta.analysis import run_analysis
-    from heta.copper import build_copper
-    from heta.project_file import ProjectFile
+    from fyta.analysis import run_analysis
+    from fyta.copper import build_copper
+    from fyta.project_file import ProjectFile
     copper = build_copper(x2_board)
     pf = ProjectFile(design_path=str(x2_board.path), source_kind="gerber")
     pf.parts = {"U1": {"power_w": 0.5, "package": "SOT-223"}}
@@ -379,8 +379,8 @@ def test_analysis_solves(x2_board):
 def test_import_dialog_offscreen(x2_set, tmp_path):
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
-    from heta.importers.gerber.design import ROLE_COMPONENT_TOP
-    from heta.viewer.gerber_import import STEP_REVIEW, GerberImportWizard
+    from fyta.importers.gerber.design import ROLE_COMPONENT_TOP
+    from fyta.viewer.gerber_import import STEP_REVIEW, GerberImportWizard
     w = GerberImportWizard(None)
     w.files_page.add_files(list(x2_set))
     roles = dict(w.files_page.assignments())
@@ -390,9 +390,9 @@ def test_import_dialog_offscreen(x2_set, tmp_path):
     assert [r.copper_thickness_mm for r in rows] == pytest.approx([0.07, 0.035])
     assert rows[0].dielectric_thickness_mm == pytest.approx(1.44)
     w._go_to(STEP_REVIEW)
-    out = w.write_design(tmp_path / "from_dialog.heta")
+    out = w.write_design(tmp_path / "from_dialog.fyta")
     assert out is not None and out.is_file()
-    from heta.project_file import ProjectFile
+    from fyta.project_file import ProjectFile
     assert ProjectFile.load(out).gerber["stackup"][0]["name"] == "F.Cu"
     w.deleteLater()
     app.processEvents()

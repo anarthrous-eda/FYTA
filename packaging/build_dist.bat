@@ -2,7 +2,7 @@
 setlocal EnableDelayedExpansion
 
 echo =========================================
-echo   HETA  --  Build Distribution
+echo   FYTA  --  Build Distribution
 echo =========================================
 echo.
 
@@ -41,7 +41,7 @@ REM `uv run` ensures the synced .venv interpreter is used regardless of which
 REM shell / activation state the script was launched from.
 echo Running PyInstaller ...
 echo.
-uv run pyinstaller "%~dp0HETA.spec"
+uv run pyinstaller "%~dp0FYTA.spec"
 
 if errorlevel 1 (
     echo.
@@ -53,21 +53,21 @@ if errorlevel 1 (
 
 REM Copy README into the dist folder so it travels with the zip
 if exist "README.md" (
-    copy /y "README.md" "dist\HETA\README.md" >nul
+    copy /y "README.md" "dist\FYTA\README.md" >nul
 )
 
 REM Remove the intermediate build folder -- not needed for distribution
 echo Removing intermediate build folder...
 if exist build rmdir /s /q build
 
-REM Package dist\HETA\ into a single zip for sharing
+REM Package dist\FYTA\ into a single zip for sharing
 echo Creating distribution zip...
-if exist "dist\HETA.zip" del /q "dist\HETA.zip"
+if exist "dist\FYTA.zip" del /q "dist\FYTA.zip"
 
-REM Kill any HETA.exe instances from a previous run -- they hold
+REM Kill any FYTA.exe instances from a previous run -- they hold
 REM _internal\base_library.zip open and the archiver can't read it
 REM while it's mapped into a live process.
-taskkill /f /im HETA.exe >nul 2>&1
+taskkill /f /im FYTA.exe >nul 2>&1
 
 REM Compress-Archive fails on the first file lock it hits (no internal
 REM retry), and Windows Defender often holds freshly written files for
@@ -75,13 +75,13 @@ REM a few seconds after PyInstaller finishes. Retry up to 5 times with
 REM a short wait so a transient scan doesn't kill the whole build.
 set ZIP_TRIES=0
 :zip_retry
-powershell -NoProfile -Command "Compress-Archive -Path 'dist\HETA' -DestinationPath 'dist\HETA.zip' -Force"
+powershell -NoProfile -Command "Compress-Archive -Path 'dist\FYTA' -DestinationPath 'dist\FYTA.zip' -Force"
 if not errorlevel 1 goto zip_done
 set /a ZIP_TRIES+=1
 if !ZIP_TRIES! geq 5 (
-    echo ERROR: Failed to create dist\HETA.zip after 5 attempts
-    echo Possible cause: a process is holding a file under dist\HETA\ open
-    echo ^(running HETA.exe, Windows Defender scan, Explorer preview pane^).
+    echo ERROR: Failed to create dist\FYTA.zip after 5 attempts
+    echo Possible cause: a process is holding a file under dist\FYTA\ open
+    echo ^(running FYTA.exe, Windows Defender scan, Explorer preview pane^).
     pause ^& exit /b 1
 )
 echo   zip attempt !ZIP_TRIES! failed, retrying...
@@ -96,12 +96,12 @@ REM the folder partially populated.
 echo Cleaning staging folder...
 set RM_TRIES=0
 :rm_retry
-if not exist "dist\HETA" goto rm_done
-rmdir /s /q "dist\HETA" 2>nul
-if not exist "dist\HETA" goto rm_done
+if not exist "dist\FYTA" goto rm_done
+rmdir /s /q "dist\FYTA" 2>nul
+if not exist "dist\FYTA" goto rm_done
 set /a RM_TRIES+=1
 if !RM_TRIES! geq 5 (
-    echo WARNING: Could not fully remove dist\HETA -- leaving leftovers.
+    echo WARNING: Could not fully remove dist\FYTA -- leaving leftovers.
     goto rm_done
 )
 timeout /t 2 /nobreak >nul
@@ -112,12 +112,12 @@ echo.
 echo =========================================
 echo   BUILD COMPLETE
 echo.
-echo   Distribution zip:  dist\HETA.zip
+echo   Distribution zip:  dist\FYTA.zip
 echo.
-echo   To distribute: send dist\HETA.zip.
+echo   To distribute: send dist\FYTA.zip.
 echo   The recipient extracts the zip and
-echo   runs HETA.exe inside the extracted
-echo   HETA folder. README.md is included.
+echo   runs FYTA.exe inside the extracted
+echo   FYTA folder. README.md is included.
 echo =========================================
 echo.
 pause

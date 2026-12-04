@@ -1,12 +1,12 @@
-# HETA - Hotspot & Electro-Thermal Analyser
+# FYTA - FEM Ψ-parameter Thermal Analyser
 
-**Free, open-source thermal analysis for PCBs.** HETA reads an Altium or
+**Free, open-source thermal analysis for PCBs.** FYTA reads an Altium or
 KiCad design (or a set of Gerber files) directly and shows you how hot the board gets, where, and how
 much margin each part's junction has, in still or moving air.
 
-![HETA board view](screenshots/viewer.png)
+![FYTA board view](screenshots/viewer.png)
 
-> **Disclaimer:** HETA is a design-aid tool. Treat its results as guidance
+> **Disclaimer:** FYTA is a design-aid tool. Treat its results as guidance
 > and validate against measurement. See [Validation](docs/validation.md) for
 > how the solver compares with closed-form answers, and what has not been
 > validated yet.
@@ -20,7 +20,7 @@ much margin each part's junction has, in still or moving air.
   into a relief where each hotspot is a peak.
 - **Heat flow and power density** views that show the paths the heat takes.
 - **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
-  HETA estimates its junction temperature and the share of its thermal budget
+  FYTA estimates its junction temperature and the share of its thermal budget
   it uses, and flags parts over their limit or over 85 % of it. A part with an
   exposed pad or tab and a θJC(bottom) is joined to that pad instead.
 - **Supply sinks and Auto Setup**: a part's power can be one figure or the sum
@@ -77,9 +77,9 @@ much margin each part's junction has, in still or moving air.
 Every number says which model produced it: *FEM* (the board model) or
 *FEM + 2R* (with the part's package model).
 
-HETA is the third tool in a family with
+FYTA is the third tool in a family with
 [FYPA](https://github.com/anarthrous-eda/FYPA) (power integrity) and
-[TYSA](https://github.com/anarthrous-eda/TYSA) (signal integrity), and looks
+[FYSA](https://github.com/anarthrous-eda/FYSA) (signal integrity), and looks
 and works like them. It is standalone: it reads designs itself and needs
 neither installed. It uses
 [altium_monkey](https://github.com/wavenumber-eng/altium_monkey) to read
@@ -89,11 +89,11 @@ read Gerber files and [cascadio](https://github.com/trimesh/cascadio)
 
 ## Download
 
-HETA has no release yet. Run it from source (below).
+FYTA has no release yet. Run it from source (below).
 
-When there is one, it will be a Windows zip, `HETA_v<version>.zip`, on the
-[releases page](https://github.com/anarthrous-eda/HETA/releases): extract it
-somewhere permanent and double-click `HETA.exe`.
+When there is one, it will be a Windows zip, `FYTA_v<version>.zip`, on the
+[releases page](https://github.com/anarthrous-eda/FYTA/releases): extract it
+somewhere permanent and double-click `FYTA.exe`.
 
 ## Quick start
 
@@ -111,7 +111,7 @@ somewhere permanent and double-click `HETA.exe`.
    each part's margin, each layer's hotspot and where the heat goes.
 
 The *Checklist* tab lists what is still assumed. Everything you enter is saved
-in `<design>.heta` beside the design; your design files are never changed.
+in `<design>.fyta` beside the design; your design files are never changed.
 
 To try it without your own board, open *File > Open Example* (the public
 Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).
@@ -120,25 +120,30 @@ Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).
 
 | | |
 |---|---|
-| [Validation](docs/validation.md) | HETA against closed-form answers and FYPA's grid solver; what is not validated yet |
+| [Validation](docs/validation.md) | FYTA against closed-form answers and FYPA's grid solver; what is not validated yet |
 | [Developer guide](docs/developer-guide.md) | Architecture, building the executable, releases |
 | Help tab | In the application: every tab, the model and its accuracy |
 
 ## Setting up in the schematic instead
 
 Instead of the Parts tab, give a part these parameters in the schematic;
-HETA reads them on every load, and an entry on the Parts tab overrides them:
+FYTA reads them on every load, and an entry on the Parts tab overrides them:
 
 | Parameter | Example | Meaning |
 |---|---|---|
-| `HETA_POWER` | `0.75W`, `750mW` | Power the part dissipates |
-| `HETA_PACKAGE` | `SOT-223` | A package from the library |
-| `HETA_THETA_JC` | `15 C/W` | Junction to the top of the case |
-| `HETA_THETA_JB` | `22 C/W` | Junction to the board |
-| `HETA_TJ_MAX` | `125C` | Maximum junction temperature |
+| `FYTA_POWER` | `0.75W`, `750mW` | Power the part dissipates |
+| `FYTA_PACKAGE` | `SOT-223` | A package from the library |
+| `FYTA_THETA_JC` | `15 C/W` | Junction to the top of the case |
+| `FYTA_THETA_JB` | `22 C/W` | Junction to the board |
+| `FYTA_TJ_MAX` | `125C` | Maximum junction temperature |
 
 A generic `Power` parameter is deliberately not read: it often means
 something else (a rating, a supply).
+
+FYTA was called HETA before. Parameters named `HETA_POWER`, `HETA_PACKAGE`
+and so on are still read when there is no `FYTA_` parameter of the same name,
+and a `<design>.heta` project file is still opened (the next save writes
+`<design>.fyta`).
 
 ## How it models the board
 
@@ -156,16 +161,16 @@ loses heat from its top and sides; the board under it is covered and, for parts
 without a two-resistor model, joined to it across the air gap.
 
 Laminate conductivity, the convection coefficient and the package model
-dominate the accuracy. HETA says which values it assumed, and the report
+dominate the accuracy. FYTA says which values it assumed, and the report
 lists them. [docs/validation.md](docs/validation.md) checks the model against
 exact solutions (including spreading from a small source, in a thin plate
 and through a thick disc), against FYPA's grid solver, and against data-sheet
-θJA on a JEDEC JESD51-7 board, where HETA comes within 0 to −19 % for leaded
+θJA on a JEDEC JESD51-7 board, where FYTA comes within 0 to −19 % for leaded
 packages and −4 to +25 % for exposed-pad packages with vias.
 
 ## Running from source
 
-HETA uses [uv](https://docs.astral.sh/uv/) for dependency and Python-version
+FYTA uses [uv](https://docs.astral.sh/uv/) for dependency and Python-version
 management. Install uv once (Windows):
 
 ```sh
@@ -179,8 +184,8 @@ winget install astral-sh.uv          # or: pip install uv
 Then clone and sync:
 
 ```sh
-git clone git@github.com:anarthrous-eda/HETA.git
-cd HETA
+git clone git@github.com:anarthrous-eda/FYTA.git
+cd FYTA
 uv sync
 ```
 
@@ -193,8 +198,8 @@ uv sync
 Day-to-day commands:
 
 ```sh
-uv run python HETA.py                                 # the launcher
-uv run python HETA.py gui path\to\YourBoard.PrjPcb   # open a design
+uv run python FYTA.py                                 # the launcher
+uv run python FYTA.py gui path\to\YourBoard.PrjPcb   # open a design
 uv run pytest                                         # tests
 uv run ruff check .                                   # lint
 uv run ty check                                       # type check
@@ -203,17 +208,17 @@ uv run ty check                                       # type check
 ## Command line
 
 ```sh
-python HETA.py summary YourBoard.PrjPcb     # layers, stackup, parts, outline
-python HETA.py stackup YourBoard.PrjPcb     # plies and their thermal materials
-python HETA.py parts   YourBoard.PrjPcb     # each part's power and package model, with sources
-python HETA.py gaps    YourBoard.PrjPcb     # the Checklist
-python HETA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
-python HETA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
-python HETA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
-python HETA.py report  YourBoard.PrjPcb -o report.html   # or .pdf; --scenarios adds them
-python HETA.py import-gerber *.gbr *.drl board.gbrjob -o Board.heta   # a design from Gerbers
-python HETA.py import-placement Board.heta pnp.csv --bom bom.csv      # add parts from a PnP file
-python HETA.py gui     [YourBoard.PrjPcb]   # the viewer
+python FYTA.py summary YourBoard.PrjPcb     # layers, stackup, parts, outline
+python FYTA.py stackup YourBoard.PrjPcb     # plies and their thermal materials
+python FYTA.py parts   YourBoard.PrjPcb     # each part's power and package model, with sources
+python FYTA.py gaps    YourBoard.PrjPcb     # the Checklist
+python FYTA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
+python FYTA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
+python FYTA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
+python FYTA.py report  YourBoard.PrjPcb -o report.html   # or .pdf; --scenarios adds them
+python FYTA.py import-gerber *.gbr *.drl board.gbrjob -o Board.fyta   # a design from Gerbers
+python FYTA.py import-placement Board.fyta pnp.csv --bom bom.csv      # add parts from a PnP file
+python FYTA.py gui     [YourBoard.PrjPcb]   # the viewer
 ```
 
 `run` uses the setup saved beside the design and takes overrides for one
@@ -233,4 +238,4 @@ with 2.
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the code
-HETA copies from FYPA and TYSA and the sources of its data.
+FYTA copies from FYPA and FYSA and the sources of its data.

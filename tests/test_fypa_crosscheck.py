@@ -8,16 +8,16 @@ import numpy as np
 import pytest
 import shapely
 
-from heta.thermal.fem import H_FIXED, Face, SheetLayer, ThermalModel
-from heta.thermal.fypa_grid import ThermalLayer, build_thermal_board
-from heta.thermal.mesh import build_mesh
+from fyta.thermal.fem import H_FIXED, Face, SheetLayer, ThermalModel
+from fyta.thermal.fypa_grid import ThermalLayer, build_thermal_board
+from fyta.thermal.mesh import build_mesh
 
 K_CU, K_XY, K_Z = 386.0, 0.81, 0.29
 T_CU, T_LAM, H = 0.035, 1.5, 10.0
 SIDE, PATCH = 60.0, 5.0
 
 
-def _heta(patch: shapely.Polygon) -> tuple[float, float, float]:
+def _fyta(patch: shapely.Polygon) -> tuple[float, float, float]:
     board = shapely.box(0, 0, SIDE, SIDE)
     # The heated patch's edge must be a mesh edge: mesh with it as an extra
     # "layer", then drop that layer.
@@ -65,7 +65,7 @@ def _fypa(cell: float) -> tuple[float, float, float]:
 def test_solid_plane_agrees_with_fypa_grid():
     lo, hi = (SIDE - PATCH) / 2, (SIDE + PATCH) / 2
     patch = shapely.box(lo, lo, hi, hi)
-    h_peak, h_mean, h_bot = _heta(patch)
+    h_peak, h_mean, h_bot = _fyta(patch)
     f_peak, f_mean, f_bot = _fypa(0.5)
     # Energy balance fixes the mean in both (P / (2 h A) over both faces).
     assert h_mean == pytest.approx(f_mean, rel=0.01)

@@ -1,4 +1,4 @@
-"""Print the numbers of docs/validation.md: HETA's finite-element model
+"""Print the numbers of docs/validation.md: FYTA's finite-element model
 against closed-form solutions, FYPA's grid solver and data-sheet theta_JA on
 a JEDEC board, using the very cases the tests check
 (tests/test_fem_closed_form.py, tests/test_fypa_crosscheck.py,
@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 import shapely  # noqa: E402
 
-from heta.thermal import closed_form as cf  # noqa: E402
-from heta.thermal.fem import FACE_VERTICAL, H_NATURAL, FixedRegion  # noqa: E402
+from fyta.thermal import closed_form as cf  # noqa: E402
+from fyta.thermal.fem import FACE_VERTICAL, H_NATURAL, FixedRegion  # noqa: E402
 from tests.test_fem_closed_form import (  # noqa: E402
     FIN_XS,
     K_CU,
@@ -29,16 +29,16 @@ from tests.test_fem_closed_form import (  # noqa: E402
     _uniform_heat,
     slab_case,
 )
-from tests.test_fypa_crosscheck import _fypa, _heta  # noqa: E402
+from tests.test_fypa_crosscheck import _fypa, _fyta  # noqa: E402
 
 
-def row(name: str, heta: float, ref: float, unit: str) -> None:
-    err = 100.0 * (heta / ref - 1.0) if ref else float("nan")
-    print(f"| {name} | {heta:.6g} | {ref:.6g} | {unit} | {err:+.3f} % |")
+def row(name: str, fyta: float, ref: float, unit: str) -> None:
+    err = 100.0 * (fyta / ref - 1.0) if ref else float("nan")
+    print(f"| {name} | {fyta:.6g} | {ref:.6g} | {unit} | {err:+.3f} % |")
 
 
 def main() -> None:
-    print("| Case | HETA | Reference | Unit | Error |")
+    print("| Case | FYTA | Reference | Unit | Error |")
     print("|---|---|---|---|---|")
     plate = shapely.box(0, 0, 50, 50)
     m = _sheet_model(plate, h_top=7.0, h_bot=4.0, max_area=4.0)
@@ -85,7 +85,7 @@ def main() -> None:
         cf.isothermal_plate_rise(2.0, 0.01, FACE_VERTICAL, FACE_VERTICAL, 0.1, 25.0, 0.9), "K")
 
     print()
-    print("| Spreading | HETA | Reference | Unit | Error |")
+    print("| Spreading | FYTA | Reference | Unit | Error |")
     print("|---|---|---|---|---|")
     m, src = _disc_source_model(40.0, 2.0, 1, K_CU * 35e-6, 0.0, 10.0, 10.0, 0.1, 1.0)
     r = m.solve(25.0)
@@ -98,12 +98,12 @@ def main() -> None:
         row(f"Thick disc, {n} sheet(s), mesh {area} mm², mean source rise", got, exact, "K")
 
     print()
-    print("| FYPA cross-check (60 mm, 2 layers, 5 mm 1 W patch) | HETA | FYPA 1 mm | "
+    print("| FYPA cross-check (60 mm, 2 layers, 5 mm 1 W patch) | FYTA | FYPA 1 mm | "
           "FYPA 0.5 mm | FYPA 0.25 mm |")
     print("|---|---|---|---|---|")
     patch = shapely.box(27.5, 27.5, 32.5, 32.5)
     t0 = time.perf_counter()
-    h = _heta(patch)
+    h = _fyta(patch)
     fy = {c: _fypa(c) for c in (1.0, 0.5, 0.25)}
     names = ("Top peak rise, K", "Top mean rise, K", "Bottom peak rise, K")
     for i, n in enumerate(names):
@@ -117,7 +117,7 @@ def main() -> None:
 def jedec() -> None:
     from tests.jedec_board import LANDS, theta_ja
     print()
-    print("| Package (JESD51-7, still air) | Data sheet θJA | HETA θJA | Error | Model | "
+    print("| Package (JESD51-7, still air) | Data sheet θJA | FYTA θJA | Error | Model | "
           "All-pads θJB path |")
     print("|---|---|---|---|---|---|")
     for pkg, (_lands, vias) in LANDS.items():

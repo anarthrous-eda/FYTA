@@ -1,17 +1,17 @@
-# Copied from TYSA (github.com/anarthrous-eda/TYSA) tests/conftest.py at commit
-# 4999f4b, with names changed for HETA. AGPL-3.0-or-later; see NOTICE.
+# Copied from FYSA (github.com/anarthrous-eda/FYSA) tests/conftest.py at commit
+# 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 from __future__ import annotations
 
 import os
 
-# As heta/__init__.py: one OpenBLAS thread (set before anything imports numpy).
+# As fyta/__init__.py: one OpenBLAS thread (set before anything imports numpy).
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 
-from heta.board import Board, load_board  # noqa: E402
+from fyta.board import Board, load_board  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SANDBOX = REPO / "ExampleDesigns" / "Sandbox" / "Sandbox.PrjPcb"

@@ -36,8 +36,8 @@ def design(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def window(qapp, design):
-    from heta.viewer.window import HetaWindow
-    w = HetaWindow()
+    from fyta.viewer.window import FytaWindow
+    w = FytaWindow()
     w.show()
     w.open_design(design)
     assert w.wait_loaded(120000)
@@ -69,17 +69,17 @@ def _row(table, text: str) -> int:
 def test_launcher(qapp):
     from PySide6.QtWidgets import QLabel
 
-    from heta.viewer.launcher import LauncherWindow
+    from fyta.viewer.launcher import LauncherWindow
     lw = LauncherWindow()
     texts = " ".join(lab.text() for lab in lw.findChildren(QLabel))
-    assert "Hotspot &amp; Electro-Thermal Analyser" in texts
+    assert "FEM Ψ-parameter Thermal Analyser" in texts
     assert lw.findChild(QLabel, "heroBoard") is not None
     lw.close()
 
 
 def test_load_and_before_run(window):
     w = window
-    assert w.windowTitle().startswith("HETA -- ")
+    assert w.windowTitle().startswith("FYTA -- ")
     assert len(w.layers_panel.eyes) == 2
     assert w.layers_panel.list.count() == 3           # All layers + 2
     assert w.analysis is None
@@ -96,7 +96,7 @@ def test_enter_power_and_run(window, design):
     r = _row(t, "U1")
     t.item(r, w.parts_tab.C_P).setText("750mW")
     assert w.project.parts["U1"]["power_w"] == pytest.approx(0.75)
-    assert design.with_suffix(".heta").exists()        # saved beside the design
+    assert design.with_suffix(".fyta").exists()        # saved beside the design
     assert any(p.designator == "U1" and p.dissipates for p in w.parts)
     w.run()
     # FYPA's solve dialog: modal, with Cancel, closed when the run ends.
@@ -175,12 +175,12 @@ def test_enter_power_and_run(window, design):
 
 
 def test_physical_layers_panel(window):
-    """TYSA's Physical layers rows: eye, transparency and wire / solid style
+    """FYSA's Physical layers rows: eye, transparency and wire / solid style
     the 3D view; a row click makes the layer active; Shift+click isolates."""
     w = window
     p, v, gl = w.layers_panel, w.view, w.view.viewer
     assert w.analysis is not None
-    assert p.colours == ["#ff0000", "#0000ff"]          # TYSA's top / bottom
+    assert p.colours == ["#ff0000", "#0000ff"]          # FYSA's top / bottom
     w.view3d_act.setChecked(True)
     assert gl._mesh_ranges is None and gl._pending_alpha is None
     p.eyes[1].setVisibleState(False)                     # hide the bottom layer
@@ -225,10 +225,10 @@ def test_physical_layers_panel(window):
 
 def test_physical_layers_saved_in_project(window, design):
     """The panel's state goes into the project's viewer settings by layer
-    name, is written to the .heta shortly after, and comes back on load."""
-    from heta.project_file import ProjectFile
-    from heta.viewer.layers_panel import LayersPanel
-    from heta.viewer.window import LAYERS_KEY
+    name, is written to the .fyta shortly after, and comes back on load."""
+    from fyta.project_file import ProjectFile
+    from fyta.viewer.layers_panel import LayersPanel
+    from fyta.viewer.window import LAYERS_KEY
     w = window
     p = w.layers_panel
     top, bottom = p.names
@@ -240,7 +240,7 @@ def test_physical_layers_saved_in_project(window, design):
     assert st == {"hidden": [top], "steps": {bottom: 4}, "wire": [bottom], "active": bottom}
     assert w._layers_save_timer.isActive()
     w._flush_layers_save()
-    assert ProjectFile.load(design.with_suffix(".heta")).viewer_settings[LAYERS_KEY] == st
+    assert ProjectFile.load(design.with_suffix(".fyta")).viewer_settings[LAYERS_KEY] == st
     # Restored on a fresh panel; unknown names are ignored.
     q = LayersPanel()
     q.set_layers([top, bottom])
@@ -281,7 +281,7 @@ def test_package_gives_junction(window):
 
 
 def test_report_from_window(window, tmp_path):
-    from heta.report import build_report, write_report
+    from fyta.report import build_report, write_report
     w = window
     rep = build_report(w.board, w.project, analysis=w.analysis, shapes=w.copper.shapes)
     assert len(rep.figures) == 2
@@ -293,8 +293,8 @@ def test_report_from_window(window, tmp_path):
 
 
 def test_scenarios_tab(window, design):
-    from heta.project_file import ProjectFile
-    from heta.scenarios import ViaArray
+    from fyta.project_file import ProjectFile
+    from fyta.scenarios import ViaArray
     w = window
     tab = w.scenarios_tab
     s = tab.new_scenario("Hot day")
@@ -303,7 +303,7 @@ def test_scenarios_tab(window, design):
     spin.setValue(55.0)
     assert s.conditions["ambient_c"] == 55.0
     tab.add_vias(ViaArray("U1", 2, 2, 1.0, 0.3))
-    saved = ProjectFile.load(design.with_suffix(".heta"))
+    saved = ProjectFile.load(design.with_suffix(".fyta"))
     assert saved.what_ifs[0]["name"] == "Hot day"
     assert saved.what_ifs[0]["via_arrays"][0]["designator"] == "U1"
     tab.run()
@@ -315,7 +315,7 @@ def test_scenarios_tab(window, design):
     # On the board: the scenario, as its change from the design.
     import numpy as np
 
-    from heta.viewer.board_view import MODE_CHANGE, MODE_TEMPERATURE
+    from fyta.viewer.board_view import MODE_CHANGE, MODE_TEMPERATURE
     assert tab.board_btn.isEnabled() and w.source_combo.count() == 2
     tab.board_btn.click()
     v = w.view
@@ -345,7 +345,7 @@ def test_scenarios_tab(window, design):
     assert "ambient_c" not in s.conditions and s.id not in tab.results
     assert w._shown is None and w.source_combo.count() == 1 and v.base is None
     # The routes show on the Temperatures tab.
-    from heta.analysis import ROUTE_KEYS
+    from fyta.analysis import ROUTE_KEYS
     t = w.temps_tab.parts
     col = w.temps_tab.C_ROUTES + ROUTE_KEYS.index("vias")
     assert t.item(0, col) is not None and t.item(0, col).text() != ""
@@ -354,7 +354,7 @@ def test_scenarios_tab(window, design):
 def test_supply_sinks_and_auto_setup(window):
     from PySide6.QtCore import Qt
 
-    from heta.parts import FROM_SINKS
+    from fyta.parts import FROM_SINKS
     w = window
     tab = w.parts_tab
     t = tab.table
@@ -389,7 +389,7 @@ def test_supply_sinks_and_auto_setup(window):
 
 
 def test_ics_only_filter(window):
-    from heta.viewer.prefs import load_ic_designators
+    from fyta.viewer.prefs import load_ic_designators
     w = window
     tab = w.parts_tab
     t = tab.table
@@ -498,8 +498,8 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     see the bodies in 3D."""
     from pathlib import Path
 
-    from heta.bodies import SOURCE_ASSIGNED, SOURCE_ENTERED
-    from heta.project_file import ProjectFile
+    from fyta.bodies import SOURCE_ASSIGNED, SOURCE_ENTERED
+    from fyta.project_file import ProjectFile
     w = window
     ed = w.editor
     gl = w.view.viewer
@@ -526,7 +526,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert any(c.designator == "PP1" for c in w.board.components)
     assert any(p.designator == "PP1" for p in w.parts)
     # Drawn (and boxed) before it has a power; editor mode outlines every part.
-    from heta.analysis import NO_POWER
+    from fyta.analysis import NO_POWER
     assert w.view.part_bodies["PP1"][2] == NO_POWER
     assert len(w.view.part_bodies) == len(w.parts)
     assert len(gl._editor_selection_bboxes) == 1
@@ -542,7 +542,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     ed.apply()
     assert w.project.parts["PP1"]["power_w"] == pytest.approx(0.5)
     assert w.project.parts["PP1"]["body_height_mm"] == pytest.approx(1.5)
-    saved = ProjectFile.load(design.with_suffix(".heta"))
+    saved = ProjectFile.load(design.with_suffix(".fyta"))
     assert saved.placed_parts[0]["designator"] == "PP1"
     # Drag it: placed parts move.
     assert ed._hit_placed(x, y)
@@ -649,9 +649,9 @@ def test_heatsink_and_air_conditions(window):
     Conditions tab's airflow and chassis contacts saved and read back."""
     from PySide6.QtCore import Qt
 
-    from heta import heatsinks as hsm
-    from heta.heatsinks import Heatsink
-    from heta.viewer.heatsink_dialog import HeatsinkDialog
+    from fyta import heatsinks as hsm
+    from fyta.heatsinks import Heatsink
+    from fyta.viewer.heatsink_dialog import HeatsinkDialog
     w = window
     saved = dict(w.project.thermal_settings)
     dlg = HeatsinkDialog("U1", None)
@@ -697,7 +697,7 @@ def test_heatsink_and_air_conditions(window):
     # The air temperature view and the flow arrows.
     import numpy as np
 
-    from heta.viewer.board_view import LEGEND_FLOW, MODE_AIR
+    from fyta.viewer.board_view import LEGEND_FLOW, MODE_AIR
     w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_AIR))
     assert w.view.mode == MODE_AIR
     air = w.view.field(MODE_AIR)
@@ -729,9 +729,9 @@ def test_coefficient_view_contacts_particles_and_box(window):
     library."""
     import numpy as np
 
-    from heta import heatsinks as hsm
-    from heta.viewer.board_view import LEGEND_CONTACT, LEGEND_PATHS, MODE_AIR, MODE_HTC
-    from heta.viewer.heatsink_dialog import HeatsinkDialog
+    from fyta import heatsinks as hsm
+    from fyta.viewer.board_view import LEGEND_CONTACT, LEGEND_PATHS, MODE_AIR, MODE_HTC
+    from fyta.viewer.heatsink_dialog import HeatsinkDialog
     w = window
     saved = dict(w.project.thermal_settings)
     w.project.parts.setdefault("U1", {})["power_w"] = 0.75
@@ -802,8 +802,8 @@ def test_outline_that_crosses_itself_by_nanometres():
     import numpy as np
     import shapely
 
-    from heta.thermal.build import _board_pieces, board_outline
-    from heta.viewer.board_view import BoardView
+    from fyta.thermal.build import _board_pieces, board_outline
+    from fyta.viewer.board_view import BoardView
 
     d = 1e-5
     pts = [(0, 0), (50, 0), (50, 40), (-d, 40), (0, 40 + d)]

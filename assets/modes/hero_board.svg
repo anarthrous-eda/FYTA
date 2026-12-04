@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="200" viewBox="0 0 480 200">
-  <!-- Board hero: a board's temperature in HETA's thermal ramp, hottest at
+  <!-- Board hero: a board's temperature in FYTA's thermal ramp, hottest at
        the regulator, spreading through the copper to a cooler part. -->
   <defs>
     <radialGradient id="hot" cx="150" cy="96" r="190" gradientUnits="userSpaceOnUse">

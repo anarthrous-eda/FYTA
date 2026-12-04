@@ -1,82 +1,82 @@
-HETA - Hotspot & Electro-Thermal Analyser
+FYTA - FEM Ψ-parameter Thermal Analyser
 Copyright (C) 2026 CuTree Designs
 
 Licensed under the GNU Affero General Public License, version 3 or later.
 See LICENSE for the full text.
 
-HETA is standalone: it carries its own copies of the code below and does not
-import, run or drive FYPA or TYSA. Each copied file names its source, the
+FYTA is standalone: it carries its own copies of the code below and does not
+import, run or drive FYPA or FYSA. Each copied file names its source, the
 commit it was copied at and any change in its header.
 
 ================================================================================
 Code from FYPA
 ================================================================================
 
-Parts of HETA are copied from FYPA, the FEM Y-parameter Power Analyser
+Parts of FYTA are copied from FYPA, the FEM Y-parameter Power Analyser
 (https://github.com/anarthrous-eda/FYPA). FYPA is Copyright (C) 2025 CuTree
 Designs and its contributors, and is licensed under the GNU Affero General
 Public License v3.0 or later.
 
 Copied directly from FYPA at commit e37b443:
 
-  heta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py
-  heta/viewer/fypa_copies/scale_controls.py <- fypa/viewer/scale_controls.py
-  heta/viewer/fypa_copies/relief_axis.py   <- fypa/viewer/relief_axis.py
-  heta/viewer/fypa_copies/solve_progress.py <- fypa/viewer/solve_worker.py
+  fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py
+  fyta/viewer/fypa_copies/scale_controls.py <- fypa/viewer/scale_controls.py
+  fyta/viewer/fypa_copies/relief_axis.py   <- fypa/viewer/relief_axis.py
+  fyta/viewer/fypa_copies/solve_progress.py <- fypa/viewer/solve_worker.py
                                               (_SolveProgressUpdater, the solve
                                               dialog's driver)
-  heta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
+  fyta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
                                               a cross-check in the tests)
-  heta/importers/gerber/extract.py         <- fypa/gerber/extract.py (X2 attribute
+  fyta/importers/gerber/extract.py         <- fypa/gerber/extract.py (X2 attribute
                                               harvest added)
-  heta/importers/gerber/__init__.py        <- fypa/gerber/__init__.py (adapted)
-  heta/importers/gerber/loader.py          <- fypa/gerber/loader.py (part)
-  heta/importers/gerber/design.py          <- fypa/gerber/import_ui.py (the
+  fyta/importers/gerber/__init__.py        <- fypa/gerber/__init__.py (adapted)
+  fyta/importers/gerber/loader.py          <- fypa/gerber/loader.py (part)
+  fyta/importers/gerber/design.py          <- fypa/gerber/import_ui.py (the
                                               mapping rules and stackup defaults;
-                                              the rest is HETA's)
-  heta/viewer/gerber_import.py             <- fypa/gerber/import_ui.py and
+                                              the rest is FYTA's)
+  fyta/viewer/gerber_import.py             <- fypa/gerber/import_ui.py and
                                               fypa/viewer/gerber_import_wizard.py
                                               (adapted)
   assets/icon_editmode.svg                 <- assets/icon_editmode.svg (a Font
                                               Awesome Free icon, CC BY 4.0: see
                                               Third-party components)
 
-Copied from FYPA by way of TYSA (each header names the FYPA file and commit;
+Copied from FYPA by way of FYSA (each header names the FYPA file and commit;
 most at a2c931c):
 
-  heta/importers/altium/extract.py     <- fypa/altium/extract.py
-  heta/importers/altium/variants.py    <- fypa/altium/variants.py
-  heta/importers/kicad/__init__.py     <- fypa/kicad/__init__.py
-  heta/importers/kicad/extract.py      <- fypa/kicad/extract.py
-  heta/importers/kicad/schematic_nets.py <- fypa/kicad/schematic_nets.py
-  heta/importers/kicad/sexpr.py        <- fypa/kicad/sexpr.py
-  heta/importers/kicad/variants.py     <- fypa/kicad/variants.py
-  heta/importers/design_source.py      <- fypa/design_source.py (part)
-  heta/importers/_cache_io.py          <- fypa/cli.py (part)
-  heta/units.py                        <- fypa/altium/annotations.py (part)
-  heta/netclass.py                     <- fypa/autosetup/nets.py (part)
-  heta/geometry/altium_geometry.py     <- fypa/altium_geometry.py
-  heta/geometry/_clipper_fuse.py       <- fypa/_clipper_fuse.py
-  heta/log_buffer.py                   <- fypa/log_buffer.py (e37b443)
-  heta/viewer/fypa_copies/theme.py     <- fypa/viewer/theme.py
-  heta/viewer/fypa_copies/numeric.py   <- fypa/viewer/numeric.py
-  heta/viewer/fypa_copies/table_filter.py <- fypa/viewer/table_filter.py
-  heta/viewer/fypa_copies/table_export.py <- fypa/viewer/table_export.py
-  heta/viewer/fypa_copies/widgets.py   <- fypa/viewer/widgets.py
-  heta/viewer/fypa_copies/via_kinds.py <- fypa/via_kinds.py
-  heta/viewer/fypa_copies/spacemouse_nav.py <- fypa/spacemouse_nav.py
-  heta/viewer/fypa_copies/navlib_camera.py  <- fypa/navlib_camera.py
-  heta/viewer/fypa_copies/tab_strip.py <- fypa/viewer/tab_strip.py
-  heta/viewer/fypa_copies/toast.py     <- fypa/viewer/toast.py (9a991e6)
-  heta/viewer/prefs.py                 <- fypa/viewer/prefs.py (part, adapted)
-  heta/viewer/recent_panel.py          <- fypa/viewer/recent_panel.py (adapted)
-  heta/viewer/messages_tab.py          <- fypa/viewer/tabs/messages.py (adapted)
-  heta/viewer/assets.py (Win32 icon functions) <- fypa/viewer/assets.py (part)
-  heta/viewer/help_tab.py (layout and style) <- fypa/viewer/tabs/help.py
-  heta/report/html.py (stylesheet)     <- fypa/report/html.py (_CSS)
+  fyta/importers/altium/extract.py     <- fypa/altium/extract.py
+  fyta/importers/altium/variants.py    <- fypa/altium/variants.py
+  fyta/importers/kicad/__init__.py     <- fypa/kicad/__init__.py
+  fyta/importers/kicad/extract.py      <- fypa/kicad/extract.py
+  fyta/importers/kicad/schematic_nets.py <- fypa/kicad/schematic_nets.py
+  fyta/importers/kicad/sexpr.py        <- fypa/kicad/sexpr.py
+  fyta/importers/kicad/variants.py     <- fypa/kicad/variants.py
+  fyta/importers/design_source.py      <- fypa/design_source.py (part)
+  fyta/importers/_cache_io.py          <- fypa/cli.py (part)
+  fyta/units.py                        <- fypa/altium/annotations.py (part)
+  fyta/netclass.py                     <- fypa/autosetup/nets.py (part)
+  fyta/geometry/altium_geometry.py     <- fypa/altium_geometry.py
+  fyta/geometry/_clipper_fuse.py       <- fypa/_clipper_fuse.py
+  fyta/log_buffer.py                   <- fypa/log_buffer.py (e37b443)
+  fyta/viewer/fypa_copies/theme.py     <- fypa/viewer/theme.py
+  fyta/viewer/fypa_copies/numeric.py   <- fypa/viewer/numeric.py
+  fyta/viewer/fypa_copies/table_filter.py <- fypa/viewer/table_filter.py
+  fyta/viewer/fypa_copies/table_export.py <- fypa/viewer/table_export.py
+  fyta/viewer/fypa_copies/widgets.py   <- fypa/viewer/widgets.py
+  fyta/viewer/fypa_copies/via_kinds.py <- fypa/via_kinds.py
+  fyta/viewer/fypa_copies/spacemouse_nav.py <- fypa/spacemouse_nav.py
+  fyta/viewer/fypa_copies/navlib_camera.py  <- fypa/navlib_camera.py
+  fyta/viewer/fypa_copies/tab_strip.py <- fypa/viewer/tab_strip.py
+  fyta/viewer/fypa_copies/toast.py     <- fypa/viewer/toast.py (9a991e6)
+  fyta/viewer/prefs.py                 <- fypa/viewer/prefs.py (part, adapted)
+  fyta/viewer/recent_panel.py          <- fypa/viewer/recent_panel.py (adapted)
+  fyta/viewer/messages_tab.py          <- fypa/viewer/tabs/messages.py (adapted)
+  fyta/viewer/assets.py (Win32 icon functions) <- fypa/viewer/assets.py (part)
+  fyta/viewer/help_tab.py (layout and style) <- fypa/viewer/tabs/help.py
+  fyta/report/html.py (stylesheet)     <- fypa/report/html.py (_CSS)
 
 The example designs in ExampleDesigns/Sandbox and ExampleDesigns/KiCad_Sandbox
-are FYPA's public sandboxes (by way of TYSA).
+are FYPA's public sandboxes (by way of FYSA).
 
 FYPA contributors whose work is in the copied files (from FYPA's NOTICE and
 history):
@@ -95,58 +95,58 @@ Tomachie LLC
 * Includes: split internal plane support in fypa/altium/extract.py
 
 ================================================================================
-Code from TYSA
+Code from FYSA
 ================================================================================
 
-Parts of HETA are copied from TYSA, the Transmission-line Y-parameter Signal
-Analyser (https://github.com/anarthrous-eda/TYSA), at commit 4999f4b, with
-names changed for HETA. TYSA is Copyright (C) 2026 CuTree Designs and is
+Parts of FYTA are copied from FYSA, the FEM Y-parameter Signal
+Analyser (https://github.com/anarthrous-eda/FYSA), at commit 4999f4b, with
+names changed for FYTA. FYSA is Copyright (C) 2026 CuTree Designs and is
 licensed under the GNU Affero General Public License v3.0 or later.
 
-  heta/board.py, heta/stackup.py, heta/project_file.py (file handling),
-  heta/copper.py, heta/examples.py, heta/accuracy.py,
-  heta/importers/netclasses.py, heta/importers/__init__.py,
-  heta/viewer/app.py, heta/viewer/launcher.py (What-if mode removed),
-  heta/viewer/assets.py, heta/viewer/design_watch.py, heta/viewer/kpi.py,
-  heta/viewer/checklist_tab.py, heta/viewer/help_tab.py (HETA's own text),
-  heta/viewer/layers_panel.py (tysa/viewer/panels.py's LayersPanel and
-  style_list, and tysa/viewer/model.py's layer colours; adapted),
-  heta/report/__init__.py, heta/report/html.py and heta/report/pdf.py
-  (helpers; the sections are HETA's), tests/conftest.py,
+  fyta/board.py, fyta/stackup.py, fyta/project_file.py (file handling),
+  fyta/copper.py, fyta/examples.py, fyta/accuracy.py,
+  fyta/importers/netclasses.py, fyta/importers/__init__.py,
+  fyta/viewer/app.py, fyta/viewer/launcher.py (What-if mode removed),
+  fyta/viewer/assets.py, fyta/viewer/design_watch.py, fyta/viewer/kpi.py,
+  fyta/viewer/checklist_tab.py, fyta/viewer/help_tab.py (FYTA's own text),
+  fyta/viewer/layers_panel.py (fysa/viewer/panels.py's LayersPanel and
+  style_list, and fysa/viewer/model.py's layer colours; adapted),
+  fyta/report/__init__.py, fyta/report/html.py and fyta/report/pdf.py
+  (helpers; the sections are FYTA's), tests/conftest.py,
   tests/design_builder.py, packaging/, .github/workflows/
 
-The structure of these follows TYSA's equivalents (the content is HETA's):
-heta/checklist.py (tysa/readiness.py), heta/cli_json.py, heta/report/model.py,
-heta/viewer/window.py (the shell), heta/viewer/logo.py (drawing a mark with
+The structure of these follows FYSA's equivalents (the content is FYTA's):
+fyta/checklist.py (fysa/readiness.py), fyta/cli_json.py, fyta/report/model.py,
+fyta/viewer/window.py (the shell), fyta/viewer/logo.py (drawing a mark with
 QPainter because Qt's SVG renderer ignores clip paths),
-tools/build_logo_assets.py, heta/viewer/scenarios_tab.py (the layout of
-TYSA's tysa/viewer/whatif_tab.py: list, editor, results).
+tools/build_logo_assets.py, fyta/viewer/scenarios_tab.py (the layout of
+FYSA's fysa/viewer/whatif_tab.py: list, editor, results).
 
 From FYPA's auto setup (fypa/autosetup/, commit e37b443): the PDF matching
-and reading and the regulator facts in heta/autosetup/datasheets.py, the
-pin-name rules in heta/autosetup/pins.py, and the part-number keys and the
-pin-name join in heta/autosetup/design.py. The thermal table, junction limit
+and reading and the regulator facts in fyta/autosetup/datasheets.py, the
+pin-name rules in fyta/autosetup/pins.py, and the part-number keys and the
+pin-name join in fyta/autosetup/design.py. The thermal table, junction limit
 and supply-current parsers, the sinks and regulator-loss rules and the
-review dialog are HETA's.
+review dialog are FYTA's.
 
 The colour-scale strip pinned to the board view's corner and the legend
-chip's use in heta/viewer/window.py and heta/viewer/board_view.py follow
+chip's use in fyta/viewer/window.py and fyta/viewer/board_view.py follow
 FYPA's fypa/viewer/ui_build.py and probes.py (_position_scale_overlay) at
 e37b443. The relief view's controls, its outline and star placement and
-its hover ray pick (heta/viewer/window.py, heta/viewer/board_view.py)
+its hover ray pick (fyta/viewer/window.py, fyta/viewer/board_view.py)
 follow FYPA's fypa/viewer/ui_build.py, file_menu.py, viewport.py,
 render.py (_layer_boundary_edges) and probes.py (_relief_ray_hit) at
 e37b443; the relief preference follows fypa/viewer/prefs.py.
 
-Editor mode (heta/viewer/part_editor.py: the toggle pinned to the board
+Editor mode (fyta/viewer/part_editor.py: the toggle pinned to the board
 view's corner with its tools under it, the properties panel floating on the
 view's right edge, the editor look and the marquee and drag signals it uses
 in the GL viewer) follows FYPA's fypa/viewer/editor/mode.py and form.py at
 e37b443. Placing parts, their pads from the copper under them and the STEP
-model panel are HETA's.
+model panel are FYTA's.
 
-The Run and Stop icons in heta/viewer/logo.py (_shape_icon, run_icon,
-stop_icon) are copied from TYSA's tysa/prelayout/window.py.
+The Run and Stop icons in fyta/viewer/logo.py (_shape_icon, run_icon,
+stop_icon) are copied from FYSA's fysa/prelayout/window.py.
 
 ================================================================================
 Third-party components
@@ -157,21 +157,21 @@ altium_monkey - Altium PCB project parser
 --------------------------------------------------------------------------------
 * Upstream: https://github.com/wavenumber-eng/altium_monkey
 * License:  GNU Affero General Public License v3.0
-* Used by:  heta/importers/altium/extract.py (PyPI dependency, unmodified)
+* Used by:  fyta/importers/altium/extract.py (PyPI dependency, unmodified)
 
 --------------------------------------------------------------------------------
 gerbonara - Gerber and Excellon reader
 --------------------------------------------------------------------------------
 * Upstream: https://gitlab.com/gerbolyze/gerbonara
 * License:  Apache License 2.0
-* Used by:  heta/importers/gerber/ (PyPI dependency, unmodified)
+* Used by:  fyta/importers/gerber/ (PyPI dependency, unmodified)
 
 --------------------------------------------------------------------------------
 cascadio - STEP to mesh conversion
 --------------------------------------------------------------------------------
 * Upstream: https://github.com/trimesh/cascadio
 * License:  MIT, Copyright (c) 2024 Michael Dawson-Haggerty
-* Used by:  heta/geometry/step_model.py (PyPI dependency, unmodified)
+* Used by:  fyta/geometry/step_model.py (PyPI dependency, unmodified)
 
 --------------------------------------------------------------------------------
 Open CASCADE Technology (OCCT)
@@ -180,7 +180,7 @@ Open CASCADE Technology (OCCT)
 * License:  GNU Lesser General Public License v2.1 with the Open CASCADE
             Exception
 * Used by:  cascadio, which bundles OCCT's libraries as separate DLLs (kept
-            as separate, replaceable files in a HETA build). cascadio's wheel
+            as separate, replaceable files in a FYTA build). cascadio's wheel
             also bundles Microsoft's C++ runtime (msvcp140), under the Visual
             C++ Redistributable terms.
 
@@ -199,11 +199,11 @@ packages under their own licences.
 Data sources
 ================================================================================
 
-The material and package libraries (heta/data/materials.json and
-heta/data/packages.json) cite the source of every value beside it: the
+The material and package libraries (fyta/data/materials.json and
+fyta/data/packages.json) cite the source of every value beside it: the
 laminate and conductor makers' data sheets, published measurements, and the
 manufacturers' part data sheets the package examples are taken from. Values
-HETA assumes are marked as assumptions there.
+FYTA assumes are marked as assumptions there.
 
 The JEDEC JESD51-7 / JESD51-5 test board built in tests/jedec_board.py
 follows the summaries of those standards in vendor application notes
@@ -214,5 +214,5 @@ thermal addenda), cited in docs/validation.md. No JEDEC text is reproduced.
 License compatibility
 ================================================================================
 
-altium_monkey and the code copied from FYPA and TYSA are AGPL-3.0, so HETA is
+altium_monkey and the code copied from FYPA and FYSA are AGPL-3.0, so FYTA is
 distributed under AGPL-3.0-or-later.

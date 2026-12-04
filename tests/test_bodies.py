@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import shapely
 
-from heta.bodies import (
+from fyta.bodies import (
     DEFAULT_GAP_MM,
     SOURCE_ASSIGNED,
     SOURCE_ENTERED,
@@ -18,11 +18,11 @@ from heta.bodies import (
     part_bodies,
     resolve_model_path,
 )
-from heta.parts import PartSetup, resolve_parts
-from heta.placed import PlacedPart, placed_parts, with_placed_parts
-from heta.thermal.convection import gap_h
-from heta.thermal.fem import H_FIXED, Face, PartBody, SheetLayer, ThermalModel
-from heta.thermal.mesh import build_mesh
+from fyta.parts import PartSetup, resolve_parts
+from fyta.placed import PlacedPart, placed_parts, with_placed_parts
+from fyta.thermal.convection import gap_h
+from fyta.thermal.fem import H_FIXED, Face, PartBody, SheetLayer, ThermalModel
+from fyta.thermal.mesh import build_mesh
 
 STEP_DIR = Path(__file__).parent / "data" / "step"
 BOX_STEP = STEP_DIR / "box_10x6x2.step"     # x 5..15, y 3..9, z 1..3
@@ -99,8 +99,8 @@ def test_gap_h_is_air_conduction_plus_radiation():
 # --- readers --------------------------------------------------------------------
 
 def test_kicad_footprint_body():
-    from heta.importers.kicad import sexpr
-    from heta.importers.kicad.extract import _footprint_body
+    from fyta.importers.kicad import sexpr
+    from fyta.importers.kicad.extract import _footprint_body
     n = sexpr.parse('(footprint "SOIC-8" (layer "F.Cu") (at 10 20 90)'
                     ' (fp_rect (start -2 -3) (end 2 3) (stroke (width 0.05)) (layer "F.CrtYd"))'
                     ' (model "${KIPRJMOD}/m/SOIC-8.wrl" (offset (xyz 0 0 0))'
@@ -128,7 +128,7 @@ def test_altium_body_record_round_trip(tmp_path):
     from altium_monkey.altium_pcbdoc import AltiumPcbDoc
 
     from tests.conftest import SANDBOX
-    from heta.importers.altium.extract import extract_project
+    from fyta.importers.altium.extract import extract_project
 
     src = SANDBOX.parent
     for f in src.iterdir():
@@ -171,14 +171,14 @@ def _copper_point(board, lid: int = 1) -> tuple[float, float]:
 
 @pytest.fixture(scope="module")
 def kicad_with_copper(kicad_sandbox):
-    from heta.copper import build_copper
+    from fyta.copper import build_copper
     shapes = build_copper(kicad_sandbox).shapes
     kicad_sandbox.attach_copper(shapes)
     return kicad_sandbox, shapes
 
 
 def test_placed_part_pads_are_the_copper_under_it(kicad_with_copper):
-    from heta.thermal.build import part_shapes
+    from fyta.thermal.build import part_shapes
     board, _shapes = kicad_with_copper
     x, y = _copper_point(board)
     pp = PlacedPart("HX1", x, y, 4.0, 3.0, rotation_deg=30.0)
@@ -240,8 +240,8 @@ def test_entered_height_and_package_fallback(kicad_with_copper):
 def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
     """A placed, powered part with a STEP body solves, its body takes heat to
     the air, and the power balances."""
-    from heta.analysis import run_analysis
-    from heta.settings import ThermalSettings
+    from fyta.analysis import run_analysis
+    from fyta.settings import ThermalSettings
     board, shapes = kicad_with_copper
     x, y = _copper_point(board)
     b2 = with_placed_parts(board, [PlacedPart("HX1", x, y, 12.0, 8.0)])
@@ -262,7 +262,7 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
     steps = [m for k, m in heard if k == "detail" and "iteration" in str(m)]
     assert len(steps) == a.result.iterations
     # A cancel between solver iterations ends the solve.
-    from heta.analysis import Cancelled
+    from fyta.analysis import Cancelled
     calls: list[str] = []
 
     def cancel_after_first_step() -> bool:
@@ -291,7 +291,7 @@ def test_heat_region_and_area_weights():
     """A 10 x 10 mm body with a 2 mm margin is the central 6 x 6 mm; heat
     over a region splits by the area each triangle overlaps, exactly,
     whether or not the mesh follows the region's edges."""
-    from heta.thermal.build import area_weights, heat_region
+    from fyta.thermal.build import area_weights, heat_region
     body = shapely.box(0, 0, 10, 10)
     r = heat_region(body, 2.0)
     assert r is not None and r.bounds == pytest.approx((2, 2, 8, 8)) and r.area == 36.0
@@ -316,22 +316,22 @@ def test_heat_margin_is_for_placed_parts_only():
     """A placed part takes the user's margin; a design part ignores it (its
     heat goes in through its real pads), with a note, and the design's
     parameters give none."""
-    from heta.parts import FROM_USER, resolve_part
-    from heta.placed import PLACED_PARAM
+    from fyta.parts import FROM_USER, resolve_part
+    from fyta.placed import PLACED_PARAM
     s = PartSetup.from_dict({"power_w": 1.0, "heat_margin_mm": 2})
     assert s.heat_margin_mm == 2.0 and s.to_dict()["heat_margin_mm"] == 2.0
     r = resolve_part("PP1", "PLACED", "TOP", True, {PLACED_PARAM: "1"}, s)
     assert r.heat_margin_mm == 2.0 and r.heat_margin_from == FROM_USER
     r = resolve_part("U1", "QFN", "TOP", True, {}, s)
     assert r.heat_margin_mm is None and any("Heat margin not used" in n for n in r.notes)
-    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "1.5mm"}, None)
+    r = resolve_part("U1", "QFN", "TOP", True, {"FYTA_HEAT_MARGIN": "1.5mm"}, None)
     assert r.heat_margin_mm is None and not r.notes
 
 
 def _laminate_point(board, lid: int = 1, half: float = 5.5) -> tuple[float, float]:
     """The centre of a (2 half)-mm square on the board with no copper on
     layer *lid*."""
-    from heta.thermal.build import board_outline
+    from fyta.thermal.build import board_outline
     outline = board_outline(board)
     cu = shapely.union_all([g for (layer, _n), g in board.copper_shapes.items()
                             if layer == lid and not g.is_empty])
@@ -348,8 +348,8 @@ def test_heat_margin_spreads_the_heat(kicad_with_copper):
     """A 10 x 10 mm part placed on bare laminate: with no pads its heat is
     spread over its body (not one node); a margin spreads it over the
     centre only, which runs hotter, and the heat's centre stays put."""
-    from heta.analysis import run_analysis
-    from heta.settings import ThermalSettings
+    from fyta.analysis import run_analysis
+    from fyta.settings import ThermalSettings
     board, shapes = kicad_with_copper
     x, y = _laminate_point(board)
     b2 = with_placed_parts(board, [PlacedPart("HX1", x, y, 10.0, 10.0)])

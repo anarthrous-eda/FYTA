@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Board mark: a board tile with a hotspot in HETA's thermal ramp. -->
+  <!-- Board mark: a board tile with a hotspot in FYTA's thermal ramp. -->
   <defs>
     <radialGradient id="g" cx="32" cy="32" r="30" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#e8261b"/><stop offset="0.28" stop-color="#ff7a1a"/>

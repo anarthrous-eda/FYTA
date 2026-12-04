@@ -7,8 +7,8 @@ import shutil
 
 import pytest
 
-from heta.analysis import ROUTE_KEYS
-from heta.scenarios import Scenario, ViaArray, run_scenario, scenario_part_setups
+from fyta.analysis import ROUTE_KEYS
+from fyta.scenarios import Scenario, ViaArray, run_scenario, scenario_part_setups
 from tests.conftest import KICAD_SANDBOX
 
 MESH = 4.0
@@ -16,9 +16,9 @@ MESH = 4.0
 
 @pytest.fixture(scope="module")
 def sandbox():
-    from heta.board import load_board
-    from heta.copper import build_copper
-    from heta.project_file import ProjectFile
+    from fyta.board import load_board
+    from fyta.copper import build_copper
+    from fyta.project_file import ProjectFile
     board = load_board(KICAD_SANDBOX, use_cache=False)
     copper = build_copper(board)
     pf = ProjectFile(design_path=str(KICAD_SANDBOX))
@@ -29,7 +29,7 @@ def sandbox():
 
 @pytest.fixture(scope="module")
 def base(sandbox):
-    from heta.analysis import run_analysis
+    from fyta.analysis import run_analysis
     board, shapes, pf = sandbox
     return run_analysis(board, shapes, pf)
 
@@ -100,8 +100,8 @@ def test_thicker_copper_and_filled_layer(sandbox, base):
 
 
 def test_cli_scenarios_and_report(tmp_path, capsys):
-    from heta.cli import main
-    from heta.project_file import load_beside, save_beside
+    from fyta.cli import main
+    from fyta.project_file import load_beside, save_beside
     for f in KICAD_SANDBOX.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
@@ -134,7 +134,7 @@ def test_change_field_across_meshes():
 
     import numpy as np
 
-    from heta.viewer.board_view import change_field
+    from fyta.viewer.board_view import change_field
 
     def analysis(xy, tris, t):
         mesh = NS(xy=np.asarray(xy, float), tris=np.asarray(tris), n_nodes=len(xy))

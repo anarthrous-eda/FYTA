@@ -292,7 +292,7 @@ wheels = [
 ]
 
 [[package]]
-name = "heta"
+name = "fyta"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [

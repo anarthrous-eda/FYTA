@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 import shapely
 
-from heta import heatsinks as hsm
-from heta.enclosure import box_air
-from heta.fans import fan_pressure, operating_point, system_pressure
-from heta.heatsinks import Heatsink
-from heta.settings import ThermalSettings
-from heta.thermal.build import WAKE_DECAY_H, WAKE_RECIRC_H, wake_factors
-from heta.thermal.fem import H_FIXED, AirStream, Face, SinkLink, SinkNode
+from fyta import heatsinks as hsm
+from fyta.enclosure import box_air
+from fyta.fans import fan_pressure, operating_point, system_pressure
+from fyta.heatsinks import Heatsink
+from fyta.settings import ThermalSettings
+from fyta.thermal.build import WAKE_DECAY_H, WAKE_RECIRC_H, wake_factors
+from fyta.thermal.fem import H_FIXED, AirStream, Face, SinkLink, SinkNode
 from tests.test_heatsinks import _heat_patch, _plate
 
 # --- fans ---------------------------------------------------------------------------
@@ -242,14 +242,14 @@ def test_sink_shape_from_step(tmp_path):
 
 @pytest.fixture(scope="module")
 def d2pak():
-    from heta.copper import build_copper
+    from fyta.copper import build_copper
     from tests.jedec_board import jedec_board
     board = jedec_board("TO-263 (D2PAK)")
     return board, build_copper(board).shapes
 
 
 def _run(d2pak, **settings):
-    from heta.analysis import run_analysis
+    from fyta.analysis import run_analysis
     board, shapes = d2pak
     st = ThermalSettings(ambient_c=25.0, mesh_max_area_mm2=4.0, **settings)
     return run_analysis(board, shapes, None, settings=st,

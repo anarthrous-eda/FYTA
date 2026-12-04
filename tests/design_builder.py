@@ -1,5 +1,5 @@
-# Copied from TYSA (github.com/anarthrous-eda/TYSA) tests/design_builder.py at commit
-# 4999f4b, with names changed for HETA. AGPL-3.0-or-later; see NOTICE.
+# Copied from FYSA (github.com/anarthrous-eda/FYSA) tests/design_builder.py at commit
+# 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 """Build small synthetic designs in code, for tests that need parts or
 routing the shipped sandboxes don't have."""
 from __future__ import annotations
@@ -7,8 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from heta.board import Board
-from heta.importers.altium.extract import (
+from fyta.board import Board
+from fyta.importers.altium.extract import (
     NO_NET,
     NO_POLYGON,
     ExtractedProject,
@@ -67,7 +67,7 @@ class DesignBuilder:
         """A part with pins ``{pin: net}`` (``""`` = unconnected), placed at
         *at* (default: in a row along y = 0), pins 1 mm apart in x.
         *names* gives pins their schematic names (``{pin: "VDD"}``), as a
-        KiCad board carries them; *params* adds part parameters. (HETA's
+        KiCad board carries them; *params* adds part parameters. (FYTA's
         additions.)"""
         ci = len(self.components)
         x0, y0 = at if at is not None else (ci * 5.0, 0.0)

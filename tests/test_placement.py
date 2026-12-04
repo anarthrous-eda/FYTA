@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from heta.importers.bom import expand_designators, parse_bom, read_bom
-from heta.importers.placement import normalise_side, parse_placement, read_placement
+from fyta.importers.bom import expand_designators, parse_bom, read_bom
+from fyta.importers.placement import normalise_side, parse_placement, read_placement
 
 KICAD_ASCII = """\
 ### Footprint positions - created on 2026-01-01 12:00:00 ###

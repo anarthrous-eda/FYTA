@@ -1,6 +1,6 @@
 """Dense boards and run time: the coverage mesh, refinement near the heat,
 barrels joined over their holes, the STEP mesh disk cache and the stage
-timer (heta.thermal.mesh "Dense boards").
+timer (fyta.thermal.mesh "Dense boards").
 """
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 import shapely
 
-from heta.thermal import mesh as M
-from heta.thermal.build import disc_weights
-from heta.thermal.fem import H_FIXED, Barrel, Face, FixedRegion, SheetLayer, ThermalModel
+from fyta.thermal import mesh as M
+from fyta.thermal.build import disc_weights
+from fyta.thermal.fem import H_FIXED, Barrel, Face, FixedRegion, SheetLayer, ThermalModel
 
 K_CU = 390.0
 
@@ -138,8 +138,8 @@ def test_disc_weights_cover_the_hole():
 
 
 def test_step_meshes_are_cached_on_disk(monkeypatch, tmp_path):
-    from heta.geometry import step_model as sm
-    monkeypatch.setattr("heta.board.CACHE_ROOT", tmp_path / "cache")
+    from fyta.geometry import step_model as sm
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
     box = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     sm.cache_clear()
     a = sm.read_step(box)
@@ -156,10 +156,10 @@ def test_step_meshes_are_cached_on_disk(monkeypatch, tmp_path):
 
 
 def test_stage_timer_logs_each_stage(caplog):
-    from heta.analysis import StageTimer
+    from fyta.analysis import StageTimer
     heard: list[str] = []
     t = StageTimer(heard.append)
-    with caplog.at_level(logging.INFO, logger="heta.analysis"):
+    with caplog.at_level(logging.INFO, logger="fyta.analysis"):
         t.stage("Meshing the board…")
         t.stage("Solving…")
         t.finish("1 unknown")

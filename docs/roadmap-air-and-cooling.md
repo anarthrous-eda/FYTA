@@ -1,10 +1,10 @@
-# Air and cooling: what HETA does, and what it could do next
+# Air and cooling: what FYTA does, and what it could do next
 
 *Written 4 Dec 2026, after heatsinks, airflow settings, warming air and chassis
 contacts were added; updated the same day after sections 1 - 5 below were built.
 For the numbers behind what exists, see [validation.md](validation.md).*
 
-## Where HETA stands
+## Where FYTA stands
 
 | Area | Now | Main limit |
 |---|---|---|
@@ -57,7 +57,7 @@ For the numbers behind what exists, see [validation.md](validation.md).*
   solution. *Medium, across both tools.*
 * **CFD in and out.** Import a coefficient and air-temperature map from a CFD
   run (Icepak, FloTHERM, OpenFOAM) to replace the correlations where they are
-  weakest, and export HETA's power map as CFD's source. *Medium; mostly file
+  weakest, and export FYTA's power map as CFD's source. *Medium; mostly file
   formats.*
 * **Uncertainty.** Run the board with the uncertain inputs (convection
   coefficient, laminate conductivity, interface, the assumed wake and mixing

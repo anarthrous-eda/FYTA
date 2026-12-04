@@ -3,10 +3,10 @@ name: Release
 # Build the PyInstaller distribution and publish it as a GitHub release
 # whenever a version tag is pushed (as FYPA does):
 #
-#   git tag -a v0.1.0 -m "HETA v0.1.0"
+#   git tag -a v0.1.0 -m "FYTA v0.1.0"
 #   git push origin v0.1.0
 #
-# The zip is named after the tag (HETA_v0.1.0.zip), the filename the README
+# The zip is named after the tag (FYTA_v0.1.0.zip), the filename the README
 # tells users to look for, so no manual renaming, and the release is created
 # with auto-generated notes from the merged PRs since the previous tag.
 
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build-and-release:
-    # Same platform rationale as ci.yml - Windows is HETA's target platform
+    # Same platform rationale as ci.yml - Windows is FYTA's target platform
     # and the platform the PyInstaller spec is written for.
     runs-on: windows-latest
 
@@ -53,25 +53,25 @@ jobs:
 
       - name: Stamp version from tag
         # The built exe reports the release version instead of the source-tree
-        # value (HETA --version, Help > About). Build-time only - nothing is
+        # value (FYTA --version, Help > About). Build-time only - nothing is
         # committed back to the repo.
         run: |
           $tag = "${{ github.ref_name }}"
-          (Get-Content heta/__init__.py) -replace '^__version__ = .*', "__version__ = `"$tag`"" | Set-Content heta/__init__.py
+          (Get-Content fyta/__init__.py) -replace '^__version__ = .*', "__version__ = `"$tag`"" | Set-Content fyta/__init__.py
 
       - name: Build (PyInstaller)
-        run: uv run pyinstaller packaging/HETA.spec
+        run: uv run pyinstaller packaging/FYTA.spec
 
       - name: Copy README into dist
-        run: Copy-Item README.md dist/HETA/README.md
+        run: Copy-Item README.md dist/FYTA/README.md
 
       - name: Create zip
-        run: Compress-Archive -Path dist/HETA -DestinationPath "dist/HETA_${{ github.ref_name }}.zip"
+        run: Compress-Archive -Path dist/FYTA -DestinationPath "dist/FYTA_${{ github.ref_name }}.zip"
 
       - name: Publish GitHub release
         # `gh` is preinstalled on GitHub runners. --generate-notes builds the
         # changelog from merged PRs since the last tag. Add --draft here if
         # you'd rather review the release before it goes public.
-        run: gh release create "${{ github.ref_name }}" "dist/HETA_${{ github.ref_name }}.zip" --title "HETA ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" "dist/FYTA_${{ github.ref_name }}.zip" --title "FYTA ${{ github.ref_name }}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

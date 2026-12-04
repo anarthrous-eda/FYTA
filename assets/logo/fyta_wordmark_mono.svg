@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- FYTA wordmark (chosen 4 Dec 2026, option D "bare"). Plain heavy letters
+     with FYPA's Y and letter spacing, no markers. fyta_wordmark_mono.svg is the
+     same. Letters are strokes (the Y a filled shape): use Inkscape Path > Stroke
+     to Path before final use. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="942" height="270" viewBox="-20 -14 942 270">
+  <path transform="translate(0 0)" d="M23,230 V23 H190 M23,120 H160" fill="none" stroke="#000" stroke-width="46"/>
+  <path transform="translate(192 0)" d="M0,0 H66 L130,97 L194,0 H260 L156,152 V230 H104 V152 Z" fill="#000"/>
+  <path transform="translate(482 0)" d="M0,23 H200 M100,23 V230" fill="none" stroke="#000" stroke-width="46"/>
+  <path transform="translate(712 0)" d="M23,230 V53 Q23,23 53,23 H137 Q167,23 167,53 V230 M23,140 H167" fill="none" stroke="#000" stroke-width="46"/>
+</svg>

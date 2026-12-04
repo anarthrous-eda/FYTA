@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from heta.autosetup import ROLE_LDO, ROLE_LOAD, ROLE_SMPS, apply_suggestions, run_autosetup
-from heta.autosetup.datasheets import junction_limit, supply_currents, thermal_tables
-from heta.parts import (
+from fyta.autosetup import ROLE_LDO, ROLE_LOAD, ROLE_SMPS, apply_suggestions, run_autosetup
+from fyta.autosetup.datasheets import junction_limit, supply_currents, thermal_tables
+from fyta.parts import (
     FROM_DATASHEET,
     FROM_SINKS,
     FROM_USER,
@@ -231,10 +231,10 @@ def test_cli(tmp_path, capsys):
     import shutil
     from pathlib import Path
 
-    from heta.cli import main
+    from fyta.cli import main
     src = Path(__file__).resolve().parents[1] / "ExampleDesigns" / "KiCad_Sandbox"
     work = tmp_path / "k"
-    shutil.copytree(src, work, ignore=shutil.ignore_patterns("*.heta", "__*"))
+    shutil.copytree(src, work, ignore=shutil.ignore_patterns("*.fyta", "__*"))
     design = work / "KiCad_Sandbox.kicad_pro"
     assert main(["autosetup", str(design), "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)

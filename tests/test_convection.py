@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from heta.thermal.air import TABLE_A4_AIR, air_properties
-from heta.thermal.convection import (
+from fyta.thermal.air import TABLE_A4_AIR, air_properties
+from fyta.thermal.convection import (
     FACE_DOWN,
     FACE_UP,
     FACE_VERTICAL,

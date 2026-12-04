@@ -1,0 +1,556 @@
+"""FYTA command line.
+
+    python FYTA.py summary DESIGN           layers, stackup, parts, outline
+    python FYTA.py stackup DESIGN           plies with their thermal materials
+    python FYTA.py parts   DESIGN           each part's power and package model, and their sources
+    python FYTA.py gaps    DESIGN [--json]  what the design still needs (the Checklist)
+    python FYTA.py run     DESIGN [--json] [--fail-exit]   solve: temperatures and margins
+    python FYTA.py scenarios DESIGN [--json] [--name N]    solve the saved scenarios
+    python FYTA.py report  DESIGN -o FILE.html|.pdf        the design report
+    python FYTA.py gui     [DESIGN]         the board viewer (no arguments: the launcher)
+
+The project file beside the design (``<design>.fyta``) supplies the variant,
+the parts' power and models, the materials and the conditions; options of
+``run`` override them for that run and are not saved.
+
+``run`` and ``gaps`` take ``--json``: the full result on stdout as one JSON
+document (:mod:`fyta.cli_json`, assumptions included), with progress on
+stderr. With ``--fail-exit`` ``run`` exits with status 1 when a part is over
+its limit (``--fail-on-warn``: also when one uses over 85 % of its budget or
+has no junction model) and ``gaps`` when a high-priority item is open. A
+missing design or bad arguments exit with 2.
+
+GUI and command line share one compute core (:mod:`fyta.analysis`), so their
+numbers cannot differ.
+
+DESIGN is an Altium .PrjPcb / .PcbDoc or a KiCad .kicad_pcb / .kicad_pro.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import logging
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from fyta.board import Board, load_board, project_cache_dir
+from fyta.project_file import ProjectFile, load_beside
+
+_DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
+
+
+def _fmt(v: float | None, spec: str = ".1f", none: str = "-") -> str:
+    return none if v is None else format(v, spec)
+
+
+def cmd_summary(board: Board) -> str:
+    from fyta.thermal.build import board_outline
+    st = board.stackup
+    lines = [f"Design: {board.path}", f"Kind: {board.kind}"]
+    if board.variant is not None and board.variant.label:
+        lines.append(f"Variant: {board.variant.label}")
+    try:
+        ol = board_outline(board)
+        x0, y0, x1, y1 = ol.bounds
+        lines.append(f"Board: {x1 - x0:.1f} x {y1 - y0:.1f} mm, {ol.area / 100:.1f} cm^2, "
+                     f"{st.total_thickness_mm:.3f} mm thick")
+    except ValueError as e:
+        lines.append(f"Board: {e}")
+    lines.append(f"Copper layers: {len(st.copper)}")
+    for c in st.copper:
+        lines.append(f"  {c.name:<16} {c.thickness_mm * 1000:6.1f} um"
+                     + ("  plane" if c.is_plane else ""))
+    fitted = [c for c in board.components if c.fitted]
+    lines.append(f"Parts: {len(board.components)} ({len(fitted)} fitted)")
+    lines.append(f"Nets: {len(board.nets)}")
+    x = board.extract
+    lines.append(f"Vias: {len(x.vias)}; plated through-hole pads: "
+                 f"{sum(1 for p in x.pads if p.is_through_hole and p.is_plated)}")
+    for n in st.notes:
+        lines.append(f"Note: {n}")
+    return "\n".join(lines)
+
+
+def cmd_stackup(board: Board, project: ProjectFile) -> str:
+    from fyta.importers.altium.extract import STACK_PLY_COPPER
+    from fyta.settings import ThermalSettings
+    from fyta.thermal import materials as mt
+    from fyta.thermal.build import ply_material
+    settings = ThermalSettings.from_dict(project.thermal_settings)
+    cu = mt.conductors()[settings.conductor]
+    lines = [f"{'Ply':<18} {'Kind':<11} {'t (um)':>8}  {'k_xy':>6} {'k_z':>6}  Material"]
+    for p in board.stackup.plies:
+        if p.kind == STACK_PLY_COPPER:
+            lines.append(f"{p.name:<18} {p.kind:<11} {p.thickness_mm * 1000:8.1f}  "
+                         f"{cu.k:6.0f} {cu.k:6.0f}  {cu.name}")
+        else:
+            m, assumed = ply_material(p, settings, project.ply_materials)
+            lines.append(f"{p.name:<18} {p.kind:<11} {p.thickness_mm * 1000:8.1f}  "
+                         f"{m.k_xy:6.2f} {m.k_z:6.2f}  {m.name}{' (assumed)' if assumed else ''}")
+    return "\n".join(lines)
+
+
+def cmd_parts(board: Board, project: ProjectFile) -> str:
+    from fyta.parts import resolve_parts
+    rows = resolve_parts(board, project.parts)
+    lines = [f"{'Part':<8} {'Footprint':<26} {'Side':<6} {'Power W':>8} {'thJC':>6} "
+             f"{'thJB':>6} {'Tjmax':>6}  Package / sources"]
+    for r in rows:
+        src = ", ".join(f"{k}: {v}" for k, v in (
+            ("power", r.power_from), ("package", r.package_from),
+            ("theta", r.theta_jb_from), ("Tj", r.tj_max_from)) if v)
+        lines.append(f"{r.designator:<8} {r.footprint[:26]:<26} {r.side[:6]:<6} "
+                     f"{_fmt(r.power_w, '.3g'):>8} {_fmt(r.theta_jc, '.1f'):>6} "
+                     f"{_fmt(r.theta_jb, '.1f'):>6} {_fmt(r.tj_max_c, '.0f'):>6}  "
+                     f"{r.package.name if r.package else ''}"
+                     f"{'  [' + src + ']' if src else ''}"
+                     f"{'' if r.fitted else '  (not fitted)'}")
+        if r.power_mode == "sinks":
+            for k in r.sinks:
+                lines.append(f"         {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+                             f"{_fmt(k.voltage_v, '.4g'):>7} V x "
+                             f"{_fmt(k.current_a, '.4g'):>9} A")
+        for n in r.notes + r.sink_problems:
+            lines.append(f"         ! {n}")
+    return "\n".join(lines)
+
+
+def cmd_gaps(board: Board, project: ProjectFile, as_json: bool) -> tuple[str, bool]:
+    from fyta import checklist as ck
+    from fyta import cli_json
+    gaps = ck.find_gaps(board, project)
+    high = any(g.priority == ck.HIGH for g in ck.open_gaps(gaps))
+    if as_json:
+        doc = cli_json.header("gaps", board) | ck.gaps_to_dict(gaps)
+        doc["verdict"] = cli_json.FAIL if high else (
+            cli_json.WARN if ck.open_gaps(gaps) else cli_json.PASS)
+        return cli_json.dumps(doc), high
+    lines = [ck.summary_text(gaps) + "."]
+    for g in gaps:
+        lines.append(f"[{g.priority}{', dismissed' if g.dismissed else ''}] {g.title} "
+                     f"(fix on {g.tab})")
+        if g.items:
+            lines.append("    " + ", ".join(g.items))
+    return "\n".join(lines), high
+
+
+def _apply_overrides(args, project: ProjectFile):
+    from fyta.parts import PartSetup, parse_quantity
+    from fyta.settings import ThermalSettings
+    settings = ThermalSettings.from_dict(project.thermal_settings)
+    for key, value in (("ambient_c", args.ambient), ("orientation", args.orientation),
+                       ("h_mode", args.h_mode), ("air_speed_m_s", args.air_speed),
+                       ("mesh_max_area_mm2", args.mesh_area),
+                       ("flow_angle_deg", args.flow_angle), ("altitude_m", args.altitude)):
+        if value is not None:
+            setattr(settings, key, value)
+    if args.no_radiation:
+        settings.radiation = False
+    setups = {k: dict(v) for k, v in project.parts.items()}
+    for spec in args.power or ():
+        des, _, val = spec.partition("=")
+        w = parse_quantity(val, "W")
+        if not des or w is None:
+            raise SystemExit(f"FYTA: --power wants DESIGNATOR=WATTS, got {spec!r}")
+        s = PartSetup.from_dict(setups.get(des))
+        s.power_w = w
+        setups[des] = s.to_dict()
+    if args.air_heating is not None:
+        settings.air_heating = True
+        settings.channel_top_mm = settings.channel_bottom_mm = args.air_heating
+    if args.enclosure:
+        try:
+            dims = [float(x) for x in args.enclosure.lower().split("x")]
+            settings.box_l_mm, settings.box_w_mm, settings.box_h_mm = dims
+        except ValueError:
+            raise SystemExit("FYTA: --enclosure wants LxWxH in mm, e.g. 200x150x60, got "
+                             f"{args.enclosure!r}") from None
+        settings.enclosure = True
+    if args.wakes:
+        settings.wakes = True
+    if args.air_mixing is not None:
+        settings.air_mixing_mm = args.air_mixing
+    if args.surround is not None:
+        settings.surround_same, settings.surround_c = False, args.surround
+    for spec in args.heatsink or ():
+        des, _, val = spec.partition("=")
+        theta, _, tim = val.partition(":")
+        try:
+            hs = {"theta_sa": float(theta)}
+            if tim:
+                hs["tim_r_c_w"] = float(tim)
+        except ValueError:
+            raise SystemExit("FYTA: --heatsink wants DESIGNATOR=THETA_SA[:R_INTERFACE] "
+                             f"(C/W), got {spec!r}") from None
+        if not des:
+            raise SystemExit(f"FYTA: --heatsink wants a designator, got {spec!r}")
+        s = PartSetup.from_dict(setups.get(des))
+        s.heatsink = {**(s.heatsink or {}), "kind": "rated", **hs}
+        setups[des] = s.to_dict()
+    for spec in args.package or ():
+        des, _, name = spec.partition("=")
+        s = PartSetup.from_dict(setups.get(des))
+        s.package = name or None
+        setups[des] = s.to_dict()
+    return settings, setups
+
+
+def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
+    from fyta import checklist as ck
+    from fyta import cli_json
+    from fyta.analysis import FAIL, UNCHECKED, WARN, run_analysis
+    from fyta.copper import load_or_build_copper
+    settings, setups = _apply_overrides(args, project)
+
+    def progress(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    copper = load_or_build_copper(board, project_cache_dir(board.path),
+                                  read_cache=not args.clean, progress=progress)
+    an = run_analysis(board, copper.shapes, project, settings=settings, part_setups=setups,
+                      progress=progress)
+    c = an.counts
+    code = 0
+    if args.fail_exit and (c[FAIL] or (args.fail_on_warn and (c[WARN] or c[UNCHECKED]))):
+        code = 1
+    if args.json:
+        gaps = ck.find_gaps(board, project, an.parts)
+        return cli_json.dumps(cli_json.run_doc(board, an, gaps)), code
+    r = an.result
+    lines = [f"Hottest point {r.t_max_c:.1f} C; {r.power_in_w:.3g} W dissipated; ambient "
+             f"{r.ambient_c:g} C.",
+             f"Parts: {c[FAIL]} over limit, {c[WARN]} over 85 % of budget, "
+             f"{c[UNCHECKED]} without a junction model, {c['pass']} pass.", ""]
+    lines.append(f"{'Part':<8} {'Power W':>8} {'Model':<9} {'T board':>8} {'T case':>7} "
+                 f"{'Tj':>7} {'Tj max':>7} {'Budget':>7} {'psiJT':>6} {'psiJB':>6}  Status")
+    for p in an.part_rows:
+        lines.append(f"{p.designator:<8} {p.power_w:8.3g} {p.level:<9} {p.t_board_c:8.1f} "
+                     f"{_fmt(p.t_case_c):>7} {_fmt(p.t_junction_c):>7} "
+                     f"{_fmt(p.tj_max_c, '.0f'):>7} "
+                     f"{_fmt(None if p.budget_used is None else 100 * p.budget_used, '.0f'):>6}"
+                     f"{'%' if p.budget_used is not None else ' '} "
+                     f"{_fmt(p.psi_jt, '.3g'):>6} {_fmt(p.psi_jb, '.3g'):>6}  {p.status}")
+    lines += ["", "Where each part's heat goes (W; net flows out of its footprint):",
+              f"{'Part':<8} {'case':>7} {'vias':>7} {'laminate':>9} {'face':>7} "
+              f"{'sideways':>9}"]
+    for p in an.part_rows:
+        rt = p.routes
+        if rt:
+            lines.append(f"{p.designator:<8} {rt['case to air']:7.3f} {rt['vias']:7.3f} "
+                         f"{rt['laminate']:9.3f} {rt['board face to air']:7.3f} "
+                         f"{rt['sideways']:9.3f}")
+    lines += ["", f"{'Layer':<16} {'T max':>7} {'T mean':>7}  Hotspot (mm)"]
+    for la in an.layer_rows:
+        lines.append(f"{la.name:<16} {la.t_max_c:7.1f} {la.t_mean_c:7.1f}  "
+                     f"({la.hotspot_xy[0]:.1f}, {la.hotspot_xy[1]:.1f})")
+    lines += ["", "Heat routes:"]
+    for k, v in r.routes_w.items():
+        share = 100 * v / r.power_in_w if r.power_in_w else 0.0
+        lines.append(f"  {k:<24} {v:8.3g} W  {share:5.1f} %")
+    for name, fh in r.face_h.items():
+        lines.append(f"  {name} face: h {fh.h:.2f} W/m^2K ({fh.correlation}"
+                     f"{', extrapolated' if fh.extrapolated else ''}), radiation "
+                     f"{r.face_h_rad_mean.get(name, 0.0):.2f} W/m^2K")
+    lines += ["", f"Solved {r.info['unknowns']} unknowns in {an.elapsed_s:.1f} s "
+              f"({r.iterations} iterations, {r.method}; energy balance error "
+              f"{r.balance_error_w:.2g} W).", "", "Assumptions:"]
+    lines += [f"  - {a}" for a in settings.assumptions()]
+    return "\n".join(lines), code
+
+
+def cmd_scenarios(board: Board, project: ProjectFile, args) -> tuple[str, int]:
+    from fyta import cli_json
+    from fyta.analysis import run_analysis
+    from fyta.copper import load_or_build_copper
+    from fyta.scenarios import load_scenarios, run_scenario
+
+    def progress(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    scenarios = load_scenarios(project)
+    if args.name:
+        scenarios = [s for s in scenarios if s.name in args.name]
+    if not scenarios:
+        print("FYTA: no scenarios" + (f" named {', '.join(args.name)}" if args.name else
+                                       " in the project file") + ".", file=sys.stderr)
+        return "", 2
+    if args.mesh_area is not None:
+        project.thermal_settings = {**project.thermal_settings,
+                                    "mesh_max_area_mm2": args.mesh_area}
+    copper = load_or_build_copper(board, project_cache_dir(board.path),
+                                  read_cache=not args.clean, progress=progress)
+    base = run_analysis(board, copper.shapes, project, progress=progress)
+    results = [run_scenario(board, copper.shapes, project, s, base=base, progress=progress)
+               for s in scenarios]
+    if args.json:
+        doc = cli_json.header("scenarios", board)
+        doc["scenarios"] = [r.to_dict() for r in results]
+        return cli_json.dumps(doc), 0
+    lines = []
+    for r in results:
+        lines += [f"Scenario {r.scenario.name}: {r.scenario.describe()}", f"  {r.summary()}",
+                  f"  {'Part':<8} {'Base C':>8} {'Scen. C':>8} {'Delta K':>8}  "
+                  f"{'Status':<18} Via share"]
+        for row in r.rows:
+            vs = ("-" if row.via_share is None else
+                  f"{_fmt(None if row.base_via_share is None else 100 * row.base_via_share, '.0f')}"
+                  f" -> {100 * row.via_share:.0f} %")
+            lines.append(f"  {row.designator:<8} {row.base_t_c:8.1f} {row.t_c:8.1f} "
+                         f"{row.delta_k:+8.1f}  {row.base_status + ' -> ' + row.status:<18} {vs}")
+        lines.append("")
+    return "\n".join(lines).rstrip(), 0
+
+
+def cmd_autosetup(board: Board, project: ProjectFile, args) -> tuple[str, int]:
+    from fyta import cli_json
+    from fyta.autosetup import apply_suggestions, run_autosetup
+    from fyta.project_file import save_beside
+
+    folder = args.datasheets
+    if folder is not None and not folder.is_dir():
+        print(f"FYTA: not a folder: {folder}", file=sys.stderr)
+        return "", 2
+    res = run_autosetup(board, datasheet_dir=folder,
+                        progress=lambda _f, m: print(m, file=sys.stderr) if args.verbose
+                        else None)
+    applied = False
+    if args.apply:
+        project.parts = apply_suggestions(project.parts, res.suggestions,
+                                          overwrite=args.overwrite)
+        save_beside(project, args.design)
+        applied = True
+    if args.json:
+        doc = cli_json.header("autosetup", board)
+        doc["applied"] = applied
+        doc["notes"] = list(res.notes)
+        doc["suggestions"] = [{
+            "designator": s.designator, "part_number": s.mpn, "role": s.role,
+            "datasheet": str(s.datasheet) if s.datasheet else None,
+            "power_w": s.power_w, "problems": s.problems, "notes": s.notes,
+            "sinks": [k.to_dict() for k in s.sinks],
+            "thermal": {k: {"value": v, "source": why}
+                        for k, (v, why) in s.thermal_values().items()},
+            "package_column": s.column.label if s.column else None,
+        } for s in res.suggestions]
+        return cli_json.dumps(doc), 0
+    lines = list(res.notes)
+    lines.append(f"{len(res.suggestions)} part(s); {res.matched} matched to a data sheet of "
+                 f"{res.datasheets}.")
+    for s in res.suggestions:
+        p = "?" if s.power_w is None else f"{s.power_w:.4g} W"
+        th = ", ".join(f"{k} {v:g}" for k, (v, _w) in s.thermal_values().items())
+        lines.append(f"{s.designator:<6} {s.mpn or '-':<18} {s.role:<20} {p:>10}  {th}")
+        for k in s.sinks:
+            kp = k.power_w
+            lines.append(f"    {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+                         f"{_fmt(k.voltage_v, '.4g'):>7} V x {_fmt(k.current_a, '.4g'):>9} A"
+                         f" = {_fmt(None if kp is None else (-kp if k.delivers else kp), '.4g')}"
+                         f" W  ({k.note})")
+        for n in s.notes:
+            lines.append(f"    note: {n}")
+    lines.append("Applied to the project file." if applied else
+                 "Nothing changed: add --apply to write these to the project file.")
+    return "\n".join(lines), 0
+
+
+def cmd_import_gerber(args) -> int:
+    from fyta.importers.gerber import create_gerber_design
+    missing = [f for f in args.files if not f.exists()]
+    if missing:
+        print(f"FYTA: not found: {', '.join(map(str, missing))}", file=sys.stderr)
+        return 2
+    try:
+        out = create_gerber_design(list(args.files), args.output)
+    except (OSError, ValueError) as e:
+        print(f"FYTA: {e}", file=sys.stderr)
+        return 2
+    print(f"Wrote {out}. Open it like any design (FYTA run {out.name}).")
+    return 0
+
+
+def cmd_import_placement(board: Board, project: ProjectFile, args) -> int:
+    from fyta.importers.bom import read_bom
+    from fyta.importers.placement import read_placement
+    from fyta.importers.placement_parts import merge_placed, placed_from_placement
+    from fyta.project_file import save_beside
+    from fyta.thermal.build import board_outline
+    try:
+        read = read_placement(args.placement)
+        bom = read_bom(args.bom) if args.bom else None
+        outline = board_outline(board)
+    except (OSError, ValueError) as e:
+        print(f"FYTA: {e}", file=sys.stderr)
+        return 2
+    res = placed_from_placement(board, outline, read, bom, origin=args.placement.name)
+    project.placed_parts = merge_placed(project.placed_parts, res.parts)
+    project.placement_file = str(args.placement.resolve())
+    project.bom_file = str(args.bom.resolve()) if args.bom else None
+    save_beside(project, args.design)
+    for note in res.notes:
+        print(f"  {note}")
+    print(f"Placed {len(res.parts)} part(s) ({res.frame})"
+          + (f"; {len(res.in_design)} already in the design" if res.in_design else "")
+          + ". Saved in the project file.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    from fyta import __version__
+    p = argparse.ArgumentParser(prog="FYTA", description=(
+        "FYTA - FEM Ψ-parameter Thermal Analyser: PCB thermal analysis."))
+    p.add_argument("--version", action="version", version=f"FYTA {__version__}")
+    p.add_argument("-v", "--verbose", action="store_true", help="Log progress")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def design_cmd(name: str, helptext: str) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=helptext)
+        sp.add_argument("design", type=Path, help=_DESIGN_HELP)
+        sp.add_argument("--variant", default=None,
+                        help="Assembly variant ('' for the base design)")
+        sp.add_argument("--clean", action="store_true",
+                        help="Ignore the extract and copper caches")
+        return sp
+
+    design_cmd("summary", "Layers, stackup, parts and outline")
+    design_cmd("stackup", "Plies with their thermal materials")
+    design_cmd("parts", "Each part's power and package model, with sources")
+    sp = design_cmd("gaps", "What the design still needs (the Checklist)")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
+    sp.add_argument("--fail-exit", action="store_true",
+                    help="Exit with status 1 when a high-priority item is open")
+    sp = design_cmd("run", "Solve the board: temperatures and margins")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
+    sp.add_argument("--fail-exit", action="store_true",
+                    help="Exit with status 1 when a part is over its limit")
+    sp.add_argument("--fail-on-warn", action="store_true",
+                    help="With --fail-exit: also fail on parts over 85 %% of their budget "
+                         "or without a junction model")
+    sp.add_argument("--ambient", type=float, help="Ambient air, C")
+    sp.add_argument("--orientation", choices=("horizontal", "vertical"))
+    sp.add_argument("--h-mode", choices=("natural", "forced", "fixed"))
+    sp.add_argument("--air-speed", type=float, help="Air speed for --h-mode forced, m/s")
+    sp.add_argument("--no-radiation", action="store_true", help="Leave radiation out")
+    sp.add_argument("--flow-angle", type=float,
+                    help="Forced air's direction, degrees from the board's +x axis")
+    sp.add_argument("--air-heating", type=float, metavar="MM",
+                    help="Forced air warms along the board, in a channel this high (mm)")
+    sp.add_argument("--surround", type=float, help="Radiation surroundings, C")
+    sp.add_argument("--altitude", type=float, help="Altitude, m")
+    sp.add_argument("--enclosure", metavar="LxWxH",
+                    help="The board in a closed box this size (mm), e.g. 200x150x60")
+    sp.add_argument("--wakes", action="store_true",
+                    help="Forced air: wakes behind tall parts change the coefficient")
+    sp.add_argument("--air-mixing", type=float, metavar="MM",
+                    help="Warming air mixes sideways (a diffusion length, mm)")
+    sp.add_argument("--heatsink", action="append", metavar="DES=THETA[:R]",
+                    help="A rated heatsink on a part: θSA and optionally the interface, "
+                         "C/W (repeatable)")
+    sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
+    sp.add_argument("--power", action="append", metavar="DES=W",
+                    help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")
+    sp.add_argument("--package", action="append", metavar="DES=NAME",
+                    help="A part's library package for this run (repeatable)")
+    sp = design_cmd("scenarios", "Solve the scenarios saved in the project file and "
+                    "compare each with the design as it is")
+    sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
+    sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
+    sp = design_cmd("autosetup", "Find each part's supply sinks and thermal values from the "
+                    "design and a data-sheet folder")
+    sp.add_argument("--datasheets", type=Path, help="Folder of PDF data sheets")
+    sp.add_argument("--apply", action="store_true",
+                    help="Write the suggestions to the project file")
+    sp.add_argument("--overwrite", action="store_true",
+                    help="With --apply: also replace values entered by hand")
+    sp.add_argument("--json", action="store_true", help="JSON on stdout")
+    sp = design_cmd("report", "Write the design report")
+    sp.add_argument("-o", "--output", type=Path, required=True,
+                    help="Report file: .html or .pdf")
+    sp.add_argument("--json", action="store_true", help="Also write a .json beside it")
+    sp.add_argument("--scenarios", action="store_true",
+                    help="Also solve the saved scenarios and include them")
+    sp.add_argument("--fail-exit", action="store_true",
+                    help="Exit with status 1 when a part is over its limit")
+    sp = sub.add_parser("import-gerber", help="Make a design (.fyta) from Gerber and drill "
+                        "files, with their X2/X3 attributes and job file when present")
+    sp.add_argument("files", type=Path, nargs="+", help="Gerber, drill and .gbrjob files")
+    sp.add_argument("-o", "--output", type=Path, required=True, help="The design to write "
+                    "(.fyta)")
+    sp = design_cmd("import-placement", "Add a pick-and-place file's parts (and its BOM's "
+                    "values and part numbers) as placed parts")
+    sp.add_argument("placement", type=Path, help="Pick-and-place file")
+    sp.add_argument("--bom", type=Path, help="Its BOM")
+    sp = sub.add_parser("gui", help="Open the board viewer")
+    sp.add_argument("design", type=Path, nargs="?", default=None, help=_DESIGN_HELP)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    if argv is None and len(sys.argv) == 1:
+        # No arguments (double-click, or Run in the IDE): the launcher, as FYPA.
+        logging.basicConfig(level=logging.WARNING,
+                            format="%(levelname)s %(name)s: %(message)s")
+        from fyta import log_buffer
+        log_buffer.install()
+        from fyta.viewer.app import main as gui_main
+        return gui_main(None)
+    args = build_parser().parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8")
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
+                        format="%(levelname)s %(name)s: %(message)s")
+    from fyta import log_buffer
+    log_buffer.install()
+    if args.command == "gui":
+        from fyta.viewer.app import main as gui_main
+        return gui_main(args.design)
+    if args.command == "import-gerber":
+        return cmd_import_gerber(args)
+    if not args.design.exists():
+        print(f"FYTA: design not found: {args.design}", file=sys.stderr)
+        return 2
+    project = load_beside(args.design)
+    variant = args.variant if args.variant is not None else project.variant
+    board = load_board(args.design, read_cache=not args.clean, variant=variant)
+    board.set_stackup_overrides(project.stackup_overrides)
+    if args.command == "import-placement":
+        return cmd_import_placement(board, project, args)
+    from fyta.placed import placed_parts, with_placed_parts
+    board = with_placed_parts(board, placed_parts(project.placed_parts))
+    code = 0
+    if args.command == "summary":
+        out = cmd_summary(board)
+    elif args.command == "stackup":
+        out = cmd_stackup(board, project)
+    elif args.command == "parts":
+        out = cmd_parts(board, project)
+    elif args.command == "gaps":
+        out, high = cmd_gaps(board, project, args.json)
+        code = 1 if (args.fail_exit and high) else 0
+    elif args.command == "run":
+        out, code = cmd_run(board, project, args)
+    elif args.command == "scenarios":
+        out, code = cmd_scenarios(board, project, args)
+        if code == 2:
+            return 2
+    elif args.command == "autosetup":
+        out, code = cmd_autosetup(board, project, args)
+        if code == 2:
+            return 2
+    elif args.command == "report":
+        from fyta.report import build_report, write_report
+        report = build_report(board, project, progress=lambda m: print(m, file=sys.stderr),
+                              with_scenarios=args.scenarios)
+        written = write_report(report, args.output, json_sidecar=args.json)
+        sev, head, _why = report.verdict()
+        out = f"{sev}: {head}\n" + "\n".join(f"wrote {p}" for p in written)
+        code = 1 if (args.fail_exit and sev == "FAIL") else 0
+    else:  # pragma: no cover - argparse rejects it
+        return 2
+    print(out)
+    return code

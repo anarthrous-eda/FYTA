@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from heta.cli import main
+from fyta.cli import main
 from tests.conftest import KICAD_SANDBOX, SANDBOX
 
 
@@ -66,7 +66,7 @@ def test_report_html_and_json(tmp_path, capsys):
             shutil.copy(f, tmp_path / f.name)
     design = tmp_path / KICAD_SANDBOX.name
     # The setup comes from the project file beside the design.
-    from heta.project_file import load_beside, save_beside
+    from fyta.project_file import load_beside, save_beside
     pf = load_beside(design)
     pf.parts["U1"] = {"power_w": 0.5, "package": "SOT-223"}
     pf.thermal_settings = {"mesh_max_area_mm2": 4.0}
@@ -86,8 +86,8 @@ def test_import_placement_then_run(tmp_path, capsys):
     run then solves with them (on a private copy of the KiCad sandbox)."""
     import shutil
 
-    from heta.board import load_board
-    from heta.copper import build_copper
+    from fyta.board import load_board
+    from fyta.copper import build_copper
     for f in KICAD_SANDBOX.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)

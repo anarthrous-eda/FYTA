@@ -1,6 +1,6 @@
-# HETA validation
+# FYTA validation
 
-What HETA's thermal model has been checked against, with the numbers. The
+What FYTA's thermal model has been checked against, with the numbers. The
 cases are the tests' own (`tests/test_fem_closed_form.py`,
 `tests/test_convection.py`, `tests/test_fypa_crosscheck.py`,
 `tests/test_jedec.py`), and `uv run python tools/validation_numbers.py`
@@ -38,7 +38,7 @@ elements are linear (P1).
 
 ## Closed-form cases
 
-| Case | HETA | Reference | Unit | Error |
+| Case | FYTA | Reference | Unit | Error |
 |---|---|---|---|---|
 | Slab, uniform heat, h 7 / 4 | 36.3636 | 36.3636 | K | +0.000 % |
 | Two plies in series, top − bottom | 6.5625 | 6.5625 | K | −0.000 % |
@@ -74,19 +74,19 @@ elements are linear (P1).
 Heat entering through a small area has to spread before the board can shed
 it; the extra temperature this costs is the spreading resistance, and it
 sets a hot part's board temperature. Two exact solutions, both in
-`heta/thermal/closed_form.py`:
+`fyta/thermal/closed_form.py`:
 
 * **In a thin plate** (`plate_disc_source`): 1 W uniformly into a 2 mm
   radius disc at the centre of a 35 µm copper disc of radius 40 mm, `h` 10 on
   both faces, edge adiabatic. The fin equation solved piecewise in modified
   Bessel functions (I₀ inside the source; I₀ and K₀ outside, zero slope at
   the rim; temperature and slope continuous at the source's edge). This is
-  exactly what one HETA sheet represents.
+  exactly what one FYTA sheet represents.
 * **Through a thick disc** (`slab_disc_source`): 1 W into a 1 mm radius
   source on the top of an isotropic disc, r 20 mm, 1.6 mm thick, k 1 W/(m·K),
   the rest of the top and the edge adiabatic, `h` 10 below. The exact
   separation-of-variables series in J₀(λₙr), J₁(λₙb) = 0 (4000 terms), the
-  form used for spreading in flux channels by Yovanovich and co-workers. HETA
+  form used for spreading in flux channels by Yovanovich and co-workers. FYTA
   represents a thick layer by sheets, so the disc is cut into n sheets; each
   sheet's node stands for its mid-depth, so the exact answer is taken at
   half a sheet's depth.
@@ -95,7 +95,7 @@ The two derivations check each other: the thick-disc series for the thin
 copper disc gives 37.3499 K against the plate solution's 37.3475 K (the
 difference is the copper's own through-thickness resistance).
 
-| Spreading | HETA | Reference | Unit | Error |
+| Spreading | FYTA | Reference | Unit | Error |
 |---|---|---|---|---|
 | Thin plate, mean rise over the 2 mm source | 37.3182 | 37.3475 | K | −0.078 % |
 | Thin plate, centre rise | 40.2522 | 40.2336 | K | +0.046 % |
@@ -106,7 +106,7 @@ difference is the copper's own through-thickness resistance).
 | Thick disc, 8 sheets, mesh 0.02 mm² | 398.949 | 399.368 | K | −0.105 % |
 | Thick disc, 16 sheets, mesh 0.02 mm² | 411.519 | 412.443 | K | −0.224 % |
 
-What this means for a board: HETA has one sheet per copper layer, so the
+What this means for a board: FYTA has one sheet per copper layer, so the
 laminate between two copper layers is one "cut". Spreading *within* a layer
 is exact to the mesh. Spreading *through* a thick laminate from a source
 smaller than the laminate is thick is represented coarsely: with one sheet
@@ -128,11 +128,11 @@ its fine-mesh value.)
 
 The whole chain (board model, convection, radiation and the two-resistor
 package model) against data-sheet θJA. Each library package
-(`heta/data/packages.json`, one example part each, all Texas Instruments
+(`fyta/data/packages.json`, one example part each, all Texas Instruments
 data sheets) sits alone at the centre of a JESD51-7 high-effective-
 conductivity (2s2p) board built in code (`tests/jedec_board.py`), in still
 air, board horizontal, with the power that gives about 40 K at the data
-sheet's θJA. HETA's θJA is (Tj − Ta) / P.
+sheet's θJA. FYTA's θJA is (Tj − Ta) / P.
 
 The board, as vendor application notes summarise the standards (the JEDEC
 documents themselves could not be downloaded): 114.3 × 76.2 mm, 1.6 mm FR-4;
@@ -143,10 +143,10 @@ joined to the upper plane only (Renesas TB379 Appendix A; TI SZZA017A and
 SPRA953; NXP's thermal addenda). **Assumed**: the planes 0.525 mm below
 each surface (TI's JEDEC-style board in SLMA002H; the sources do not give
 it), the traces running straight out, the land patterns (IPC-style nominal
-sizes, not the vendors' own), and the laminate (HETA's default FR-4). The
+sizes, not the vendors' own), and the laminate (FYTA's default FR-4). The
 vendors' θJA come from their own detailed simulations of this board.
 
-| Package (JESD51-7, still air) | Data sheet θJA | HETA θJA | Error | Model | All-pads θJB path |
+| Package (JESD51-7, still air) | Data sheet θJA | FYTA θJA | Error | Model | All-pads θJB path |
 |---|---|---|---|---|---|
 | SOT-23-5 | 181.9 | 164.7 | −9.5 % | FEM + 2R | |
 | SOT-23-6 | 92.6 | 84.8 | −8.4 % | FEM + 2R | |
@@ -171,7 +171,7 @@ pads through θJB instead of to its exposed pad through θJC(bottom).)
 What it shows:
 
 * **Leaded packages** come out 7 to 19 % below the data sheet (SOT-223 5 %
-  above): HETA runs a little cool on this board. Likely causes, in no established order: the
+  above): FYTA runs a little cool on this board. Likely causes, in no established order: the
   assumed land patterns and straight traces (the vendors' fan-out differs),
   the plane depth, the FR-4 conductivity, the correlations, and the
   two-resistor model itself (θJB is measured to the board near the package,
@@ -179,11 +179,11 @@ What it shows:
 * **Exposed-pad packages** with JESD51-5 vias land within −5 to +26 %. The
   exposed-pad path (θJC(bottom) to the pad) is clearly better than the
   all-pads θJB path for the PowerPAD and the VQFN-20 and about even for the
-  others, so it is HETA's default (`exposed_pad_path`).
+  others, so it is FYTA's default (`exposed_pad_path`).
 * **DPAK and D2PAK** depend on what is under the tab, which the data sheet
   does not say. With JESD51-5 vias the exposed-pad path is far too cool
   (−42 and −53 %); without vias it gives +13 and −27 %. The board under a
-  tab dominates its θJA, so for these packages HETA's answer is only as good
+  tab dominates its θJA, so for these packages FYTA's answer is only as good
   as the board you give it.
 
 `tests/test_jedec.py` checks four leaded packages to ±25 %, the PowerPAD to
@@ -191,6 +191,52 @@ What it shows:
 VQFN-20 to ±25 %. This is a plausibility check of the whole chain, not a
 validation to a known answer: the data sheets' θJA are themselves
 simulations, and the land patterns are approximate.
+
+### ΨJB and ΨJT on the same board
+
+FYTA reports the JEDEC characterisation parameters (JESD51-2A) of each
+two-resistor part as mounted: ΨJT = (Tj − T case) / P and ΨJB = (Tj − T
+board) / P, the board read on the lead's pad at the middle of the package's
+longest side (JESD51-8's thermocouple). On the θJA runs above, against the
+same data sheets' Ψ values (°C/W):
+
+| Package | Data sheet ΨJB | FYTA ΨJB | Error | Data sheet ΨJT | FYTA ΨJT |
+|---|---|---|---|---|---|
+| SOT-23-5 | 52.7 | 86.7 | +64 % | 27.1 | 1.2 |
+| SOT-23-6 | 15.5 | 15.8 | +2 % | 2.5 | 0.5 |
+| SOIC-8 | 67.2 | 63.3 | −6 % | 19.2 | 3.4 |
+| VSSOP-8 | 101.2 | 97.0 | −4 % | 11.8 | 2.6 |
+| TSSOP-14 | 79.8 | 74.2 | −7 % | 8.4 | 3.5 |
+| TSSOP-16 | 47.5 | 44.8 | −6 % | 3.0 | 1.6 |
+| TSSOP-20 | 50.1 | 46.9 | −6 % | 1.8 | 1.8 |
+| HTSSOP-16 PowerPAD + vias | 11.5 | 21.7 | +89 % | 0.6 | 0.7 |
+| WQFN-16 4x4 + vias | 15.4 | 25.4 | +65 % | 0.3 | 0.7 |
+| VQFN-16 3x3 + vias | 17.4 | 27.5 | +58 % | 1.1 | 0.7 |
+| VQFN-20 5x5 + vias | 11.9 | 17.4 | +46 % | 0.3 | 0.6 |
+| SOT-223 | 10.3 | 8.6 | −16 % | 2.9 | 1.6 |
+| TO-252 (DPAK) + vias | 29.4 | 12.0 | −59 % | 4.5 | 1.1 |
+| TO-263 (D2PAK) + vias | 23.2 | 7.5 | −67 % | 10.9 | 1.3 |
+
+What it shows:
+
+* **ΨJB of leaded packages** lands within −16 to +2 % (SOT-23-5 aside, whose
+  data-sheet θJB and ΨJB disagree with each other by 35 C/W, unlike every other
+  package): the two-resistor model joins the junction to the pads through θJB,
+  and the lead's pad is where ΨJB is read, so the two are nearly the same
+  thing and agree with the data sheet as θJB and ΨJB do there.
+* **ΨJB of exposed-pad and power packages** is out by −67 to +89 %: their heat
+  goes down the exposed pad, and the lead pad the thermocouple sits on is
+  well away from that path, so its temperature depends on lands and traces
+  the data sheet does not give. Treat these as the right size only.
+* **ΨJT** is always smaller than the data sheet's, often by a factor of 5 to
+  10: the two-resistor model's case is one node that carries only the heat
+  leaving the top (1 to 6 % of it here), so it sits almost at the junction's
+  temperature, whereas a real case top has a gradient across it. The model
+  has nothing better to give; it is reported so the column exists and its
+  size is honest, not as a validated number.
+
+`tests/test_psi.py` checks ΨJB of three leaded packages to ±20 % and that
+ΨJT is positive and below the package's θJC.
 
 ## Part bodies
 
@@ -211,7 +257,7 @@ for the leaded packages (SOIC-8 −12 % to −25 %, TSSOP-20 −19 % to −31 %,
 SOT-223 0 % to −9 %), against little change for the exposed-pad ones. θJB
 (JESD51-8) is measured with all the junction's heat going to the board,
 including what crosses from the moulding into the board under it, so adding
-that path again counts it twice. HETA therefore covers the board under a
+that path again counts it twice. FYTA therefore covers the board under a
 two-resistor part (no convection there, as before) and joins it across the
 gap only for parts without one; the JEDEC figures above are unchanged by
 part bodies, since the library packages carry no height.
@@ -239,7 +285,7 @@ Heat and Mass Transfer*, 6th ed.: Churchill–Chu for a vertical plate (eq.
 10⁴–10⁷) and 0.15 Ra^⅓ (eq. 9.31, 10⁷–10¹¹); hot face down 0.27 Ra^¼ (eq.
 9.32, 10⁵–10¹⁰), with the length scale area / perimeter; forced
 flow over a flat plate (eqs. 7.30 and 7.38). Outside a correlation's range
-HETA still uses it and says so ("outside its range") in the results. Air
+FYTA still uses it and says so ("outside its range") in the results. Air
 properties are Incropera's Table A.4, interpolated in temperature; the 300,
 350 and 400 K rows were checked against a second copy of the table. The 250
 and 450 K rows were checked against a second source (Engineering ToolBox,
@@ -252,7 +298,7 @@ not density.
 `tests/test_convection.py` checks the correlations by hand: Churchill–Chu at
 Ra 10⁶, Pr 0.71 gives Nu 16.558; it matches the laminar-range form of the
 same correlation (eq. 9.27) to within 7 % for Ra 10³–10⁷ (measured: −4.1,
-−6.7, −6.2, −2.3, +5.5 % at 10³…10⁷; the two part to +17 % at 10⁸). HETA
+−6.7, −6.2, −2.3, +5.5 % at 10³…10⁷; the two part to +17 % at 10⁸). FYTA
 uses eq. 9.26, the all-Ra form, so this spread is a fair measure of how
 much the choice between two accepted forms alone moves `h`. Radiation from
 ε 0.9 at 60 °C into 25 °C is 6.44 W/(m²·K).
@@ -264,12 +310,12 @@ figure above and is **not quantified** here.
 ## Cross-check with FYPA's grid solver
 
 FYPA (`pdnsolver/thermal.py`, copied unchanged into
-`heta/thermal/fypa_grid.py` for this test only) solves the same layered
+`fyta/thermal/fypa_grid.py` for this test only) solves the same layered
 board on a square grid. A 60 mm square, two 35 µm copper layers on 1.5 mm
 FR-4 (k_xy 0.81, k_z 0.29), `h` 10 W/(m²·K) on each face, 1 W into a 5 mm
 patch in the middle of the top layer:
 
-| Rise over ambient | HETA (mesh 0.25 mm²) | FYPA 1 mm cells | FYPA 0.5 mm | FYPA 0.25 mm |
+| Rise over ambient | FYTA (mesh 0.25 mm²) | FYPA 1 mm cells | FYPA 0.5 mm | FYPA 0.25 mm |
 |---|---|---|---|---|
 | Top peak, K | 34.1415 | 36.4455 | 34.1383 | 34.1531 |
 | Top mean, K | 14.2390 | 14.2390 | 14.2390 | 14.2390 |
@@ -327,14 +373,14 @@ checks the parsers on synthetic data sheets in this layout.
 hand calculation or the energy balance.
 
 **Spreading in a heatsink's base** (Lee, Song, Au and Moran, "Constriction/
-spreading resistance model for electronics packaging", ASME/JSME 1995). HETA
+spreading resistance model for electronics packaging", ASME/JSME 1995). FYTA
 evaluates the paper's exact series (a uniform-flux disc on a plate cooled by
 a uniform coefficient on its far face, sides adiabatic) rather than its
 closed-form fit. The series for the source's centre reproduces the paper's
 worked case and Lee's 1998 Electronics Cooling example; the model uses the
 series for the source's average, which is lower:
 
-| Case | HETA | Published |
+| Case | FYTA | Published |
 |---|---|---|
 | ε = τ = 0.1, Bi = 1, centre | 0.6416 | 0.641 (paper) |
 | ε = τ = 0.1, isothermal far face, centre | 0.3770 | 0.376 (paper, Kennedy) |
@@ -346,8 +392,8 @@ S819-220-18 (https://myheatsinks.com/plate-fin-heat-sink/ and the part's
 drawing, read 4 Dec 2026): 220 mm wide, 18 mm high, 4.0 mm base, 30 fins
 2.50 mm thick at 7.50 mm pitch, 6063-T5. The page marks its RSA values
 "calculated data": they are another model's numbers, not a measurement.
-HETA's θSA at a 50 K rise (forced) or 30 K (natural), against the rating;
-positive is HETA's θSA higher (conservative):
+FYTA's θSA at a 50 K rise (forced) or 30 K (natural), against the rating;
+positive is FYTA's θSA higher (conservative):
 
 | Length | Natural (bare, ε 0.2) | 1 m/s ducted / open | 2 m/s | 3 m/s | 4 m/s |
 |---|---|---|---|---|---|
@@ -357,7 +403,7 @@ positive is HETA's θSA higher (conservative):
 
 Ducted (all the air between the fins, the channel model's own assumption)
 the forced model is within 8 % for the 100 and 200 mm sinks; the ratings
-behave like the no-bypass case. Open, HETA takes the channel velocity as the
+behave like the no-bypass case. Open, FYTA takes the channel velocity as the
 approach velocity, 15 - 26 % conservative here. The 300 mm sink is
 conservative by up to 47 % at speed: the composite channel model's fully
 developed limit is reached sooner than the ratings assume. In still air the
@@ -376,7 +422,7 @@ board carries the convected heat to 0.1 % (exact up to the tolerance); a
 strip carrying 25 times less than its face exchanges (where an explicit
 update diverges) converges in 38 iterations; a typical one in 8. The local
 coefficient along the flow integrates to the plate's average (to 0.5 % with
-the leading edge's first 0.5 mm taken exactly; HETA holds x at 0.5 mm, 3.5 %
+the leading edge's first 0.5 mm taken exactly; FYTA holds x at 0.5 mm, 3.5 %
 low over 100 mm). Altitude scales the forced coefficient by (p/p0)^½, as the
 laminar flat plate should.
 
@@ -420,7 +466,7 @@ the junction the way they should.
 ## Not yet validated
 
 * **Against a measured board.** No comparison with thermocouple or IR
-  measurements has been made. Until one has, HETA's absolute temperatures
+  measurements has been made. Until one has, FYTA's absolute temperatures
   carry the uncertainty of their inputs, chiefly the convection coefficient.
 * **The two-resistor package model** against a detailed package model or a
   measurement. ROHM puts its typical error at 10–30 % on the junction rise

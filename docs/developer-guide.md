@@ -1,7 +1,7 @@
 # Developer guide
 
 Building the Windows executable and publishing a release, as FYPA does. To
-run HETA from source, see [Running from source](../README.md#running-from-source)
+run FYTA from source, see [Running from source](../README.md#running-from-source)
 in the README.
 
 ## Building a standalone executable
@@ -27,10 +27,10 @@ it from a terminal). It will:
 
 1. Sync the venv with the `build` group and the `spacemouse` extra
 2. Wipe any previous `build/` and `dist/` folders
-3. Run `pyinstaller packaging\HETA.spec`
+3. Run `pyinstaller packaging\FYTA.spec`
 4. Copy `README.md` into the staged output so it travels with the bundle
 5. Delete the intermediate `build/` folder
-6. Zip the staged `dist\HETA\` folder into a single distributable archive
+6. Zip the staged `dist\FYTA\` folder into a single distributable archive
 7. Delete the unzipped staging folder so only the zip remains in `dist\`
 
 The first build takes about 5 minutes while PyInstaller scans all packages.
@@ -38,14 +38,14 @@ Subsequent builds are quicker. The final artefact is:
 
 ```
 dist\
-  HETA.zip          ← share this single file
+  FYTA.zip          ← share this single file
 ```
 
 Inside the zip:
 
 ```
-HETA\
-  HETA.exe
+FYTA\
+  FYTA.exe
   README.md
   _internal\
     [DLLs, .pyd files, Python runtime, ...]
@@ -57,12 +57,12 @@ HETA\
 The standard distribution channel is **GitHub Releases**, and publishing one
 is automated - pushing a version tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
-type-checks, tests, stamps the tag into `__version__` (`heta/__init__.py`),
-builds the PyInstaller bundle, and uploads `HETA_v<version>.zip` with
+type-checks, tests, stamps the tag into `__version__` (`fyta/__init__.py`),
+builds the PyInstaller bundle, and uploads `FYTA_v<version>.zip` with
 auto-generated release notes:
 
 ```
-git tag -a v0.1.0 -m "HETA v0.1.0"
+git tag -a v0.1.0 -m "FYTA v0.1.0"
 git push origin v0.1.0
 ```
 
@@ -85,9 +85,9 @@ Users follow the [Download](../README.md#download) instructions in the
 README.
 
 To build and share a zip without publishing a release, run
-`packaging\build_dist.bat` and send `dist\HETA.zip` directly.
+`packaging\build_dist.bat` and send `dist\FYTA.zip` directly.
 
-The extract caches (`.cache\`) are written next to `HETA.exe`, so they
+The extract caches (`.cache\`) are written next to `FYTA.exe`, so they
 survive re-extracting a new build over the old folder; a new release's
 version is part of each cache's fingerprint, so a cache from an older
 release is rebuilt rather than reused.
@@ -101,31 +101,31 @@ themselves there.
 
 ### Customising the build
 
-All PyInstaller settings live in **`packaging\HETA.spec`**. Notable options:
+All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:
 
 | Setting | Default | Notes |
 |---|---|---|
 | `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Set to `True` for a build whose console shows errors on a crash. |
-| `datas` | `assets/icon.ico`, the three `assets/logo/heta_*.svg` files, `assets/modes/*.svg`, `heta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
+| `datas` | `assets/icon.ico`, the three `assets/logo/fyta_*.svg` files, `assets/modes/*.svg`, `fyta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
 | `binaries` | Intel MKL's DLLs (`collect_dynamic_libs('mkl')`) | pypardiso loads MKL through ctypes. Without them the solver falls back to SciPy's SuperLU: correct, several times slower. |
 | `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
-| `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by HETA, which reads STEP with cascadio: about 43 MB of OpenCASCADE DLLs, collected with `collect_delvewheel_libs_directory`) and QML/PDF Qt modules. |
+| `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by FYTA, which reads STEP with cascadio: about 43 MB of OpenCASCADE DLLs, collected with `collect_delvewheel_libs_directory`) and QML/PDF Qt modules. |
 
 After editing the spec, re-run `packaging\build_dist.bat` to rebuild.
 
-> HETA has not yet been packaged: the spec follows TYSA's, which is built
-> and released, with HETA's data files and solver libraries added, but it
+> FYTA has not yet been packaged: the spec follows FYSA's, which is built
+> and released, with FYTA's data files and solver libraries added, but it
 > has not been run. Check a first build on a machine without Python
 > (open the Sandbox, Run, and look in Messages for "pardiso").
 
 ## Architecture
 
 ```
-HETA.py                 thin entry point -> heta.cli.main
-heta/
+FYTA.py                 thin entry point -> fyta.cli.main
+fyta/
   cli.py, cli_json.py   command line; JSON documents for --json
   analysis.py           the compute core: resolve parts, build, solve, rows, margins
-  checklist.py          what the design still needs (the Checklist tab, `HETA gaps`)
+  checklist.py          what the design still needs (the Checklist tab, `FYTA gaps`)
   scenarios.py          saved what-ifs: a scenario's settings, parts, stackup, edits; compare
   autosetup/            Auto Setup: design.py (pins with names), datasheets.py (PDF
                         matching and the table parsers), classify.py (sinks, regulators,
@@ -140,13 +140,13 @@ heta/
   enclosure.py          the board in a box: the box's air from the power and walls
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
-  project_file.py       <design>.heta beside the design (setup, never results); for
-                        an imported Gerber set the .heta is the design
-  board.py, stackup.py  the design as read (from TYSA)
+  project_file.py       <design>.fyta beside the design (setup, never results); for
+                        an imported Gerber set the .fyta is the design
+  board.py, stackup.py  the design as read (from FYSA)
   bodies.py             each part's 3D body: STEP model, design body, height, package
   placed.py             parts placed by hand (editor mode, pick-and-place) as components
-  copper.py             per-(layer, net) copper polygons, cached (from TYSA)
-  importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via TYSA);
+  copper.py             per-(layer, net) copper polygons, cached (from FYSA)
+  importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via FYSA);
                         gerber/ (FYPA's, with X2/X3 and the job file), placement.py and
                         bom.py (pick-and-place and BOM readers), placement_parts.py;
                         geometry/step_model.py (STEP -> triangles, via cascadio)
@@ -156,18 +156,18 @@ heta/
     fem.py              the layered P1 model, faces, barrels, 2R parts, solver
     build.py            board + parts + settings -> ThermalModel
     convection.py, air.py  correlations and air properties (Incropera)
-    materials.py        the material and package libraries (heta/data/*.json)
+    materials.py        the material and package libraries (fyta/data/*.json)
     closed_form.py      reference solutions for the tests
     fypa_grid.py        FYPA's grid solver, for the cross-check test only
   report/               HTML / PDF report (collect -> model -> html / pdf)
   viewer/               the Qt application (window, board view, tabs, launcher);
                         part_editor.py (editor mode), gerber_import.py (the import window),
-                        layers_panel.py (TYSA's Physical layers rows)
+                        layers_panel.py (FYSA's Physical layers rows)
     fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
 ```
 
-**One compute core.** The window, `HETA run` and the report all call
-`heta.analysis.run_analysis`, so their numbers cannot differ.
+**One compute core.** The window, `FYTA run` and the report all call
+`fyta.analysis.run_analysis`, so their numbers cannot differ.
 
 **The model.** `thermal/mesh.py` meshes the board outline once, with every
 copper edge of every layer as a constraint (so a triangle is either copper
@@ -194,7 +194,7 @@ PARDISO runs with parallel METIS reordering and without iterative refinement
 bodies are cached on disk by content (`.cache/step-meshes`). `docs/validation.md`
 has the checks.
 
-**Scenarios.** A scenario never edits the design. `heta/scenarios.py` turns
+**Scenarios.** A scenario never edits the design. `fyta/scenarios.py` turns
 one into the same inputs `run_analysis` already takes: merged
 `ThermalSettings`, merged part setups, a board copy with stackup overrides
 (`dataclasses.replace`), and `ModelEdits` (extra vias, layers filled with
@@ -238,7 +238,7 @@ With an enclosure, `analysis.run_analysis` solves the box first
 board with the box's air as its ambient and the walls as its surroundings;
 margins stay against the room (`Analysis.room_c`).
 
-**Part bodies.** `heta/bodies.py` resolves each part's body (`BodyShape`:
+**Part bodies.** `fyta/bodies.py` resolves each part's body (`BodyShape`:
 plan outline, standoff, height, top / side / bottom areas, and the model's
 triangles for drawing), in order: a STEP model assigned in `PartSetup`, the
 design's model (`RawComponentBody.model`: `embedded:<id>` read from the
@@ -259,7 +259,7 @@ content hash, so a model used by fifty parts is read once.
 
 **Placed parts and editor mode.** A placed part is a dict in the project's
 `placed_parts`; `placed.with_placed_parts` returns a board copy with each as a
-`RawPcbComponent` (marked `HETA_PLACED`) and a body record of its rectangle,
+`RawPcbComponent` (marked `FYTA_PLACED`) and a body record of its rectangle,
 so everything downstream treats it as a part. `build.part_shapes` gives a
 placed part the copper under its rectangle on its mounting layer as pads. The
 window keeps the board as read (`design_board`) and rebuilds `board` whenever
@@ -268,12 +268,12 @@ mode (`viewer/part_editor.py`) uses the GL viewer's FYPA editor hooks: the
 editor look, the marquee (`editorMarqueeSelected`) to draw a part, and the
 drag signals with a hit test to move one.
 
-**Supply sinks and Auto Setup.** `PartSetup.sinks` (`heta/parts.py`) holds a
+**Supply sinks and Auto Setup.** `PartSetup.sinks` (`fyta/parts.py`) holds a
 part's rails; `power_mode` switches between them and the single `power_w`,
 and `sinks_power` sums |V| × I with outputs subtracted. `PartSetup.auto` marks
 the fields Auto Setup filled (field -> the data-sheet evidence), which
 `resolve_part` reports as `FROM_DATASHEET`; editing a field removes its mark.
-`heta/autosetup` never writes the project itself: `run_autosetup` returns
+`fyta/autosetup` never writes the project itself: `run_autosetup` returns
 `PartSuggestion`s and `apply_suggestions` turns the chosen ones into setups,
 keeping hand-entered values unless told to overwrite. The data-sheet parsers
 work on pypdf's text, which keeps table rows only roughly, so each value keeps
@@ -287,18 +287,18 @@ laminate, board face to air, and the rest sideways). They are net flows, so
 heat from a neighbour passing through is mixed in.
 
 **Sources.** Every material and package value cites its source beside it in
-`heta/data/*.json`, and values HETA assumes say so (`assumption`). The
+`fyta/data/*.json`, and values FYTA assumes say so (`assumption`). The
 correlations cite Incropera's equation numbers in `thermal/convection.py`.
 Keep it that way: a number without a source is a bug.
 
-**Threads.** OpenBLAS is held to one thread (`heta/__init__.py`), as FYPA
+**Threads.** OpenBLAS is held to one thread (`fyta/__init__.py`), as FYPA
 does; MKL is left to choose. Loading and solving run in worker threads; the
 window stays live and Stop cancels between steps.
 
 **Caches.** The extract and copper caches live in `.cache\<design>_<hash>\`
-in HETA's own folder (beside `HETA.py` or `HETA.exe`), or under
-`%LOCALAPPDATA%\HETA\cache` when that folder is read-only. Each is
-fingerprinted with HETA's version, the code that builds it and the design
+in FYTA's own folder (beside `FYTA.py` or `FYTA.exe`), or under
+`%LOCALAPPDATA%\FYTA\cache` when that folder is read-only. Each is
+fingerprinted with FYTA's version, the code that builds it and the design
 files' size and time, so a stale cache is rebuilt rather than reused.
 
 **Tests.** `uv run pytest` runs everything on the public sandboxes and on

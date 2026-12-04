@@ -1,0 +1,1644 @@
+# The shell (grouped tab strip, sidebar collapse / resize, toasts, design
+# watch, worker-thread loading, launcher return) follows FYSA's
+# fysa/viewer/window.py (github.com/anarthrous-eda/FYSA, commit 4999f4b),
+# itself laid out as FYPA's viewer. The board picture, tabs and analysis are
+# FYTA's. AGPL-3.0-or-later; see NOTICE.
+"""The FYTA main window: sidebar, thermal board view and tabbed pages.
+
+Tabs, grouped as FYPA's (PLAN section 6): VIEWS (Board), SETUP (Checklist,
+Parts, Stackup, Conditions), RESULTS (Temperatures; the caption says "NOT
+RUN YET" or "OUT OF DATE"), APP (Messages, Settings, Help).
+
+Opening a design reads it and triangulates its copper in a worker thread;
+Run (F5) builds the thermal model and solves it in another, which Stop
+cancels between steps. Every edit is saved straight away to the project
+file beside the design (:func:`fyta.project_file.save_beside`).
+
+Hotkeys: Ctrl+O open, F5 run, Home fit board, 2 / 3 2D / 3D view, 0 reset
+the 3D view, B show / hide the sidebar, T cursor tooltip, Esc clear the
+highlighted part.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fyta import __version__
+from fyta import analysis as an
+from fyta.board import Board, load_board, project_cache_dir
+from fyta.copper import BoardCopper, load_or_build_copper
+from fyta.importers.design_source import is_design_path
+from fyta.parts import ResolvedPart, resolve_parts
+from fyta.placed import placed_parts, with_placed_parts
+from fyta.project_file import ProjectFile, load_beside, save_beside
+from fyta.viewer.assets import apply_window_icon
+from fyta.viewer.board_view import (
+    CHANGE_CMAP,
+    CHANGE_MODE,
+    MODE_CHANGE,
+    MODE_COPPER,
+    MODE_LABEL,
+    MODE_TEMPERATURE,
+    MODES,
+    BoardView,
+)
+from fyta.viewer.checklist_tab import ChecklistTab
+from fyta.viewer.colours import THERMAL_CMAP
+from fyta.viewer.fypa_copies.scale_controls import ScaleController
+from fyta.viewer.fypa_copies.tab_strip import GroupedTabWidget, TabGroup, TabStrip
+from fyta.viewer.fypa_copies.theme import _T, apply_app_theme, current_theme_mode, save_theme_mode
+from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
+from fyta.viewer.layers_panel import LayersPanel
+from fyta.viewer.prefs import add_recent_design
+from fyta.viewer.recent_panel import RecentDialog
+from fyta.viewer.results_tab import TemperaturesTab
+from fyta.viewer.setup_tabs import ConditionsTab, PartsTab, StackupTab
+
+log = logging.getLogger(__name__)
+
+#: The Physical layers panel's state in the project's viewer settings.
+LAYERS_KEY = "physical_layers"
+
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
+                 "Altium project or board (*.PrjPcb *.PcbDoc);;"
+                 "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
+                 "Imported Gerber design (*.fyta *.heta)")
+
+
+# --- workers ------------------------------------------------------------------------
+
+class _Loaded:
+    def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper) -> None:
+        self.board = board
+        self.project = project
+        self.copper = copper
+
+
+class _LoadWorker(QObject):
+    progress = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, path: Path, clean: bool) -> None:
+        super().__init__()
+        self.path = path
+        self.clean = clean
+
+    def run(self) -> None:
+        try:
+            self.progress.emit(f"Reading {self.path.name}…")
+            project = load_beside(self.path)
+            board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
+            board.set_stackup_overrides(project.stackup_overrides)
+            copper = load_or_build_copper(board, project_cache_dir(self.path),
+                                          read_cache=not self.clean,
+                                          progress=self.progress.emit)
+            board.attach_copper(copper.shapes)
+            self.done.emit(_Loaded(board, project, copper))
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("Loading %s failed", self.path)
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class _SolveWorker(QObject):
+    """Runs the analysis; its signals are what FYPA's progress dialog
+    (:mod:`fyta.viewer.fypa_copies.solve_progress`) listens to."""
+
+    stage_changed = Signal(str)
+    substage_changed = Signal(str)
+    total_stages = Signal(int)
+    done = Signal(object)
+    failed = Signal(str)
+    stopped = Signal()
+
+    def __init__(self, board: Board, shapes, project: ProjectFile) -> None:
+        super().__init__()
+        self.board = board
+        self.shapes = shapes
+        # A copy: the user may go on editing while the solve runs.
+        self.project = copy.deepcopy(project)
+        self.cancel = False
+
+    def run(self) -> None:
+        try:
+            a = an.run_analysis(self.board, self.shapes, self.project,
+                                progress=self.stage_changed.emit,
+                                detail=self.substage_changed.emit,
+                                stages=self.total_stages.emit,
+                                cancelled=lambda: self.cancel)
+            self.done.emit(a)
+        except an.Cancelled:
+            self.stopped.emit()
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("The thermal solve failed")
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+# --- the window -------------------------------------------------------------------------
+
+class FytaWindow(QMainWindow):
+    """The main window. ``open_design`` loads a design in the background;
+    ``show_loaded`` puts a loaded design on screen and ``run`` solves it
+    (tests call them directly)."""
+
+    _SIDEBAR_DEFAULT_W = 270
+    _SIDEBAR_MIN_W = 180
+    _SIDEBAR_MAX_W = 520
+    _SIDEBAR_SCROLLBAR_W = 18
+
+    loaded = Signal()
+    solved = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("FYTA")
+        self.resize(1400, 900)
+        self.design: Path | None = None
+        self.board: Board | None = None
+        self.design_board: Board | None = None
+        self.project: ProjectFile | None = None
+        self.copper: BoardCopper | None = None
+        self.parts: list[ResolvedPart] = []
+        self.analysis: an.Analysis | None = None
+        self.outline = None
+        self._thread: QThread | None = None
+        self._worker: _LoadWorker | None = None
+        self._solve_thread: QThread | None = None
+        self._solver: _SolveWorker | None = None
+        self._stale = False
+        self.last_report: Path | None = None
+
+        from fyta import log_buffer
+        log_buffer.install()
+        if logging.getLogger().level > logging.INFO or logging.getLogger().level == 0:
+            logging.getLogger().setLevel(logging.INFO)
+
+        self._build_menus()
+        self._build_ui()
+        self._install_hotkeys()
+        self._show_empty_state()
+
+    # ======================================================================
+    # Construction
+    # ======================================================================
+
+    def _build_menus(self) -> None:
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        act = QAction("&Open Design…", self)
+        act.setShortcut(QKeySequence.StandardKey.Open)
+        act.triggered.connect(self._on_open)
+        m.addAction(act)
+        act = QAction("Open &Recent…", self)
+        act.triggered.connect(lambda: RecentDialog(self).exec())
+        m.addAction(act)
+        from fyta.examples import example_designs
+        examples = example_designs()
+        if examples:
+            ex = m.addMenu("Open &Example")
+            for label, path, desc in examples:
+                act = QAction(label, self)
+                act.setToolTip(desc)
+                act.triggered.connect(lambda _c=False, p=path: self.open_design(p))
+                ex.addAction(act)
+            ex.setToolTipsVisible(True)
+        m.addSeparator()
+        act = QAction("Import &Gerber Files…", self)
+        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
+                       "a job file when there are)")
+        act.triggered.connect(self._on_import_gerber)
+        m.addAction(act)
+        self.pnp_act = QAction("Import &Pick-and-Place…", self)
+        self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
+                                "parts")
+        self.pnp_act.triggered.connect(self._on_import_placement)
+        self.pnp_act.setEnabled(False)
+        m.addAction(self.pnp_act)
+        m.addSeparator()
+        self.reload_act = QAction("Re&load Design", self)
+        self.reload_act.setToolTip("Read the design again, ignoring the caches")
+        self.reload_act.triggered.connect(lambda: self._reload(clean=True))
+        self.reload_act.setEnabled(False)
+        m.addAction(self.reload_act)
+        m.addSeparator()
+        act = QAction("&Close", self)
+        act.setShortcut(QKeySequence.StandardKey.Close)
+        act.setToolTip("Close this design and go back to the launcher")
+        act.triggered.connect(self.close)
+        m.addAction(act)
+        act = QAction("E&xit", self)
+        act.setShortcut(QKeySequence.StandardKey.Quit)
+        act.triggered.connect(self._quit_app)
+        m.addAction(act)
+
+        v = mb.addMenu("&View")
+        act = QAction("&Fit Board", self)
+        act.setShortcut("Home")
+        act.triggered.connect(lambda: self.view.viewer.fit_to_data())
+        v.addAction(act)
+        self.view3d_act = QAction("&3D View", self)
+        self.view3d_act.setCheckable(True)
+        self.view3d_act.setToolTip("Every layer stacked and pulled apart (keys 2 / 3; 0 resets)")
+        self.view3d_act.toggled.connect(self._on_3d)
+        v.addAction(self.view3d_act)
+        # FYPA's relief entries (fypa/viewer/file_menu.py, e37b443); their
+        # text says the current state (_refresh_relief_labels).
+        self.relief_act = QAction("Relief View [off] (Z)", self)
+        self.relief_act.setToolTip(
+            "3D: raise the board by its heatmap value, so a hotspot is a peak. Cycles Off, "
+            "Per layer, Ignoring layers. From 2D, switches to 3D with per-layer relief.")
+        self.relief_act.triggered.connect(self._hotkey_toggle_relief)
+        v.addAction(self.relief_act)
+        self.relief_axis_act = QAction("Relief Axis [hidden]", self)
+        self.relief_axis_act.setToolTip(
+            "Ignoring-layers relief: a ruler beside the board reading each height as a "
+            "value, from the colour scale's Min to its Max. Remembered.")
+        self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
+        self.relief_axis_act.setEnabled(False)
+        v.addAction(self.relief_axis_act)
+        self.bodies_act = QAction("Part &Bodies in 3D", self)
+        self.bodies_act.setCheckable(True)
+        self.bodies_act.setChecked(True)
+        self.bodies_act.setToolTip("3D: draw the parts' bodies, coloured by their temperature")
+        self.bodies_act.toggled.connect(self._on_bodies_shown)
+        v.addAction(self.bodies_act)
+        self.animate_act = QAction("&Animate Air Flow", self)
+        self.animate_act.setCheckable(True)
+        self.animate_act.setToolTip("Moving air: particles drift along the flow, coloured by "
+                                    "the air's temperature")
+        self.animate_act.toggled.connect(lambda on: self.view.set_animate_air(on))
+        v.addAction(self.animate_act)
+        self.editor_act = QAction("&Editor Mode", self)
+        self.editor_act.setCheckable(True)
+        self.editor_act.setShortcut("E")
+        self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
+        self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
+        v.addAction(self.editor_act)
+        act = QAction("&Reset 3D View", self)
+        act.setShortcut("0")
+        act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
+                              if self.view3d_act.isChecked() else None)
+        v.addAction(act)
+        self.tooltip_act = QAction("Cursor &Tooltip", self)
+        self.tooltip_act.setCheckable(True)
+        self.tooltip_act.setChecked(False)
+        self.tooltip_act.setShortcut("T")
+        self.tooltip_act.setToolTip("Show the readout beside the cursor as well as under the board")
+        v.addAction(self.tooltip_act)
+        act = QAction("Show / Hide &Sidebar", self)
+        act.setShortcut("B")
+        act.triggered.connect(self._toggle_sidebar)
+        v.addAction(act)
+
+        a = mb.addMenu("&Analysis")
+        self.run_act = QAction("&Run", self)
+        self.run_act.setShortcut("F5")
+        self.run_act.triggered.connect(self.run)
+        self.run_act.setEnabled(False)
+        from fyta.viewer.logo import run_icon, stop_icon
+        self.run_act.setIcon(run_icon())
+        a.addAction(self.run_act)
+        self.stop_act = QAction("&Stop", self)
+        self.stop_act.setIcon(stop_icon())
+        self.stop_act.setShortcut("Shift+F5")
+        self.stop_act.triggered.connect(self.stop)
+        self.stop_act.setEnabled(False)
+        a.addAction(self.stop_act)
+        a.addSeparator()
+        self.auto_act = QAction("&Auto Setup…", self)
+        self.auto_act.setToolTip("Each part's supply sinks and thermal values from the design "
+                                 "and a folder of data sheets")
+        self.auto_act.triggered.connect(self.open_autosetup)
+        self.auto_act.setEnabled(False)
+        a.addAction(self.auto_act)
+
+        r = mb.addMenu("&Reports")
+        self.report_act = QAction("&Generate Report…", self)
+        self.report_act.setToolTip("Write an HTML or PDF design report")
+        self.report_act.triggered.connect(self._on_report)
+        self.report_act.setEnabled(False)
+        r.addAction(self.report_act)
+
+        h = mb.addMenu("&Help")
+        act = QAction("FYTA &Help", self)
+        act.setShortcut("F1")
+        act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
+        h.addAction(act)
+        act = QAction("&About FYTA", self)
+        act.triggered.connect(self._on_about)
+        h.addAction(act)
+
+    def _build_ui(self) -> None:
+        shell = QWidget(self)
+        shell_lay = QVBoxLayout(shell)
+        shell_lay.setContentsMargins(0, 0, 0, 0)
+        shell_lay.setSpacing(0)
+        self.tabs = GroupedTabWidget(shell)
+        self._tab_strip = TabStrip(self.tabs, shell)
+        self.tabs.strip = self._tab_strip
+        shell_lay.addWidget(self._tab_strip)
+        shell_lay.addWidget(self.tabs, 1)
+        self.setCentralWidget(shell)
+
+        from fyta.viewer.design_watch import DesignWatch
+        self.design_watch = DesignWatch(self, lambda: self._reload(clean=False))
+        self.view = BoardView()
+        self.view.clicked.connect(self._on_board_click)
+        self.view.viewer.mouseHoveredAt.connect(self._on_hover_tip)
+        # Toasts stack from the board view's corner; FYPA's toast bar looks
+        # for this name.
+        self._gl_viewer = self.view.viewer
+        try:
+            from fyta.viewer.fypa_copies.spacemouse_nav import SpaceMouseController
+            self.spacemouse = SpaceMouseController(self.view.viewer,
+                                                   on_fit=self.view.viewer.fit_to_data,
+                                                   parent=self)
+        except Exception as e:  # noqa: BLE001 - optional hardware
+            log.info("SpaceMouse: not started (%s)", e)
+            self.spacemouse = None
+
+        self.board_page = QWidget()
+        outer = QHBoxLayout(self.board_page)
+        outer.setContentsMargins(8, 8, 8, 8)
+        side_widget = self._build_sidebar()
+        # The colour-scale strip sits on the board view's bottom-left
+        # corner, as in FYPA (fypa/viewer/ui_build.py, e37b443): a live child
+        # widget, so its Min/Max handles stay draggable. The ScaleController
+        # in the sidebar still owns it (scheme, Min/Max boxes, range);
+        # _position_scale_overlay keeps it pinned on every resize.
+        self._scale_overlay = self.scale.bar
+        self._scale_overlay.setParent(self.view.viewer)
+        self._scale_overlay.setVisible(False)
+        self.view.viewer.installEventFilter(self)
+        self._position_scale_overlay()
+        from fyta.viewer.part_editor import PartEditor
+        self.editor = PartEditor(self)
+        self.editor.edited.connect(self._on_editor_edited)
+        self.editor.toggle_btn.toggled.connect(self._sync_editor_act)
+        side_widget.setFixedWidth(self._SIDEBAR_DEFAULT_W)
+        self._sidebar_widget = side_widget
+        self._sidebar_requested_w = self._SIDEBAR_DEFAULT_W
+        self.sidebar = QScrollArea()
+        self.sidebar.setWidget(side_widget)
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.sidebar.setFixedWidth(self._SIDEBAR_DEFAULT_W + self._SIDEBAR_SCROLLBAR_W)
+        self.sidebar.setStyleSheet(f"QScrollArea {{ background-color: {_T()['bg']}; }}")
+        outer.addWidget(self.sidebar)
+        self._sidebar_toggle_btn = SidebarToggleButton()
+        self._sidebar_toggle_btn.setToolTip(
+            "Drag to resize the side panel · Click to collapse / expand (B)")
+        self._sidebar_toggle_btn.clicked.connect(self._toggle_sidebar)
+        self._sidebar_toggle_btn.pressed.connect(
+            lambda: setattr(self, "_sidebar_drag_start_w", self._sidebar_requested_w))
+        self._sidebar_toggle_btn.resizedBy.connect(self._on_sidebar_resized_by)
+        outer.addWidget(self._sidebar_toggle_btn)
+        outer.addWidget(self.view, 1)
+
+        notify = self.statusBar().showMessage
+        self._tab_board = self.tabs.addTab(self.board_page, "Board")
+        self.checklist = ChecklistTab(self)
+        self.checklist.goTo.connect(self._go_to_tab)
+        self.checklist.dismissedChanged.connect(self._on_dismissed)
+        self.checklist.counted.connect(self._on_checklist_count)
+        self._tab_checklist = self.tabs.addTab(self.checklist, "Checklist")
+        self.parts_tab = PartsTab(self, lambda m: notify(m, 6000))
+        self.parts_tab.changed.connect(self._on_parts_changed)
+        self.parts_tab.partPicked.connect(self.show_part)
+        self.parts_tab.autoSetupRequested.connect(self.open_autosetup)
+        self._tab_parts = self.tabs.addTab(self.parts_tab, "Parts")
+        self.stackup_tab = StackupTab(self, lambda m: notify(m, 6000))
+        self.stackup_tab.changed.connect(self._on_stackup_changed)
+        self._tab_stackup = self.tabs.addTab(self.stackup_tab, "Stackup")
+        self.conditions_tab = ConditionsTab(self)
+        self.conditions_tab.changed.connect(self._on_conditions_changed)
+        self._tab_conditions = self.tabs.addTab(self.conditions_tab, "Conditions")
+        self.temps_tab = TemperaturesTab(self, lambda m: notify(m, 6000))
+        self.temps_tab.partPicked.connect(self.show_part)
+        self.temps_tab.layerPicked.connect(self._on_layer_picked)
+        self._tab_temps = self.tabs.addTab(self.temps_tab, "Temperatures")
+        from fyta.viewer.scenarios_tab import ScenariosTab
+        self.scenarios_tab = ScenariosTab(self, lambda m: notify(m, 6000))
+        self._tab_scenarios = self.tabs.addTab(self.scenarios_tab, "Scenarios")
+        self.scenarios_tab.resultsChanged.connect(self._refresh_sources)
+        from fyta.viewer.messages_tab import MessagesTab
+        self.messages = MessagesTab(
+            self, live=True, notify=lambda m: notify(m, 6000),
+            file_stem=lambda: self.design.stem if self.design else "design",
+            start_dir=lambda: str(self.design.parent) if self.design else "")
+        self._tab_messages = self.tabs.addTab(self.messages, "Messages")
+        self._tab_settings = self.tabs.addTab(self._build_settings_tab(), "Settings")
+        from fyta.viewer.help_tab import HelpTab
+        self.help_tab = HelpTab()
+        self._tab_help = self.tabs.addTab(self.help_tab, "Help")
+        self._tab_strip.rebuild([
+            TabGroup([self._tab_board], caption="VIEWS", key="views", tone="accent",
+                     tone_end="dim"),
+            TabGroup([self._tab_checklist, self._tab_parts, self._tab_stackup,
+                      self._tab_conditions], caption="SETUP", key="setup", tone="accent"),
+            TabGroup([self._tab_temps, self._tab_scenarios], caption="RESULTS",
+                     key="results", tone="dim"),
+            TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
+                     key="app", tone="neutral"),
+        ])
+        self._refresh_tab_strip_state()
+        self._checklist_timer = QTimer(self)
+        self._checklist_timer.setSingleShot(True)
+        self._checklist_timer.setInterval(150)
+        self._checklist_timer.timeout.connect(self.checklist.refresh)
+        # The Physical layers panel's state is saved shortly after the last
+        # change, so a run of clicks writes the project file once (FYSA's).
+        self._layers_save_timer = QTimer(self)
+        self._layers_save_timer.setSingleShot(True)
+        self._layers_save_timer.setInterval(500)
+        self._layers_save_timer.timeout.connect(self._save_project)
+
+    @staticmethod
+    def _section_header(title: str, help_text: str) -> QHBoxLayout:
+        """Bold sidebar section title with an "ⓘ" help badge (FYPA's)."""
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 6, 0)
+        head.setSpacing(3)
+        label = QLabel(f"<b>{title}</b>")
+        head.addWidget(label, 0, Qt.AlignmentFlag.AlignBottom)
+        head.addStretch(1)
+        badge = HelpBadge(help_text)
+        bold = QFont(label.font())
+        bold.setBold(True)
+        badge.set_baseline_lift(QFontMetrics(bold).descent() + 1)
+        head.addWidget(badge, 0, Qt.AlignmentFlag.AlignBottom)
+        return head
+
+    @staticmethod
+    def _style_list(lw: QListWidget) -> None:
+        t = _T()
+        lw.setAlternatingRowColors(True)
+        lw.setStyleSheet(f"QListWidget {{ border: 1px solid {t['border']}; }}")
+
+    def _build_sidebar(self) -> QWidget:
+        w = QWidget()
+        side = QVBoxLayout(w)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(6)
+
+        side.addLayout(self._section_header(
+            "Analysis",
+            "Run builds the thermal model of the board (copper, laminate, vias, parts) and "
+            "solves it for the steady state with the Conditions tab's air and radiation. "
+            "Stop abandons a run. The results go out of date when the setup changes."))
+        row = QHBoxLayout()
+        from fyta.viewer.logo import run_icon, stop_icon
+        self.run_btn = QPushButton(run_icon(), "Run")
+        self.run_btn.setToolTip("Solve the board (F5)")
+        self.run_btn.clicked.connect(self.run)
+        self.run_btn.setEnabled(False)
+        self.stop_btn = QPushButton(stop_icon(), "Stop")
+        self.stop_btn.setToolTip("Stop the run (Shift+F5)")
+        self.stop_btn.clicked.connect(self.stop)
+        self.stop_btn.setEnabled(False)
+        row.addWidget(self.run_btn)
+        row.addWidget(self.stop_btn)
+        side.addLayout(row)
+        self.run_label = QLabel("Open a design.")
+        self.run_label.setWordWrap(True)
+        side.addWidget(self.run_label)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Physical layers",
+            "Copper per layer. The eye shows or hides the layer (Shift+click: only this "
+            "layer; again: the rest); the transparency and wire-mesh / solid buttons style "
+            "it. Click a row to make that layer the active one: drawn on top, and after a "
+            "run the layer whose temperatures the 2D view colours (the other shown layers "
+            "as outlines in their colours); in 3D it carries the outlines and the hotspot. "
+            "The All layers row sets every layer at once."))
+        self.layers_panel = LayersPanel()
+        self.layers_panel.activeChanged.connect(self._on_layer)
+        self.layers_panel.changed.connect(self._on_layers_changed)
+        side.addWidget(self.layers_panel)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Display",
+            "What the colours show. Temperature (°C); Heat flow, the in-plane heat flow per "
+            "unit width (W/m), which shows the paths heat takes; Power density, where heat "
+            "enters the layer (W/m²); Copper, the layer's copper as meshed. Copper only hides "
+            "the board between the copper. Showing picks the design or a solved scenario; "
+            "with a scenario, Change from design is the scenario's temperature less the "
+            "design's (K)."))
+        self.source_combo = QComboBox()
+        self.source_combo.setToolTip(
+            "What the board shows: the design, or a scenario run on the Scenarios tab")
+        self.source_combo.addItem("Showing: design", None)
+        self.source_combo.setEnabled(False)
+        self.source_combo.currentIndexChanged.connect(self._on_source)
+        side.addWidget(self.source_combo)
+        #: The scenario shown on the board (None: the design).
+        self._shown = None
+        #: The colour scheme of the absolute views and of the change view.
+        self._cmaps = {"abs": THERMAL_CMAP, "change": CHANGE_CMAP}
+        # The Mode label and combo as FYPA's (fypa/viewer/ui_build.py, e37b443);
+        # M / Shift+M cycle it (fypa/viewer/viewport.py's _cycle_mode).
+        side.addSpacing(8)
+        self._mode_label = QLabel("<b>Mode</b>")
+        side.addWidget(self._mode_label)
+        self.mode_combo = QComboBox()
+        self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
+        for key, label, _title, _unit in MODES:
+            self.mode_combo.addItem(label, key)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode)
+        side.addWidget(self.mode_combo)
+        self.copper_only = QCheckBox("Copper only")
+        self.copper_only.toggled.connect(self._on_copper_only)
+        side.addWidget(self.copper_only)
+        # Relief view (FYPA's fypa/viewer/ui_build.py, e37b443): 3D only; the
+        # height slider only while a relief is on, the axis box only in the
+        # ignoring-layers relief.
+        self.relief_row = QWidget()
+        rl = QHBoxLayout(self.relief_row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Relief (Z):"))
+        self.relief_combo = QComboBox()
+        self.relief_combo.addItems(["Off", "Per layer", "Ignoring layers"])
+        self.relief_combo.setItemData(
+            1, "Each layer is raised from its own plane by its value, so the layers keep "
+            "their stackup order.", Qt.ItemDataRole.ToolTipRole)
+        self.relief_combo.setItemData(
+            2, "Every layer is raised from the same base, so a hotter point is always "
+            "drawn higher whatever layer it is on.", Qt.ItemDataRole.ToolTipRole)
+        self.relief_combo.setToolTip(
+            "3D only. Raise each point of the board by its value on the colour scale, so "
+            "a hotspot is a peak and the slopes show how fast heat spreads. Height follows "
+            "the colour bar: values clamped by the scale's Min / Max clamp the height "
+            "too.\n\nPer layer: each layer rises from its own plane.\nIgnoring layers: all "
+            "layers rise from one base, so height is the value alone.")
+        self.relief_combo.currentIndexChanged.connect(self._on_relief_mode)
+        rl.addWidget(self.relief_combo, 1)
+        side.addWidget(self.relief_row)
+        self.relief_height_label = QLabel(f"Relief height: {self.view.relief_pct}%")
+        side.addWidget(self.relief_height_label)
+        self.relief_height_slider = QSlider(Qt.Orientation.Horizontal)
+        self.relief_height_slider.setRange(1, 100)
+        self.relief_height_slider.setValue(self.view.relief_pct)
+        self.relief_height_slider.setToolTip(
+            "Height of the top of the colour scale above the bottom, as a percentage of "
+            "the board's larger side.")
+        self.relief_height_slider.valueChanged.connect(self._on_relief_height)
+        side.addWidget(self.relief_height_slider)
+        from fyta.viewer.prefs import load_show_relief_axis
+        self.relief_axis_box = QCheckBox("Show relief axis")
+        self.relief_axis_box.setChecked(load_show_relief_axis())
+        self.view.relief_axis_on = self.relief_axis_box.isChecked()
+        self.relief_axis_box.setToolTip(
+            "Stand a ruler beside the board that shows what value each height is. It runs "
+            "from the colour scale's Min to its Max in the colour bar's unit, and moves to "
+            "whichever corner keeps it clear of the board as you turn it. Ignoring layers "
+            "relief only. Remembered across launches.")
+        self.relief_axis_box.toggled.connect(self._on_relief_axis)
+        side.addWidget(self.relief_axis_box)
+        self._marker_timer = QTimer(self)
+        self._marker_timer.setSingleShot(True)
+        self._marker_timer.setInterval(120)
+        self._marker_timer.timeout.connect(self.view.push_markers)
+        self._sync_relief_controls()
+
+        side.addSpacing(8)
+        self.scale = ScaleController()
+        self.scale.setLogVisible(False)
+        self.scale.setColormap(THERMAL_CMAP)
+        self.scale.rangeChanged.connect(self._on_scale_range)
+        self.scale.colormapChanged.connect(self._on_cmap)
+        side.addWidget(self.scale)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Hot parts",
+            "The parts with a power, worst first once solved: junction temperature and the "
+            "share of its budget used (Tj - ambient over Tj max - ambient). Click one to find "
+            "it on the board. Red: over its limit; amber: over 85 %; green: within; grey: no "
+            "junction model (the board temperature under it is shown)."))
+        self.part_list = QListWidget()
+        self._style_list(self.part_list)
+        self.part_list.setMinimumHeight(160)
+        self.part_list.currentItemChanged.connect(self._on_part_list)
+        side.addWidget(self.part_list, 1)
+        return w
+
+    def _build_settings_tab(self) -> QWidget:
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        g = QGroupBox("Appearance")
+        f = QFormLayout(g)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(["Dark", "Light"])
+        self.theme_combo.setCurrentIndex(0 if current_theme_mode() == "dark" else 1)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme)
+        f.addRow("Theme", self.theme_combo)
+        outer.addWidget(g)
+        g = QGroupBox("Assembly variant")
+        f = QFormLayout(g)
+        self.variant_combo = QComboBox()
+        self.variant_combo.activated.connect(self._on_variant)
+        f.addRow("Variant", self.variant_combo)
+        outer.addWidget(g)
+        outer.addWidget(self._build_ic_designators_box())
+        outer.addStretch(1)
+        return w
+
+    def _build_ic_designators_box(self) -> QGroupBox:
+        """Which designators the Parts tab's "ICs only" filter keeps, as FYPA's
+        Capacitor part number box. Saved for the app straight away."""
+        from fyta.viewer.fypa_copies.string_list_editor import StringListEditor
+        from fyta.viewer.prefs import (
+            DEFAULT_IC_DESIGNATORS,
+            load_ic_designators,
+            save_ic_designators,
+        )
+        g = QGroupBox("IC designators")
+        lay = QVBoxLayout(g)
+        note = QLabel("Designators the Parts tab's \"ICs only\" filter keeps. Case "
+                      "insensitive; ? stands for the number (U? is U1, U12 ...), * for "
+                      "any text.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        lay.addWidget(note)
+        editor = StringListEditor(load_ic_designators(), defaults=DEFAULT_IC_DESIGNATORS,
+                                  placeholder="Designator, e.g. Q?", parent=g)
+        editor.list.setMinimumHeight(110)
+        editor.list.setMaximumHeight(180)
+        # Back on the defaults: forget the saved list so a later change to the
+        # built-in list reaches this user too.
+        editor.changed.connect(lambda keys: save_ic_designators(
+            None if list(keys) == list(DEFAULT_IC_DESIGNATORS) else keys))
+        self.ic_designators_editor = editor
+        lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
+    def _install_hotkeys(self) -> None:
+        self._shortcuts = []
+        for key, slot in (("2", lambda: self.view3d_act.setChecked(False)),
+                          ("3", lambda: self.view3d_act.setChecked(True)),
+                          ("Z", self._hotkey_toggle_relief),
+                          ("P", lambda: self.editor.arm_place()),
+                          ("Shift+B", lambda: self.editor.toggle_panel()),
+                          ("M", lambda: self._cycle_mode(+1)),
+                          ("Shift+M", lambda: self._cycle_mode(-1)),
+                          ("Escape", self._on_escape)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(slot)
+            self._shortcuts.append(sc)
+
+    def _cycle_mode(self, step: int) -> None:
+        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's)."""
+        count = self.mode_combo.count()
+        if count and self.mode_combo.isEnabled():
+            self.mode_combo.setCurrentIndex((self.mode_combo.currentIndex() + step) % count)
+
+    # --- sidebar collapse / resize (FYPA's) -------------------------------------------
+
+    def _toggle_sidebar(self) -> None:
+        was_visible = self.sidebar.isVisible()
+        self.sidebar.setVisible(not was_visible)
+        self._sidebar_toggle_btn.setCollapsed(was_visible)
+
+    def _on_sidebar_resized_by(self, delta_px: int) -> None:
+        start = getattr(self, "_sidebar_drag_start_w", self._SIDEBAR_DEFAULT_W)
+        w = max(self._SIDEBAR_MIN_W, min(self._SIDEBAR_MAX_W, start + int(delta_px)))
+        self._sidebar_requested_w = w
+        self._sidebar_widget.setFixedWidth(w)
+        self.sidebar.setFixedWidth(w + self._SIDEBAR_SCROLLBAR_W)
+
+    # --- tab strip state ----------------------------------------------------------------
+
+    def _refresh_tab_strip_state(self) -> None:
+        strip = getattr(self, "_tab_strip", None)
+        if strip is None:
+            return
+        if self.analysis is None:
+            caption = ("RESULTS - NOT RUN YET", "dim")
+        elif self._stale:
+            caption = ("RESULTS - OUT OF DATE", "warn")
+        else:
+            caption = ("RESULTS", "ok")
+        strip.set_group_caption("results", *caption)
+        strip.set_group_caption("views", "VIEWS", "accent", caption[1])
+        strip.set_tab_pending(self._tab_temps, self.analysis is None)
+        if self.analysis is None:
+            strip.set_tab_state(self._tab_temps, "", "Not run yet: press Run (F5).")
+        elif self._stale:
+            strip.set_tab_state(self._tab_temps, "stale", "Shows results from before a setup "
+                                "change (parts, stackup or conditions): run again.")
+        else:
+            strip.set_tab_state(self._tab_temps, "")
+
+    def _mark_stale(self) -> None:
+        self.scenarios_tab.clear_results()
+        if self.analysis is not None:
+            self._stale = True
+            self.run_label.setText("The setup changed: the results are out of date. Run "
+                                   "again (F5).")
+        self._refresh_tab_strip_state()
+        self._checklist_timer.start()
+
+    def _on_checklist_count(self, n: int) -> None:
+        self.tabs.setTabText(self._tab_checklist, f"Checklist ({n})" if n else "Checklist")
+        self._tab_strip.set_tab_state(
+            self._tab_checklist, "",
+            f"{n} item(s) of high or medium priority open: results rest on defaults until "
+            "they are set." if n else "Every result has what it needs.")
+
+    def _go_to_tab(self, name: str) -> None:
+        pages = {"Board": self.board_page, "Parts": self.parts_tab,
+                 "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
+                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab}
+        page = pages.get(name)
+        if page is not None:
+            self.tabs.setCurrentWidget(page)
+
+    # ======================================================================
+    # Opening a design
+    # ======================================================================
+
+    def _show_empty_state(self) -> None:
+        self.view.viewer.set_overlay_top_left(
+            "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
+            ".PcbDoc or a KiCad .kicad_pcb; File &gt; Import Gerber Files… makes a design "
+            "from Gerber and drill files.")
+
+    def _on_open(self) -> None:
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Open Design", start, DESIGN_FILTER)
+        if path:
+            self.open_design(Path(path))
+
+    def _reload(self, clean: bool) -> None:
+        if self.design is not None:
+            self.open_design(self.design, clean=clean)
+
+    def _quit_app(self) -> None:
+        from fyta.viewer.launcher import quit_app
+        quit_app()
+
+    def open_design(self, path: Path, clean: bool = False) -> None:
+        if not is_design_path(path) or not path.exists():
+            QMessageBox.warning(self, "FYTA", f"Not a design FYTA can open:\n{path}")
+            return
+        if self._thread is not None:
+            self.statusBar().showMessage("Still loading the previous design…", 4000)
+            return
+        self.stop()
+        self._flush_layers_save()
+        self.view.viewer.set_overlay_top_left(f"Loading {path.name}…")
+        self.statusBar().showMessage(f"Loading {path.name}…")
+        thread = QThread(self)
+        worker = _LoadWorker(path, clean)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_progress)
+        worker.done.connect(self._on_load_done)
+        worker.failed.connect(self._on_load_failed)
+        worker.done.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._on_load_thread_finished)
+        self._thread, self._worker = thread, worker
+        self._pending_path = path
+        thread.start()
+
+    def wait_loaded(self, timeout_ms: int = 300000) -> bool:
+        """Block (processing events) until a load finishes. For tests."""
+        return self._wait(lambda: self._thread is None, timeout_ms)
+
+    def wait_solved(self, timeout_ms: int = 300000) -> bool:
+        """Block (processing events) until a run finishes. For tests."""
+        return self._wait(lambda: self._solve_thread is None, timeout_ms)
+
+    @staticmethod
+    def _wait(done, timeout_ms: int) -> bool:
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while not done() and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return done()
+
+    def _on_progress(self, msg: str) -> None:
+        self.view.viewer.set_overlay_top_left(msg)
+        self.statusBar().showMessage(msg)
+
+    def _on_load_thread_finished(self) -> None:
+        if self._thread is not None:
+            self._thread.deleteLater()
+        if self._worker is not None:
+            self._worker.deleteLater()
+        self._thread = None
+        self._worker = None
+
+    def _on_load_failed(self, msg: str) -> None:
+        self.view.viewer.set_overlay_top_left(f"Could not open the design. {msg}")
+        self.statusBar().showMessage("Could not open the design.", 8000)
+        log.error("Could not open %s: %s", getattr(self, "_pending_path", "?"), msg)
+
+    def _on_load_done(self, res: _Loaded) -> None:
+        self.show_loaded(self._pending_path, res.board, res.project, res.copper)
+
+    def show_loaded(self, path: Path, board: Board, project: ProjectFile,
+                    copper: BoardCopper) -> None:
+        from fyta.thermal.build import board_outline
+        self._flush_layers_save()
+        self.design = path
+        board.attach_copper(copper.shapes)
+        self.design_board = board
+        self.project = project
+        self.board = with_placed_parts(board, placed_parts(project.placed_parts))
+        board = self.board
+        self.copper = copper
+        self.pnp_act.setEnabled(True)
+        self.analysis = None
+        self._shown = None
+        self._set_change_mode_offered(False)
+        self._stale = False
+        self.setWindowTitle(f"FYTA -- {path.stem}")
+        self.reload_act.setEnabled(True)
+        self.report_act.setEnabled(True)
+        self.run_act.setEnabled(True)
+        self.run_btn.setEnabled(True)
+        self.auto_act.setEnabled(True)
+        self.design_watch.record(path)
+        add_recent_design(str(path.resolve()))
+        try:
+            self.outline = board_outline(board)
+        except ValueError as e:
+            self.outline = None
+            log.warning("%s", e)
+        layers = [(c.layer_id, c.name) for c in board.stackup.copper]
+        self.layers_panel.set_layers([name for _lid, name in layers])
+        if self.project is not None:
+            self.layers_panel.set_state(self.project.viewer_settings.get(LAYERS_KEY))
+        self.view.layer_index = self.layers_panel.active
+        self._push_layer_style()
+        self.view.set_board(board, copper.shapes, self.outline, layers,
+                            meshes=copper.layers)
+        self.temps_tab.clear()
+        self._update_scale(reset=True)
+        self._resolve_parts()
+        self.stackup_tab.fill()
+        self.conditions_tab.fill()
+        self.scenarios_tab.set_design()
+        self._fill_variants()
+        self._refresh_tab_strip_state()
+        hot = [p for p in self.parts if p.dissipates]
+        self.run_label.setText(f"Not run yet. {len(hot)} part(s) with a power. Press Run "
+                               "(F5).")
+        msg = (f"Opened {path.name}: {len(board.stackup.copper)} layers, "
+               f"{len(board.components)} parts, {len(hot)} with a power")
+        if board.variant is not None and board.variant.variant is not None:
+            msg += f", variant {board.variant.label}"
+        log.info(msg)
+        self.statusBar().showMessage(msg, 8000)
+        for note in board.stackup.notes:
+            log.warning("Stackup: %s", note)
+        self.checklist.refresh()
+        n = self.checklist.open_count()
+        if n:
+            self.notify(f"Checklist: {n} item(s) to set before the results mean much "
+                        "(Checklist tab).", 12000)
+        self.loaded.emit()
+
+    # ======================================================================
+    # Setup changes
+    # ======================================================================
+
+    def _save_project(self) -> None:
+        if self.project is None or self.design is None:
+            return
+        try:
+            save_beside(self.project, self.design)
+        except OSError as e:
+            log.error("Could not save the project file: %s", e)
+            self.statusBar().showMessage(f"Could not save the project file: {e}", 8000)
+
+    def preview_placed_parts(self) -> None:
+        """Rebuild the board with the project's placed parts and redraw the
+        part outlines (no save, results untouched): a part being dragged."""
+        if self.design_board is None or self.project is None:
+            return
+        self.board = with_placed_parts(self.design_board,
+                                       placed_parts(self.project.placed_parts))
+        self.view.replace_board(self.board)
+        self._update_part_bodies()
+
+    def _on_editor_edited(self) -> None:
+        """Editor mode changed placed parts or part setups."""
+        self.preview_placed_parts()
+        self._save_project()
+        self._resolve_parts()
+        self._mark_stale()
+        self.checklist.refresh()
+
+    def _sync_editor_act(self, on: bool) -> None:
+        if self.editor_act.isChecked() != on:
+            self.editor_act.setChecked(on)
+
+    def _on_bodies_shown(self, on: bool) -> None:
+        self.view.show_bodies = on
+        self.view.redraw()
+
+    def _on_import_gerber(self) -> None:
+        from fyta.viewer.gerber_import import import_gerber_dialog
+        start = str(self.design.parent) if self.design else ""
+        path = import_gerber_dialog(self, start)
+        if path is not None:
+            self.open_design(Path(path))
+
+    def _on_import_placement(self) -> None:
+        """Ask for a pick-and-place file and, optionally, its BOM."""
+        if self.design_board is None or self.project is None:
+            return
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Pick-and-Place", start,
+            "Pick-and-place files (*.csv *.txt *.pos *.mnt *.mnb *.tsv);;All files (*)")
+        if not path:
+            return
+        bom_path, _ = QFileDialog.getOpenFileName(
+            self, "Its BOM (optional: Cancel to skip)", str(Path(path).parent),
+            "BOM files (*.csv *.txt *.tsv);;All files (*)")
+        self.import_placement(Path(path), Path(bom_path) if bom_path else None)
+
+    def import_placement(self, path: Path, bom_path: Path | None = None):
+        """Add *path*'s placements (with *bom_path*'s values and part
+        numbers) as placed parts; returns the result (for tests)."""
+        from fyta.importers.bom import read_bom
+        from fyta.importers.placement import read_placement
+        from fyta.importers.placement_parts import merge_placed, placed_from_placement
+        if self.design_board is None or self.project is None or self.outline is None:
+            return None
+        try:
+            read = read_placement(path)
+            bom = read_bom(bom_path) if bom_path else None
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Import Pick-and-Place", str(e))
+            return None
+        res = placed_from_placement(self.design_board, self.outline, read, bom,
+                                    origin=path.name)
+        self.project.placed_parts = merge_placed(self.project.placed_parts, res.parts)
+        self.project.placement_file = str(path.resolve())
+        self.project.bom_file = str(bom_path.resolve()) if bom_path else None
+        for note in res.notes:
+            log.info("Pick-and-place: %s", note)
+        msg = (f"Placed {len(res.parts)} part(s) from {path.name}"
+               + (f"; {len(res.in_design)} already in the design" if res.in_design else "")
+               + f" ({res.frame}).")
+        log.info(msg)
+        self.notify(msg + " Messages has the notes.")
+        self._on_editor_edited()
+        return res
+
+    def _resolve_parts(self) -> None:
+        if self.board is None or self.project is None:
+            self.parts = []
+            return
+        self.parts = resolve_parts(self.board, self.project.parts)
+        self.parts_tab.fill(self.parts)
+        self._update_part_bodies()
+        self._fill_part_list()
+
+    def open_autosetup(self):
+        """The Auto Setup dialog (returned, for tests; shown modeless)."""
+        if self.board is None or self.project is None:
+            return None
+        from fyta.viewer.autosetup_dialog import AutoSetupDialog
+        dlg = AutoSetupDialog(self)
+        dlg.setModal(True)
+        dlg.show()
+        return dlg
+
+    def _on_parts_changed(self) -> None:
+        self._save_project()
+        self._resolve_parts()
+        self._mark_stale()
+
+    def _on_stackup_changed(self) -> None:
+        self._save_project()
+        self.stackup_tab.fill()
+        self._mark_stale()
+
+    def _on_conditions_changed(self) -> None:
+        self._save_project()
+        self.stackup_tab.fill()     # the default dielectric and copper show there
+        self._mark_stale()
+
+    def _on_dismissed(self) -> None:
+        if self.project is not None:
+            self.project.dismissed_gaps = [g.id for g in self.checklist.gaps if g.dismissed]
+        self._save_project()
+
+    def _fill_variants(self) -> None:
+        self.variant_combo.clear()
+        if self.design is None or self.project is None:
+            return
+        from fyta.importers.altium.variants import read_variants
+        pv = read_variants(self.design)
+        tool = "KiCad" if self.board is not None and self.board.kind == "kicad" else "Altium"
+        self.variant_combo.addItem(f"{tool} default: {pv.current or '[No Variations]'}", None)
+        self.variant_combo.addItem("[No Variations]", "")
+        for name in pv.names:
+            self.variant_combo.addItem(name, name)
+        idx = self.variant_combo.findData(self.project.variant)
+        self.variant_combo.setCurrentIndex(max(idx, 0) if self.project.variant is not None
+                                           else 0)
+
+    def _on_variant(self, index: int) -> None:
+        if self.project is None:
+            return
+        value = self.variant_combo.itemData(index)
+        if value == self.project.variant:
+            return
+        self.project.variant = value
+        self._save_project()
+        self._reload(clean=False)
+
+    def _on_theme(self, index: int) -> None:
+        mode = "dark" if index == 0 else "light"
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_app_theme(app, mode)
+        save_theme_mode(mode)
+
+    # ======================================================================
+    # Running
+    # ======================================================================
+
+    def run(self) -> None:
+        if self.board is None or self.project is None or self.copper is None:
+            return
+        if self._solve_thread is not None:
+            self.statusBar().showMessage("Already running…", 3000)
+            return
+        if not any(p.dissipates for p in self.parts):
+            QMessageBox.information(
+                self, "Run", "No part has a power yet. Enter the power of the parts that get "
+                "warm on the Parts tab (or give them a FYTA_POWER parameter in the design).")
+            self.tabs.setCurrentWidget(self.parts_tab)
+            return
+        thread = QThread(self)
+        worker = _SolveWorker(self.board, self.copper.shapes, self.project)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.stage_changed.connect(self._on_solve_progress)
+        worker.done.connect(self._on_solved)
+        worker.failed.connect(self._on_solve_failed)
+        worker.stopped.connect(self._on_solve_stopped)
+        for sig in (worker.done, worker.failed, worker.stopped):
+            sig.connect(thread.quit)
+        thread.finished.connect(self._on_solve_thread_finished)
+        self._solve_thread, self._solver = thread, worker
+        self._stale_at_start = False
+        self.run_btn.setEnabled(False)
+        self.run_act.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.stop_act.setEnabled(True)
+        self.run_label.setText("Building the model…")
+        self._open_solve_dialog(worker)
+        thread.start()
+
+    def _open_solve_dialog(self, worker: _SolveWorker) -> None:
+        """FYPA's solve dialog (fypa/viewer/file_menu.py, 'Solving'): modal,
+        the stage with its time and a "Currently:" line, the total elapsed
+        time, a bar that fills stage by stage, and Cancel."""
+        from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
+        name = self.design.name if self.design is not None else "the board"
+        dlg = QProgressDialog(f"Starting the thermal solve of {name}…", "Cancel", 0, 0, self)
+        dlg.setWindowTitle("Solving")
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        dlg.canceled.connect(self.stop)
+        dlg.show()
+        QApplication.processEvents()
+        # 44 % wider than Qt's own size, as FYPA's, so the stage lines fit.
+        size = dlg.size()
+        dlg.setFixedSize(int(size.width() * 1.44), size.height())
+        self._solve_dialog = dlg
+        self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
+
+    def _close_solve_dialog(self) -> None:
+        dlg = getattr(self, "_solve_dialog", None)
+        upd = getattr(self, "_solve_updater", None)
+        self._solve_dialog = self._solve_updater = None
+        if upd is not None:
+            upd.stop()
+            upd.deleteLater()
+        if dlg is not None:
+            dlg.canceled.disconnect(self.stop)
+            dlg.close()
+            dlg.deleteLater()
+
+    def stop(self) -> None:
+        if self._solver is not None:
+            self._solver.cancel = True
+            self.run_label.setText("Stopping after this step…")
+            dlg = getattr(self, "_solve_dialog", None)
+            if dlg is not None:
+                dlg.setLabelText("Stopping after this step…")
+                dlg.setCancelButton(None)
+
+    def _on_solve_progress(self, msg: str) -> None:
+        """The sidebar's run line follows the stage (the dialog shows the rest)."""
+        self.run_label.setText(msg)
+
+    def _on_solve_thread_finished(self) -> None:
+        self._close_solve_dialog()
+        if self._solve_thread is not None:
+            self._solve_thread.deleteLater()
+        if self._solver is not None:
+            self._solver.deleteLater()
+        self._solve_thread = None
+        self._solver = None
+        self.run_btn.setEnabled(self.board is not None)
+        self.run_act.setEnabled(self.board is not None)
+        self.stop_btn.setEnabled(False)
+        self.stop_act.setEnabled(False)
+
+    def _on_solve_failed(self, msg: str) -> None:
+        self._close_solve_dialog()
+        self.run_label.setText(f"The run failed: {msg}")
+        box = QMessageBox(QMessageBox.Icon.Warning, "Solving",
+                          f"The run failed.\n\n{msg}\n\nMessages has the details.",
+                          QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+
+    def _on_solve_stopped(self) -> None:
+        self._close_solve_dialog()
+        self.run_label.setText("Stopped." + (" The results shown are older." if self.analysis
+                                             else ""))
+
+    def _on_solved(self, a: an.Analysis) -> None:
+        self._close_solve_dialog()
+        self.analysis = a
+        self._stale = False
+        r = a.result
+        c = a.counts
+        self.run_label.setText(
+            f"Solved in {a.elapsed_s:.1f} s. Hottest {r.t_max_c:.1f} °C; "
+            f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, {c[an.UNCHECKED]} unchecked.")
+        if not r.converged:
+            self.notify("The convection / radiation iteration did not converge: the results "
+                        "are approximate (see Messages).", 15000)
+        self._shown = None
+        self._refresh_sources()
+        self.view.set_analysis(a)
+        self._set_change_mode_offered(False)
+        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
+        self._update_scale(reset=True)
+        self.temps_tab.show_analysis(a)
+        self._update_part_bodies()
+        self._fill_part_list()
+        self._refresh_tab_strip_state()
+        self.checklist.refresh()
+        self.solved.emit()
+
+    # ======================================================================
+    # Board view
+    # ======================================================================
+
+    def _shown_analysis(self) -> tuple[an.Analysis | None, list[ResolvedPart]]:
+        """The analysis on the board (a scenario's or the design's) and its parts."""
+        if self._shown is not None:
+            return self._shown.analysis, self._shown.analysis.parts
+        return self.analysis, self.parts
+
+    def _update_part_bodies(self) -> None:
+        if self.board is not None:
+            a, parts = self._shown_analysis()
+            editing = getattr(self, "editor", None) is not None and self.editor.active
+            self.view.set_parts(an.part_outlines(self.board, parts, a, every=editing))
+
+    # --- what the board shows: the design or a scenario ---------------------------------
+
+    def _refresh_sources(self) -> None:
+        """Offer the design and every solved scenario; keep the one shown if
+        it is still there, else go back to the design."""
+        results = self.scenarios_tab.current_results()
+        keep = self._shown.scenario.id if self._shown is not None else None
+        c = self.source_combo
+        c.blockSignals(True)
+        c.clear()
+        c.addItem("Showing: design", None)
+        for r in results:
+            c.addItem(f"Showing: {r.scenario.name}", r.scenario.id)
+        idx = c.findData(keep) if keep is not None else 0
+        c.setCurrentIndex(max(idx, 0))
+        c.setEnabled(len(results) > 0)
+        c.blockSignals(False)
+        if keep is not None and idx < 0:
+            self._show_source(None)
+
+    def _on_source(self, _index: int) -> None:
+        sid = self.source_combo.currentData()
+        res = next((r for r in self.scenarios_tab.current_results()
+                    if r.scenario.id == sid), None) if sid is not None else None
+        self._show_source(res)
+
+    def show_scenario_on_board(self, scenario_id: str) -> bool:
+        """Show a solved scenario on the board, as its change from the design,
+        and switch to the Board page. False if it has no result."""
+        self._refresh_sources()
+        idx = self.source_combo.findData(scenario_id)
+        if idx < 0:
+            return False
+        self.source_combo.setCurrentIndex(idx)   # -> _on_source
+        k = self.mode_combo.findData(MODE_CHANGE)
+        if k >= 0:
+            self.mode_combo.setCurrentIndex(k)
+        self.tabs.setCurrentWidget(self.board_page)
+        return True
+
+    def _show_source(self, res) -> None:
+        self._shown = res
+        if res is None:
+            self.view.set_analysis(self.analysis)
+        else:
+            self.view.set_analysis(res.analysis, base=res.base,
+                                   label=f"Scenario: {res.scenario.name}")
+        self._set_change_mode_offered(res is not None)
+        self.view.mode = str(self.mode_combo.currentData())
+        self._sync_cmap()
+        self._update_scale(reset=True)
+        self._update_part_bodies()
+        self._fill_part_list()
+
+    def _set_change_mode_offered(self, on: bool) -> None:
+        c = self.mode_combo
+        k = c.findData(MODE_CHANGE)
+        if on and k < 0:
+            c.addItem(CHANGE_MODE[1], MODE_CHANGE)
+        elif not on and k >= 0:
+            # The caller sets the view's mode from the combo afterwards.
+            was = c.currentIndex() == k
+            c.blockSignals(True)
+            c.removeItem(k)
+            if was:
+                c.setCurrentIndex(max(c.findData(MODE_TEMPERATURE), 0))
+            c.blockSignals(False)
+
+    def _sync_cmap(self) -> None:
+        name = self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"]
+        self.view.cmap = name
+        self.scale.setColormap(name)
+
+    def _fill_part_list(self) -> None:
+        self.part_list.blockSignals(True)
+        self.part_list.clear()
+        shown, parts = self._shown_analysis()
+        rows = {r.designator: r for r in shown.part_rows} if shown else {}
+        order = list(rows) + [p.designator for p in parts
+                              if p.dissipates and p.designator not in rows]
+        power = {p.designator: p.power_w for p in parts}
+        for des in order:
+            r = rows.get(des)
+            if r is None:
+                text = f"{des}   {power.get(des) or 0:.3g} W"
+                colour = self.view.status_colour(an.UNCHECKED)
+            elif r.t_junction_c is not None and r.budget_used is not None:
+                text = f"{des}   Tj {r.t_junction_c:.1f} °C   {100 * r.budget_used:.0f} %"
+                colour = self.view.status_colour(r.status)
+            else:
+                text = f"{des}   board {r.t_board_c:.1f} °C   (no Tj)"
+                colour = self.view.status_colour(r.status)
+            it = QListWidgetItem(f"●  {text}")
+            it.setData(Qt.ItemDataRole.UserRole, des)
+            it.setForeground(QColor(colour))
+            self.part_list.addItem(it)
+        self.part_list.blockSignals(False)
+
+    def _on_part_list(self, cur: QListWidgetItem | None, _prev=None) -> None:
+        if cur is not None:
+            self.show_part(str(cur.data(Qt.ItemDataRole.UserRole)), switch=False)
+
+    def show_part(self, designator: str | None, switch: bool = True) -> None:
+        """Highlight a part on the board (None clears) and frame it."""
+        self.view.highlight = designator
+        body = self.view.part_bodies.get(designator) if designator else None
+        if body is not None:
+            li, geom, _s = body
+            if li != self.view.layer_index:
+                self._set_layer(li)
+            self.view.redraw()
+            if not self.view3d_act.isChecked():
+                self.view.zoom_to(geom, margin=max(5.0, 2 * max(
+                    geom.bounds[2] - geom.bounds[0], geom.bounds[3] - geom.bounds[1])))
+            if switch:
+                self.tabs.setCurrentWidget(self.board_page)
+        else:
+            self.view.redraw()
+
+    def _set_layer(self, row: int) -> None:
+        """Make *row* the active layer, in the panel and on the board."""
+        self.layers_panel.set_active(row)
+        self._on_layer(row)
+
+    def _push_layer_style(self) -> None:
+        p = self.layers_panel
+        self.view.layer_visible = p.visible()
+        self.view.layer_alpha = p.opacity()
+        self.view.layer_solid = p.solid()
+        self.view.layer_colours = list(p.colours)
+
+    def _on_layers_changed(self) -> None:
+        self._push_layer_style()
+        self.view.redraw()
+        self._remember_layers()
+
+    def _remember_layers(self) -> None:
+        """Keep the Physical layers panel's state in the project's viewer
+        settings and save it shortly."""
+        if self.project is None or not self.layers_panel.names:
+            return
+        state = self.layers_panel.state()
+        if self.project.viewer_settings.get(LAYERS_KEY) != state:
+            self.project.viewer_settings[LAYERS_KEY] = state
+            self._layers_save_timer.start()
+
+    def _flush_layers_save(self) -> None:
+        """Write a pending layer-panel save now (before the design changes
+        or the window closes)."""
+        if self._layers_save_timer.isActive():
+            self._layers_save_timer.stop()
+            self._save_project()
+
+    def _on_layer(self, row: int) -> None:
+        if row < 0:
+            return
+        self.view.layer_index = row
+        self.view.levels = None
+        self.view.redraw()
+        self._update_scale(reset=True)
+        self._remember_layers()
+
+    def _on_layer_picked(self, row: int) -> None:
+        self._set_layer(row)
+        self.tabs.setCurrentWidget(self.board_page)
+
+    def _on_mode(self, _index: int) -> None:
+        self.view.mode = str(self.mode_combo.currentData())
+        self.view.levels = None
+        self._sync_cmap()
+        self.view.redraw()
+        self._update_scale(reset=True)
+
+    def _on_copper_only(self, on: bool) -> None:
+        self.view.copper_only = on
+        self.view.redraw()
+
+    def _on_3d(self, on: bool) -> None:
+        self.view.three_d = on
+        self.view.levels = None
+        # The view mode first: the relief (and the star on it) is only in 3D.
+        self.view.viewer.set_view_mode("3d" if on else "2d")
+        self.view.redraw()
+        if on:
+            # Open at the board view's tilted default (BoardView), not
+            # looking straight down; 0 resets to the same pose.
+            self.view.viewer.fit_3d_view()
+        self._sync_relief_controls()
+        self._update_scale(reset=True)
+
+    # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ------------------------
+
+    def _sync_relief_controls(self) -> None:
+        """Relief list in 3D only; the height slider while a relief is on;
+        the axis box in the ignoring-layers relief only."""
+        in_3d = self.view3d_act.isChecked()
+        mode = self.relief_combo.currentIndex() if in_3d else 0
+        self.relief_row.setVisible(in_3d)
+        self.relief_height_label.setVisible(mode != 0)
+        self.relief_height_slider.setVisible(mode != 0)
+        self.relief_axis_box.setVisible(mode == 2)
+        self.relief_act.setText(f"Relief View [{('off', 'per layer', 'ignoring layers')[mode]}] (Z)")
+        self.relief_axis_act.setText("Relief Axis [shown]" if self.relief_axis_box.isChecked()
+                                     else "Relief Axis [hidden]")
+        self.relief_axis_act.setEnabled(mode == 2)
+
+    def _on_relief_mode(self, index: int) -> None:
+        self.view.relief_mode = index
+        self._sync_relief_controls()
+        if self.view3d_act.isChecked():
+            self.view.redraw()
+
+    def _on_relief_height(self, value: int) -> None:
+        """Live drag: one uniform for the mesh; the star (which carries its
+        own z) is re-seated once the drag settles."""
+        self.relief_height_label.setText(f"Relief height: {value}%")
+        self.view.relief_pct = value
+        if self.view.relief_active():
+            self.view.apply_relief()
+            self._marker_timer.start()
+
+    def _on_relief_axis(self, on: bool) -> None:
+        from fyta.viewer.prefs import save_show_relief_axis
+        save_show_relief_axis(on)
+        self.view.relief_axis_on = on
+        self.view.push_relief_axis()
+        self._sync_relief_controls()
+
+    def _hotkey_toggle_relief(self) -> None:
+        """Z / View menu: cycle Off, Per layer, Ignoring layers. From 2D it
+        switches to 3D with per-layer relief (FYPA's)."""
+        if not self.view3d_act.isChecked():
+            self.relief_combo.setCurrentIndex(1)
+            self.view3d_act.setChecked(True)
+            return
+        self.relief_combo.setCurrentIndex((self.relief_combo.currentIndex() + 1) % 3)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        if obj is self.view.viewer and event.type() == QEvent.Type.Resize:
+            self._position_scale_overlay()
+            if getattr(self, "editor", None) is not None:
+                self.editor.position()
+        return super().eventFilter(obj, event)
+
+    def _position_scale_overlay(self) -> None:
+        """Pin the colour-scale strip to the board view's bottom-left corner
+        (FYPA's ``_position_scale_overlay``, fypa/viewer/probes.py)."""
+        bar = getattr(self, "_scale_overlay", None)
+        if bar is None:
+            return
+        gl = self.view.viewer
+        margin = 12
+        bar.move(margin, max(margin, gl.height() - bar.height() - margin))
+        bar.raise_()
+
+    def _update_scale(self, reset: bool = False) -> None:
+        mode = self.view.mode
+        title, unit = MODE_LABEL.get(mode, ("", ""))
+        self.scale.setLabelUnit(title, unit)
+        shown = self.view.analysis is not None and mode != MODE_COPPER
+        self.scale.setVisible(shown)
+        self._scale_overlay.setVisible(shown)
+        if shown:
+            self._position_scale_overlay()
+        if not shown:
+            return
+        lo, hi = self.view.data_range()
+        hi = hi if hi > lo else lo + 1e-9
+        sel_hi = hi
+        if mode not in (MODE_TEMPERATURE, MODE_CHANGE):
+            # Heat flow and power density span decades, peaking in a few
+            # triangles: start the scale at the 99th percentile (FYPA's
+            # outlier window); the slider still reaches the peak.
+            sel_hi = min(hi, max(self.view.percentile(99.0), lo + 1e-9))
+        self.scale.setRange(lo, hi, sel_min=lo, sel_max=sel_hi, reset_selection=reset)
+        if reset:
+            self._on_scale_range(*self.scale.selectedRange())
+
+    def _on_scale_range(self, lo: float, hi: float) -> None:
+        self.view.levels = (lo, hi)
+        self.view.viewer.set_levels(lo, hi if hi > lo else lo + 1e-9)
+        self.view.levels_changed()
+
+    def _on_cmap(self, name: str) -> None:
+        self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"] = name
+        self.view.cmap = name
+        self.view.redraw()
+
+    def _on_escape(self) -> None:
+        if self.editor.active and (self.editor.selected or self.editor.place_btn.isChecked()):
+            self.editor.place_btn.setChecked(False)
+            self.editor.select(None)
+            return
+        self.show_part(None)
+
+    def _on_board_click(self, x: float, y: float) -> None:
+        if self.editor.click(x, y):
+            return
+        des = self.view.part_at(x, y)
+        if des is not None:
+            self.show_part(des, switch=False)
+            items = self.part_list.findItems(des, Qt.MatchFlag.MatchContains)
+            if items:
+                self.part_list.blockSignals(True)
+                self.part_list.setCurrentItem(items[0])
+                self.part_list.blockSignals(False)
+
+    def _on_hover_tip(self, _x: float, _y: float, inside: bool) -> None:
+        if not self.tooltip_act.isChecked() or not inside:
+            QToolTip.hideText()
+            return
+        from PySide6.QtGui import QCursor
+        QToolTip.showText(QCursor.pos(), self.view.readout.text().replace("   ·   ", "\n"),
+                          self.view.viewer)
+
+    # ======================================================================
+    # Reports, about, window events
+    # ======================================================================
+
+    def _on_report(self) -> None:
+        if self.board is None or self.project is None:
+            return
+        start = str(self.design.with_suffix(".html")) if self.design else ""
+        path, _ = QFileDialog.getSaveFileName(self, "Generate Report", start,
+                                              "HTML report (*.html);;PDF report (*.pdf)")
+        if not path:
+            return
+        from fyta.report import build_report, write_report
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            fresh = self.analysis if not self._stale else None
+            report = build_report(self.board, self.project, analysis=fresh,
+                                  shapes=self.copper.shapes if self.copper else None,
+                                  scenario_results=self.scenarios_tab.current_results())
+            written = write_report(report, Path(path))
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            log.exception("Report failed")
+            QMessageBox.warning(self, "Generate Report", f"The report failed: {e}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.last_report = written[0] if written else None
+        extra = "" if fresh is not None else (" (solved afresh: the results on screen were "
+                                              "missing or out of date)")
+        self.notify("Wrote " + ", ".join(p.name for p in written) + extra, 10000)
+
+    def _on_about(self) -> None:
+        QMessageBox.about(
+            self, "About FYTA",
+            f"<b>FYTA</b> {__version__} - FEM Ψ-parameter Thermal Analyser<br>"
+            "PCB thermal analysis for Altium and KiCad designs.<br><br>"
+            "Free software under the GNU AGPL v3 or later. Contains code from FYPA and "
+            "FYSA; see NOTICE.")
+
+    def showEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(ev)
+        if not getattr(self, "_icon_applied", False):
+            self._icon_applied = True
+            apply_window_icon(self)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(ev)
+        watch = getattr(self, "design_watch", None)
+        if watch is not None:
+            watch.position()
+
+    def statusBar(self):  # noqa: N802 (Qt override)
+        """Messages show as toasts (FYPA's :mod:`toast`), not a status bar."""
+        bar = getattr(self, "_toast_bar", None)
+        if bar is None:
+            from fyta.viewer.fypa_copies.toast import ToastBar
+            bar = self._toast_bar = ToastBar(self)
+        return bar
+
+    def notify(self, text: str, timeout_ms: int = 15000) -> None:
+        self.statusBar().notify(text, timeout_ms)
+
+    def closeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        editor = getattr(self, "editor", None)
+        if editor is not None and not editor.confirm_leave():
+            ev.ignore()
+            return
+        if self.spacemouse is not None:
+            self.spacemouse.shutdown()
+        self.stop()
+        self._flush_layers_save()
+        for th in (self._thread, self._solve_thread):
+            if th is not None:
+                th.quit()
+                th.wait(5000)
+        super().closeEvent(ev)
+        if ev.isAccepted():
+            from fyta.viewer.launcher import return_to_launcher
+            return_to_launcher(self)
+
+
+__all__ = ["DESIGN_FILTER", "FytaWindow"]

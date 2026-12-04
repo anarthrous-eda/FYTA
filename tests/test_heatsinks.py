@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 import shapely
 
-from heta import heatsinks as hsm
-from heta.heatsinks import (
+from fyta import heatsinks as hsm
+from fyta.heatsinks import (
     AirState,
     Heatsink,
     fin_efficiency_plate,
@@ -21,8 +21,8 @@ from heta.heatsinks import (
     spreading_resistance,
     theta_sa,
 )
-from heta.thermal.convection import forced_h, forced_h_local, pressure_ratio
-from heta.thermal.fem import (
+from fyta.thermal.convection import forced_h, forced_h_local, pressure_ratio
+from fyta.thermal.fem import (
     H_FIXED,
     H_FORCED,
     AirStream,
@@ -32,7 +32,7 @@ from heta.thermal.fem import (
     SinkNode,
     ThermalModel,
 )
-from heta.thermal.mesh import build_mesh
+from fyta.thermal.mesh import build_mesh
 
 # --- spreading in the base (Lee, Song, Au and Moran 1995) ------------------------------
 
@@ -375,15 +375,15 @@ def test_forced_face_with_local_coefficient_solves():
 
 @pytest.fixture(scope="module")
 def d2pak():
-    from heta.copper import build_copper
+    from fyta.copper import build_copper
     from tests.jedec_board import jedec_board
     board = jedec_board("TO-263 (D2PAK)")
     return board, build_copper(board).shapes
 
 
 def _run(d2pak, setup: dict, **settings):
-    from heta.analysis import run_analysis
-    from heta.settings import ThermalSettings
+    from fyta.analysis import run_analysis
+    from fyta.settings import ThermalSettings
     board, shapes = d2pak
     st = ThermalSettings(ambient_c=25.0, mesh_max_area_mm2=4.0, **settings)
     return run_analysis(board, shapes, None, settings=st,
@@ -424,12 +424,12 @@ def test_end_to_end_conditions(d2pak):
 
 
 def test_scenario_adds_and_removes_a_sink():
-    from heta.scenarios import Scenario, scenario_part_setups
+    from fyta.scenarios import Scenario, scenario_part_setups
     hs = Heatsink(theta_sa=3.0).to_dict()
     base = {"U1": {"power_w": 1.0, "heatsink": hs}}
     off = Scenario(parts={"U1": {"heatsink": {"kind": "none"}}})
     on = Scenario(parts={"U2": {"heatsink": hs}})
-    from heta.parts import PartSetup
+    from fyta.parts import PartSetup
     assert Heatsink.from_dict(PartSetup.from_dict(
         scenario_part_setups(base, off)["U1"]).heatsink) is None
     assert scenario_part_setups(base, on)["U2"]["heatsink"]["theta_sa"] == 3.0
