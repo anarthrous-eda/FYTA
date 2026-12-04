@@ -312,16 +312,20 @@ def test_heat_region_and_area_weights():
     assert area_weights(mesh, shapely.box(100, 100, 101, 101)) is None
 
 
-def test_heat_margin_resolves_from_setup_and_design():
-    from heta.parts import FROM_DESIGN, FROM_USER, resolve_part
+def test_heat_margin_is_for_placed_parts_only():
+    """A placed part takes the user's margin; a design part ignores it (its
+    heat goes in through its real pads), with a note, and the design's
+    parameters give none."""
+    from heta.parts import FROM_USER, resolve_part
+    from heta.placed import PLACED_PARAM
     s = PartSetup.from_dict({"power_w": 1.0, "heat_margin_mm": 2})
     assert s.heat_margin_mm == 2.0 and s.to_dict()["heat_margin_mm"] == 2.0
-    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "1.5mm"}, s)
+    r = resolve_part("PP1", "PLACED", "TOP", True, {PLACED_PARAM: "1"}, s)
     assert r.heat_margin_mm == 2.0 and r.heat_margin_from == FROM_USER
+    r = resolve_part("U1", "QFN", "TOP", True, {}, s)
+    assert r.heat_margin_mm is None and any("Heat margin not used" in n for n in r.notes)
     r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "1.5mm"}, None)
-    assert r.heat_margin_mm == 1.5 and r.heat_margin_from == FROM_DESIGN
-    r = resolve_part("U1", "QFN", "TOP", True, {"HETA_HEAT_MARGIN": "wide"}, None)
-    assert r.heat_margin_mm is None and any("HETA_HEAT_MARGIN" in n for n in r.notes)
+    assert r.heat_margin_mm is None and not r.notes
 
 
 def _laminate_point(board, lid: int = 1, half: float = 5.5) -> tuple[float, float]:

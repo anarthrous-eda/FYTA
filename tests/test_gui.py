@@ -376,6 +376,37 @@ def test_supply_sinks_and_auto_setup(window):
     dlg.reject()
 
 
+def test_ics_only_filter(window):
+    from heta.viewer.prefs import load_ic_designators
+    w = window
+    tab = w.parts_tab
+    t = tab.table
+
+    def shown() -> set[str]:
+        return {t.item(r, tab.C_DES).text() for r in range(t.rowCount())
+                if not t.isRowHidden(r)}
+
+    assert load_ic_designators() == ["U?", "IC?"]
+    everything = shown()
+    assert {"U1", "U2"} <= everything                 # the sandbox has only U1, U2
+    tab.only_ics.setChecked(True)
+    assert shown() == everything
+    # Settings: the list editor saves for the app and the filter follows.
+    ed = w.ic_designators_editor
+    ed.set_items(["IC?"])
+    ed._emit()
+    assert load_ic_designators() == ["IC?"]
+    assert shown() == set()
+    ed.add_edit.setText("u2")                         # literal, case insensitive
+    ed._add_from_edit()
+    assert load_ic_designators() == ["IC?", "u2"]
+    assert shown() == {"U2"}
+    ed._reset()
+    assert load_ic_designators() == ["U?", "IC?"]
+    assert shown() == everything
+    tab.only_ics.setChecked(False)
+
+
 def _top_copper_point(board) -> tuple[float, float]:
     best = None
     for (lid, _net), g in board.copper_shapes.items():
@@ -388,6 +419,59 @@ def _top_copper_point(board) -> tuple[float, float]:
     inner = best.buffer(-3.0)
     p = (inner if not inner.is_empty else best).representative_point()
     return p.x, p.y
+
+
+def _answer_unsaved(monkeypatch, label: str) -> list[str]:
+    """Answer the editor's Unsaved Changes box with the button *label*;
+    the box's texts asked are listed."""
+    from PySide6.QtWidgets import QMessageBox
+    asked: list[str] = []
+
+    def fake_exec(box):
+        asked.append(box.text())
+        box._picked = next(b for b in box.buttons() if b.text().replace("&", "") == label)
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._picked)
+    return asked
+
+
+def test_editor_asks_before_leaving_unapplied_edits(window, monkeypatch):
+    """Edits not applied are not lost by clicking off the part: Cancel stays,
+    Discard drops them, Apply keeps them; an unedited part leaves quietly."""
+    w = window
+    ed = w.editor
+    w.editor_act.setChecked(True)
+    a, b = (c.designator for c in w.board.extract.pcb_components[:2])
+    old_power = dict(w.project.parts.get(a) or {}).get("power_w")
+    ed.select(a)
+    asked = _answer_unsaved(monkeypatch, "Cancel")
+    ed.select(b)                                 # nothing edited: no question
+    assert not asked and ed.selected == b
+    ed.select(a)
+    ed.panel.power.setText("2.5")
+    ed.select(b)
+    assert asked and ed.selected == a and ed.panel.power.text() == "2.5"
+    ed.select(None)                              # clicking empty board asks too
+    assert len(asked) == 2 and ed.selected == a
+    _answer_unsaved(monkeypatch, "Discard")
+    ed.select(b)
+    assert ed.selected == b
+    assert dict(w.project.parts.get(a) or {}).get("power_w") == old_power
+    ed.select(a)
+    ed.panel.power.setText("2.5")
+    asked = _answer_unsaved(monkeypatch, "Apply")
+    ed.select(b)
+    assert asked and ed.selected == b
+    assert w.project.parts[a]["power_w"] == pytest.approx(2.5)
+    # Leaving editor mode asks; Cancel keeps it on.
+    ed.panel.power.setText("3")
+    asked = _answer_unsaved(monkeypatch, "Cancel")
+    w.editor_act.setChecked(False)
+    assert asked and ed.active and ed.toggle_btn.isChecked() and w.editor_act.isChecked()
+    _answer_unsaved(monkeypatch, "Discard")
+    w.editor_act.setChecked(False)
+    assert not ed.active
 
 
 def test_editor_mode_places_parts_and_models(window, design, tmp_path):
@@ -428,6 +512,8 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert w.view.part_bodies["PP1"][2] == NO_POWER
     assert len(w.view.part_bodies) == len(w.parts)
     assert len(gl._editor_selection_bboxes) == 1
+    # A placed part offers the heat margin, with its ⓘ help.
+    assert ed.panel.heat_margin.isVisible() and ed.panel.heat_margin_help.isVisible()
     # The editor buttons sit in the corner; the text chip is top right, and
     # it and the legend move clear of the panel.
     assert ed.toggle_btn.pos().y() == 8
@@ -450,6 +536,8 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     ed.select("U1")
     assert not ed.panel.placement.isEnabled() and not ed.panel.delete_btn.isVisible()
+    assert not ed.panel.heat_margin.isVisible()          # placed parts only
+    assert not ed.panel.heat_margin_help.isVisible()
     ed.panel.step.setText(str(step))
     for wgt, v in zip(ed.panel.off, (-10.0, -6.0, -1.0), strict=True):
         wgt.setValue(v)
@@ -480,6 +568,39 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert not any(c.designator == "PP1" for c in w.board.components)
     w.editor_act.setChecked(False)
     assert not ed.active and not ed.place_btn.isVisible() and not gl._editor_mode
+
+
+def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatch):
+    """Editor mode draws and picks the parts of the side being edited while
+    the active layer is hidden (a project saved with only another layer
+    shown) and while it is an inner layer."""
+    w = window
+    v, p, gl = w.view, w.layers_panel, w.view.viewer
+    drawn: list[int] = []
+    real = gl.set_outlines
+    monkeypatch.setattr(gl, "set_outlines",
+                        lambda pos, col, relief=None: (drawn.append(len(pos)),
+                                                       real(pos, col, relief=relief))[1])
+    assert v.layer_index == 0 and not v.editing
+    p.eyes[0].setVisibleState(False)                     # the active layer hidden
+    without = drawn[-1]
+    w.editor_act.setChecked(True)
+    assert v.editing and v.parts_layer() == 0
+    top = {d: body for d, (li, body, _s) in v.part_bodies.items() if li == 0}
+    assert top and v._part_outline_groups(0)
+    assert drawn[-1] > without
+    pt = next(iter(top.values())).representative_point()
+    assert v.part_at(pt.x, pt.y) in top
+    # An inner active layer: the top's parts; the bottom layer: its own.
+    monkeypatch.setattr(v, "layers", [(k, f"L{k}") for k in range(1, 5)])
+    for active, side in ((0, 0), (1, 0), (2, 0), (3, 3)):
+        monkeypatch.setattr(v, "layer_index", active)
+        assert v.parts_layer() == side
+    monkeypatch.undo()
+    w.editor_act.setChecked(False)
+    assert not v.editing and v.parts_layer() == v.layer_index == 0
+    p.eyes[0].setVisibleState(True)
+    w._flush_layers_save()
 
 
 def test_import_pick_and_place(window, tmp_path):

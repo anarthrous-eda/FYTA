@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -47,7 +48,7 @@ from heta.parts import PartSetup, parse_quantity
 from heta.placed import PlacedPart, is_placed, placed_parts
 from heta.thermal import materials as mt
 from heta.viewer.fypa_copies.theme import _T
-from heta.viewer.fypa_copies.widgets import SidebarToggleButton, _ClickAbsorbingPanel
+from heta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,17 @@ _VIEW_RESERVE = 120
 _DEFAULT_HINT = ("Click a part on the board to set its power, thermal values and 3D body, "
                  "or use Place Part (P, the rectangle button at the top left) to draw one.")
 _BTN = 34
+#: The Heat margin field's ⓘ text (placed parts only).
+HEAT_MARGIN_HELP = (
+    "<b>Heat margin</b> (mm, placed parts only)<br>"
+    "A part drawn by hand has no real pads, only the copper under its rectangle. "
+    "By default its power goes into the board through that copper.<br><br>"
+    "Set a margin to spread the power evenly over the part's rectangle instead, "
+    "inset by the margin on every side: 2 on a 10 x 10 mm part heats the central "
+    "6 x 6 mm; 0 heats the whole rectangle. Leave it blank to go through the "
+    "copper.<br><br>"
+    "Not used when the part has a package model (θJC and θJB): its heat then goes "
+    "through its pads, as θJB is measured.")
 
 _BTN_QSS = (
     "QToolButton { border: 1px solid %(border)s; border-radius: 6px;"
@@ -253,17 +265,21 @@ class PartPanel(_ClickAbsorbingPanel):
         self.theta_jc_bot = _num_edit("C/W (exposed pad)")
         self.tj_max = _num_edit("C")
         self.heat_margin = _num_edit("mm (blank: through its pads)")
-        self.heat_margin.setToolTip(
-            "Spread the part's heat evenly over its body inset by this margin on every "
-            "side (e.g. 2 on a 10 x 10 mm part: the central 6 x 6 mm), instead of putting "
-            "it in through its pads. 0 uses the whole body. Not used when the part has a "
-            "package model (θJC and θJB): its heat goes through its pads, as θJB is "
-            "measured.")
         for label, w in (("Power", self.power), ("Package", self.package),
                          ("θJC", self.theta_jc), ("θJB", self.theta_jb),
-                         ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max),
-                         ("Heat margin", self.heat_margin)):
+                         ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max)):
             f.addRow(label, w)
+        # Placed parts only: a design part's heat goes in through its real
+        # pads. The label carries an ⓘ badge saying what the margin does.
+        hm_label = QWidget()
+        hl = QHBoxLayout(hm_label)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(3)
+        hl.addWidget(QLabel("Heat margin"))
+        self.heat_margin_help = HelpBadge(HEAT_MARGIN_HELP)
+        hl.addWidget(self.heat_margin_help, 0, Qt.AlignmentFlag.AlignVCenter)
+        f.addRow(hm_label, self.heat_margin)
+        self._thermal_form = f
         form_lay.addLayout(f)
 
         form_lay.addWidget(QLabel("<b>Body</b>"))
@@ -370,6 +386,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.form_host.show()
         self.placement.setEnabled(placed is not None)
         self.delete_btn.setVisible(placed is not None)
+        self._thermal_form.setRowVisible(self.heat_margin, placed is not None)
         if placed is not None:
             self.des.setText(placed.designator)
             self.side.setCurrentIndex(1 if placed.side == "BOTTOM" else 0)
@@ -398,6 +415,39 @@ class PartPanel(_ClickAbsorbingPanel):
         self.sink_info.setText(hs.describe() if hs is not None else "None")
         for ws, vals in ((self.off, setup.step_offset), (self.rotm, setup.step_rotate)):
             for w, v in zip(ws, list(vals or ()) + [0.0] * (3 - len(vals or ())), strict=True):
+                w.setValue(v)
+
+    def _fields(self) -> dict[str, QWidget]:
+        return {"des": self.des, "side": self.side, "x": self.pos_x, "y": self.pos_y,
+                "w": self.size_w, "h": self.size_h, "rot": self.rot, "power": self.power,
+                "package": self.package, "theta_jc": self.theta_jc, "theta_jb": self.theta_jb,
+                "theta_jc_bot": self.theta_jc_bot, "tj_max": self.tj_max,
+                "heat_margin": self.heat_margin, "body_h": self.body_h,
+                "standoff": self.standoff, "step": self.step,
+                **{f"off{i}": w for i, w in enumerate(self.off)},
+                **{f"rotm{i}": w for i, w in enumerate(self.rotm)}}
+
+    def values(self) -> dict[str, object]:
+        """What the form holds now, to tell whether it was edited."""
+        out: dict[str, object] = {}
+        for k, w in self._fields().items():
+            if isinstance(w, QLineEdit):
+                out[k] = w.text()
+            elif isinstance(w, QComboBox):
+                out[k] = w.currentIndex()
+            else:
+                out[k] = w.value()
+        return out
+
+    def set_values(self, vals: dict[str, object]) -> None:
+        fields = self._fields()
+        for k, v in vals.items():
+            w = fields[k]
+            if isinstance(w, QLineEdit):
+                w.setText(v)
+            elif isinstance(w, QComboBox):
+                w.setCurrentIndex(v)
+            else:
                 w.setValue(v)
 
     def placed_part(self, old: PlacedPart) -> PlacedPart:
@@ -448,6 +498,9 @@ class PartEditor(QObject):
         self.viewer = v
         self.active = False
         self.selected: str | None = None
+        # The form's values as last shown for the selection: edits not yet
+        # applied are what differs from them.
+        self._baseline: dict[str, object] | None = None
         self._drag: tuple[str, float, float] | None = None
         t = _T()
         qss = _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
@@ -566,11 +619,22 @@ class PartEditor(QObject):
         if self.toggle_btn.isChecked() != on:
             self.toggle_btn.setChecked(on)
             return
+        if not on and self.active and not self.confirm_leave():
+            # Cancelled: stay in editor mode, the button and action checked
+            # again without re-entering it.
+            for b in (self.toggle_btn, getattr(self.win, "editor_act", None)):
+                if b is not None:
+                    b.blockSignals(True)
+                    b.setChecked(True)
+                    b.blockSignals(False)
+            return
         self.active = on
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
         self.contact_btn.setVisible(on)
-        # Editor mode outlines every part, so there is something to click.
+        # Editor mode outlines every part of the side being edited, whatever
+        # the active layer, so there is something to click.
+        self.win.view.editing = on
         self.win._update_part_bodies()
         if not on:
             self.place_btn.setChecked(False)
@@ -640,10 +704,48 @@ class PartEditor(QObject):
         if edit_heatsink(self.win, des):
             self.select(des)
 
+    def dirty(self) -> bool:
+        """The form holds edits not yet applied."""
+        return self._baseline is not None and self.panel.values() != self._baseline
+
+    def confirm_leave(self) -> bool:
+        """Before the form is left with edits not applied: ask to apply or
+        discard them (True: go on), or to cancel (False: stay)."""
+        if not self.dirty():
+            return True
+        box = QMessageBox(self.win)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Unsaved Changes")
+        box.setText(f"{self.selected} has changes that were not applied.")
+        box.setInformativeText("Apply them before leaving the part?")
+        apply_b = box.addButton("Apply", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_b = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(apply_b)
+        box.setEscapeButton(cancel_b)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is cancel_b or clicked is None:
+            return False
+        if clicked is apply_b:
+            self.apply()
+        self._baseline = None
+        return True
+
     def select(self, designator: str | None) -> None:
+        if designator != self.selected and not self.confirm_leave():
+            self.win.view.set_selected(self.selected)
+            return
+        # The same part shown again (after a drag or a heatsink edit): edits
+        # not yet applied are kept, unless the field itself changed under them.
+        kept: dict[str, object] = {}
+        old = self._baseline
+        if designator is not None and designator == self.selected and old is not None:
+            kept = {k: v for k, v in self.panel.values().items() if v != old.get(k)}
         self.selected = designator
         self.win.view.set_selected(designator)
         if designator is None or self.win.board is None or self.win.project is None:
+            self._baseline = None
             self.panel.clear()
             self.position()
             return
@@ -653,6 +755,10 @@ class PartEditor(QObject):
         if self.win.design is not None:
             self.panel.start_dir = str(self.win.design.parent)
         self.panel.show_part(designator, self._placed_by_name(designator), comp, setup)
+        fresh = self.panel.values()
+        self._baseline = fresh
+        if kept and old is not None:
+            self.panel.set_values({k: v for k, v in kept.items() if fresh.get(k) == old.get(k)})
         self.position()
 
     def click(self, x: float, y: float) -> bool:
@@ -755,6 +861,7 @@ class PartEditor(QObject):
         if not setup.is_empty():
             proj.parts[new_des] = setup.to_dict()
         self.selected = new_des
+        self._baseline = None                  # applied: shown afresh below
         self.edited.emit()
         self.select(new_des)
         self.panel.status.setText(f"Applied to {new_des}. Run (F5) to see the change.")
@@ -766,6 +873,7 @@ class PartEditor(QObject):
             return
         proj.placed_parts = [d for d in proj.placed_parts if d.get("designator") != des]
         proj.parts.pop(des, None)
+        self._baseline = None                  # removed: nothing to apply
         self.select(None)
         self.edited.emit()
 

@@ -16,6 +16,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
 from heta.viewer.fypa_copies.theme import _T
+from heta.viewer.sort_item import SortItem
 
 PASS = "PASS"
 WARN = "WARN"
@@ -36,7 +37,7 @@ def status_item(status: str, text: str | None = None) -> QTableWidgetItem:
     """A read-only table cell for a status: its glyph and word, in its
     colour; sorts fail, warn, pass, unchecked."""
     label = text if text is not None else STATUS_TEXT.get(status, status.lower())
-    it = QTableWidgetItem(f"{STATUS_GLYPH.get(status, '')} {label}".strip())
+    it = SortItem(f"{STATUS_GLYPH.get(status, '')} {label}".strip())
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
     it.setForeground(QBrush(QColor(STATUS_COLOUR.get(status, _T()["fg"]))))
     it.setData(Qt.ItemDataRole.UserRole, float(

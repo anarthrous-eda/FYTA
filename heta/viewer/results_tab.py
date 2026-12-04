@@ -26,6 +26,7 @@ from heta.viewer import kpi
 from heta.viewer.fypa_copies.table_export import TableCsvExport
 from heta.viewer.fypa_copies.table_filter import TableColumnFilter
 from heta.viewer.fypa_copies.theme import _T
+from heta.viewer.sort_item import SortItem
 
 _STATUS = {an.PASS: kpi.PASS, an.WARN: kpi.WARN, an.FAIL: kpi.FAIL,
            an.UNCHECKED: kpi.UNCHECKED}
@@ -33,7 +34,7 @@ _TONE = {an.PASS: "pass", an.WARN: "warn", an.FAIL: "fail"}
 
 
 def _num(text: str, value: float | None) -> QTableWidgetItem:
-    it = QTableWidgetItem(text)
+    it = SortItem(text)
     if value is not None:
         it.setData(Qt.ItemDataRole.UserRole, float(value))
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -42,7 +43,7 @@ def _num(text: str, value: float | None) -> QTableWidgetItem:
 
 
 def _txt(text: str) -> QTableWidgetItem:
-    it = QTableWidgetItem(text)
+    it = SortItem(text)
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
     return it
 
@@ -116,6 +117,10 @@ class TemperaturesTab(QWidget):
                              "passing through mixes in.")
         self.parts_filter = TableColumnFilter(self.parts, numeric_cols=self.NUMERIC)
         self.parts_filter.changed.connect(self._apply_filter)
+        # Click a header to sort by it; no column is sorted until one is clicked,
+        # so the rows start in their own order.
+        self.parts.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.parts.setSortingEnabled(True)
         self.parts.cellDoubleClicked.connect(self._on_part_double)
         tl.addWidget(self.parts, 1)
         row = QHBoxLayout()
@@ -221,6 +226,7 @@ class TemperaturesTab(QWidget):
             t.setItem(i, 16, m)
             t.setItem(i, 17, _txt(p.footprint))
             t.setItem(i, 18, _txt(p.side))
+        t.setSortingEnabled(True)
         t.resizeColumnsToContents()
         self._apply_filter()
 

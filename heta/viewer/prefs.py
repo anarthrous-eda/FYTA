@@ -5,7 +5,7 @@
 products' settings stay apart.
 
 Only the preferences the HETA viewer uses are here: theme, table export,
-recent designs, and the aggressor / victim colours.
+recent designs, the IC designators, and the aggressor / victim colours.
 """
 from __future__ import annotations
 
@@ -80,6 +80,94 @@ def load_show_relief_axis() -> bool:
 
 def save_show_relief_axis(enabled: bool) -> None:
     _save(_SHOW_RELIEF_AXIS_QS_KEY, bool(enabled))
+
+
+# --- IC designators ------------------------------------------------------------
+#
+# Which designators the Parts tab's "ICs only" filter treats as ICs, as Altium
+# writes an unannotated designator: ``U?`` is U followed by its number (U1,
+# U12, U3A), ``*`` any text. Case insensitive. Kept as a JSON list, as FYPA
+# keeps its part-number parameter names.
+
+DEFAULT_IC_DESIGNATORS = ("U?", "IC?")
+_IC_DESIGNATORS_QS_KEY = "parts/ic_designators"
+_IC_LISTENERS: list = []
+
+
+def _clean_patterns(values) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for v in values:
+        s = str(v).strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
+def load_ic_designators() -> list[str]:
+    """The IC designator patterns. An empty saved list is honoured (no part
+    counts as an IC)."""
+    import json
+    try:
+        raw = _settings().value(_IC_DESIGNATORS_QS_KEY, None)
+        if raw is not None:
+            val = json.loads(str(raw))
+            if isinstance(val, list):
+                return _clean_patterns(val)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read IC designators (%s); using the default.", e)
+    return list(DEFAULT_IC_DESIGNATORS)
+
+
+def save_ic_designators(patterns) -> None:
+    """Persist the IC designator patterns (``None`` forgets the saved list,
+    so the built-in default applies again) and tell the listeners."""
+    import json
+    try:
+        qs = _settings()
+        if patterns is None:
+            qs.remove(_IC_DESIGNATORS_QS_KEY)
+        else:
+            qs.setValue(_IC_DESIGNATORS_QS_KEY, json.dumps(_clean_patterns(patterns)))
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not persist IC designators (%s); ignoring.", e)
+    for cb in list(_IC_LISTENERS):
+        try:
+            cb()
+        except RuntimeError:          # the listening widget is gone
+            remove_ic_designators_listener(cb)
+        except Exception as e:  # noqa: BLE001
+            log.debug("IC-designators listener failed (%s); ignoring.", e)
+
+
+def add_ic_designators_listener(callback) -> None:
+    if callback not in _IC_LISTENERS:
+        _IC_LISTENERS.append(callback)
+
+
+def remove_ic_designators_listener(callback) -> None:
+    try:
+        _IC_LISTENERS.remove(callback)
+    except ValueError:
+        pass
+
+
+def ic_designator_matcher(patterns=None):
+    """A function telling whether a designator is an IC's, by *patterns*
+    (default: the saved ones). ``?`` stands for the part's number (a digit,
+    then anything: U1, U12, U3A); ``*`` for any text; the rest is literal."""
+    import re
+    pats = load_ic_designators() if patterns is None else _clean_patterns(patterns)
+    parts = []
+    for p in pats:
+        rx = "".join(r"\d.*" if ch == "?" else ".*" if ch == "*" else re.escape(ch)
+                     for ch in p)
+        parts.append(f"(?:{rx})")
+    if not parts:
+        return lambda _des: False
+    full = re.compile("|".join(parts), re.IGNORECASE)
+    return lambda des: bool(full.fullmatch((des or "").strip()))
 
 
 # --- recent designs ------------------------------------------------------------

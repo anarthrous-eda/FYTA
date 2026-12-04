@@ -49,6 +49,8 @@ from heta.thermal import materials as mt
 from heta.viewer.fypa_copies.table_export import TableCsvExport
 from heta.viewer.fypa_copies.table_filter import TableColumnFilter
 from heta.viewer.fypa_copies.theme import _T
+from heta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
+from heta.viewer.sort_item import SortItem
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +59,7 @@ _USER_TIP = "Entered by you (saved in the project file). Clear the cell to use t
 
 
 def _ro(text: str, number: float | None = None) -> QTableWidgetItem:
-    it = QTableWidgetItem(text)
+    it = SortItem(text)
     if number is not None:
         it.setData(Qt.ItemDataRole.UserRole, float(number))
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -109,14 +111,13 @@ class PartsTab(QWidget):
     autoSetupRequested = Signal()
 
     COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", "θJC (°C/W)",
-            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heat margin (mm)", "Heatsink",
+            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heatsink",
             "Exclude", "Sources", "Notes"]
-    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HM, C_HS, C_EX,
-     C_SRC, C_NOTE) = range(15)
+    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HS, C_EX,
+     C_SRC, C_NOTE) = range(14)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
-              C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C"),
-              C_HM: ("heat_margin_mm", "mm")}
-    _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ, C_HM)
+              C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
+    _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -154,6 +155,13 @@ class PartsTab(QWidget):
         self.only_hot = QCheckBox("Parts with power only")
         self.only_hot.toggled.connect(self._apply_filter)
         bar.addWidget(self.only_hot)
+        self.only_ics = QCheckBox("ICs only")
+        self.only_ics.setToolTip("Show only the parts whose designator marks an IC (U?, IC? "
+                                 "by default; change the list in Settings)")
+        self.only_ics.toggled.connect(self._apply_filter)
+        bar.addWidget(self.only_ics)
+        self._is_ic = ic_designator_matcher()
+        add_ic_designators_listener(self._on_ic_designators_changed)
         bar.addStretch(1)
         self.summary = QLabel("")
         bar.addWidget(self.summary)
@@ -167,11 +175,6 @@ class PartsTab(QWidget):
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        _header_tip(self.table, self.C_HM,
-            "Blank: the part's heat enters the board through its pads. A margin: spread "
-            "evenly over its body inset by this much on every side (the die's area, "
-            "roughly; 2 on a 10 x 10 mm part gives the central 6 x 6 mm). 0 uses the "
-            "whole body. Not used for a part with a package model (θJC and θJB).")
         _header_tip(self.table, self.C_HS,
             "The part's heatsink, if it has one. Double-click (or select the part and press "
             "Heatsink…) to add, change or remove one.")
@@ -181,6 +184,10 @@ class PartsTab(QWidget):
         self.filter = TableColumnFilter(self.table, numeric_cols=self._NUMERIC,
                                         skip_cols=(self.C_EX, self.C_SIMPLE))
         self.filter.changed.connect(self._apply_filter)
+        # Click a header to sort by it; no column is sorted until one is clicked,
+        # so the rows start in their own order.
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.table.setSortingEnabled(True)
         self.table.setItemDelegateForColumn(
             self.C_PKG, _ComboDelegate(lambda _r: ["", *mt.packages()], self.table))
         self.table.itemChanged.connect(self._on_edit)
@@ -249,7 +256,7 @@ class PartsTab(QWidget):
             t.setItem(r, self.C_DES, _ro(p.designator))
             t.setItem(r, self.C_FP, _ro(p.footprint))
             t.setItem(r, self.C_SIDE, _ro(p.side + ("" if p.fitted else " (not fitted)")))
-            simple = QTableWidgetItem("")
+            simple = SortItem("")
             simple.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                             | Qt.ItemFlag.ItemIsSelectable)
             simple.setCheckState(Qt.CheckState.Checked if p.power_mode == POWER_SIMPLE
@@ -262,8 +269,7 @@ class PartsTab(QWidget):
                     (self.C_JC, p.theta_jc, p.theta_jc_from, ".3g"),
                     (self.C_JB, p.theta_jb, p.theta_jb_from, ".3g"),
                     (self.C_JCB, p.theta_jc_bot, p.theta_jc_bot_from, ".3g"),
-                    (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f"),
-                    (self.C_HM, p.heat_margin_mm, p.heat_margin_from, ".3g")):
+                    (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f")):
                 self._value_item(r, c, _fmt(value, spec), value, origin, dim)
             if p.power_mode == POWER_SINKS:
                 it = t.item(r, self.C_P)
@@ -286,7 +292,7 @@ class PartsTab(QWidget):
             hs = _ro(p.heatsink.describe() if p.heatsink is not None else "")
             hs.setToolTip("Double-click to add, change or remove its heatsink")
             t.setItem(r, self.C_HS, hs)
-            ex = QTableWidgetItem("")
+            ex = SortItem("")
             ex.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                         | Qt.ItemFlag.ItemIsSelectable)
             ex.setCheckState(Qt.CheckState.Checked if p.excluded else Qt.CheckState.Unchecked)
@@ -296,6 +302,7 @@ class PartsTab(QWidget):
                                       p.tj_max_from) if o})
             t.setItem(r, self.C_SRC, _ro(", ".join(src)))
             t.setItem(r, self.C_NOTE, _ro("; ".join(p.notes + p.sink_problems)))
+        t.setSortingEnabled(True)
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(self.C_NOTE, QHeaderView.ResizeMode.Stretch)
         hot = sum(1 for p in parts if p.dissipates)
@@ -318,7 +325,7 @@ class PartsTab(QWidget):
                               "override it.")
 
     def _value_item(self, r: int, c: int, text: str, number, origin: str, dim) -> None:
-        it = QTableWidgetItem(text)
+        it = SortItem(text)
         if number is not None:
             it.setData(Qt.ItemDataRole.UserRole, float(number))
         if origin and origin != FROM_USER:
@@ -331,11 +338,21 @@ class PartsTab(QWidget):
             it.setToolTip(_USER_TIP)
         self.table.setItem(r, c, it)
 
+    def _on_ic_designators_changed(self) -> None:
+        """Settings changed which designators are ICs."""
+        self._is_ic = ic_designator_matcher()
+        self._apply_filter()
+
     def _apply_filter(self) -> None:
+        only_hot = self.only_hot.isChecked()
+        only_ics = self.only_ics.isChecked()
         for r in range(self.table.rowCount()):
             it = self.table.item(r, self.C_P)
             hot = it is not None and bool(it.text())
-            show = self.filter.accepts(r) and (hot or not self.only_hot.isChecked())
+            des = self.table.item(r, self.C_DES)
+            ic = des is not None and self._is_ic(des.text())
+            show = (self.filter.accepts(r) and (hot or not only_hot)
+                    and (ic or not only_ics))
             self.table.setRowHidden(r, not show)
 
     def selected_part(self) -> str | None:
@@ -394,7 +411,7 @@ class PartsTab(QWidget):
                 return
             if text:
                 v = parse_quantity(text, unit)
-                if v is None or (c in (self.C_P, self.C_HM) and v < 0):
+                if v is None or (c == self.C_P and v < 0):
                     self.main.statusBar().showMessage(
                         f"{des}: '{text}' is not a value in {unit}", 6000)
                     self.changed.emit()     # refill: the cell goes back

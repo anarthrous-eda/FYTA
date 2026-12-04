@@ -45,7 +45,6 @@ PARAM_THETA_JB = "HETA_THETA_JB"
 PARAM_TJ_MAX = "HETA_TJ_MAX"
 PARAM_PACKAGE = "HETA_PACKAGE"
 PARAM_THETA_JC_BOT = "HETA_THETA_JC_BOT"
-PARAM_HEAT_MARGIN = "HETA_HEAT_MARGIN"
 
 FROM_USER = "entered"
 FROM_DESIGN = "design parameter"
@@ -185,7 +184,8 @@ class PartSetup:
     #: Where the heat enters the board: ``None`` through the pads (or the
     #: exposed pad); a margin (mm) spreads it evenly over the body inset by
     #: that much on every side (the die's area, roughly: 10 x 10 mm with 2 mm
-    #: is the central 6 x 6 mm). Not used for a part with a package model.
+    #: is the central 6 x 6 mm). Placed parts only (:mod:`heta.placed`); not
+    #: used for a part with a package model.
     heat_margin_mm: float | None = None
     #: A heatsink on the part (:meth:`heta.heatsinks.Heatsink.to_dict`), or
     #: ``{"kind": "none"}`` in a scenario to take the design's away.
@@ -372,15 +372,16 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
             r.notes.extend(f"Heatsink: {p}." for p in r.heatsink.problems())
     lib = mt.packages()
 
-    # Heat area: the user's margin, else the design's.
+    # Heat area: placed parts only. A design part's heat goes in through its
+    # real pads; a placed part's "pads" are only the copper under its
+    # rectangle, so spreading the heat over its body can be the better guess.
     if setup.heat_margin_mm is not None:
-        r.heat_margin_mm, r.heat_margin_from = setup.heat_margin_mm, FROM_USER
-    elif (raw := _param(parameters, PARAM_HEAT_MARGIN)) is not None:
-        v = parse_quantity(raw, "mm")
-        if v is None or v < 0:
-            r.notes.append(f"{PARAM_HEAT_MARGIN} = {raw!r} is not a margin (use e.g. 2 or 2mm).")
+        from heta.placed import is_placed
+        if is_placed(parameters):
+            r.heat_margin_mm, r.heat_margin_from = setup.heat_margin_mm, FROM_USER
         else:
-            r.heat_margin_mm, r.heat_margin_from = v, FROM_DESIGN
+            r.notes.append("Heat margin not used: it is for parts placed by hand; a design "
+                           "part's heat goes in through its pads.")
 
     # Power.
     if setup.mode == POWER_SINKS:

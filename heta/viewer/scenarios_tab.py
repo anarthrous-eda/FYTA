@@ -46,6 +46,7 @@ from heta.settings import ThermalSettings
 from heta.thermal import materials as mt
 from heta.viewer.fypa_copies.table_export import TableCsvExport
 from heta.viewer.setup_tabs import _ComboDelegate
+from heta.viewer.sort_item import SortItem
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class _Worker(QObject):
 
 
 def _ro(text: str, value: float | None = None) -> QTableWidgetItem:
-    it = QTableWidgetItem(text)
+    it = SortItem(text)
     if value is not None:
         it.setData(Qt.ItemDataRole.UserRole, float(value))
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)

@@ -305,6 +305,9 @@ class BoardView(QWidget):
         #: Editor mode: the selected part (outlined) and parts being edited
         #: before a run (designator -> body polygon, mount layer index).
         self.selected: str | None = None
+        #: Editor mode is on: the parts of the side being edited are drawn
+        #: and picked whatever the active layer (see :meth:`parts_layer`).
+        self.editing = False
         #: The Physical layers panel's styling, per stackup index. Empty:
         #: every layer shown, opaque and solid.
         self.layer_visible: list[bool] = []
@@ -952,13 +955,61 @@ class BoardView(QWidget):
             out.append(seg)
         return np.concatenate(out).astype(np.float32)
 
+    def parts_layer(self) -> int:
+        """The stackup index of the layer whose parts are drawn and picked:
+        the active layer. In editor mode, the side being edited instead (the
+        bottom while the bottom layer is active, else the top, as Place Part
+        chooses its side), so an inner active layer still has parts to
+        click."""
+        if not self.editing:
+            return self.layer_index
+        n = len(self.layers)
+        return n - 1 if n > 1 and self.layer_index == n - 1 else 0
+
+    def _part_outline_groups(self, li: int, step: float = 0.0,
+                             ) -> list[tuple[np.ndarray, tuple[float, float, float]]]:
+        """``(segments, colour)`` of the parts mounted on layer *li*: each
+        body's outline in its status colour and, before a run, its hatch.
+        *step* > 0 cuts the outlines into pieces that long (mm), to ride
+        the relief."""
+        out: list[tuple[np.ndarray, tuple[float, float, float]]] = []
+        hatch = self.analysis is None and self.outline is not None
+        if hatch:
+            bx0, by0, bx1, by1 = self.outline.bounds
+            board_pitch = HATCH_PITCH_FRAC * max(bx1 - bx0, by1 - by0)
+            board_rgb = np.asarray(_rgb(_BOARD_RGB))
+        for des, (pli, body, status) in self.part_bodies.items():
+            if pli != li:
+                continue
+            if status in self.hidden_legend and des != self.highlight:
+                continue
+            colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
+            if hatch:
+                # (before a run there is no relief, so the lines stay flat)
+                bb = body.bounds
+                pitch = min(board_pitch, min(bb[2] - bb[0], bb[3] - bb[1]) / 3.0)
+                dim = (1.0 - HATCH_DIM) * np.asarray(_rgb(colour)) + HATCH_DIM * board_rgb
+                out.append((hatch_segments(body, pitch), tuple(dim)))
+            segs = ring_segments(body)
+            out.append((self._densify(segs, step) if step > 0.0 else segs, _rgb(colour)))
+        return out
+
     def _draw_outlines(self, z: float, *, copper: bool) -> None:
         parts: list[tuple[np.ndarray, tuple[float, float, float]]] = []
         relief_on = self.relief_active() and self._shown_values is not None
+        pl = self.parts_layer()
+        # The parts ride the active layer's plane (and its relief) when they
+        # are its own; else (editor mode) they lie flat on their own layer's.
+        own = pl == self.layer_index
+        z_parts = z if own or not self.three_d else -pl * self._z_spacing()
         if not self.layer_shown(self.layer_index):
-            # The active layer is hidden: the board edge and the other layers.
+            # The active layer is hidden: the board edge and the other
+            # layers; in editor mode the parts too, to click.
+            flat = self._layer_outlines()
+            if self.editing:
+                flat += [(p, c, z_parts) for p, c in self._part_outline_groups(pl)]
             self._push_outlines([(ring_segments(self.outline), _rgb("#e6e6e6"), z)],
-                                self._layer_outlines(), relief_on)
+                                flat, relief_on)
             return
         if relief_on:
             board_e, copper_e = self._mesh_edges(self.layer_index)
@@ -971,25 +1022,9 @@ class BoardView(QWidget):
         if self.analysis is not None and self._layer_filled(self.layer_index):
             # (else filled in its colour, or drawn by _layer_outlines)
             parts.append((copper_e, _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08)))
-        hatch = self.analysis is None and self.outline is not None
-        if hatch:
-            bx0, by0, bx1, by1 = self.outline.bounds
-            board_pitch = HATCH_PITCH_FRAC * max(bx1 - bx0, by1 - by0)
-            board_rgb = np.asarray(_rgb(_BOARD_RGB))
-        for des, (li, body, status) in self.part_bodies.items():
-            if li != self.layer_index:
-                continue
-            if status in self.hidden_legend and des != self.highlight:
-                continue
-            colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
-            if hatch:
-                # (before a run there is no relief, so the lines stay flat)
-                bb = body.bounds
-                pitch = min(board_pitch, min(bb[2] - bb[0], bb[3] - bb[1]) / 3.0)
-                dim = (1.0 - HATCH_DIM) * np.asarray(_rgb(colour)) + HATCH_DIM * board_rgb
-                parts.append((hatch_segments(body, pitch), tuple(dim)))
-            segs = ring_segments(body)
-            parts.append((self._densify(segs, step) if relief_on else segs, _rgb(colour)))
+        part_groups = self._part_outline_groups(pl, step if own and relief_on else 0.0)
+        if own:
+            parts += part_groups
         # Heatsinks: their plan outline, in a light steel blue.
         n_l = len(self.layers)
         places = getattr(getattr(self.analysis, "info", None), "sink_places", None) or {}
@@ -999,6 +1034,8 @@ class BoardView(QWidget):
             segs = ring_segments(sp.outline)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb("#8fb3d9")))
         flat = self._layer_outlines()
+        if not own:
+            flat += [(p, c, z_parts) for p, c in part_groups]
         arrows = self.flow_arrow_segments()
         if len(arrows):
             flat.append((arrows, _rgb(FLOW_RGB), z))
@@ -1382,8 +1419,9 @@ class BoardView(QWidget):
     def part_at(self, x: float, y: float) -> str | None:
         import shapely
         pt = shapely.Point(x, y)
+        pl = self.parts_layer()
         for des, (li, body, _s) in self.part_bodies.items():
-            if li == self.layer_index and body.buffer(0.2).contains(pt):
+            if li == pl and body.buffer(0.2).contains(pt):
                 return des
         return None
 

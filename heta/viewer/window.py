@@ -669,8 +669,38 @@ class HetaWindow(QMainWindow):
         self.variant_combo.activated.connect(self._on_variant)
         f.addRow("Variant", self.variant_combo)
         outer.addWidget(g)
+        outer.addWidget(self._build_ic_designators_box())
         outer.addStretch(1)
         return w
+
+    def _build_ic_designators_box(self) -> QGroupBox:
+        """Which designators the Parts tab's "ICs only" filter keeps, as FYPA's
+        Capacitor part number box. Saved for the app straight away."""
+        from heta.viewer.fypa_copies.string_list_editor import StringListEditor
+        from heta.viewer.prefs import (
+            DEFAULT_IC_DESIGNATORS,
+            load_ic_designators,
+            save_ic_designators,
+        )
+        g = QGroupBox("IC designators")
+        lay = QVBoxLayout(g)
+        note = QLabel("Designators the Parts tab's \"ICs only\" filter keeps. Case "
+                      "insensitive; ? stands for the number (U? is U1, U12 ...), * for "
+                      "any text.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        lay.addWidget(note)
+        editor = StringListEditor(load_ic_designators(), defaults=DEFAULT_IC_DESIGNATORS,
+                                  placeholder="Designator, e.g. Q?", parent=g)
+        editor.list.setMinimumHeight(110)
+        editor.list.setMaximumHeight(180)
+        # Back on the defaults: forget the saved list so a later change to the
+        # built-in list reaches this user too.
+        editor.changed.connect(lambda keys: save_ic_designators(
+            None if list(keys) == list(DEFAULT_IC_DESIGNATORS) else keys))
+        self.ic_designators_editor = editor
+        lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
 
     def _install_hotkeys(self) -> None:
         self._shortcuts = []
@@ -1593,6 +1623,10 @@ class HetaWindow(QMainWindow):
         self.statusBar().notify(text, timeout_ms)
 
     def closeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        editor = getattr(self, "editor", None)
+        if editor is not None and not editor.confirm_leave():
+            ev.ignore()
+            return
         if self.spacemouse is not None:
             self.spacemouse.shutdown()
         self.stop()
