@@ -240,3 +240,70 @@ def test_spreading_through_a_thick_disc():
     eight, exact8 = slab_case(8, max_area=0.02)
     assert abs(one / exact1 - 1.0) > 0.03
     assert eight == pytest.approx(exact8, rel=5e-3)
+
+
+def test_board_edges_lose_heat():
+    """A near-isothermal plate (3 mm copper), uniform heat, fixed h on its
+    faces: with edges as tall as the board, the edge strip (perimeter x
+    thickness) takes its share at the same h, exactly, and the heat routes
+    say so."""
+    plate = shapely.box(0, 0, 40, 30)
+    m = _sheet_model(plate, layers=2, t_cu=1.5, h_top=10.0, h_bot=10.0, max_area=4.0,
+                     r_between=[1e-9])
+    _uniform_heat(m, 0, 1.0)
+    m.edge_height_mm = [0.8, 0.8]               # 1.6 mm board, half per layer
+    r = m.solve(25.0)
+    a_face = 40e-3 * 30e-3
+    a_edge = 2 * (40e-3 + 30e-3) * 1.6e-3
+    expect = 1.0 / (10.0 * (2 * a_face + a_edge))
+    assert float((r.t_nodes - 25.0).mean()) == pytest.approx(expect, rel=2e-3)
+    edge_w = r.routes_w["board edge convection"]
+    assert edge_w == pytest.approx(a_edge / (2 * a_face + a_edge), rel=5e-3)
+    assert abs(r.balance_error_w) < 1e-9
+    m.edge_height_mm, m._k = [], None              # adiabatic edges, as before
+    r0 = m.solve(25.0)
+    assert "board edge convection" not in r0.routes_w
+    assert float((r0.t_nodes - 25.0).mean()) == pytest.approx(1.0 / (20.0 * a_face), rel=2e-3)
+
+
+def test_hidden_sheets_spread_heat_through_thick_laminate():
+    """Copper sheets on both faces of a 1.6 mm, k 1 disc, 1 mm source on top,
+    h 10 below: one step across the laminate misses the spreading through it
+    by ~15 %; three hidden sheets bring it within 4 % of the exact series,
+    and the energy balances."""
+    t, k, h = 1.6e-3, 1.0, 10.0
+    _c, exact = cf.slab_disc_source(1.0, 1e-3, 20e-3, k, t, h, z_m=0.0)
+    got = {}
+    for n in (0, 3):
+        slab = k * t / (n + 1)
+        m, src = _disc_source_model(20.0, 1.0, 2, 0.5 * slab, t / k, 0.0, h, 0.05, 1.0)
+        m.inner_sheets, m.inner_kt = [n], [slab]
+        r = m.solve(25.0)
+        assert abs(r.balance_error_w) < 1e-9
+        assert r.t_nodes.shape == (2, m.mesh.n_nodes)       # hidden: not layers
+        got[n] = _source_mean(m, r, src) - 25.0
+    assert got[0] / exact - 1.0 < -0.10
+    assert got[3] == pytest.approx(exact, rel=0.04)
+
+
+def test_laminate_sheet_rule_and_stack_shares():
+    """Hidden sheets cut a gap into slabs of at most 0.4 mm, at most three;
+    the laminate's in-plane conductance and the edge heights add up to the
+    board's own with them or without."""
+    from fyta.settings import ThermalSettings
+    from fyta.thermal.build import BuildInfo, _stack, laminate_sheets
+    from tests.jedec_board import jedec_board
+    assert [laminate_sheets(t) for t in (0.1, 0.4, 0.41, 0.8, 0.81, 1.5, 3.0)] == \
+        [0, 0, 1, 1, 2, 3, 3]
+    board = jedec_board("SOIC-8")
+    on = _stack(board, ThermalSettings(), {}, BuildInfo())
+    off = _stack(board, ThermalSettings(laminate_sheets=False), {}, BuildInfo())
+    assert any(on.inner_sheets) and not any(off.inner_sheets)
+    total = [sum(lay.laminate_kt for lay in s.layers)
+             + sum(n * kt for n, kt in zip(s.inner_sheets, s.inner_kt, strict=True))
+             for s in (on, off)]
+    assert total[0] == pytest.approx(total[1], rel=1e-12)
+    assert on.r_between == off.r_between
+    assert sum(on.edge_height_mm) == pytest.approx(on.thickness_mm)
+    t_board = sum(p.thickness_mm for p in board.stackup.plies)
+    assert on.thickness_mm == pytest.approx(t_board)

@@ -84,7 +84,8 @@ class ImportSettingsDialog(QDialog):
 
     def chosen(self) -> list[sf.Change]:
         return [c for r, c in enumerate(self._changes)
-                if self.table.item(r, self.C_TICK).checkState() == Qt.CheckState.Checked]
+                if (it := self.table.item(r, self.C_TICK)) is not None
+                and it.checkState() == Qt.CheckState.Checked]
 
     def _refresh_ok(self, *_args) -> None:
         n = len(self.chosen())

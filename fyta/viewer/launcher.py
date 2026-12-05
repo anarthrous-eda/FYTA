@@ -148,6 +148,11 @@ class LauncherWindow(QMainWindow):
         act.setToolTip("Open without the extract and copper caches")
         act.triggered.connect(lambda: self.pick_design(clean=True))
         m.addAction(act)
+        act = QAction("Open &Gerber Design…", self)
+        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
+                       "a job file when there are)")
+        act.triggered.connect(self.import_gerber)
+        m.addAction(act)
         from fyta.examples import example_designs
         examples = example_designs()
         if examples:
@@ -158,12 +163,6 @@ class LauncherWindow(QMainWindow):
                 a.triggered.connect(lambda _c=False, p=path: self.open_design(p))
                 ex.addAction(a)
             ex.setToolTipsVisible(True)
-        m.addSeparator()
-        act = QAction("Import &Gerber Files…", self)
-        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
-                       "a job file when there are)")
-        act.triggered.connect(self.import_gerber)
-        m.addAction(act)
         m.setToolTipsVisible(True)
         m.addSeparator()
         act = QAction("E&xit", self)
@@ -349,7 +348,7 @@ class LauncherWindow(QMainWindow):
             self.open_design(Path(path), clean=clean)
 
     def import_gerber(self) -> None:
-        """File > Import Gerber Files…: the import window; the saved Gerber
+        """File > Open Gerber Design…: the import window; the saved Gerber
         design opens in the main window."""
         from fyta.viewer.gerber_import import import_gerber_dialog
         path = import_gerber_dialog(self)

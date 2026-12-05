@@ -397,6 +397,29 @@ def test_heat_region_and_area_weights():
     assert area_weights(mesh, shapely.box(100, 100, 101, 101)) is None
 
 
+def test_ball_pads_share_heat_by_area_however_the_mesh_falls():
+    """A BGA's pads, smaller than the triangles under them: each takes heat
+    by its own area (a pad whose triangles' centres all miss it too), so a
+    grid of equal pads splits evenly, the pads' union being the sum of the
+    pads one by one."""
+    from fyta.thermal.build import area_weights
+    mesh = build_mesh(shapely.box(-20, -20, 30, 30), [shapely.Polygon()], [1],
+                      max_area_mm2=20.0)
+    pads = [shapely.Point(1.3 + 0.8 * i, 2.1 + 0.8 * j).buffer(0.2, quad_segs=8)
+            for i in range(6) for j in range(6)]
+    one = [area_weights(mesh, p) for p in pads]
+    assert all(s is not None for s in one)                  # none left out
+    expect = np.zeros(mesh.n_nodes)
+    for nodes, w in one:
+        np.add.at(expect, nodes, w / len(pads))
+    nodes, w = area_weights(mesh, shapely.union_all(pads))
+    got = np.zeros(mesh.n_nodes)
+    got[nodes] = w
+    assert got == pytest.approx(expect, abs=1e-9)
+    # Most of those pads miss every triangle centre: by centre they got nothing.
+    assert sum(not mesh.tris_in(p).any() for p in pads) > len(pads) // 2
+
+
 def test_heat_margin_is_for_placed_parts_only():
     """A placed part takes the user's margin; a design part ignores it (its
     heat goes in through its real pads), with a note, and the design's
@@ -463,3 +486,18 @@ def test_heat_margin_spreads_the_heat(kicad_with_copper):
     assert "HX1" in pkg.info.parts_margin_ignored
     assert "HX1" not in pkg.info.parts_heat_area
     assert any("Heat margin not used" in n and "HX1" in n for n in pkg.info.notes)
+
+
+def test_covered_area_is_the_region_s_own_on_any_mesh():
+    """What a body, sink or contact covers is taken by area, so the board it
+    shades (or the contact's area) is the region's own whatever the mesh:
+    by triangle centres it was the area of the triangles whose centres fell
+    inside, on a coarse mesh far from it."""
+    mesh = build_mesh(shapely.box(-20, -20, 30, 30), [shapely.Polygon()], [1],
+                      max_area_mm2=20.0)
+    for region in (shapely.box(1.3, 2.7, 4.1, 4.9), shapely.Point(7.7, -3.2).buffer(1.1)):
+        share = mesh.tri_share(region)
+        assert (share >= 0).all() and (share <= 1).all()
+        assert mesh.node_area(share).sum() == pytest.approx(region.area, rel=1e-9)
+    assert not mesh.tri_share(shapely.box(100, 100, 101, 101)).any()
+    assert not mesh.tri_share(None).any()

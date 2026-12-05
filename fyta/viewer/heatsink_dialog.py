@@ -119,12 +119,12 @@ class HeatsinkDialog(QDialog):
         right = QVBoxLayout()
         cols.addLayout(left, 1)
         cols.addLayout(right, 1)
-        self.scroll = _FitScroll()
-        self.scroll.setWidget(body)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        lay.addWidget(self.scroll, 1)
+        self.form_scroll = _FitScroll()
+        self.form_scroll.setWidget(body)
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lay.addWidget(self.form_scroll, 1)
 
         g = QGroupBox("Kind")
         f = QFormLayout(g)
@@ -463,10 +463,12 @@ class HeatsinkDialog(QDialog):
             self.adjustSize()
             return
         avail = screen.availableGeometry()
-        for w in (self.rated_box, self.fins_box, self.scroll.widget()):
-            w.layout().activate()
-        self.scroll.updateGeometry()     # its hint follows the content's
-        self.layout().activate()
+        for w in (self.rated_box, self.fins_box, self.form_scroll.widget()):
+            if w is not None and (lay := w.layout()) is not None:
+                lay.activate()
+        self.form_scroll.updateGeometry()     # its hint follows the content's
+        if (lay := self.layout()) is not None:
+            lay.activate()
         frame_h = (self.frameGeometry().height() - self.geometry().height()
                    if self.isVisible() else 40)
         want = self.sizeHint()

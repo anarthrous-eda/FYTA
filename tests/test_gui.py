@@ -210,25 +210,73 @@ def test_enter_power_and_run(window, design):
     w._hotkey_toggle_relief()
     assert w.view3d_act.isChecked() and w.relief_combo.currentIndex() == 1
     assert w.relief_row.isVisible() and w.relief_height_slider.isVisible()
+    assert w.layer_spacing_slider.isVisible()
     span = gl.relief_z_span()
     assert span > 0.0 and w.view.relief_active()
     x0, y0, x1, y1 = w.view.outline.bounds
     assert span == pytest.approx(0.25 * max(x1 - x0, y1 - y0))
     star_z = float(gl._markers[0].zs[0])
     assert star_z == pytest.approx(span)          # top layer, hottest = scale top
+    # The board edge rides the surface all round: each end lifted by its
+    # node's value, none dropped to the layer plane (sampling at the
+    # node's xy missed the mesh at many boundary nodes).
+    pushed = []
+    gl.set_outlines = lambda pos, col, relief=None: pushed.append(relief)
+    try:
+        w.view._draw_outlines(0.0, copper=False)
+    finally:
+        del gl.set_outlines
+    n_edge = len(w.view._mesh_edges(w.view.layer_index)[0])
+    assert n_edge and pushed[-1] is not None
+    assert (pushed[-1][:n_edge, 1] == 1.0).all()
+    # Hovering the surface from a low angle reads its value: the ray march
+    # must not step over the surface (600 coarse steps missed ~7 % here;
+    # the few left are points on the surface's silhouette).
+    import numpy as np
+    from PySide6.QtWidgets import QApplication
+    v, mesh = w.view, w.view.analysis.model.mesh
+    pitch = gl._cam_pitch_deg
+    gl._cam_pitch_deg = 8.0
+    gl.update()
+    QApplication.processEvents()
+    missed = 0
+    for i in np.random.default_rng(0).choice(len(mesh.xy), 300, replace=False):
+        x, y = mesh.xy[i]
+        gl._last_hover_pixel = gl.world_to_screen(
+            x, y, v.relief_surface_z(0.0, v._shown_values[i]))
+        missed += v.value_at(*v.pick(x, y)) is None
+    gl._cam_pitch_deg = pitch
+    gl._last_hover_pixel = None
+    gl.update()
+    assert missed <= 9
     w.relief_height_slider.setValue(50)
     assert gl.relief_z_span() == pytest.approx(2 * span)
     # Ignoring layers: one base, the ruler beside the board when ticked.
     w._hotkey_toggle_relief()
     assert gl.relief_ignores_layers() and w.relief_axis_box.isVisible()
+    assert not w.layer_spacing_slider.isVisible()     # one base: nothing to space
     w.relief_axis_box.setChecked(True)
     assert gl.relief_axis_world() is not None
     w.relief_axis_box.setChecked(False)
     w._hotkey_toggle_relief()                     # -> off
     assert gl.relief_z_span() == 0.0 and not w.relief_height_slider.isVisible()
+    # Layer spacing (FYPA's): the drag stretches the stack by the z scale at
+    # once; when it rests the stack is rebuilt at the new gap, scale back to 1.
+    assert w.layer_spacing_slider.isVisible() and w.layer_spacing_label.text() == "Layer spacing: 10×"
+    dz10 = w.view._z_spacing()
+    assert dz10 == pytest.approx(0.08 * max(x1 - x0, y1 - y0))
+    w.layer_spacing_slider.setValue(30)
+    assert w.layer_spacing_label.text() == "Layer spacing: 30×"
+    assert gl.vertical_exaggeration() == pytest.approx(3.0)
+    w._spacing_timer.timeout.emit()
+    assert gl.vertical_exaggeration() == 1.0
+    assert w.view._z_spacing() == pytest.approx(3 * dz10)
+    w.layer_spacing_slider.setValue(10)
+    w._spacing_timer.timeout.emit()
     w.view3d_act.setChecked(True)
     w.view3d_act.setChecked(False)
     assert gl.relief_z_span() == 0.0 and not w.relief_row.isVisible()
+    assert not w.layer_spacing_slider.isVisible()
 
 
 def test_board_origin_menu(window):
@@ -1080,6 +1128,10 @@ def test_coefficient_view_contacts_particles_and_box(window):
     # A contact dragged out in editor mode lands in the settings.
     ed = w.editor
     ed.set_active(True)
+    # Esc disarms the chassis-contact tool, as it does Place Part.
+    ed.contact_btn.setChecked(True)
+    w._on_escape()
+    assert not ed.contact_btn.isChecked() and ed.active
     ed.contact_btn.setChecked(True)
     x0, y0, x1, y1 = w.outline.bounds
     ed._on_marquee(x0 + 1, y0 + 1, x0 + 6, y0 + 6, False, False)
@@ -1458,3 +1510,108 @@ def test_import_settings_preview_and_live_apply(window, tmp_path):
         w.ortho_act.setChecked(before[0])
         prefs.save_ic_designators(None)
         w.apply_saved_prefs()
+
+
+def test_spread_power_from_every_entry(window, tmp_path):
+    """The spread power: typed on the Parts tab, shown and edited in the
+    board editor's panel, set by an OTHER row of an imported sheet (named
+    in Settings), and a scenario condition; all in the project's settings."""
+    from fyta.importers import part_data as pd
+    from fyta.settings import ThermalSettings
+    from fyta.viewer import prefs
+    w = window
+    _clean_parts(w, {"U1": {"power_w": 1.0}})
+    tab = w.parts_tab
+
+    def spread() -> ThermalSettings:
+        return ThermalSettings.from_dict(w.project.thermal_settings)
+
+    # The Parts tab: the power, then where it goes; the summary adds it on.
+    f = tab.spread
+    assert not f.region.isEnabled()                       # nothing to place yet
+    f.power.setText("2.5")
+    f.power.editingFinished.emit()
+    assert spread().spread_power_w == 2.5 and f.region.isEnabled()
+    assert "+ 2.5 W spread = 3.5 W" in tab.summary.text()
+    assert spread().spread_region == "board" and spread().spread_sides == "by_area"
+    f.sides.setCurrentIndex(f.sides.findData("top"))
+    assert spread().spread_sides == "top"
+    f.power.setText("lots")
+    f.power.editingFinished.emit()
+    assert spread().spread_power_w == 2.5 and "Not a power" in f.status.text()
+    # The Conditions tab does not count it as conditions set.
+    w.conditions_tab.fill()
+    if not [k for k in w.project.thermal_settings if not k.startswith("spread_")]:
+        assert w.conditions_tab.note.text()
+    # The board editor: the same values with no part selected, and edits go back.
+    w.editor.set_active(True)
+    try:
+        w.editor.select(None)
+        p = w.editor.panel
+        assert p.board_box.isVisibleTo(p) and p.board_spread.power.text() == "2.5"
+        assert p.board_spread.sides.currentData() == "top"
+        p.board_spread.power.setText("750mW")
+        p.board_spread.power.editingFinished.emit()
+        assert spread().spread_power_w == pytest.approx(0.75)
+        assert tab.spread.power.text() == "0.75"            # the Parts tab follows
+        p.board_spread.region.setCurrentIndex(p.board_spread.region.findData("unpowered"))
+        assert spread().spread_region == "unpowered"
+        w.editor.select("U1")
+        assert not p.board_box.isVisibleTo(p)
+        w.editor.select(None)
+    finally:
+        w.editor.set_active(False)
+    # An imported sheet: OTHER and MISC rows add up into the spread.
+    sheet = tmp_path / "budget.csv"
+    sheet.write_text("Ref,Power (W)\nU1,1.2\nOther,0.5\nMisc,0.25\n", encoding="utf-8")
+    dlg = w.open_part_import(sheet)
+    assert dlg.show_review()
+    sp = dlg.plan.parts[0]
+    # 0.5 + 0.25 is the 0.75 W there is: the same, left unticked.
+    assert sp.spread and sp.fields[pd.POWER_W].status == pd.SAME and not sp.ticked
+    assert dlg._tops[0][0].text(dlg._col[pd.POWER_W]) == "0.75"
+    dlg.edit_cell(pd.SPREAD_PART, pd.POWER_W, "1")         # changed in the review
+    assert sp.ticked and dlg._tops[0][0].text(dlg._col[pd.POWER_W]) == "0.75 → 1"
+    assert not dlg.unmatched.isVisible()
+    dlg.apply()
+    assert spread().spread_power_w == 1.0
+    assert w.project.parts == {"U1": {"power_w": 1.2}}
+    assert tab.spread.power.text() == "1"
+    # Settings names the rows; a name taken off is a part again (not in the design).
+    assert "OTHER" in [s.upper() for s in w.spread_names_editor.items()]
+    prefs.save_spread_names(["PASSIVES"])
+    try:
+        dlg = w.open_part_import(sheet)
+        assert dlg.show_review()
+        assert not any(p.spread for p in dlg.plan.parts)
+        assert "Other (row 3)" in dlg.unmatched.text()
+        dlg.reject()
+    finally:
+        prefs.save_spread_names(None)
+    # A scenario may change it, as a condition beside the power multiplier.
+    box, editor = w.scenarios_tab.cond["spread_power_w"]
+    assert box.text() == "Spread power" and editor.parent() is not None
+    # Off again: blank is none.
+    tab.spread.power.setText("")
+    tab.spread.power.editingFinished.emit()
+    assert spread().spread_power_w == 0.0 and "spread" not in tab.summary.text()
+    w.project.thermal_settings = {k: v for k, v in w.project.thermal_settings.items()
+                                  if not k.startswith("spread_")}
+    _clean_parts(w)
+
+
+def test_densify_cuts_segments_evenly():
+    """The relief's line cutter: each GL_LINES pair in equal pieces no longer
+    than the step, end to end, as the segment it came from."""
+    import numpy as np
+
+    from fyta.viewer.board_view import BoardView
+    segs = np.array([[0, 0], [1, 0], [2, 2], [2, 2.25], [0, 0], [0.3, 0.4]], np.float32)
+    out = BoardView._densify(segs, 0.4)
+    assert len(out) == 2 * (3 + 1 + 2)
+    lengths = np.hypot(*(out[1::2] - out[0::2]).T)
+    assert lengths.max() <= 0.4 + 1e-6
+    assert out[0].tolist() == [0, 0] and out[5] == pytest.approx([1, 0])
+    assert (out[2:5:2] == out[1:4:2]).all()                 # joined end to end
+    assert out[6].tolist() == [2, 2] and out[7] == pytest.approx([2, 2.25])
+    assert out[-1] == pytest.approx([0.3, 0.4])

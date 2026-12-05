@@ -37,6 +37,7 @@ from pathlib import Path
 from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.project_file import ProjectFile, load_beside
+from fyta.settings import SPREAD_REGIONS, SPREAD_SIDES
 
 _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
 
@@ -175,6 +176,15 @@ def _apply_overrides(args, project: ProjectFile):
             setattr(settings, key, value)
     if args.no_radiation:
         settings.radiation = False
+    if args.spread is not None:
+        w = parse_quantity(args.spread, "W")
+        if w is None or w < 0:
+            raise SystemExit(f"FYTA: --spread wants watts, e.g. 3 or 750mW, got {args.spread!r}")
+        settings.spread_power_w = w
+    if args.spread_over is not None:
+        settings.spread_region = args.spread_over
+    if args.spread_side is not None:
+        settings.spread_sides = args.spread_side
     setups = {k: dict(v) for k, v in project.parts.items()}
     for spec in args.power or ():
         des, _, val = spec.partition("=")
@@ -250,8 +260,10 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         return cli_json.dumps(cli_json.run_doc(board, an, gaps)), code
     r = an.result
     tu = du.unit(du.TEMP)
-    lines = [f"Hottest point {du.fmt(r.t_max_c, du.TEMP)}; {r.power_in_w:.3g} W dissipated; "
-             f"ambient {du.fmt_g(r.ambient_c, du.TEMP)}.",
+    spread = sum(an.info.spread_w.values())
+    lines = [f"Hottest point {du.fmt(r.t_max_c, du.TEMP)}; {r.power_in_w:.3g} W dissipated"
+             + (f" ({spread:.3g} W of it spread over the board)" if spread else "")
+             + f"; ambient {du.fmt_g(r.ambient_c, du.TEMP)}.",
              f"Temperatures in {tu}, psi in {du.unit(du.TRES)}.",
              f"Parts: {c[FAIL]} over limit, {c[WARN]} over 85 % of budget, "
              f"{c[UNCHECKED]} without a junction model, {c['pass']} pass.", ""]
@@ -503,6 +515,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")
     sp.add_argument("--package", action="append", metavar="DES=NAME",
                     help="A part's library package for this run (repeatable)")
+    sp.add_argument("--spread", metavar="W",
+                    help="Spread power for this run: the low-power parts' heat as one "
+                         "figure, spread over the board, e.g. 3 or 750mW (0: none)")
+    sp.add_argument("--spread-over", choices=SPREAD_REGIONS,
+                    help="Where the spread power goes: evenly over the board, or over the "
+                         "bodies of the parts with no power")
+    sp.add_argument("--spread-side", choices=SPREAD_SIDES,
+                    help="Which side takes the spread power: by the area of the parts with "
+                         "no power on each, half each, top or bottom")
     sp = design_cmd("scenarios", "Solve the scenarios saved in the project file and "
                     "compare each with the design as it is")
     sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")

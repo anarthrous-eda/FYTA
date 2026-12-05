@@ -123,6 +123,12 @@ def _write_ic_designators(v: list[str]) -> None:
     prefs.save_ic_designators(None if same else v)
 
 
+def _write_spread_names(v: list[str]) -> None:
+    """Back on the built-in list: forget the saved one (as Settings does)."""
+    same = [s.lower() for s in v] == [s.lower() for s in prefs.default_spread_names()]
+    prefs.save_spread_names(None if same else v)
+
+
 def _heading_setting(key: str, label: str) -> Setting:
     def read() -> list[str]:
         return prefs.load_import_headings()[key]
@@ -161,6 +167,8 @@ SETTINGS: tuple[Setting, ...] = (
             prefs.load_show_board_origin, prefs.save_show_board_origin, _bool, _on_off),
     Setting("parts", "ic_designators", "IC designators", prefs.load_ic_designators,
             _write_ic_designators, _str_list, _list_text),
+    Setting("parts", "spread_rows", "Spread power rows", prefs.load_spread_names,
+            _write_spread_names, _str_list, _list_text),
     *(_heading_setting(p.key, p.label) for p in PARAMS),
 )
 

@@ -39,6 +39,10 @@ settings (:class:`fyta.settings.ThermalSettings`).
   under its pads.
 * **Chassis contacts** (:mod:`fyta.contacts`): the face under the region
   covered and held at a temperature or joined to the chassis.
+* **Spread power** (:attr:`~fyta.settings.ThermalSettings.spread_power_w`,
+  the "peanut butter"): the low-power parts' heat as one figure, put into the
+  outer copper layer of each side, evenly over the board or over the bodies
+  of the parts with no power (:func:`spread_heat`).
 """
 from __future__ import annotations
 
@@ -57,7 +61,14 @@ from fyta.bodies import BodyShape
 from fyta.importers.altium.extract import STACK_PLY_COPPER, STACK_PLY_SOLDERMASK
 from fyta.parts import ResolvedPart
 from fyta.placed import is_placed
-from fyta.settings import ThermalSettings
+from fyta.settings import (
+    SPREAD_BOTTOM,
+    SPREAD_BY_AREA,
+    SPREAD_HALF,
+    SPREAD_TOP,
+    SPREAD_UNPOWERED,
+    ThermalSettings,
+)
 from fyta.thermal import materials as mt
 from fyta.thermal.convection import FACE_DOWN, FACE_UP, FACE_VERTICAL
 from fyta.thermal.fem import (
@@ -164,6 +175,8 @@ class BuildInfo:
     flow_length_mm: float = 0.0
     #: How the board was meshed (:data:`fyta.thermal.mesh.MESH_MODES`).
     mesh_mode: str = ""
+    #: The spread power put into each side ("top", "bottom"), W.
+    spread_w: dict[str, float] = field(default_factory=dict)
 
 
 #: A piece of board smaller than this (mm^2: a square micrometre) is dropped
@@ -235,15 +248,47 @@ def ply_material(ply, settings: ThermalSettings, ply_materials: Mapping[str, str
     return lib.get(settings.dielectric, lib[mt.DEFAULT_DIELECTRIC]), True
 
 
+#: Thick laminate between two copper layers is cut by hidden sheets into
+#: slabs no thicker than this (mm): one sheet per copper layer alone misses
+#: the spreading of a source smaller than the laminate is thick (5 % with one
+#: cut, under 1 % from two to four; docs/validation.md, Spreading resistance).
+LAMINATE_SLAB_MM = 0.4
+#: ... with at most this many hidden sheets in one gap.
+LAMINATE_MAX_SHEETS = 3
+
+
+@dataclass
+class _Stack:
+    layers: list[SheetLayer]
+    r_between: list[float]
+    pitch: list[float]
+    #: Hidden sheets in each gap and the in-plane kt each carries.
+    inner_sheets: list[int]
+    inner_kt: list[float]
+    #: Each copper layer's share of the board's thickness at its edge (mm).
+    edge_height_mm: list[float]
+    thickness_mm: float
+
+
+def laminate_sheets(gap_mm: float) -> int:
+    """Hidden sheets cutting *gap_mm* of laminate into slabs of at most
+    :data:`LAMINATE_SLAB_MM` (at most :data:`LAMINATE_MAX_SHEETS`)."""
+    return int(min(LAMINATE_MAX_SHEETS,
+                   max(0, math.ceil(gap_mm / LAMINATE_SLAB_MM - 1e-9) - 1)))
+
+
 def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
-           info: BuildInfo) -> tuple[list[SheetLayer], list[float], list[float]]:
+           info: BuildInfo) -> _Stack:
     st = board.stackup
     cu = mt.conductors()[settings.conductor]
     plies = list(st.plies)
     cu_idx = [i for i, p in enumerate(plies) if p.kind == STACK_PLY_COPPER]
     n = len(cu_idx)
     kt = [0.0] * n
+    edge = [plies[ci].thickness_mm for ci in cu_idx]
     r_between = [0.0] * max(n - 1, 0)
+    gap_kt = [0.0] * max(n - 1, 0)          # laminate between layers k, k + 1
+    gap_t = [0.0] * max(n - 1, 0)
     for i, p in enumerate(plies):
         if p.kind == STACK_PLY_COPPER:
             continue
@@ -255,14 +300,27 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
         above = [k for k, ci in enumerate(cu_idx) if ci < i]
         below = [k for k, ci in enumerate(cu_idx) if ci > i]
         if above and below:
-            a, b = above[-1], below[0]
-            kt[a] += 0.5 * mat.k_xy * t * 1e-3
-            kt[b] += 0.5 * mat.k_xy * t * 1e-3
+            a = above[-1]
+            gap_kt[a] += mat.k_xy * t * 1e-3
+            gap_t[a] += t
             r_between[a] += t * 1e-3 / mat.k_z
         elif below:
             kt[below[0]] += mat.k_xy * t * 1e-3
+            edge[below[0]] += t
         elif above:
             kt[above[-1]] += mat.k_xy * t * 1e-3
+            edge[above[-1]] += t
+    # Each gap's laminate in slabs: the copper on either side carries half a
+    # slab, each hidden sheet a whole one (one slab, half each, without).
+    inner = [laminate_sheets(t) if settings.laminate_sheets else 0 for t in gap_t]
+    inner_kt = []
+    for k in range(n - 1):
+        slab = gap_kt[k] / (inner[k] + 1)
+        kt[k] += 0.5 * slab
+        kt[k + 1] += 0.5 * slab
+        inner_kt.append(slab)
+        edge[k] += 0.5 * gap_t[k]
+        edge[k + 1] += 0.5 * gap_t[k]
     layers = []
     for k, ci in enumerate(cu_idx):
         p = plies[ci]
@@ -274,7 +332,7 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
         a, b = plies[cu_idx[k]], plies[cu_idx[k + 1]]
         r_between[k] += 0.5 * (a.thickness_mm + b.thickness_mm) * 1e-3 / cu.k
         pitch.append((b.z_top_mm + 0.5 * b.thickness_mm) - (a.z_top_mm + 0.5 * a.thickness_mm))
-    return layers, r_between, pitch
+    return _Stack(layers, r_between, pitch, inner, inner_kt, edge, float(sum(edge)))
 
 
 def _barrel_area(hole_mm: float, plating_mm: float) -> float:
@@ -345,7 +403,17 @@ def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | 
     corners = mesh.xy[mesh.tris[cand]]                           # (n, 3, 2)
     rings = np.concatenate([corners, corners[:, :1]], axis=1)
     polys = shapely.polygons(rings)
-    share = shapely.area(shapely.intersection(polys, region))
+    # Each triangle against only the pieces of the region it touches (a
+    # BGA's pads are hundreds of small polygons): the region made valid and
+    # dissolved first, so its pieces never overlap and nothing counts twice.
+    pieces = shapely.get_parts(shapely.union_all(shapely.make_valid(region)))
+    pieces = pieces[shapely.area(pieces) > 0]
+    if not len(pieces):
+        return None
+    pi, ti = shapely.STRtree(polys).query(pieces, predicate="intersects")
+    share = np.zeros(len(cand))
+    if len(ti):
+        np.add.at(share, ti, shapely.area(shapely.intersection(polys[ti], pieces[pi])))
     keep = share > 0
     if not keep.any():
         return None
@@ -390,21 +458,32 @@ def disc_weights(mesh, discs: list[tuple[float, float, float]]
     return out
 
 
+def pads_by_component(board) -> dict[int, list]:
+    """The design's pads grouped by their part (component index), so the
+    shapes of many parts are found without reading every pad for each."""
+    out: dict[int, list] = {}
+    for p in board.extract.pads:
+        out.setdefault(p.component_index, []).append(p)
+    return out
+
+
 def part_shapes(board, comp_index: int, mount_lid: int,
-                body_mm: tuple[float, float] | None
+                body_mm: tuple[float, float] | None,
+                pads_of: Mapping[int, list] | None = None
                 ) -> tuple[BaseGeometry, BaseGeometry, BaseGeometry | None]:
     """``(pads, body, exposed pad or None)`` of a part on its mounting layer.
 
     The body is the package's size, turned with the part and centred on the
     middle of its pads' extent in the part's own frame: a footprint's origin
     is often pin 1 or a connector's corner, not the body's centre. Without a
-    package size, the pads' minimum rotated rectangle."""
+    package size, the pads' minimum rotated rectangle. *pads_of*
+    (:func:`pads_by_component`) saves reading every pad of the design."""
     from shapely import affinity
 
     from fyta.geometry.altium_geometry import _pad_polygon
 
     pads = []
-    for p in board.extract.pads:
+    for p in (pads_of.get(comp_index, ()) if pads_of is not None else board.extract.pads):
         if p.component_index != comp_index:
             continue
         if p.layer_id not in (mount_lid, MULTI_LAYER_ID) and not p.is_through_hole:
@@ -641,11 +720,11 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
         pb.bottom_area_mm2 = b.bottom_area_mm2
         info.bodies_open.append(b.designator)
         return pb
-    covered = mesh.tris_in(b.outline)
+    covered = mesh.tri_share(b.outline)          # by area: exact on any mesh
     if not covered.any():
         return pb
-    open_share[covered] = 0.0
-    shade = mesh.node_area(covered.astype(np.float64))
+    np.minimum(open_share, 1.0 - covered, out=open_share)
+    shade = mesh.node_area(covered)
     nodes = np.nonzero(shade > 0)[0]
     pb.shade_nodes = nodes
     pb.shade_area_mm2 = shade[nodes]
@@ -676,6 +755,106 @@ def _near_heat(keep: list[BaseGeometry]) -> BaseGeometry | None:
         NEAR_HEAT_MM, quad_segs=4, join_style="mitre")
 
 
+def unpowered_bodies(board, parts: list[ResolvedPart], layer_ids: list[int]
+                     ) -> dict[int, list[BaseGeometry]]:
+    """The bodies of the fitted parts with no power (not excluded), by the
+    stack layer they are mounted on (0: top, last: bottom)."""
+    n_l = len(layer_ids)
+    out: dict[int, list[BaseGeometry]] = {0: [], n_l - 1: []}
+    if not n_l:
+        return out
+    comp_index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
+    pads_of = pads_by_component(board)
+    for rp in parts:
+        if not rp.fitted or rp.excluded or rp.dissipates:
+            continue
+        ci = comp_index.get(rp.designator)
+        if ci is None:
+            continue
+        li = _mount_index(rp.side, n_l)
+        try:
+            _pads, body, _ep = part_shapes(board, ci, layer_ids[li], rp.body_mm, pads_of)
+        except Exception:  # noqa: BLE001 - one odd footprint must not stop the run
+            log.exception("Body of %s for the spread power", rp.designator)
+            continue
+        if body is not None and not body.is_empty and body.area > 0:
+            out[li].append(body)
+    return out
+
+
+def spread_shares(settings: ThermalSettings, bodies: Mapping[int, list[BaseGeometry]],
+                  n_layers: int) -> tuple[dict[int, float], str]:
+    """The share (0..1) of the spread power each outer layer takes, and how
+    it was split, in words. By part area with no part without power on
+    either side: half each."""
+    top, bottom = 0, n_layers - 1
+    how = settings.spread_sides
+    if how == SPREAD_TOP:
+        shares, why = {top: 1.0}, "the top side only"
+    elif how == SPREAD_BOTTOM:
+        shares, why = {bottom: 1.0}, "the bottom side only"
+    elif how == SPREAD_HALF:
+        shares, why = {top: 0.5, bottom: 0.5}, "half on each side"
+    else:
+        a_top = sum(b.area for b in bodies.get(top, ()))
+        a_bot = sum(b.area for b in bodies.get(bottom, ())) if bottom != top else 0.0
+        if a_top + a_bot > 0:
+            shares = {top: a_top / (a_top + a_bot), bottom: a_bot / (a_top + a_bot)}
+            why = "split by the area of the parts with no power on each side"
+        else:
+            shares = {top: 0.5, bottom: 0.5}
+            why = "half on each side (no parts without power to split it by)"
+    if top == bottom:                       # one copper layer: all of it there
+        shares = {top: 1.0}
+    return {li: s for li, s in shares.items() if s > 0}, why
+
+
+def spread_heat(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
+                settings: ThermalSettings, info: BuildInfo) -> np.ndarray | None:
+    """The spread power as heat per (layer, node) (W, shape layers x
+    nodes), or None when there is none. It goes into the outer copper layer
+    of each side it is on: evenly over the board (each node its lumped
+    area), or over the bodies of the parts with no power, each body by its
+    area. A side with no such part takes its share evenly over the board."""
+    total = float(settings.spread_power_w)
+    n_l = len(layer_ids)
+    if total <= 0 or not n_l or mesh.n_nodes == 0:
+        return None
+    need = settings.spread_region == SPREAD_UNPOWERED or settings.spread_sides == SPREAD_BY_AREA
+    bodies = unpowered_bodies(board, parts, layer_ids) if need else {0: [], n_l - 1: []}
+    shares, why = spread_shares(settings, bodies, n_l)
+    q = np.zeros((n_l, mesh.n_nodes))
+    even = mesh.node_area()
+    even = even / max(even.sum(), 1e-30)
+    fell_back = []
+    for li, share in shares.items():
+        watts = total * share
+        side = "top" if li == 0 else "bottom"
+        w = None
+        if settings.spread_region == SPREAD_UNPOWERED and bodies.get(li):
+            w = np.zeros(mesh.n_nodes)
+            for body in bodies[li]:
+                got = area_weights(mesh, body)
+                if got is not None:
+                    w[got[0]] += got[1] * body.area
+            w = w / w.sum() if w.sum() > 0 else None
+        if w is None:
+            if settings.spread_region == SPREAD_UNPOWERED:
+                fell_back.append(side)
+            w = even
+        q[li] += watts * w
+        info.spread_w[side] = info.spread_w.get(side, 0.0) + watts
+    where = ("evenly over the board" if settings.spread_region != SPREAD_UNPOWERED
+             else "over the bodies of the parts with no power")
+    split = ", ".join(f"{w:.3g} W {side}" for side, w in info.spread_w.items())
+    note = f"Spread power: {total:.4g} W {where}, {why} ({split})."
+    if fell_back:
+        note += (f" No part without power on the {' and '.join(fell_back)} side: its share "
+                 "is spread evenly over the board.")
+    info.notes.append(note)
+    return q
+
+
 def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 parts: list[ResolvedPart], settings: ThermalSettings,
                 ply_materials: Mapping[str, str] | None = None,
@@ -703,7 +882,8 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
 
     info = BuildInfo()
     ply_materials = ply_materials or {}
-    layers, r_between, pitch = _stack(board, settings, ply_materials, info)
+    stack = _stack(board, settings, ply_materials, info)
+    layers, r_between, pitch = stack.layers, stack.r_between, stack.pitch
     layer_ids = [lay.layer_id for lay in layers]
     n_l = len(layers)
     outline = board_outline(board)
@@ -776,7 +956,6 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
 
     top_open = np.ones(mesh.n_tris)
     bottom_open = np.ones(mesh.n_tris)
-    area = mesh.tri_area
     model_parts: list[PartThermal] = []
     em_case = mt.emissivities()[mt.DEFAULT_PACKAGE_EMISSIVITY].value
     model_bodies: dict[str, PartBody] = {}
@@ -818,16 +997,13 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             spread = area_weights(mesh, region)
             info.parts_heat_area.append(rp.designator)
         else:
+            # Through its pads (or exposed pad), each triangle taking the
+            # share of the pads it covers: every pad gets heat (or, for a
+            # two-resistor part, conductance to the junction) in proportion
+            # to its own area, however the mesh happens to fall on it.
             attach = ep if use_ep and ep is not None else pad_geom
-            sel = mesh.tris_in(attach.buffer(1e-3)) if not attach.is_empty else \
-                np.zeros(mesh.n_tris, dtype=bool)
-            if sel.any():
-                w = np.zeros(mesh.n_nodes)
-                for k in range(3):
-                    np.add.at(w, mesh.tris[sel, k], area[sel] / 3.0)
-                nz = np.nonzero(w)[0]
-                spread = (nz, w[nz] / w[nz].sum())
-            elif not body.is_empty:
+            spread = None if attach.is_empty else area_weights(mesh, attach)
+            if spread is None and not body.is_empty:
                 # No pads on the mesh (a part placed over bare laminate, or
                 # its pads too small for it): spread over its whole body.
                 spread = area_weights(mesh, body)
@@ -856,11 +1032,9 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 pt.ref_nodes, pt.ref_weights, pt.ref_on = ref
             pt.case_area_mm2 = float(body.area)
             if rp.designator not in model_bodies:
-                covered = mesh.tris_in(body)
-                if li == 0:
-                    top_open[covered] = 0.0
-                else:
-                    bottom_open[covered] = 0.0
+                covered = mesh.tri_share(body)
+                face_open = top_open if li == 0 else bottom_open
+                np.minimum(face_open, 1.0 - covered, out=face_open)
             info.parts_two_resistor.append(rp.designator)
         model_parts.append(pt)
         info.parts_modelled.append(rp.designator)
@@ -921,7 +1095,21 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                          bodies=list(model_bodies.values()),
                          top_open=top_open, bottom_open=bottom_open,
                          k_copper_barrel=mt.conductors()[settings.conductor].k,
-                         pitch_mm=pitch, sinks=sinks, contacts=contacts, fixed=fixed)
+                         pitch_mm=pitch, sinks=sinks, contacts=contacts, fixed=fixed,
+                         node_heat_w=spread_heat(board, parts, mesh, layer_ids, settings,
+                                                 info),
+                         inner_sheets=stack.inner_sheets, inner_kt=stack.inner_kt,
+                         edge_height_mm=stack.edge_height_mm if settings.board_edges else [],
+                         # A strip as tall as the board is thick lying flat;
+                         # standing, the sides (most of the edge) as tall as it.
+                         edge_length_m=(length if settings.orientation == "vertical"
+                                        else stack.thickness_mm * 1e-3))
+    if any(stack.inner_sheets):
+        info.notes.append(
+            "Thick laminate cut by hidden sheets (at most "
+            f"{LAMINATE_SLAB_MM:g} mm slabs): "
+            + ", ".join(f"{layers[k].name}–{layers[k + 1].name} {n}"
+                        for k, n in enumerate(stack.inner_sheets) if n) + ".")
     if info.bodies:
         by: dict[str, int] = {}
         for src in info.bodies.values():
@@ -956,6 +1144,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                           + ", ".join(info.contacts_missing) + ".")
     say_detail(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
         f"source(s), {len(model_barrels)} barrels"
+        + (f", {settings.spread_power_w:.3g} W spread" if info.spread_w else "")
         + (f", {len(sinks)} heatsink(s)" if sinks else "")
         + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
         + ".")
@@ -1065,8 +1254,8 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
                                                                  np.zeros(0))
             # The sink is this part's body now; it covers the board under it.
             model_bodies.pop(rp.designator, None)
-            covered = mesh.tris_in(place.outline)
-            (top_open if li == 0 else bottom_open)[covered] = 0.0
+            face_open = top_open if li == 0 else bottom_open
+            np.minimum(face_open, 1.0 - mesh.tri_share(place.outline), out=face_open)
         else:
             got = case_link(rp, li, body, base_a, hs)
             if got is None:
@@ -1107,19 +1296,26 @@ def _contacts(board, mesh, n_l: int, settings: ThermalSettings, top_open: np.nda
     fixed: list[FixedRegion] = []
     for c in load_contacts(settings):
         region = contact_region(board, c)
-        covered = mesh.tris_in(region) if region is not None else None
-        if covered is None or not covered.any():
+        # Each triangle by the share of it the contact covers (exact on any
+        # mesh), so a contact's area is its own, not its triangles'.
+        covered = mesh.tri_share(region) if region is not None else None
+        if region is None or covered is None or not covered.any():
             info.contacts_missing.append(c.name)
             continue
         li = 0 if c.side == "top" else n_l - 1
-        (top_open if li == 0 else bottom_open)[covered] = 0.0
-        area = mesh.node_area(covered.astype(np.float64))
+        face_open = top_open if li == 0 else bottom_open
+        np.minimum(face_open, 1.0 - covered, out=face_open)
+        area = mesh.node_area(covered)
         nodes = np.nonzero(area > 0)[0]
         t_c = c.t_c if c.t_c is not None else chassis_c
-        if region is not None:
-            info.contact_regions.append((c.name, li, region))
+        info.contact_regions.append((c.name, li, region))
         if c.mode == MODE_FIXED:
-            fixed.append(FixedRegion(c.name, li, nodes,
+            # Held: the nodes inside the region or on its edge (a node of a
+            # triangle that only grazes it is not clamped to its temperature);
+            # failing any, the nodes it touches.
+            on = shapely.contains_xy(region.buffer(1e-6), mesh.xy[nodes, 0], mesh.xy[nodes, 1])
+            held = nodes[on] if on.any() else nodes
+            fixed.append(FixedRegion(c.name, li, held,
                                      t_c if t_c is not None else settings.ambient_c))
         else:
             contacts.append(ContactNodes(c.name, li, nodes, area[nodes], c.h_w_m2k, t_c))

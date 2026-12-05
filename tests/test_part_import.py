@@ -445,3 +445,65 @@ def test_sink_dataclass_untouched_by_a_plan():
     _m, plan = _plan("Ref,Rail,Current\nU1,3V3,0.3\n", setups)
     assert isinstance(plan.parts[0].sinks[0].old, Sink)
     assert setups["U1"]["sinks"][0]["current_a"] == 0.1
+
+
+# --- spread power rows ------------------------------------------------------------------
+
+def test_spread_rows_add_up_into_the_spread_power():
+    _m, plan = _plan("Designator,Power (mW)\n"
+                     "U1,500\n"
+                     "Other,1200\n"
+                     "MISC.,300\n"                     # case and punctuation ignored
+                     "Other parts,\n")                 # blank: adds nothing
+    sp, u1 = plan.parts                                # the spread line first
+    assert sp.spread and sp.designator == pd.SPREAD_PART
+    assert [n for n, _t in sp.spread_rows] == [3, 4, 5]
+    c = sp.fields[pd.POWER_W]
+    assert c.status == pd.NEW and c.new == pytest.approx(1.5) and sp.ticked
+    assert "spread power" in sp.notes[0]
+    assert plan.unmatched == [] and u1.designator == "U1"
+    out, n = pd.apply({}, plan)
+    assert n == 1 and set(out) == {"U1"}               # the spread is not a part setup
+    assert pd.spread_power(plan) == pytest.approx(1.5)
+    sp.ticked = False
+    assert pd.spread_power(plan) is None
+
+
+def test_spread_compared_with_what_there_is():
+    text = "Ref,Power\nREST,2\n"
+    _m, plan = _plan(text, spread_now=2.0)
+    assert plan.parts[0].fields[pd.POWER_W].status == pd.SAME
+    assert pd.spread_power(plan) is None and not plan.parts[0].ticked
+    _m, plan = _plan(text, spread_now=1.0)
+    c = plan.parts[0].fields[pd.POWER_W]
+    assert c.status == pd.CHANGED and c.old == 1.0 and c.old_user
+    assert pd.spread_power(plan) == 2.0
+    _m, plan = _plan("Ref,Power\nREST,\n", spread_now=1.0, blank_clears=True)
+    assert plan.parts[0].fields[pd.POWER_W].status == pd.CLEARED
+    assert pd.spread_power(plan) == 0.0
+
+
+def test_spread_row_with_rails_and_errors():
+    _m, plan = _plan("Ref,Rail,Voltage,Current\n"
+                     "U1,3V3,,0.1\n"
+                     "Misc,3V3,,0.2\n"
+                     ",+5V,,100mA\n")                  # still the spread row, below it
+    sp = next(p for p in plan.parts if p.spread)
+    assert sp.fields[pd.POWER_W].new == pytest.approx(3.3 * 0.2 + 5 * 0.1)
+    assert sp.sinks == []                              # no supply sinks for the spread
+    _m, plan = _plan("Ref,Power\nOTHER,lots\n")
+    c = plan.parts[0].fields[pd.POWER_W]
+    assert c.status == pd.ERROR and pd.spread_power(plan) is None
+
+
+def test_spread_names_are_the_callers_and_a_part_wins():
+    table = parse_text("Ref,Power\nPASSIVES,0.4\nOTHER,0.2\n")
+    cmap = pd.detect(table, nets=NETS)
+    data = pd.extract(table, cmap, ["Passives"])
+    plan = pd.plan(data, _parts(), {}, nets=NETS)
+    assert pd.spread_power(plan) == pytest.approx(0.4)
+    assert plan.unmatched == [("OTHER", 3)]            # not a spread name here
+    # A design part of that name is a part, not the spread.
+    data = pd.extract(table, cmap, ["Passives"])
+    plan = pd.plan(data, _parts(names=("U1", "PASSIVES")), {}, nets=NETS)
+    assert not any(p.spread for p in plan.parts)

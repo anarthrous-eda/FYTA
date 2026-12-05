@@ -15,6 +15,25 @@ from fyta.thermal import materials as mt
 ORIENTATIONS = ("horizontal", "vertical")
 H_MODES = ("natural", "forced", "fixed")
 AIR_INPUTS = ("speed", "volume", "fan")
+#: Where the spread power goes: evenly over the whole board, or over the
+#: bodies of the parts with no power of their own (by their area).
+SPREAD_BOARD = "board"
+SPREAD_UNPOWERED = "unpowered"
+SPREAD_REGIONS = (SPREAD_BOARD, SPREAD_UNPOWERED)
+#: Which face takes it: split by the area of the parts with no power on each
+#: side, half each, or one side only.
+SPREAD_BY_AREA = "by_area"
+SPREAD_HALF = "half"
+SPREAD_TOP = "top"
+SPREAD_BOTTOM = "bottom"
+SPREAD_SIDES = (SPREAD_BY_AREA, SPREAD_HALF, SPREAD_TOP, SPREAD_BOTTOM)
+SPREAD_REGION_LABELS = {SPREAD_BOARD: "Evenly over the board",
+                        SPREAD_UNPOWERED: "Over the parts with no power"}
+SPREAD_SIDE_LABELS = {SPREAD_BY_AREA: "By part area on each side", SPREAD_HALF: "Half each side",
+                      SPREAD_TOP: "Top only", SPREAD_BOTTOM: "Bottom only"}
+#: The settings that make up the spread (the Conditions tab does not show
+#: them: they are entered with the parts' power).
+SPREAD_KEYS = ("spread_power_w", "spread_region", "spread_sides")
 
 #: Plated barrel wall thickness assumed when the design gives none (mm).
 #: Assumption: 25 um is a common fabrication-drawing value; IPC-6012 class
@@ -103,6 +122,13 @@ class ThermalSettings:
     #: two-resistor part's case loses heat from its top only, and the board
     #: under it is simply covered).
     part_bodies: bool = True
+    #: The board's edges lose heat by convection and radiation (off: the
+    #: edges are adiabatic).
+    board_edges: bool = True
+    #: Thick laminate between two copper layers is cut by hidden sheets, so
+    #: heat spreads through it as well as across it (off: one step from
+    #: copper layer to copper layer).
+    laminate_sheets: bool = True
     #: Largest mesh triangle (mm^2); 0 = automatic (~30 000 triangles).
     mesh_max_area_mm2: float = 0.0
     #: Copper edges are simplified by this much before meshing (mm).
@@ -114,6 +140,14 @@ class ThermalSettings:
     mesh_mode: str = "auto"
     #: Iteration tolerance on the temperature (K).
     tolerance_k: float = 1e-3
+    #: The spread ("peanut butter") power (W): the low-power parts' heat as
+    #: one figure, spread over the board instead of entered part by part.
+    #: It comes on top of the parts' own power.
+    spread_power_w: float = 0.0
+    #: :data:`SPREAD_BOARD` or :data:`SPREAD_UNPOWERED`.
+    spread_region: str = SPREAD_BOARD
+    #: One of :data:`SPREAD_SIDES`.
+    spread_sides: str = SPREAD_BY_AREA
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -134,6 +168,12 @@ class ThermalSettings:
             out.air_input = "speed"
         if out.mesh_mode not in ("auto", "conforming", "coverage"):
             out.mesh_mode = "auto"
+        if not 0 < out.spread_power_w < 1e6:    # negative, NaN or inf: none
+            out.spread_power_w = 0.0
+        if out.spread_region not in SPREAD_REGIONS:
+            out.spread_region = SPREAD_BOARD
+        if out.spread_sides not in SPREAD_SIDES:
+            out.spread_sides = SPREAD_BY_AREA
         curve = []
         for pt in out.fan_curve:
             try:
@@ -180,6 +220,18 @@ class ThermalSettings:
     @property
     def bottom_speed_m_s(self) -> float:
         return self.top_speed_m_s if self.bottom_air_same else self.air_speed_bottom_m_s
+
+    def describe_spread(self) -> str:
+        """The spread power in words ("" when there is none)."""
+        if self.spread_power_w <= 0:
+            return ""
+        where = ("evenly over the board" if self.spread_region == SPREAD_BOARD
+                 else "over the bodies of the parts with no power, by their area")
+        side = {SPREAD_BY_AREA: "split between the sides by the area of the parts with no "
+                                "power on each",
+                SPREAD_HALF: "half on each side", SPREAD_TOP: "on the top side only",
+                SPREAD_BOTTOM: "on the bottom side only"}[self.spread_sides]
+        return f"{self.spread_power_w:.4g} W spread {where}, {side}"
 
     @property
     def t_surround_c(self) -> float:
@@ -269,6 +321,14 @@ class ThermalSettings:
         else:
             out.append("Part bodies off: a two-resistor part's case loses heat from its top "
                        "only, and the board under it is covered.")
+        out.append("Board edges lose heat by convection (a vertical strip, or the faces' "
+                   "coefficient in moving air) and radiation, to the ambient."
+                   if self.board_edges else "Board edges adiabatic.")
+        out.append("Laminate thicker than 0.4 mm between copper layers cut by up to three "
+                   "hidden sheets, so heat spreads through it."
+                   if self.laminate_sheets else
+                   "Laminate between copper layers in one step (spreading through a thick "
+                   "core under a small part understated).")
         if self.enclosure:
             vent = (f", {du.fmt_g(self.box_vent_m3_h, du.FLOW)} of room air through it"
                     if self.box_vent_m3_h > 0 else ", sealed")
@@ -278,6 +338,10 @@ class ThermalSettings:
                        f"k {self.box_wall_k:g}, emissivity {self.box_emissivity:g}) cool to the "
                        "room by natural convection and radiation; the board sees the box's "
                        "air and radiates to its walls.")
+        if self.spread_power_w > 0:
+            out.append(f"Spread power: {self.describe_spread()} (the low-power parts' heat "
+                       "as one figure, on top of the parts' own power, put into the outer "
+                       "copper layer of its side).")
         if self.contacts:
             out.append(f"{len(self.contacts)} chassis contact region(s) on the board faces "
                        "(see the Conditions tab).")

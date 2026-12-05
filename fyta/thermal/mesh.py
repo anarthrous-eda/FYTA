@@ -160,6 +160,17 @@ class ThermalMesh:
             np.add.at(out, self.tris[:, k], a)
         return out
 
+    def tri_share(self, geom: BaseGeometry | None) -> np.ndarray:
+        """The share (0..1) of each triangle that lies in *geom*, exactly
+        (:func:`coverage`): whether or not the mesh follows its edges."""
+        out = np.zeros(self.n_tris)
+        if geom is None or geom.is_empty:
+            return out
+        cand = self.tris_near(geom.bounds)
+        if len(cand):
+            out[cand] = coverage(self.tri_polygons()[cand], self.tri_area[cand], geom)
+        return out
+
     def tris_in(self, geom: BaseGeometry | None) -> np.ndarray:
         """Boolean mask of the triangles whose centroid lies in *geom*."""
         out = np.zeros(self.n_tris, dtype=bool)

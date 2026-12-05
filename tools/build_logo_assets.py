@@ -72,7 +72,7 @@ def _snap_letters(svg: str, size: int) -> str:
     if len(groups) != len(_LETTER_AXES):
         raise SystemExit("assets/icon.svg letter groups changed: update _snap_letters")
     px, edge = _view(size)
-    for m, axis in reversed(list(zip(groups, _LETTER_AXES))):
+    for m, axis in reversed(list(zip(groups, _LETTER_AXES, strict=True))):
         x, y, sc = (float(v) for v in m.groups())
         centre = (x + axis * sc - edge) * px
         x += (round(centre * 2) / 2 - centre) / px

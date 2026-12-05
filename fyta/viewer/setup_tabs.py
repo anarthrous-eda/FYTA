@@ -48,13 +48,14 @@ from fyta.parts import (
     parse_quantity,
     sinks_power,
 )
-from fyta.settings import ThermalSettings
+from fyta.settings import SPREAD_KEYS, ThermalSettings
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.unit_widgets import UNIT_ROLE, UnitSpinBox, headers, item_si, unit_item
 
 log = logging.getLogger(__name__)
@@ -158,7 +159,8 @@ class PartsTab(QWidget):
             "FYTA_* parameters, a data sheet (Auto Setup), the package library or a "
             "footprint guess; hover for the source. Type over one to make it yours, clear "
             "it to give it back. A spreadsheet of these values can be read with Import…, or "
-            "its cells copied and pasted into the table.")
+            "its cells copied and pasted into the table. Parts too small to enter one by one "
+            "can go in as one figure, the spread power, spread over the board.")
         info.setWordWrap(True)
         lay.addWidget(info)
         bar = QHBoxLayout()
@@ -195,6 +197,10 @@ class PartsTab(QWidget):
         self.summary = QLabel("")
         bar.addWidget(self.summary)
         lay.addLayout(bar)
+        #: The spread power (the window writes it: FytaWindow.set_spread).
+        self.spread = SpreadFields(compact=True)
+        self.spread.edited.connect(lambda vals: self.main.set_spread(vals))
+        lay.addWidget(self.spread)
         split = QSplitter(Qt.Orientation.Vertical)
         lay.addWidget(split, 1)
         top = QWidget()
@@ -352,12 +358,25 @@ class PartsTab(QWidget):
         t.setSortingEnabled(True)
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(self.C_NOTE, QHeaderView.ResizeMode.Stretch)
-        hot = sum(1 for p in parts if p.dissipates)
-        total = sum(p.power_w or 0.0 for p in parts if p.dissipates)
-        self.summary.setText(f"{hot} part(s) dissipate {total:.3g} W in all")
         self._filling = False
+        self.show_summary(parts)
         self._apply_filter()
         self._show_sinks(self._sink_part)
+
+    def show_summary(self, parts: list[ResolvedPart] | None = None) -> None:
+        """The parts' power in all, the spread power and their sum, and the
+        spread fields as the project has them."""
+        if parts is None:
+            parts = getattr(self.main, "parts", []) or []
+        project = getattr(self.main, "project", None)
+        settings = ThermalSettings.from_dict(project.thermal_settings)             if project is not None else None
+        self.spread.set_settings(settings)
+        hot = sum(1 for p in parts if p.dissipates)
+        total = sum(p.power_w or 0.0 for p in parts if p.dissipates)
+        spread = settings.spread_power_w if settings is not None else 0.0
+        text = f"{hot} part(s) dissipate {total:.3g} W"
+        self.summary.setText(f"{text} + {spread:.3g} W spread = {total + spread:.3g} W in all"
+                             if spread > 0 else f"{text} in all")
 
     def _evidence_tips(self, r: int, p: ResolvedPart) -> None:
         """Where auto setup found a value: the data sheet's own words."""
@@ -1160,6 +1179,20 @@ class ConditionsTab(QWidget):
                                     "only, and the board under it is simply covered")
         self.part_bodies.toggled.connect(self._on_change)
         f.addRow(self.part_bodies)
+        self.board_edges = QCheckBox("Board edges lose heat (convection and radiation)")
+        self.board_edges.setToolTip("Off: the edges of the board and its cut-outs are "
+                                    "adiabatic")
+        self.board_edges.toggled.connect(self._on_change)
+        f.addRow(self.board_edges)
+        self.laminate_sheets = QCheckBox("Heat spreads through thick laminate (hidden "
+                                         "sheets in it)")
+        self.laminate_sheets.setToolTip(
+            "Laminate between two copper layers thicker than 0.4 mm is cut by up to three "
+            "hidden sheets, so heat from a small part spreads as it goes through it. Off: "
+            "one step from copper layer to copper layer, which runs a small part over a "
+            "thick core cool. On adds unknowns, so a 2-layer board solves slower")
+        self.laminate_sheets.toggled.connect(self._on_change)
+        f.addRow(self.laminate_sheets)
         lay.addWidget(g)
 
         g = QGroupBox("Mesh")
@@ -1241,12 +1274,16 @@ class ConditionsTab(QWidget):
         self.include_vias.setChecked(s.include_vias)
         self.plating.setValue(s.via_plating_mm)
         self.part_bodies.setChecked(s.part_bodies)
+        self.board_edges.setChecked(s.board_edges)
+        self.laminate_sheets.setChecked(s.laminate_sheets)
         self.mesh_mode.setCurrentIndex(max(self.mesh_mode.findData(s.mesh_mode), 0))
         self.mesh_area.setValue(s.mesh_max_area_mm2)
         self.simplify.setValue(s.mesh_simplify_mm)
         self._filling = False
         self._enable()
-        self.note.setText("" if (w.project and w.project.thermal_settings) else
+        given = [k for k in (w.project.thermal_settings if w.project else {})
+                 if k not in SPREAD_KEYS]
+        self.note.setText("" if given else
                           "These are FYTA's defaults: change any of them (or set them as "
                           "they are) to record the conditions in the project file.")
 
@@ -1342,6 +1379,8 @@ class ConditionsTab(QWidget):
         s.include_vias = self.include_vias.isChecked()
         s.via_plating_mm = self.plating.value()
         s.part_bodies = self.part_bodies.isChecked()
+        s.board_edges = self.board_edges.isChecked()
+        s.laminate_sheets = self.laminate_sheets.isChecked()
         s.mesh_mode = self.mesh_mode.currentData() or "auto"
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()

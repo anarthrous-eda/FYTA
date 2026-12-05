@@ -43,7 +43,13 @@ from fyta import display_units as du
 from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.parts import parse_quantity
 from fyta.scenarios import Scenario, ScenarioResult, ViaArray, run_scenario
-from fyta.settings import ThermalSettings
+from fyta.settings import (
+    SPREAD_REGION_LABELS,
+    SPREAD_REGIONS,
+    SPREAD_SIDE_LABELS,
+    SPREAD_SIDES,
+    ThermalSettings,
+)
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.setup_tabs import _ComboDelegate
@@ -240,23 +246,27 @@ class ScenariosTab(QWidget):
             ("surround_c", "Surroundings", spin(-55, 300, 5, 1, du.TEMP)),
         ]
         for key, label, w in editors:
-            box = QCheckBox(label)
-            box.toggled.connect(self._on_condition)
-            w.setEnabled(False)
-            w.setMaximumWidth(220)
-            if isinstance(w, QDoubleSpinBox):
-                w.valueChanged.connect(self._on_condition)
-            elif isinstance(w, QComboBox):
-                w.currentIndexChanged.connect(self._on_condition)
-            self.cond[key] = (box, w)
-            f.addRow(box, w)
+            self._add_condition(f, key, label, w)
         return g
+
+    def _add_condition(self, form: QFormLayout, key: str, label: str, w: QWidget) -> None:
+        """A condition the scenario may change: a tick box and its editor."""
+        box = QCheckBox(label)
+        box.toggled.connect(self._on_condition)
+        w.setEnabled(False)
+        w.setMaximumWidth(220)
+        if isinstance(w, QDoubleSpinBox):
+            w.valueChanged.connect(self._on_condition)
+        elif isinstance(w, QComboBox):
+            w.currentIndexChanged.connect(self._on_condition)
+        self.cond[key] = (box, w)
+        form.addRow(box, w)
 
     def _build_power(self) -> QGroupBox:
         g = QGroupBox("Power")
         v = QVBoxLayout(g)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Every part's power ×"))
+        row.addWidget(QLabel("Every part's power and the spread power ×"))
         self.scale = QDoubleSpinBox()
         self.scale.setRange(0.0, 100.0)
         self.scale.setDecimals(2)
@@ -265,6 +275,25 @@ class ScenariosTab(QWidget):
         row.addWidget(self.scale)
         row.addStretch(1)
         v.addLayout(row)
+        # The spread power, as conditions (ThermalSettings keys).
+        f = QFormLayout()
+        spread = QDoubleSpinBox()
+        spread.setRange(0.0, 10000.0)
+        spread.setDecimals(3)
+        spread.setSingleStep(0.5)
+        spread.setSuffix(" W")
+        spread.setToolTip("The low-power parts' heat as one figure, spread over the board "
+                          "(the multiplier above scales it too)")
+        region = QComboBox()
+        for key in SPREAD_REGIONS:
+            region.addItem(SPREAD_REGION_LABELS[key], key)
+        sides = QComboBox()
+        for key in SPREAD_SIDES:
+            sides.addItem(SPREAD_SIDE_LABELS[key], key)
+        self._add_condition(f, "spread_power_w", "Spread power", spread)
+        self._add_condition(f, "spread_region", "Spread over", region)
+        self._add_condition(f, "spread_sides", "Spread side", sides)
+        v.addLayout(f)
         v.addWidget(QLabel("Single parts (blank = as designed):"))
         self.parts = QTableWidget(0, 5)
         self.parts.setHorizontalHeaderLabels(["Part", "Power (W)", "Scenario power (W)",

@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from fyta.parts import FROM_GUESS, FROM_LIBRARY, ResolvedPart, resolve_parts
-from fyta.settings import ThermalSettings
+from fyta.settings import SPREAD_KEYS, ThermalSettings
 
 HIGH = "high"
 MEDIUM = "medium"
@@ -77,7 +77,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "board to solve.", (BOARD, JUNCTIONS), TAB_PARTS,
                        "Define the board shape in the design and reload."))
     hot = [p for p in parts if p.dissipates]
-    if not hot:
+    if not hot and settings.spread_power_w <= 0:
         out.append(Gap("no-power", HIGH, "No part has a power set",
                        "Every part dissipates nothing, so the board stays at ambient. Enter "
                        "each hot part's power on the Parts tab, or give it a FYTA_POWER "
@@ -151,7 +151,10 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "conductivity varies by resin and glass (in-plane 0.4 - 1.06 "
                        "W/(m K) in published values).", (BOARD, JUNCTIONS), TAB_STACKUP,
                        "Choose each ply's laminate on the Stackup tab.", _few(assumed)))
-    ts = project.thermal_settings if project else {}
+    out.extend(_spread_gaps(settings, hot))
+    # The spread power is entered with the parts: it does not set the conditions.
+    ts = {k: v for k, v in (project.thermal_settings if project else {}).items()
+          if k not in SPREAD_KEYS}
     if not ts:
         out.append(Gap("conditions-default", MEDIUM, "Operating conditions not set",
                        "FYTA assumes a horizontal board in still 25 C air with radiation "
@@ -170,6 +173,27 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}
     out.sort(key=lambda g: (g.dismissed, order[g.priority]))
     return out
+
+
+#: The spread power is more than this share of the board's power: it is
+#: worth entering the biggest of the parts it stands for one by one.
+SPREAD_LARGE_SHARE = 0.3
+
+
+def _spread_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[Gap]:
+    spread = settings.spread_power_w
+    if spread <= 0:
+        return []
+    parts_w = sum(float(p.power_w or 0.0) for p in hot)
+    share = spread / (spread + parts_w)
+    if share <= SPREAD_LARGE_SHARE:
+        return []
+    return [Gap("spread-large", LOW, "Much of the power is spread over the board",
+                f"{spread:.3g} W of {spread + parts_w:.3g} W ({100 * share:.0f} %) is the "
+                "spread power, put in evenly rather than where the parts are, so the "
+                "hot spots it stands for do not show.", (BOARD, JUNCTIONS), TAB_PARTS,
+                "Enter the power of the warmest of those parts on the Parts tab and take "
+                "it off the spread.")]
 
 
 def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> list[Gap]:

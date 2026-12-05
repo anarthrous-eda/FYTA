@@ -543,14 +543,14 @@ def test_edit_refuses_other_designs(tmp_path):
 
 
 def test_launcher_file_menu_imports_gerber(monkeypatch, tmp_path):
-    """The launcher's File menu has Import Gerber Files…; a saved design
+    """The launcher's File menu has Open Gerber Design…; a saved design
     opens in the main window."""
     from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QApplication, QMenu
     QApplication.instance() or QApplication([])
     from fyta.viewer import gerber_import, launcher
     lw = launcher.LauncherWindow()
-    (act,) = [a for a in lw.findChildren(QAction) if a.text() == "Import &Gerber Files…"]
+    (act,) = [a for a in lw.findChildren(QAction) if a.text() == "Open &Gerber Design…"]
     assert any(m.title() == "&File" and act in m.actions()
                for m in lw.menuBar().findChildren(QMenu))
     opened = []
@@ -563,42 +563,16 @@ def test_launcher_file_menu_imports_gerber(monkeypatch, tmp_path):
     lw.close()
 
 
-def test_window_edit_gerber_import(x2_set, tmp_path, cache_root, monkeypatch):
-    """File > Edit Gerber Import… is on for a Gerber design only; once the
-    window saves, the design is read again with the new Gerber section."""
-    import shutil
-
-    from PySide6.QtWidgets import QApplication
+def test_window_file_menu_open_gerber_design():
+    """The main window's File menu has Open Gerber Design… just above Open
+    Recent…, and no Edit Gerber Import…."""
+    from PySide6.QtWidgets import QApplication, QMenu
     QApplication.instance() or QApplication([])
-    from fyta.importers.gerber import create_gerber_design
-    from fyta.importers.gerber.design import ROLE_IGNORE, gerber_section
-    from fyta.project_file import ProjectFile
-    from fyta.viewer import gerber_import
     from fyta.viewer.window import FytaWindow
-    d = tmp_path / "set"
-    d.mkdir()
-    files = [Path(shutil.copy(p, d / p.name)) for p in x2_set]
-    design = create_gerber_design(files, d / "board.fyta")
     w = FytaWindow()
-    w.show()
-    assert not w.edit_gerber_act.isEnabled()
-    w.open_design(design)
-    assert w.wait_loaded(120000) and w.board is not None
-    assert w.edit_gerber_act.isEnabled()
-    n_parts = len(w.design_board.extract.pcb_components)
-    assert n_parts
-
-    def edit(parent, path):
-        roles = list(ProjectFile.load(path).gerber["roles"])
-        roles[4] = ROLE_IGNORE                 # drop the X3 component layer
-        pf = ProjectFile.load(path)
-        pf.gerber = gerber_section(files, layer_assignments=roles)
-        pf.save(path)
-        return path
-    monkeypatch.setattr(gerber_import, "edit_gerber_dialog", edit)
-    w.edit_gerber_act.trigger()
-    assert w.project.gerber["roles"][4] == ROLE_IGNORE
-    assert w.wait_loaded(120000)
-    assert ProjectFile.load(design).gerber["roles"][4] == ROLE_IGNORE
-    w.editor._baseline = None
+    (m,) = [m for m in w.menuBar().findChildren(QMenu) if m.title() == "&File"]
+    texts = [a.text() for a in m.actions()]
+    i = texts.index("Open &Gerber Design…")
+    assert texts[i + 1] == "Open &Recent…"
+    assert not any("Edit Gerber" in t for t in texts)
     w.close()

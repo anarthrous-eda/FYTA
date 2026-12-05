@@ -308,6 +308,26 @@ library value is never turned into a user's by a round trip.
 window share it), and `PartsTab.paste_text` the paste: a block without
 headings is given a `ColumnMap` from the table columns it lands on. The
 pencil on an edited value is FYPA's (`fyta/viewer/edit_mark.py`).
+A row whose designator cell is a spread name (`DEFAULT_SPREAD_NAMES`, or the
+caller's list: Settings > Spread power rows, `prefs.load_spread_names`) is
+not a part: `extract` keeps each as its own `PartRow` with `spread` set,
+`plan` adds them up into one `PartPlan` (`SPREAD_PART`, `spread_rows`) first
+in the list, `apply` skips it and `spread_power` gives the watts to write
+(the window's `set_spread`). A design part of that name stays a part.
+
+**Spread power.** Three `ThermalSettings` fields (`spread_power_w`,
+`spread_region`, `spread_sides`; `SPREAD_KEYS`): the low-power parts' heat as
+one figure. `build.spread_heat` turns it into `ThermalModel.node_heat_w`
+(heat per layer and node, already in the heat vector, the power total and the
+power density): the outer copper layer of each side takes its share
+(`spread_shares`: by the area of the unpowered parts' bodies on each side,
+half, or one side), spread by lumped node area (evenly) or over those bodies
+(`unpowered_bodies`, each by `area_weights` scaled by its area). It is
+entered with the parts, not the conditions: the Parts tab's row and the
+editor panel's board section are one widget (`viewer/spread_widgets.py`)
+writing through `FytaWindow.set_spread`; the Conditions tab and the
+`conditions-default` gap ignore it. Scenarios change it as conditions and
+`power_scale` multiplies it (`run_analysis`); an enclosure's air counts it.
 
 **Heat routes.** `ThermalModel.part_routes` splits a part's power into net
 flows out of its footprint on the mounting layer (case to air, vias,

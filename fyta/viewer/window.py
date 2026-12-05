@@ -54,7 +54,7 @@ from fyta import __version__
 from fyta import analysis as an
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.copper import BoardCopper, load_or_build_copper
-from fyta.importers.design_source import GERBER, is_design_path
+from fyta.importers.design_source import is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.placed import placed_parts, with_placed_parts
 from fyta.project_file import ProjectFile, load_beside, save_beside
@@ -248,6 +248,11 @@ class FytaWindow(QMainWindow):
         act.setToolTip("Open without the extract and copper caches")
         act.triggered.connect(lambda: self._on_open(clean=True))
         m.addAction(act)
+        act = QAction("Open &Gerber Design…", self)
+        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
+                       "a job file when there are)")
+        act.triggered.connect(self._on_import_gerber)
+        m.addAction(act)
         act = QAction("Open &Recent…", self)
         act.triggered.connect(lambda: RecentDialog(self).exec())
         m.addAction(act)
@@ -262,18 +267,6 @@ class FytaWindow(QMainWindow):
                 ex.addAction(act)
             ex.setToolTipsVisible(True)
         m.addSeparator()
-        act = QAction("Import &Gerber Files…", self)
-        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
-                       "a job file when there are)")
-        act.triggered.connect(self._on_import_gerber)
-        m.addAction(act)
-        self.edit_gerber_act = QAction("&Edit Gerber Import…", self)
-        self.edit_gerber_act.setToolTip(
-            "Change this Gerber design's files, their roles or its stackup (part setups "
-            "and settings are kept)")
-        self.edit_gerber_act.triggered.connect(self._on_edit_gerber)
-        self.edit_gerber_act.setEnabled(False)
-        m.addAction(self.edit_gerber_act)
         self.pnp_act = QAction("Import &Pick-and-Place…", self)
         self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
                                 "parts")
@@ -709,6 +702,26 @@ class FytaWindow(QMainWindow):
             "shows where heat is carried sideways. 2D only.")
         self.other_layers.toggled.connect(self._on_other_layers)
         side.addWidget(self.other_layers)
+        # Layer spacing (FYPA's fypa/viewer/ui_build.py): 3D only, and not
+        # in the ignoring-layers relief (one base: nothing to separate).
+        # Dragging stretches the drawn stack (one uniform); the stack is
+        # rebuilt once the drag settles, so the part bodies keep their height.
+        self.layer_spacing_label = QLabel(f"Layer spacing: {self.view.layer_spacing}×")
+        side.addWidget(self.layer_spacing_label)
+        self.layer_spacing_slider = QSlider(Qt.Orientation.Horizontal)
+        self.layer_spacing_slider.setRange(1, 100)
+        self.layer_spacing_slider.setValue(self.view.layer_spacing)
+        self.layer_spacing_slider.setToolTip(
+            "3D only. Higher = more room between the layers. The layers are pulled apart "
+            "for legibility, not to scale: each step is 0.8 % of the board's larger side "
+            "(10× at start).")
+        self.layer_spacing_slider.valueChanged.connect(self._on_layer_spacing)
+        side.addWidget(self.layer_spacing_slider)
+        self._spacing_timer = QTimer(self)
+        self._spacing_timer.setSingleShot(True)
+        self._spacing_timer.setInterval(150)
+        self._spacing_timer.timeout.connect(
+            lambda: self.view.set_layer_spacing(self.layer_spacing_slider.value()))
         # Relief view (FYPA's fypa/viewer/ui_build.py, e37b443): 3D only; the
         # height slider only while a relief is on, the axis box only in the
         # ignoring-layers relief.
@@ -802,6 +815,7 @@ class FytaWindow(QMainWindow):
         f.addRow("Variant", self.variant_combo)
         outer.addWidget(g)
         outer.addWidget(self._build_ic_designators_box())
+        outer.addWidget(self._build_spread_names_box())
         outer.addWidget(self._build_import_headings_box())
         outer.addStretch(1)
         # The boxes are taller than a small window: scroll them.
@@ -818,8 +832,8 @@ class FytaWindow(QMainWindow):
         lay = QVBoxLayout(g)
         note = QLabel("Save these settings to a file, or read them from one, to use the same "
                       "settings on another computer or across a team. Theme, units, table "
-                      "export, 3D view options, IC designators and import heading names; "
-                      "not recent designs. You see what an import changes before it does.")
+                      "export, 3D view options, IC designators, spread power rows and import "
+                      "heading names; not recent designs. You see what an import changes before it does.")
         note.setWordWrap(True)
         note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
         lay.addWidget(note)
@@ -878,6 +892,12 @@ class FytaWindow(QMainWindow):
         if editor is not None:
             editor.blockSignals(True)
             editor.set_items(load_ic_designators())
+            editor.blockSignals(False)
+        editor = getattr(self, "spread_names_editor", None)
+        if editor is not None:
+            from fyta.viewer.prefs import load_spread_names
+            editor.blockSignals(True)
+            editor.set_items(load_spread_names())
             editor.blockSignals(False)
 
     def _build_units_box(self) -> QGroupBox:
@@ -977,6 +997,32 @@ class FytaWindow(QMainWindow):
         editor.changed.connect(lambda keys: save_ic_designators(
             None if list(keys) == list(DEFAULT_IC_DESIGNATORS) else keys))
         self.ic_designators_editor = editor
+        lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
+    def _build_spread_names_box(self) -> QGroupBox:
+        """Which designator cells Import Part Data (and a paste into the
+        Parts tab) reads as the spread power. Saved for the app straight
+        away."""
+        from fyta.viewer.fypa_copies.string_list_editor import StringListEditor
+        from fyta.viewer.prefs import default_spread_names, load_spread_names, save_spread_names
+        g = QGroupBox("Spread power rows")
+        lay = QVBoxLayout(g)
+        note = QLabel("Rows of an imported sheet whose designator is one of these are not a "
+                      "part: their power, added up, is the spread power (the low-power parts' "
+                      "heat as one figure, spread over the board). Case, spaces and "
+                      "punctuation are ignored.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        lay.addWidget(note)
+        defaults = default_spread_names()
+        editor = StringListEditor(load_spread_names(), defaults=defaults,
+                                  placeholder="Row name, e.g. PASSIVES", parent=g)
+        editor.list.setMinimumHeight(110)
+        editor.list.setMaximumHeight(180)
+        editor.changed.connect(lambda keys: save_spread_names(
+            None if [k.lower() for k in keys] == [d.lower() for d in defaults] else keys))
+        self.spread_names_editor = editor
         lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
         return g
 
@@ -1082,7 +1128,7 @@ class FytaWindow(QMainWindow):
     def _show_empty_state(self) -> None:
         self.view.viewer.set_overlay_top_left(
             "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
-            ".PcbDoc or a KiCad .kicad_pcb; File &gt; Import Gerber Files… makes a design "
+            ".PcbDoc or a KiCad .kicad_pcb; File &gt; Open Gerber Design… makes a design "
             "from Gerber and drill files.")
 
     def _on_open(self, clean: bool = False) -> None:
@@ -1217,7 +1263,6 @@ class FytaWindow(QMainWindow):
         self.copper = copper
         self.pnp_act.setEnabled(True)
         self.part_data_act.setEnabled(True)
-        self.edit_gerber_act.setEnabled(board.kind == GERBER)
         self.analysis = None
         self._shown = None
         self._preview_body_cache = {}
@@ -1317,36 +1362,6 @@ class FytaWindow(QMainWindow):
         if path is not None:
             self.open_design(Path(path))
 
-    def _on_edit_gerber(self) -> None:
-        """File > Edit Gerber Import…: the import window on this Gerber
-        design; when saved, the design is read again."""
-        from fyta.viewer.gerber_import import edit_gerber_dialog
-        if self.design is None or self.design_board is None \
-                or self.design_board.kind != GERBER:
-            return
-        if self._thread is not None or self._solve_thread is not None:
-            self.statusBar().showMessage(
-                "Wait for the load or run to finish before editing the import.", 6000)
-            return
-        self._flush_layers_save()
-        try:
-            path = edit_gerber_dialog(self, self.design)
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Edit Gerber Import",
-                                f"Could not read {self.design.name}: {e}")
-            return
-        if path is None:
-            return
-        # The .fyta is this design's project file too: take the new Gerber
-        # section in, so a save before the reload finishes doesn't put the old
-        # one back.
-        if self.project is not None:
-            try:
-                self.project.gerber = ProjectFile.load(path).gerber
-            except (OSError, ValueError) as e:
-                log.warning("Could not read back %s: %s", path, e)
-        self.open_design(Path(path))
-
     def _on_import_placement(self) -> None:
         """Ask for a pick-and-place file and, optionally, its BOM."""
         if self.design_board is None or self.project is None:
@@ -1435,8 +1450,29 @@ class FytaWindow(QMainWindow):
             return
         self.parts = resolve_parts(self.board, self.project.parts)
         self.parts_tab.fill(self.parts)
+        self.editor.refresh_spread()
         self._update_part_bodies()
         self._fill_part_list()
+
+    def set_spread(self, values: dict) -> None:
+        """Write the spread power's settings (ThermalSettings keys: from the
+        Parts tab, the board editor or an import) and show them everywhere."""
+        if self.project is None:
+            return
+        ts = {**self.project.thermal_settings, **values}
+        if ts == self.project.thermal_settings:
+            return
+        self.project.thermal_settings = ts
+        self._save_project()
+        self.refresh_spread()
+        self._mark_stale()
+        self.checklist.refresh()
+
+    def refresh_spread(self) -> None:
+        """Show the project's spread power on the Parts tab and in the board
+        editor's panel."""
+        self.parts_tab.show_summary(self.parts)
+        self.editor.refresh_spread()
 
     def open_autosetup(self):
         """The Auto Setup dialog (returned, for tests; shown modeless)."""
@@ -1898,6 +1934,9 @@ class FytaWindow(QMainWindow):
         in_3d = self.view3d_act.isChecked()
         mode = self.relief_combo.currentIndex() if in_3d else 0
         self.relief_row.setVisible(in_3d)
+        show_spacing = in_3d and mode != 2
+        self.layer_spacing_label.setVisible(show_spacing)
+        self.layer_spacing_slider.setVisible(show_spacing)
         # 3D shows every layer in place; the overlay is a 2D aid.
         self.other_layers.setEnabled(not in_3d)
         self.relief_height_label.setVisible(mode != 0)
@@ -1913,6 +1952,14 @@ class FytaWindow(QMainWindow):
         self._sync_relief_controls()
         if self.view3d_act.isChecked():
             self.view.redraw()
+
+    def _on_layer_spacing(self, value: int) -> None:
+        """Live drag: the stack stretches at once; it is rebuilt (bodies
+        back to their true height) when the slider rests."""
+        self.layer_spacing_label.setText(f"Layer spacing: {value}×")
+        if self.view.three_d:
+            self.view.preview_layer_spacing(value)
+        self._spacing_timer.start()
 
     def _on_relief_height(self, value: int) -> None:
         """Live drag: one uniform for the mesh; the star (which carries its
@@ -2020,8 +2067,10 @@ class FytaWindow(QMainWindow):
         self.view.redraw()
 
     def _on_escape(self) -> None:
-        if self.editor.active and (self.editor.selected or self.editor.place_btn.isChecked()):
-            self.editor.place_btn.setChecked(False)
+        ed = self.editor
+        if ed.active and (ed.selected or ed.place_btn.isChecked() or ed.contact_btn.isChecked()):
+            ed.place_btn.setChecked(False)
+            ed.contact_btn.setChecked(False)
             self.editor.select(None)
             return
         self.show_part(None)

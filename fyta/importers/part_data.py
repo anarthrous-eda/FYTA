@@ -27,6 +27,13 @@ to clear. A total power makes the part *simple*; rails become its supply
 sinks, merged by net. When a sheet has both, the rails are used and the
 total is checked against their sum.
 
+**Spread power.** A row whose designator cell is one of the spread names
+(:data:`DEFAULT_SPREAD_NAMES`: OTHER, MISC, REST ...; the user's list in
+Settings) is not a part: its power (its total, or its rails' sum) is the
+low-power parts' heat as one figure. All such rows are added up into one
+line of the plan (:data:`SPREAD_PART`), reviewed like a part, and
+:func:`spread_power` gives the value to write; :func:`apply` leaves it out.
+
 The reading and the plan know nothing of Qt, and little of FYTA beyond
 :data:`PARAMS` and :func:`apply`: FYPA's import is meant to be this file with
 its own parameters and its own apply.
@@ -144,6 +151,17 @@ _CHOICES = {POWER: ("W", "mW", "µW"), CURRENT: ("A", "mA", "µA"), VOLTAGE: ("V
 _MARKS = str.maketrans("", "", "~≈≥≤✎")
 _BLANKS = frozenset({"", "-", "--", "—", "n/a", "na", "tbd", "?", "none", "null"})
 _YES = frozenset({"yes", "y", "true", "1", "x", "on", "checked", "✓", "✔"})
+#: Designator cells that name the spread power, not a part (compared by
+#: :func:`spread_key`: case, spaces and punctuation ignored).
+DEFAULT_SPREAD_NAMES = ("OTHER", "OTHERS", "OTHER PARTS", "MISC", "MISCELLANEOUS", "REST",
+                        "REMAINING", "REMAINDER", "SPREAD", "PEANUT BUTTER")
+#: The plan's line for the spread power (as its designator).
+SPREAD_PART = "Spread power"
+
+
+def spread_key(text: str) -> str:
+    """*text* as spread names compare: lower case, letters and digits only."""
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
 _NO = frozenset({"no", "n", "false", "0", "off", "unchecked"})
 
 
@@ -654,6 +672,8 @@ class PartRow:
     #: By parameter key; a mapped column whose cell was blank is a blank Cell.
     fields: dict[str, Cell] = field(default_factory=dict)
     rails: list[RailRow] = field(default_factory=list)
+    #: A spread-power row (its designator is the sheet's text, e.g. OTHER).
+    spread: bool = False
 
 
 @dataclass
@@ -680,9 +700,13 @@ def _read(raw: str, param: Param, unit: str) -> Cell:
     return Cell(raw, v)
 
 
-def extract(table: Table, cmap: ColumnMap) -> Extracted:
+def extract(table: Table, cmap: ColumnMap,
+            spread_names: Iterable[str] = DEFAULT_SPREAD_NAMES) -> Extracted:
     """The parts and rails *table* holds, read by *cmap*. Cells that do not
-    read keep their text and the reason; nothing is dropped silently."""
+    read keep their text and the reason; nothing is dropped silently. A row
+    named by one of *spread_names* is a spread-power row (each its own
+    :class:`PartRow`, ``spread`` set)."""
+    spread_keys = {spread_key(n) for n in spread_names} - {""}
     allowed = {p.key for p in params_for(cmap.layout)}
     cols = [c for c in cmap.columns if c.param in allowed]
     des_col = next((c for c in cols if c.param == DESIGNATOR), None)
@@ -694,7 +718,7 @@ def extract(table: Table, cmap: ColumnMap) -> Extracted:
     field_cols = [c for c in cols if c.param in PART_FIELDS]
     rail_value_cols = [c for c in cols if c.param in (AMPS, RAIL_POWER)]
     by = {c.param: c for c in cols if c.param in (RAIL, VOLTS, AMPS, RAIL_POWER, OUTPUT)}
-    carried: tuple[str, ...] = ()
+    carried: list[PartRow] = []
     doubled: dict[tuple[str, str], list[int]] = {}
 
     def cell(row: list[str], c: Column | None) -> Cell:
@@ -708,19 +732,27 @@ def extract(table: Table, cmap: ColumnMap) -> Extracted:
             continue
         lineno = r + 1
         text = row[des_col.index] if des_col.index < len(row) else ""
-        names = expand_designators(text) if not is_blank(text) else ()
-        if not names:
+        targets: list[PartRow] = []
+        if not is_blank(text) and spread_key(text) in spread_keys:
+            # Not a part: the spread power (a key no designator can be).
+            targets = [parts.setdefault(f"\0spread:{lineno}",
+                                        PartRow(text.strip(), lineno, spread=True))]
+        else:
+            for name in (expand_designators(text) if not is_blank(text) else ()):
+                part = parts.get(name.upper())
+                if part is None:
+                    part = parts[name.upper()] = PartRow(name, lineno)
+                targets.append(part)
+        if not targets:
             # A grouped sheet names the part once, over its rail rows.
             if cmap.layout == LAYOUT_ROWS and carried:
-                names = carried
+                targets = carried
             else:
                 notes.append(f"Row {lineno}: no designator; skipped.")
                 continue
-        carried = names
-        for name in names:
-            part = parts.get(name.upper())
-            if part is None:
-                part = parts[name.upper()] = PartRow(name, lineno)
+        carried = targets
+        for part in targets:
+            name = part.designator
             for c in field_cols:
                 assert c.param is not None
                 got = cell(row, c)
@@ -908,6 +940,13 @@ class PartPlan:
     ticked: bool = True
     #: The part's power is one figure now and becomes the sum of its rails.
     to_sinks: bool = False
+    #: Not a part: the spread power (:data:`SPREAD_PART`), from these sheet
+    #: rows ``(row, text)``.
+    spread_rows: list[tuple[int, str]] = field(default_factory=list)
+
+    @property
+    def spread(self) -> bool:
+        return bool(self.spread_rows)
 
     @property
     def rails_power(self) -> float | None:
@@ -982,20 +1021,26 @@ def plan(data: Extracted, parts: Sequence[ResolvedPart],
          setups: Mapping[str, Mapping[str, Any]] | None = None, *,
          rails: Mapping[str, RailNet] | None = None, nets: Iterable[str] = (),
          part_nets: Mapping[str, Iterable[str]] | None = None,
-         power_from: str = POWER_AUTO, blank_clears: bool = False) -> Plan:
+         power_from: str = POWER_AUTO, blank_clears: bool = False,
+         spread_now: float = 0.0) -> Plan:
     """What importing *data* would change, part by part (see the module doc).
 
     *parts* are the design's parts as resolved now and *setups* the
     project's part setups. *rails* (:func:`match_rails`, perhaps corrected)
     says which net each sheet rail is; *nets* are the design's and
     *part_nets* each part's, for the warnings about a rail that is not
-    there."""
+    there. *spread_now* is the project's spread power (W, 0: none), which
+    the sheet's spread rows are compared with."""
     setups = setups or {}
     by_des = {p.designator.upper(): p for p in parts}
     net_set = {n.upper() for n in nets}
     rails = rails if rails is not None else match_rails(data.rails, nets)
     out = Plan([], [], list(data.notes))
+    spread_rows = []
     for row in data.parts:
+        if row.spread and row.designator.upper() not in by_des:
+            spread_rows.append(row)
+            continue
         part = by_des.get(row.designator.upper())
         if part is None:
             out.unmatched.append((row.designator, row.row))
@@ -1031,7 +1076,63 @@ def plan(data: Extracted, parts: Sequence[ResolvedPart],
                                 f"but its rails add up to {format_value(summed, POWER)} W.")
         pp.ticked = pp.writes() or _has_errors(pp)
         out.parts.append(pp)
+    if spread_rows:
+        out.parts.insert(0, _plan_spread(spread_rows, rails, power_from, blank_clears,
+                                         spread_now))
     return out
+
+
+def _plan_spread(rows: list[PartRow], rails: Mapping[str, RailNet], power_from: str,
+                 blank_clears: bool, spread_now: float) -> PartPlan:
+    """The spread rows as one line: their powers (each row's total, or its
+    rails' sum) added up, against the spread power there is now."""
+    raws: list[str] = []
+    errors: list[str] = []
+    total: float | None = None
+    for row in rows:
+        got = row.fields.get(POWER_W)
+        use_rails = bool(row.rails) and power_from != POWER_TOTAL
+        if use_rails:
+            for rr in row.rails:
+                k = _plan_sink(rr, rails, {}, set(), set())
+                if k.error or k.power_w is None:
+                    errors.append(f"row {rr.row}: {k.error or 'no voltage'}")
+                    continue
+                raws.append(format_value(k.power_w, POWER))
+                total = (total or 0.0) + k.power_w
+        elif got is not None and got.error:
+            errors.append(f"row {row.row}: {got.error}")
+        elif got is not None and got.value is not None:
+            raws.append(got.raw)
+            total = (total or 0.0) + got.value
+    old = spread_now if spread_now > 0 else None
+    c = Change(POWER_W, None if errors else total, old, old is not None,
+               raw=" + ".join(raws), error="; ".join(errors))
+    c.status = _status(c)
+    if c.status == BLANK and blank_clears and old is not None:
+        c.status = CLEARED
+    pp = PartPlan(SPREAD_PART, rows[0].row, {POWER_W: c},
+                  spread_rows=[(r.row, r.designator) for r in rows])
+    names = ", ".join(f"{text} (row {n})" for n, text in pp.spread_rows)
+    pp.notes.append(f"Not a part: {names} "
+                    + ("are added up into" if len(rows) > 1 else "is")
+                    + " the spread power, spread over the board.")
+    pp.ticked = pp.writes() or _has_errors(pp)
+    return pp
+
+
+def spread_power(the_plan: Plan) -> float | None:
+    """The spread power (W) applying *the_plan* writes: None when it leaves
+    the spread alone (no spread rows, unticked, the same, or not read), 0
+    when it clears it."""
+    for pp in the_plan.parts:
+        if not pp.spread or not pp.ticked:
+            continue
+        c = pp.fields.get(POWER_W)
+        if c is None or c.status not in WRITTEN:
+            return None
+        return 0.0 if c.status == CLEARED else float(c.new)
+    return None
 
 
 def _has_errors(pp: PartPlan) -> bool:
@@ -1129,7 +1230,7 @@ def apply(setups: Mapping[str, Mapping[str, Any]], the_plan: Plan, *,
     out = {k: dict(v) for k, v in setups.items()}
     changed = 0
     for pp in the_plan.parts:
-        if not pp.ticked:
+        if not pp.ticked or pp.spread:          # the spread: spread_power()
             continue
         before = out.get(pp.designator)
         s = PartSetup.from_dict(before)

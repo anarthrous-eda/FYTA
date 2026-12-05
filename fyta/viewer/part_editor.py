@@ -10,6 +10,9 @@ floating on the view's right edge.
   height and standoff, and a STEP model for its body (offset and rotation in
   the part's own frame). A design part's position is the design's; a placed
   part's position and size can be edited too, or the part deleted.
+* **No part selected** (click the bare board): the board's own values, the
+  spread power (:mod:`fyta.viewer.spread_widgets`), written as they are
+  entered.
 
 Edits go into the project file (``placed_parts`` and ``parts``); the window
 rebuilds its board with the placed parts and marks the results stale.
@@ -51,6 +54,7 @@ from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
+from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
 
 log = logging.getLogger(__name__)
@@ -63,7 +67,8 @@ _PANEL_W = 300
 _PANEL_MIN_W = 200
 _VIEW_RESERVE = 120
 _DEFAULT_HINT = ("Click a part on the board to set its power, thermal values and 3D body, "
-                 "or use Place Part (P, the rectangle button at the top left) to draw one.")
+                 "or use Place Part (P, the rectangle button at the top left) to draw one. "
+                 "The board's own values are below.")
 _BTN = 34
 #: The Heat margin field's ⓘ text (placed parts only).
 HEAT_MARGIN_HELP = (
@@ -218,6 +223,20 @@ class PartPanel(_ClickAbsorbingPanel):
         self.hint = QLabel(_DEFAULT_HINT)
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
+        # The board's own values, shown while no part is selected.
+        self.board_box = QWidget()
+        bl = QVBoxLayout(self.board_box)
+        bl.setContentsMargins(0, 6, 0, 0)
+        bl.setSpacing(6)
+        bl.addWidget(QLabel("<b>Board</b>"))
+        self.board_spread = SpreadFields(compact=False)
+        bl.addWidget(self.board_spread)
+        self.board_note = QLabel("The low-power parts' heat as one figure, spread over the "
+                                 "board on top of the parts' own power. Also on the Parts "
+                                 "tab.")
+        self.board_note.setWordWrap(True)
+        bl.addWidget(self.board_note)
+        lay.addWidget(self.board_box)
 
         # The form (shown with a selection): scrolls when the view is short.
         self.form_host = QScrollArea()
@@ -369,6 +388,8 @@ class PartPanel(_ClickAbsorbingPanel):
             f"QLineEdit {{ placeholder-text-color: {t['fg_hint']}; }}")
         muted = f"color: {t['fg_muted']};"
         self.hint.setStyleSheet(muted)
+        self.board_note.setStyleSheet(f"{muted} font-size: 8pt;")
+        self.board_spread.status.setStyleSheet(f"{muted} font-size: 8pt;")
         self.note.setStyleSheet(f"{muted} font-size: 8pt;")
         self.status.setStyleSheet(f"{muted} font-size: 8pt;")
 
@@ -376,6 +397,7 @@ class PartPanel(_ClickAbsorbingPanel):
         """No selection: the title and the hint only (FYPA's idle panel)."""
         self.hint.setText(_DEFAULT_HINT)
         self.form_host.hide()
+        self.board_box.show()
         self._idle_fill.show()
         self.status.setText("")
 
@@ -393,6 +415,7 @@ class PartPanel(_ClickAbsorbingPanel):
                           "move it." if placed is not None else
                           "From the design: its position is the design's.")
         self._idle_fill.hide()
+        self.board_box.hide()
         self.form_host.show()
         self.placement.setEnabled(placed is not None)
         self.delete_btn.setVisible(placed is not None)
@@ -562,6 +585,7 @@ class PartEditor(QObject):
         self.panel.applied.connect(self.apply)
         self.panel.deleted.connect(self.delete)
         self.panel.heatsinkRequested.connect(self._on_heatsink)
+        self.panel.board_spread.edited.connect(lambda vals: self.win.set_spread(vals))
         self.panel.leftEdgeResized.connect(self._on_panel_resized)
         self.panel_w = _PANEL_W
         self.collapsed = False
@@ -730,6 +754,13 @@ class PartEditor(QObject):
         from fyta.viewer.heatsink_dialog import edit_heatsink
         if edit_heatsink(self.win, des):
             self.select(des)
+
+    def refresh_spread(self) -> None:
+        """Show the project's spread power in the board's fields."""
+        from fyta.settings import ThermalSettings
+        proj = self.win.project
+        self.panel.board_spread.set_settings(
+            ThermalSettings.from_dict(proj.thermal_settings) if proj is not None else None)
 
     def dirty(self) -> bool:
         """The form holds edits not yet applied."""

@@ -42,10 +42,11 @@ from fyta.board import NET_POWER
 from fyta.importers import part_data as pd
 from fyta.importers.tables import FILE_FILTER, Table, parse_text, read_table
 from fyta.netclass import rail_voltage
+from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
 from fyta.viewer.edit_mark import draw_edited_outline, edited_icon
 from fyta.viewer.fypa_copies.theme import _T
-from fyta.viewer.prefs import load_import_headings, save_import_headings
+from fyta.viewer.prefs import load_import_headings, load_spread_names, save_import_headings
 
 log = logging.getLogger(__name__)
 
@@ -461,7 +462,7 @@ class PartImportDialog(QDialog):
         both = has_rails and cmap.first(pd.POWER_W) is not None
         self.power_from.setVisible(both)
         self.power_label.setVisible(both)
-        data = pd.extract(self.table, cmap)
+        data = pd.extract(self.table, cmap, load_spread_names())
         matched = pd.match_rails(data.rails, self._nets)
         for key, rn in matched.items():
             net, volts = self._rail_edits.get(key, (None, None))
@@ -662,11 +663,13 @@ class PartImportDialog(QDialog):
     def _replan(self) -> None:
         if self.main.project is None:
             return
-        data = pd.extract(self.table, self.cmap)
+        data = pd.extract(self.table, self.cmap, load_spread_names())
+        spread_now = ThermalSettings.from_dict(self.main.project.thermal_settings).spread_power_w
         self.plan = pd.plan(data, self.main.parts, self.main.project.parts,
                             rails=self.rails, nets=self._nets, part_nets=self._part_nets,
                             power_from=self.cmap.power_from,
-                            blank_clears=self.blank_clears.isChecked())
+                            blank_clears=self.blank_clears.isChecked(),
+                            spread_now=spread_now)
         for pp in self.plan.parts:
             des = pp.designator.upper()
             for key, c in pp.fields.items():
@@ -921,6 +924,7 @@ class PartImportDialog(QDialog):
             return
         setups, n = pd.apply(self.main.project.parts, self.plan,
                              replace_sinks=self.replace_sinks.isChecked())
+        spread = pd.spread_power(self.plan)
         if self.remember.isChecked():
             learnt = pd.remembered(load_import_headings(), self.cmap)
             if learnt is not None:
@@ -928,8 +932,13 @@ class PartImportDialog(QDialog):
         self.applied = n
         self.main.project.parts = setups
         self.main.parts_tab.changed.emit()
+        if spread is not None:
+            self.main.set_spread({"spread_power_w": spread})
         msg = (f"Imported part data for {n} part(s) from "
                f"{self.table.name or 'the clipboard'}")
+        if spread is not None:
+            msg += (f", and the spread power ({spread:.4g} W)" if spread > 0
+                    else ", and cleared the spread power")
         if self.plan.unmatched:
             msg += f"; {len(self.plan.unmatched)} row(s) were not in this design"
         log.info(msg)

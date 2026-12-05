@@ -66,8 +66,13 @@ it: ``T_air = T_in + Q_upstream / (m_dot c_p)``, lagging one iteration).
 Radiation goes to the surroundings, which may be at their own temperature.
 A face may carry a local coefficient along the flow (``local_x_mm``).
 
-What it leaves out: conduction through the board edges and convection from
-them; the soldermask's own through-thickness resistance (about 1e-4 m^2K/W
+The board's edges (``edge_height_mm``) lose heat by convection and
+radiation to the ambient; thick laminate between two layers may be cut by
+hidden sheets (``inner_sheets``), unknowns after the heatsinks', so heat
+spreads through it as well as across.
+
+What it leaves out: the warmed air at the edges (they see the ambient);
+the soldermask's own through-thickness resistance (about 1e-4 m^2K/W
 for 25 um, small next to 1/h ~ 0.1); the drilled holes' missing laminate;
 heat spreading inside a part body beyond its two resistors; temperature
 dependence of conductivities.
@@ -520,6 +525,9 @@ class ThermalResult:
     air_c: dict[str, np.ndarray] = field(default_factory=dict)
     #: The radiation surroundings' temperature (deg C).
     surround_c: float | None = None
+    #: The hidden laminate sheets' temperatures (deg C): for each gap
+    #: between layer l and l + 1, its sheets top to bottom (often none).
+    t_hidden: list[list[np.ndarray]] = field(default_factory=list)
 
     @property
     def t_max_c(self) -> float:
@@ -609,6 +617,19 @@ class ThermalModel:
     top_open: np.ndarray | None = None
     bottom_open: np.ndarray | None = None
     k_copper_barrel: float = 390.0
+    #: Board edges: each layer's share (mm) of the board's thickness at the
+    #: outline (and its cut-outs), losing heat by convection and radiation;
+    #: empty: adiabatic edges.
+    edge_height_mm: list[float] = field(default_factory=list)
+    #: The edges' natural-convection length (m): a vertical strip as tall as
+    #: the board is thick when it lies flat, as the board is tall standing.
+    edge_length_m: float = 1.6e-3
+    #: Thick laminate: ``inner_sheets[l]`` hidden sheets between layer l and
+    #: l + 1, evenly spaced through it, each carrying ``inner_kt[l]`` of the
+    #: laminate's in-plane conductance (W/K per square). They are unknowns
+    #: after the heatsinks', not layers: nothing outside the solve sees them.
+    inner_sheets: list[int] = field(default_factory=list)
+    inner_kt: list[float] = field(default_factory=list)
     _k: sp.csr_matrix | None = None
 
     # --- sizes -------------------------------------------------------------
@@ -654,7 +675,34 @@ class ThermalModel:
 
     @property
     def n_unknowns(self) -> int:
+        return self._inner_base() + sum(self.inner_sheets) * self.mesh.n_nodes
+
+    def _inner_base(self) -> int:
+        """The first hidden sheet's first unknown (after the heatsinks)."""
         return self._n_before_sinks() + len(self.sinks)
+
+    def inner_uids(self, li: int) -> list[np.ndarray]:
+        """The unknowns of the hidden sheets between layer *li* and *li* + 1,
+        top to bottom (each a full set of mesh nodes)."""
+        nn = self.mesh.n_nodes
+        at = self._inner_base() + sum(self.inner_sheets[:li]) * nn
+        n_here = self.inner_sheets[li] if li < len(self.inner_sheets) else 0
+        return [at + k * nn + np.arange(nn) for k in range(n_here)]
+
+    def edge_lengths_mm(self) -> np.ndarray:
+        """Each node's share (mm) of the mesh's boundary: half of each
+        boundary edge it ends (the outline and its cut-outs)."""
+        m = self.mesh
+        tris = np.asarray(m.tris, np.int64)
+        e = np.sort(np.concatenate((tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]])), axis=1)
+        key = e[:, 0] * (int(tris.max()) + 1) + e[:, 1]
+        _u, first, counts = np.unique(key, return_index=True, return_counts=True)
+        b = e[first[counts == 1]]
+        ln = np.hypot(*(m.xy[b[:, 1]] - m.xy[b[:, 0]]).T)
+        out = np.zeros(m.n_nodes)
+        np.add.at(out, b[:, 0], 0.5 * ln)
+        np.add.at(out, b[:, 1], 0.5 * ln)
+        return out
 
     def sink_nodes(self) -> list[tuple[SinkNode, int, list[int | None]]]:
         """Every heatsink with its unknown and, for each of its links, the
@@ -706,6 +754,24 @@ class ThermalModel:
             conv += h(kind, length) * a_bot
         hr = radiation_h(body.emissivity, t_body_c, t_sur) if face.radiation else 0.0
         return conv, hr * rad_area
+
+    def _edge_terms(self, edge_u: np.ndarray, edge_a: np.ndarray, rise: np.ndarray,
+                    ambient_c: float, t_sur: float) -> tuple[np.ndarray, np.ndarray]:
+        """``(convection, radiation)`` conductance (W/K) of each edge node.
+        Natural air: a vertical strip :attr:`edge_length_m` tall (Churchill-
+        Chu), at the edges' mean temperature; forced or entered: the top
+        face's own coefficient. Radiation as the top face's, node by node."""
+        face = self.top
+        t = ambient_c + rise[edge_u]
+        tot = float(edge_a.sum())
+        t_mean = float((t * edge_a).sum() / tot) if tot > 0 else ambient_c
+        if face.h_mode == H_NATURAL:
+            hc = natural_h(FACE_VERTICAL, t_mean, ambient_c, self.edge_length_m,
+                           face.p_ratio).h
+        else:
+            hc = face.h_conv(t_mean, ambient_c).h
+        hr = radiation_h(face.emissivity, t, t_sur) if face.radiation else np.zeros(len(t))
+        return hc * edge_a, hr * edge_a
 
     def _gap_matrix(self, rise: np.ndarray, ambient_c: float,
                     bodies: list[tuple[PartBody, int]]) -> sp.csr_matrix | None:
@@ -777,8 +843,17 @@ class ThermalModel:
 
         node_a = m.node_area() * 1e-6       # m^2
         for li in range(self.n_layers - 1):
-            g = node_a / max(self.r_between[li], 1e-12)
-            couple(self.uid(li, np.arange(nn)), self.uid(li + 1, np.arange(nn)), g)
+            # Through the laminate: straight across, or down a chain of
+            # hidden sheets, each step an equal part of the resistance.
+            inner = self.inner_uids(li)
+            chain = [self.uid(li, np.arange(nn)), *inner, self.uid(li + 1, np.arange(nn))]
+            g = node_a * (len(chain) - 1) / max(self.r_between[li], 1e-12)
+            for a_u, b_u in zip(chain[:-1], chain[1:], strict=True):
+                couple(a_u, b_u, g)
+            for u in inner:
+                rows.append(u[ri].ravel())
+                cols.append(u[ci].ravel())
+                vals.append((local * self.inner_kt[li]).reshape(len(area), 9).ravel())
         for br in self.barrels:
             if br.node < 0 or br.area_mm2 <= 0:
                 continue
@@ -974,6 +1049,20 @@ class ThermalModel:
                         for k, w in zip(obj.air_nodes, obj.air_weights, strict=True)]
             return [(fn, obj.air_node, u, g)]
 
+        # The board's edges: each layer's boundary nodes, with their area
+        # (m^2) of edge; convection to the ambient (not a warmed stream).
+        edge_u = edge_a = None
+        g_edge = (np.zeros(0), np.zeros(0))
+        if self.edge_height_mm and any(h > 0 for h in self.edge_height_mm):
+            ln = self.edge_lengths_mm()
+            on = np.nonzero(ln > 0)[0]
+            us, aa = [], []
+            for li, hgt in enumerate(self.edge_height_mm[:self.n_layers]):
+                if hgt > 0 and len(on):
+                    us.append(self.uid(li, on))
+                    aa.append(ln[on] * hgt * 1e-6)
+            if us:
+                edge_u, edge_a = np.concatenate(us), np.concatenate(aa)
         if streamed:
             max_iter = max(max_iter, 300)
         history: list[dict[str, np.ndarray]] = []
@@ -998,6 +1087,10 @@ class ThermalModel:
                 np.add.at(extra, idx, gr * sur_rise)
                 if name not in streamed:
                     np.add.at(diag, idx, gc)
+            if edge_u is not None:
+                g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur)
+                diag[edge_u] += g_edge[0] + g_edge[1]
+                extra[edge_u] += g_edge[1] * sur_rise
             # Things exchanging with a warming stream at a node: (face, node,
             # unknown, g); the face's own nodes are added below.
             on_air: list[tuple[str, int, int, float]] = []
@@ -1119,6 +1212,10 @@ class ThermalModel:
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
             routes[f"{name} radiation"] = float((gr * (r - sur_rise)).sum())
+        if edge_u is not None:
+            r = rise[edge_u]
+            routes["board edge convection"] = float((g_edge[0] * r).sum())
+            routes["board edge radiation"] = float((g_edge[1] * (r - sur_rise)).sum())
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
         bodies_c: dict[str, float] = {}
@@ -1220,7 +1317,10 @@ class ThermalModel:
         log.info("Thermal solve: %d unknowns, %d iteration(s), %.2f s (%s); "
                  "%.3g W in, balance error %.2g W", n, iterations, solve_s, method,
                  power_in, balance)
+        t_hidden = [[ambient_c + rise[u] for u in self.inner_uids(li)]
+                    for li in range(self.n_layers - 1)]
         return ThermalResult(
+            t_hidden=t_hidden,
             t_nodes=t_nodes, ambient_c=ambient_c, parts=parts_out, routes_w=routes,
             face_h=face_h, face_h_rad_mean=h_rad_mean, iterations=iterations,
             converged=converged, power_in_w=power_in, balance_error_w=balance,
@@ -1298,8 +1398,12 @@ class ThermalModel:
                 other = li + 1 if li == 0 else li - 1
                 lo = min(li, other)
                 node_a = self.mesh.node_area() * 1e-6
-                g = node_a[foot] / max(self.r_between[lo], 1e-12)
-                out["laminate"] = float((g * (t[li][foot] - t[other][foot])).sum())
+                # Into the laminate: to the next layer, or to the nearest
+                # hidden sheet when it is cut (one step of the chain).
+                hidden = result.t_hidden[lo] if lo < len(result.t_hidden) else []
+                t_next = (t[other] if not hidden else hidden[0] if li == lo else hidden[-1])
+                g = node_a[foot] * (len(hidden) + 1) / max(self.r_between[lo], 1e-12)
+                out["laminate"] = float((g * (t[li][foot] - t_next[foot])).sum())
                 in_foot = set(foot.tolist())
                 via = 0.0
                 for br in self.barrels:

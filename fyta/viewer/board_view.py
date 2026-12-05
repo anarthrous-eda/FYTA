@@ -114,6 +114,10 @@ RELIEF_IGNORE_LAYERS = 2
 RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 #: FYPA's default relief height: 25 % of the board's larger side.
 RELIEF_DEFAULT_PCT = 25
+#: 3D layer spacing (the sidebar's slider, FYPA's 1x to 100x, 10x at start):
+#: each step is this share of the board's larger side between layers.
+LAYER_SPACING_DEFAULT = 10
+LAYER_SPACING_STEP = 0.008
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -311,12 +315,17 @@ class BoardView(QWidget):
         self.relief_mode = RELIEF_OFF
         self.relief_pct = RELIEF_DEFAULT_PCT
         self.relief_axis_on = False
+        #: 3D: the sidebar's Layer spacing (x), see :meth:`_z_spacing`.
+        self.layer_spacing = LAYER_SPACING_DEFAULT
         self._star: tuple[float, float, float, float] | None = None   # x, y, value, z
         self._last_pick: tuple[float, float] | None = None
         self._interp = None
         self._fields: dict[str, np.ndarray] = {}
         self._trifinder = None
         self._layer_segments: dict[int, np.ndarray] = {}
+        #: (layer, step) -> that layer's copper outlines cut into pieces
+        #: no longer than step (the relief on a coverage mesh).
+        self._densified_copper: dict[tuple[int, float], np.ndarray] = {}
         self._mesh_edge_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._shown_values: np.ndarray | None = None
         self._net_index: dict[int, tuple] = {}
@@ -380,6 +389,7 @@ class BoardView(QWidget):
         self._interp = None
         self._mesh_edge_cache = {}
         self._layer_segments = {}
+        self._densified_copper = {}
         self._net_index = {}
         self._preview_mesh = self._outline_mesh(outline)
         self.readout.setText("Hover the board to read the position, net and value.")
@@ -542,10 +552,28 @@ class BoardView(QWidget):
         return self._layer_segments[li]
 
     def _z_spacing(self) -> float:
+        """3D: the gap between adjacent layers (mm), the sidebar's Layer
+        spacing times 0.8 % of the board's larger side (10x: 8 %)."""
         if self.outline is None:
             return 1.0
         x0, y0, x1, y1 = self.outline.bounds
-        return 0.08 * max(x1 - x0, y1 - y0)
+        return LAYER_SPACING_STEP * self.layer_spacing * max(x1 - x0, y1 - y0)
+
+    def preview_layer_spacing(self, value: int) -> None:
+        """While the slider is dragged: stretch the drawn stack by the GL
+        viewer's z scale (one uniform, no rebuild). The part bodies stretch
+        with it until :meth:`set_layer_spacing` redraws them at their true
+        height; the relief keeps its height (the viewer divides it out)."""
+        self.viewer.set_vertical_exaggeration(value / max(self.layer_spacing, 1))
+
+    def set_layer_spacing(self, value: int) -> None:
+        """Rebuild the 3D stack at *value* (x) and drop the preview stretch."""
+        self.viewer.set_vertical_exaggeration(1.0)
+        if value == self.layer_spacing:
+            return
+        self.layer_spacing = value
+        if self.three_d:
+            self.redraw()
 
     @property
     def layer_index(self) -> int:
@@ -1011,12 +1039,17 @@ class BoardView(QWidget):
 
     def _mesh_edges(self, li: int) -> tuple[np.ndarray, np.ndarray]:
         """``(board edge, copper edge)`` of layer *li* as GL_LINES vertex
-        pairs taken from the mesh itself: the edges used by one triangle,
-        and the edges with copper on one side only. The relief view draws
-        these instead of the drawn outlines (FYPA's
+        pairs of mesh node indices, taken from the mesh itself: the edges
+        used by one triangle, and the edges with copper on one side only.
+        The relief view draws these instead of the drawn outlines (FYPA's
         ``_layer_boundary_edges``, fypa/viewer/render.py at e37b443): each
-        end is a mesh node, so the line follows the surface exactly. FYTA's
-        mesh follows every copper edge, so the two are the same lines."""
+        end is a mesh node, so it is lifted by that node's own value and
+        the line follows the surface exactly. (Sampling at the node's xy
+        instead can miss the mesh on its boundary, dropping that end to the
+        layer plane.) A conforming mesh follows every copper edge, so the
+        two are the same lines; a coverage mesh does not (its triangles hold
+        a share of copper), so :meth:`_draw_outlines` draws the copper's own
+        outlines there instead of these copper edges."""
         cached = self._mesh_edge_cache.get(li)
         if cached is not None:
             return cached
@@ -1024,7 +1057,7 @@ class BoardView(QWidget):
         assert a is not None
         mesh = a.model.mesh
         tris = np.asarray(mesh.tris, np.int64)
-        cu = np.asarray(mesh.copper[li], bool)
+        cu = np.asarray(mesh.copper[li]) > 0.5
         e = np.concatenate((tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]))
         e.sort(axis=1)
         cu3 = np.tile(cu, 3)
@@ -1033,10 +1066,7 @@ class BoardView(QWidget):
                                            return_counts=True)
         n_cu = np.bincount(inv, weights=cu3.astype(float))
         edges = e[first]
-        board = edges[counts == 1]
-        copper = edges[n_cu == 1]
-        xy = mesh.xy.astype(np.float32)
-        out = (xy[board.ravel()], xy[copper.ravel()])
+        out = (edges[counts == 1].ravel(), edges[n_cu == 1].ravel())
         self._mesh_edge_cache[li] = out
         return out
 
@@ -1047,15 +1077,32 @@ class BoardView(QWidget):
         if not len(segs):
             return segs
         a, b = segs[0::2].astype(float), segs[1::2].astype(float)
-        n = np.maximum(1, np.ceil(np.hypot(*(b - a).T) / step).astype(int))
-        out = []
-        for p, q, k in zip(a, b, n, strict=True):
-            t = np.linspace(0.0, 1.0, k + 1)[:, None]
-            pts = p + (q - p) * t
-            seg = np.empty((2 * k, 2))
-            seg[0::2], seg[1::2] = pts[:-1], pts[1:]
-            out.append(seg)
-        return np.concatenate(out).astype(np.float32)
+        n = np.maximum(1, np.ceil(np.hypot(*(b - a).T) / step).astype(np.int64))
+        seg_of = np.repeat(np.arange(len(n)), n)          # each piece's segment
+        k = np.arange(len(seg_of)) - np.repeat(np.cumsum(n) - n, n)
+        nn = n[seg_of].astype(float)
+        d = (b - a)[seg_of]
+        out = np.empty((2 * len(seg_of), 2))
+        out[0::2] = a[seg_of] + d * (k / nn)[:, None]
+        out[1::2] = a[seg_of] + d * ((k + 1) / nn)[:, None]
+        return out.astype(np.float32)
+
+    #: At most this many pieces for one layer's densified copper outlines;
+    #: past it the pieces get longer.
+    _MAX_DENSIFIED_PIECES = 2_000_000
+
+    def _copper_on_relief(self, li: int, step: float) -> np.ndarray:
+        """Layer *li*'s copper outlines cut to ride the relief (cached)."""
+        key = (li, step)
+        if key not in self._densified_copper:
+            segs = self._copper_segments(li)
+            if len(segs):
+                total = float(np.hypot(*(segs[1::2] - segs[0::2]).T).sum())
+                step = max(step, total / self._MAX_DENSIFIED_PIECES)
+            self._densified_copper = {k: v for k, v in self._densified_copper.items()
+                                      if k[0] != li}          # one step per layer
+            self._densified_copper[key] = self._densify(segs, step)
+        return self._densified_copper[key]
 
     def parts_layer(self) -> int:
         """The stackup index of the layer whose parts are drawn and picked:
@@ -1097,7 +1144,8 @@ class BoardView(QWidget):
         return out
 
     def _draw_outlines(self, z: float, *, copper: bool) -> None:
-        parts: list[tuple[np.ndarray, tuple[float, float, float]]] = []
+        # (segments, colour) or, for mesh edges, (segments, colour, node values)
+        parts: list[tuple] = []
         relief_on = self.relief_active() and self._shown_values is not None
         pl = self.parts_layer()
         # The parts ride the active layer's plane (and its relief) when they
@@ -1119,16 +1167,27 @@ class BoardView(QWidget):
             self._push_outlines([], flat, relief_on)
             return
         if relief_on:
-            board_e, copper_e = self._mesh_edges(self.layer_index)
+            # Mesh edges, each end lifted by its node's own value. On a
+            # coverage mesh no edge follows the copper, so its outlines are
+            # drawn instead, cut short and lifted by the value under them.
+            assert self.analysis is not None
+            mesh = self.analysis.model.mesh
+            vals_n = np.asarray(self._shown_values, float)
+            board_e, copper_e = ((mesh.xy[ix], vals_n[ix])
+                                 for ix in self._mesh_edges(self.layer_index))
             step = self._z_spacing() / 40.0          # ~0.5 mm on a 250 mm board
+            from fyta.thermal.mesh import MODE_COVERAGE
+            if (getattr(mesh, "info", None) or {}).get("mode") == MODE_COVERAGE:
+                copper_e = (self._copper_on_relief(self.layer_index, step), None)
         else:
-            board_e, copper_e = (ring_segments(self.outline),
-                                 self._copper_segments(self.layer_index))
+            board_e, copper_e = ((ring_segments(self.outline), None),
+                                 (self._copper_segments(self.layer_index), None))
             step = 0.0
-        parts.append((board_e, _rgb("#e6e6e6")))
+        parts.append((board_e[0], _rgb("#e6e6e6"), board_e[1]))
         if self.analysis is not None and self._layer_filled(self.layer_index):
             # (else filled in its colour, or drawn by _layer_outlines)
-            parts.append((copper_e, _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08)))
+            parts.append((copper_e[0], _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08),
+                          copper_e[1]))
         part_groups = self._part_outline_groups(pl, step if own and relief_on else 0.0)
         if own:
             parts += part_groups
@@ -1156,7 +1215,7 @@ class BoardView(QWidget):
             for _name, cli, region in self._contact_regions():
                 if cli == self.layer_index:
                     flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
-        self._push_outlines([(p, c, z) for p, c in parts], flat, relief_on)
+        self._push_outlines([(*g[:2], z, *g[2:]) for g in parts], flat, relief_on)
 
     # --- the air's direction ----------------------------------------------------------
 
@@ -1374,25 +1433,31 @@ class BoardView(QWidget):
 
     def _push_outlines(self, lifted, flat, relief_on: bool) -> None:
         """Send outline segments to the viewer, each (segments, colour, z):
-        *lifted* ride the relief surface, *flat* stay on their plane."""
-        groups = [(p, c, z, True) for p, c, z in lifted if len(p)]
-        groups += [(p, c, z, False) for p, c, z in flat if len(p)]
+        *lifted* ride the relief surface, *flat* stay on their plane. A
+        lifted group may carry a fourth item, its vertices' values (mesh
+        edges: their nodes' own), used instead of sampling the field."""
+        groups = [(g[0], g[1], g[2], True, g[3] if len(g) > 3 else None)
+                  for g in lifted if len(g[0])]
+        groups += [(p, c, z, False, None) for p, c, z in flat if len(p)]
         if not groups:
             self.viewer.clear_outlines()
             return
-        xy = np.concatenate([p for p, _c, _z, _l in groups])
-        zs = np.concatenate([np.full(len(p), z, np.float32) for p, _c, z, _l in groups])
+        xy = np.concatenate([g[0] for g in groups])
+        zs = np.concatenate([np.full(len(g[0]), g[2], np.float32) for g in groups])
         xyz = np.concatenate([xy, zs[:, None]], axis=1)
-        col = np.concatenate([np.tile(np.asarray(c, np.float32), (len(p), 1))
-                              for p, c, _z, _l in groups])
+        col = np.concatenate([np.tile(np.asarray(g[1], np.float32), (len(g[0]), 1))
+                              for g in groups])
         relief = None
         if relief_on:
             # Each vertex carries the value under it, so the shader lifts
             # it with the copper (FYPA's (value, weight) pairs); off the
             # mesh, and on a wire layer, it stays on the base.
-            lift = np.concatenate([np.full(len(p), lf) for p, _c, _z, lf in groups])
-            vals = self._sample(xy[:, 0], xy[:, 1])
-            ok = np.isfinite(vals) & lift
+            vals = np.concatenate([
+                np.asarray(g[4], float) if g[4] is not None
+                else self._sample(g[0][:, 0], g[0][:, 1]) if g[3]
+                else np.full(len(g[0]), np.nan)
+                for g in groups])
+            ok = np.isfinite(vals)
             relief = np.stack([np.where(ok, vals, 0.0), ok.astype(float)],
                               axis=1).astype(np.float32)
         self.viewer.set_outlines(xyz.astype(np.float32), col.astype(np.float32),
@@ -1419,13 +1484,14 @@ class BoardView(QWidget):
         z = self._interp(np.asarray(xs, float), np.asarray(ys, float))
         return np.ma.filled(np.ma.asarray(z, dtype=float), np.nan)
 
-    # Ray march for the relief hover pick (FYPA's _relief_ray_hit,
-    # fypa/viewer/probes.py at e37b443): steps down the relief's z range,
-    # then bisection on the bracketing step.
-    _RELIEF_PICK_STEPS = 32
+    # Ray march for the relief hover pick (after FYPA's _relief_ray_hit,
+    # fypa/viewer/probes.py at e37b443): samples down the relief's z range,
+    # then bisection on the bracketing step. The samples are taken all at
+    # once, only where the ray is over the mesh, and close enough together
+    # that a grazing ray does not step over a thin column (a BGA ball's pad).
+    _RELIEF_PICK_XY_STEP_MM = 0.02
+    _RELIEF_PICK_MAX_SAMPLES = 50000
     _RELIEF_PICK_BISECT = 12
-    _RELIEF_PICK_MAX_XY_STEP_MM = 0.05
-    _RELIEF_PICK_MAX_STEPS = 600
 
     def _relief_ray_hit(self, x_px: float, y_px: float, z_base: float,
                         span: float) -> tuple[float, float] | None:
@@ -1433,39 +1499,52 @@ class BoardView(QWidget):
         ``z = z_base + span * t(value)``, marching down from its top so a
         ridge in front hides the slope behind. (x, y) or None off the mesh."""
         gl = self.viewer
-
-        def gap(z: float):
-            wx, wy = gl.screen_to_world_at_z(x_px, y_px, z)
-            v = self.value_at(wx, wy)
-            if v is None:
-                return None, wx, wy
-            return z - (z_base + span * self.relief_fraction(v)), wx, wy
-
         z_hi = z_base + span
-        xt, yt = gl.screen_to_world_at_z(x_px, y_px, z_hi)
-        xb, yb = gl.screen_to_world_at_z(x_px, y_px, z_base)
-        travel = float(np.hypot(xt - xb, yt - yb))
-        steps = self._RELIEF_PICK_STEPS
-        if np.isfinite(travel):
-            steps = max(steps, min(self._RELIEF_PICK_MAX_STEPS,
-                                   int(np.ceil(travel / self._RELIEF_PICK_MAX_XY_STEP_MM))))
-        prev_z = z_hi
-        for i in range(steps + 1):
-            z = z_hi - span * i / steps
-            g, wx, wy = gap(z)
-            if g is None or g > 0.0:
-                prev_z = z
+        a = np.asarray(gl.screen_to_world_at_z(x_px, y_px, z_hi), float)
+        b = np.asarray(gl.screen_to_world_at_z(x_px, y_px, z_base), float)
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            return None
+        # The ray is xy = a + s (b - a), z = z_hi - s span, s in [0, 1];
+        # clip s to the mesh's bounding box (slab test).
+        assert self.analysis is not None
+        xy = self.analysis.model.mesh.xy
+        lo_xy, hi_xy = xy.min(axis=0), xy.max(axis=0)
+        s0, s1 = 0.0, 1.0
+        for k in (0, 1):
+            d = b[k] - a[k]
+            if abs(d) < 1e-12:
+                if not lo_xy[k] <= a[k] <= hi_xy[k]:
+                    return None
                 continue
-            lo_z, hi_z, best = z, prev_z, (wx, wy)
-            for _ in range(self._RELIEF_PICK_BISECT):
-                mid = 0.5 * (lo_z + hi_z)
-                gm, mx, my = gap(mid)
-                if gm is not None and gm <= 0.0:
-                    lo_z, best = mid, (mx, my)
-                else:
-                    hi_z = mid
+            t1, t2 = (lo_xy[k] - a[k]) / d, (hi_xy[k] - a[k]) / d
+            s0, s1 = max(s0, min(t1, t2)), min(s1, max(t1, t2))
+        if s0 > s1:
+            return None
+        travel = float(np.hypot(*(b - a))) * (s1 - s0)
+        n = int(min(self._RELIEF_PICK_MAX_SAMPLES,
+                    max(2, np.ceil(travel / self._RELIEF_PICK_XY_STEP_MM) + 1)))
+        s = np.linspace(s0, s1, n)
+        pts = a + s[:, None] * (b - a)
+        vals = self._sample(pts[:, 0], pts[:, 1])
+        lo, hi = self._levels_now()
+        frac = np.clip((np.where(np.isfinite(vals), vals, lo) - lo) / (hi - lo), 0.0, 1.0)
+        under = np.isfinite(vals) & ((z_hi - s * span) - (z_base + span * frac) <= 0.0)
+        if not under.any():
+            return None
+        i = int(np.argmax(under))
+        best = (float(pts[i, 0]), float(pts[i, 1]))
+        if i == 0:
             return best
-        return None
+        lo_s, hi_s = s[i - 1], s[i]          # above (or off the mesh) .. below
+        for _ in range(self._RELIEF_PICK_BISECT):
+            mid = 0.5 * (lo_s + hi_s)
+            mx, my = a + mid * (b - a)
+            v = self.value_at(mx, my)
+            if v is not None and (z_hi - mid * span) <= z_base + span * self.relief_fraction(v):
+                hi_s, best = mid, (float(mx), float(my))
+            else:
+                lo_s = mid
+        return best
 
     def pick(self, x: float, y: float) -> tuple[float, float]:
         """The board point under the cursor. *x*, *y* are the viewer's own

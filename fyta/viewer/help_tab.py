@@ -170,19 +170,17 @@ isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <
 <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
-not to scale.</p>
+not to scale; the <i>Layer spacing</i> slider in the sidebar (3D only, hidden in the
+ignoring-layers relief) sets how far, from 1× to 100× (10× at start). The part bodies
+keep their true height.</p>
 """),
     ("Gerber and pick-and-place", """
-<p><b>File &gt; Import Gerber Files…</b> makes a design from Gerber and drill files, as
+<p><b>File &gt; Open Gerber Design…</b> makes a design from Gerber and drill files, as
 FYPA does: pick the files, check each one's layer (from its X2 file function, a
 <kbd>.gbrjob</kbd> job file, or its name) and the stackup. On Save, FYTA reads the files
 first, with its progress in the window; only when they read cleanly does it write the
 <kbd>.fyta</kbd> design, which then opens like any other. If they don't, the window stays
 open so you can fix the files or their roles. It is on the launcher's File menu too.</p>
-<p><b>File &gt; Edit Gerber Import…</b> opens the same window on the Gerber design
-that's open, with its files, roles and stackup filled in, to add or swap a file, change
-a role or a thickness. Saving reads the design again; part setups and settings are
-kept.</p>
 <p>Gerber X2 attributes give the pads their nets and parts (<kbd>.N</kbd>, <kbd>.C</kbd>,
 <kbd>.P</kbd>); X3 component layers give each part's position, rotation, footprint,
 manufacturer part number and height (a body with an assumed gap); a job file gives the
@@ -235,6 +233,19 @@ from the junction to the board through the leads, balls or exposed pad.
 A part with no pads on the board (a placed part over bare laminate) is spread over its
 whole body rather than put in at one point. The spread area is an assumption, not
 validated against measurement.</p>
+<p><b>Spread power</b> (the "peanut butter"). Enter the main hot parts one by one and the
+rest of the parts as one figure, their power added up, in <i>Spread power</i> under the
+Parts tab's buttons (or in editor mode's panel with no part selected). It comes on top of
+the parts' own power and goes into the outer copper of the board: <i>evenly over the
+board</i> (the default), or <i>over the parts with no power</i>, each part's body taking
+its share by its area, which puts the heat where those parts are. <i>Side</i> splits it
+between the top and the bottom by the area of the parts with no power on each (the
+default), half each, or puts it all on one side. The summary beside the buttons adds it
+to the parts' total. A row named OTHER, MISC or REST in an imported sheet sets it (the
+names are in Settings &gt; Spread power rows); a scenario can change it, and its power
+multiplier scales it with the parts. A spread is a smear: the hot spots of the parts it
+stands for do not show, so the Checklist suggests entering the warmest of them when the
+spread is more than 30 % of the board's power.</p>
 <p><b>Supply sinks.</b> Untick <i>Simple</i> and a part's power is the sum over its
 supply sinks: every rail it draws from, with the rail's voltage and the worst-case current
 from that rail (|V| × I each), so a part fed from 3.3 V and 1.8 V is added up rail by rail.
@@ -324,6 +335,10 @@ part's power, supply rails and package values from a spreadsheet: an Excel workb
 and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the tab.
 Parts are matched by designator (a cell may list several: <kbd>U1, U3-U5</kbd>). Nothing
 changes until you press Apply.</p>
+<p><b>Spread power rows.</b> A row whose designator is OTHER, MISC, REST, REMAINING (and a
+few more: Settings &gt; Spread power rows) is not a part: its power, or its rails' sum,
+is the spread power. Several such rows are added up. The review shows them as one line,
+<i>Spread power</i>, against the spread there is now, to edit or untick like a part.</p>
 <p><b>Columns.</b> The first step shows what each column was taken to hold, by its
 heading. A sheet may give a part's power three ways, and the layout is found for you:
 one figure on the part's row; a row for each of its rails, with the rail's voltage and

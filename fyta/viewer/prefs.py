@@ -244,6 +244,50 @@ def ic_designator_matcher(patterns=None):
     return lambda des: bool(full.fullmatch((des or "").strip()))
 
 
+# --- spread power rows ----------------------------------------------------------
+#
+# Designator cells Import Part Data reads as the spread power rather than a
+# part (OTHER, MISC ...; fyta.importers.part_data.DEFAULT_SPREAD_NAMES),
+# compared ignoring case, spaces and punctuation. A JSON list; no saved list
+# means the built-in one.
+
+_SPREAD_NAMES_QS_KEY = "import/spread_names"
+
+
+def default_spread_names() -> list[str]:
+    from fyta.importers.part_data import DEFAULT_SPREAD_NAMES
+    return list(DEFAULT_SPREAD_NAMES)
+
+
+def load_spread_names() -> list[str]:
+    """The spread-power row names. An empty saved list is honoured (no row
+    is read as the spread)."""
+    import json
+    try:
+        raw = _settings().value(_SPREAD_NAMES_QS_KEY, None)
+        if raw is not None:
+            val = json.loads(str(raw))
+            if isinstance(val, list):
+                return _clean_patterns(val)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the spread row names (%s); using the default.", e)
+    return default_spread_names()
+
+
+def save_spread_names(names) -> None:
+    """Persist the spread-power row names (``None`` forgets the saved list,
+    so the built-in one applies again)."""
+    import json
+    try:
+        qs = _settings()
+        if names is None:
+            qs.remove(_SPREAD_NAMES_QS_KEY)
+        else:
+            qs.setValue(_SPREAD_NAMES_QS_KEY, json.dumps(_clean_patterns(names)))
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not persist the spread row names (%s); ignoring.", e)
+
+
 # --- import heading names ------------------------------------------------------
 #
 # The headings each parameter of Import Part Data goes by

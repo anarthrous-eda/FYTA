@@ -6,8 +6,10 @@ A :class:`Scenario` holds only what it changes:
 
 * **conditions**: any :class:`~fyta.settings.ThermalSettings` field
   (ambient, airflow, h, radiation, emissivity, via plating ...);
-* **power**: every part's power multiplied (``power_scale``), and per-part
-  changes (power, package, thetas, excluded) over the project's own;
+* **power**: every part's power and the spread power multiplied
+  (``power_scale``), per-part changes (power, package, thetas, excluded)
+  over the project's own, and the spread power itself (a condition:
+  ``spread_power_w``, ``spread_region``, ``spread_sides``);
 * **materials and stackup**: ply materials and ply thicknesses (a copper
   ply's thickness is its copper weight);
 * **copper**: copper layers made solid copper over the board;
@@ -74,6 +76,9 @@ CONDITION_LABELS: dict[str, str] = {
     "enclosure": "in a box",
     "box_vent_m3_h": "air through the box (m³/h)",
     "fan_curve": "fan curve",
+    "spread_power_w": "spread power (W)",
+    "spread_region": "spread over",
+    "spread_sides": "spread side",
 }
 #: Conditions shown in the chosen units (fyta.display_units): their label's
 #: "(unit)" gives way to the shown one.
@@ -183,10 +188,16 @@ class Scenario:
             kind = CONDITION_KINDS.get(k)
             if kind is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
                 out.append(f"{label.split(' (')[0]} {du.fmt_g(float(v), kind)}")
+            elif k == "spread_power_w" and isinstance(v, (int, float)):
+                out.append(f"spread power {float(v):g} W")
+            elif k in ("spread_region", "spread_sides"):
+                from fyta.settings import SPREAD_REGION_LABELS, SPREAD_SIDE_LABELS
+                names = SPREAD_REGION_LABELS if k == "spread_region" else SPREAD_SIDE_LABELS
+                out.append(f"{label}: {names.get(v, v).lower()}")
             else:
                 out.append(f"{label} {_fmt(v)}")
         if self.power_scale != 1.0:
-            out.append(f"every part's power x{self.power_scale:g}")
+            out.append(f"every part's power and the spread x{self.power_scale:g}")
         for des, d in sorted(self.parts.items()):
             bits = [_part_change(k, v) for k, v in d.items()]
             out.append(f"{des}: {', '.join(bits)}")

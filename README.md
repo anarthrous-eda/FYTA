@@ -34,6 +34,12 @@ much margin each part's junction has, in still or moving air.
   the sheet gives one power per part, a row per rail or a column per rail. You
   review every value against what the part has, and can edit it, before it is
   applied; the heading names it reads by are yours to extend.
+- **Spread power** (the "peanut butter"): enter the main hot parts one by one and
+  the rest as one figure, spread over the board on top of their power: evenly, or
+  over the bodies of the parts with no power, split between the sides by those
+  parts' area (or half each, or one side). Entered on the Parts tab, in editor
+  mode with no part selected, by an OTHER / MISC / REST row of an imported sheet,
+  in a scenario, or with `--spread` on the command line.
 - **Part bodies in 3D**: each part's body loses heat from its top and sides, and
   the board under it is covered and joined to it across the air gap. Bodies come
   from STEP models (the design's own, embedded or linked, or one you assign), an
@@ -104,8 +110,7 @@ somewhere permanent and double-click `FYTA.exe`.
 
 1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
    `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`; or *File >
-   Import Gerber Files…* to make one from Gerbers (*File > Edit Gerber
-   Import…* changes its files, layer roles or stackup later).
+   Open Gerber Design…* to make one from Gerbers.
 2. **Say which parts get warm.** On the *Parts* tab, type each one's power
    (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
    its data sheet.

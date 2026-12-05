@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +218,7 @@ class Analysis:
                            "walls_w": self.box.walls_w, "vents_w": self.box.vents_w}),
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
+            "spread_power_w": dict(self.info.spread_w),
             "counts": self.counts,
             "parts": [p.to_dict() for p in self.part_rows],
             "layers": [la.to_dict() for la in self.layer_rows],
@@ -349,8 +350,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  stages: Callable[[int], None] | None = None) -> Analysis:
     """Build and solve the board model for *board* with *project*'s setup
     (or explicit *settings* / *part_setups* / *ply_materials*, which win).
-    *edits* and *power_scale* (every part's power multiplied) are a
-    scenario's (:mod:`fyta.scenarios`).
+    *edits* and *power_scale* (every part's power and the spread power
+    multiplied) are a scenario's (:mod:`fyta.scenarios`).
 
     *progress* hears each stage; *detail* the lines under one (the model's
     size, each solver iteration); *stages* the number of stages, once, at
@@ -383,6 +384,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         for p in parts:
             if p.power_w is not None:
                 p.power_w *= power_scale
+        if settings.spread_power_w > 0:
+            settings = replace(settings, spread_power_w=settings.spread_power_w * power_scale)
     check()
     bodies: dict[str, Any] = {}
     body_notes: list[str] = []
@@ -399,10 +402,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     box = None
     solve_settings = settings
     if settings.enclosure:
-        from dataclasses import replace
-
         from fyta.enclosure import box_air
-        power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)
+        power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)             + settings.spread_power_w
         vent = settings.box_vent_m3_h
         if settings.h_mode == "forced" and settings.flow_m3_h is not None:
             vent += settings.flow_m3_h       # a fan's flow goes through the box
