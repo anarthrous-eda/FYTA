@@ -293,6 +293,9 @@ class BoardView(QWidget):
         self.active_layer: int | None = 0
         self.mode = MODE_TEMPERATURE
         self.copper_only = False
+        #: In 2D after a run, draw the other shown layers' copper over the
+        #: active layer's field (off: the active layer's alone).
+        self.other_layers = False
         self.three_d = False
         self.cmap = THERMAL_CMAP
         self.levels: tuple[float, float] | None = None
@@ -1348,12 +1351,19 @@ class BoardView(QWidget):
     def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
         """Copper outlines in the layers' colours, each on its own plane (not
         lifted by the relief): every shown layer set to wire; and in 2D
-        after a run, every other shown layer too (only the active layer's
-        field can be drawn), faded by its transparency."""
+        after a run with :attr:`other_layers` on, every other shown layer
+        too (only the active layer's field can be drawn), faded by its
+        transparency.
+
+        In 2D they are painted in order, so the layers farthest from the
+        active one come first and the nearest last, on top: as seen looking
+        through the board from the active layer."""
         dz = self._z_spacing()
-        overlay = not self.three_d and self.analysis is not None
+        overlay = not self.three_d and self.analysis is not None and self.other_layers
+        li = self.layer_index
+        order = sorted(range(len(self.layers)), key=lambda k: -abs(k - li))
         out = []
-        for k in range(len(self.layers)):
+        for k in order:
             if not self.layer_shown(k):
                 continue
             wire = not self._layer_filled(k)

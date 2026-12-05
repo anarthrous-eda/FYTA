@@ -8,8 +8,8 @@ with the header on any line (title blocks above it are skipped), finds its
 columns by alias, and expands designator lists. Anything it had to skip or
 found inconsistent is returned in :attr:`BomRead.notes`.
 
-Excel workbooks are not read (openpyxl is not a FYTA dependency): save the
-sheet as CSV or tab-separated text.
+Excel workbooks are not read here (only Import Part Data reads them,
+:mod:`fyta.importers.tables`): save the sheet as CSV or tab-separated text.
 """
 from __future__ import annotations
 

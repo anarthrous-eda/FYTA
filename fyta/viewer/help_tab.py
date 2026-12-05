@@ -317,6 +317,48 @@ shows the data-sheet text it came from; values not found are left for you.</p>
 set show as <i>from the data sheet</i> and become yours when you edit them. Data sheets
 are laid out for people, so check what it found.</p>
 """),
+    ("Import Part Data", """
+<p><b>Import…</b> on the Parts tab (or <b>File &gt; Import Part Data…</b>) reads each
+part's power, supply rails and package values from a spreadsheet: an Excel workbook
+(.xlsx), or a CSV or tab-separated file. You can also copy the cells in the spreadsheet
+and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the tab.
+Parts are matched by designator (a cell may list several: <kbd>U1, U3-U5</kbd>). Nothing
+changes until you press Apply.</p>
+<p><b>Columns.</b> The first step shows what each column was taken to hold, by its
+heading. A sheet may give a part's power three ways, and the layout is found for you:
+one figure on the part's row; a row for each of its rails, with the rail's voltage and
+current; or a column for each rail (<kbd>3V3 (mA)</kbd>, <kbd>1V8 (mA)</kbd>). A total
+makes the part <i>simple</i>; rails become its supply sinks. When a sheet has both, the
+rails are used and the review flags a total that disagrees with their sum (or choose the
+total instead). A rail may give its power instead of its current: the current is worked
+out from the voltage. A negative current, or an <i>Output</i> column, marks a rail the
+part feeds.</p>
+<p><b>Units.</b> A unit in the heading (<kbd>Power (mW)</kbd>) or after the number
+(<kbd>500mW</kbd>) is used as written; otherwise the column's unit, which you can
+change. Thermal resistances and temperatures with no unit are in the units you have
+chosen in Settings.</p>
+<p><b>Rails.</b> Each rail the sheet names is matched to a net of the design
+(<kbd>3V3</kbd> is <kbd>+3V3</kbd>); correct any that is wrong. A rail's voltage comes
+from the sheet, else from the sink the part already has, else from the net's name; type
+it where the name carries none.</p>
+<p><b>Heading names.</b> Each value has a list of the headings its column may go by
+(<i>Heading Names…</i>, also on the Settings tab). Case, spaces and punctuation are
+ignored. A heading can belong to one value only. A column you point at a value by hand
+has its heading added to that value's list on Apply, unless you untick <i>Remember</i>,
+so the same sheet is read by itself next time.</p>
+<p><b>Review.</b> The second step shows every value against what the part has now: a
+plain value is new, <i>a → b</i> changes a value, grey is the same as now, and red could
+not be read and is left out. Double-click a value to change it; a pencil marks the ones
+you changed. Untick a part to leave it alone. Rows whose designator is not in the design
+are listed under the table. A blank cell leaves the part's value alone, unless you tick
+<i>Blank cells clear my values</i>. Rails are merged into the sinks a part has, by net,
+unless you tick <i>Replace</i>.</p>
+<p><b>Pasting.</b> One copied cell goes into the selected cell as if typed. A block with
+a heading row is read by its headings. A block without one goes where the selected cell
+is, column by column and down the rows shown (so sort and filter first); started in the
+Part column, its first column is the designators. Imported values are yours, the same as
+typed ones. The table's own <i>Export table</i> file reads back unchanged.</p>
+"""),
     ("Stackup", """
 <p>Every ply of the stackup with its thermal conductivity in the plane of the board and
 through it. Copper uses the conductor of the Conditions tab; laminate and soldermask

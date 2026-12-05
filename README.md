@@ -29,6 +29,11 @@ much margin each part's junction has, in still or moving air.
   regulators from the schematic's pin names, and with a folder of data sheets
   fills in the worst-case currents, θJC, θJB, θJC(bottom) and Tj max, each
   with the data-sheet text it came from, for you to review.
+- **Import part data**: each part's power, supply rails and package values from
+  an Excel workbook, a CSV file or cells pasted into the Parts table, whether
+  the sheet gives one power per part, a row per rail or a column per rail. You
+  review every value against what the part has, and can edit it, before it is
+  applied; the heading names it reads by are yours to extend.
 - **Part bodies in 3D**: each part's body loses heat from its top and sides, and
   the board under it is covered and joined to it across the air gap. Bodies come
   from STEP models (the design's own, embedded or linked, or one you assign), an

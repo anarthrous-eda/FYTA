@@ -5,7 +5,8 @@
 products' settings stay apart.
 
 Only the preferences the FYTA viewer uses are here: theme, units, table export,
-recent designs, the IC designators, and the aggressor / victim colours.
+recent designs, the IC designators, the import heading names, and the
+aggressor / victim colours.
 """
 from __future__ import annotations
 
@@ -241,6 +242,83 @@ def ic_designator_matcher(patterns=None):
         return lambda _des: False
     full = re.compile("|".join(parts), re.IGNORECASE)
     return lambda des: bool(full.fullmatch((des or "").strip()))
+
+
+# --- import heading names ------------------------------------------------------
+#
+# The headings each parameter of Import Part Data goes by
+# (fyta.importers.part_data.PARAMS), as a JSON object of the lists that differ
+# from the built-in ones, so a later change to a built-in list still reaches
+# a parameter the user never touched.
+
+_IMPORT_HEADINGS_QS_KEY = "import/part_headings"
+_HEADING_LISTENERS: list = []
+
+
+def load_import_headings() -> dict[str, list[str]]:
+    """Every parameter's headings: the saved lists, the built-in ones for the
+    rest. A heading the user gave one parameter is taken off a built-in list
+    that also has it, so no heading ever belongs to two."""
+    import json
+
+    from fyta.importers.part_data import clean_headings, default_headings, heading_key
+    saved: dict = {}
+    try:
+        raw = _settings().value(_IMPORT_HEADINGS_QS_KEY, None)
+        if raw is not None:
+            val = json.loads(str(raw))
+            if isinstance(val, dict):
+                saved = {str(k): [str(h) for h in v] for k, v in val.items()
+                         if isinstance(v, list)}
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the import headings (%s); using the defaults.", e)
+    defaults = default_headings()
+    saved = {k: v for k, v in saved.items() if k in defaults}
+    mine = {heading_key(h)[0] for items in saved.values() for h in items}
+    merged = {k: (saved[k] if k in saved
+                  else [h for h in v if heading_key(h)[0] not in mine])
+              for k, v in defaults.items()}
+    return clean_headings(merged)
+
+
+def save_import_headings(headings) -> None:
+    """Persist the import headings (``None`` forgets them all, so the
+    built-in lists apply again) and tell the listeners."""
+    import json
+
+    from fyta.importers.part_data import clean_headings, default_headings
+    try:
+        qs = _settings()
+        changed = {}
+        if headings is not None:
+            defaults = clean_headings(default_headings())
+            changed = {k: v for k, v in clean_headings(headings).items()
+                       if v != defaults.get(k)}
+        if changed:
+            qs.setValue(_IMPORT_HEADINGS_QS_KEY, json.dumps(changed))
+        else:
+            qs.remove(_IMPORT_HEADINGS_QS_KEY)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not persist the import headings (%s); ignoring.", e)
+    for cb in list(_HEADING_LISTENERS):
+        try:
+            cb()
+        except RuntimeError:          # the listening widget is gone
+            remove_import_headings_listener(cb)
+        except Exception as e:  # noqa: BLE001
+            log.debug("Import-headings listener failed (%s); ignoring.", e)
+
+
+def add_import_headings_listener(callback) -> None:
+    if callback not in _HEADING_LISTENERS:
+        _HEADING_LISTENERS.append(callback)
+
+
+def remove_import_headings_listener(callback) -> None:
+    try:
+        _HEADING_LISTENERS.remove(callback)
+    except ValueError:
+        pass
 
 
 # --- recent designs ------------------------------------------------------------

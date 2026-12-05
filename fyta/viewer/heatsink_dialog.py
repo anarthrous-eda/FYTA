@@ -9,6 +9,8 @@ air, so a computed sink can be checked against a data sheet on the spot.
 """
 from __future__ import annotations
 
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,9 +24,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from fyta import display_units as du
@@ -68,6 +72,20 @@ def _opt(text: str) -> float | None:
         return None
 
 
+class _FitScroll(QScrollArea):
+    """A scroll area that asks for its whole content's size, so the dialog
+    opens showing everything when the screen has room and scrolls when not."""
+
+    def sizeHint(self) -> QSize:
+        w = self.widget()
+        if w is None:
+            return super().sizeHint()
+        hint = w.sizeHint()
+        f = 2 * self.frameWidth()
+        return QSize(hint.width() + f + self.verticalScrollBar().sizeHint().width(),
+                     hint.height() + f)
+
+
 class HeatsinkDialog(QDialog):
     """Edit *heatsink* (None: a new one) of part *designator*. After
     ``exec()``: ``removed`` when the user removed it, else ``heatsink()``."""
@@ -82,7 +100,7 @@ class HeatsinkDialog(QDialog):
         self.start_dir = start_dir
         hs = heatsink or Heatsink()
         lay = QVBoxLayout(self)
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(min(900, self._screen_width() - 16))
         intro = QLabel(
             "Describe the heatsink by its data sheet's rating (θSA, and its curve against "
             "air speed if given) or by its shape, and how it is attached. <b>On its case</b>: "
@@ -90,6 +108,23 @@ class HeatsinkDialog(QDialog):
             "is a heatsink soldered to the board (its pads' copper).")
         intro.setWordWrap(True)
         lay.addWidget(intro)
+
+        # The groups sit in two columns (what the sink is on the left, its
+        # rating or fins and its interface on the right) inside a scroll area,
+        # so the dialog fits a short screen.
+        body = QWidget()
+        cols = QHBoxLayout(body)
+        cols.setContentsMargins(0, 0, 0, 0)
+        left = QVBoxLayout()
+        right = QVBoxLayout()
+        cols.addLayout(left, 1)
+        cols.addLayout(right, 1)
+        self.scroll = _FitScroll()
+        self.scroll.setWidget(body)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lay.addWidget(self.scroll, 1)
 
         g = QGroupBox("Kind")
         f = QFormLayout(g)
@@ -123,7 +158,7 @@ class HeatsinkDialog(QDialog):
                                 "the sink is centred over them all")
         f.addRow("Also on", self.also_on)
         self.library_name = hs.library
-        lay.addWidget(g)
+        left.addWidget(g)
 
         g = QGroupBox("Size")
         f = QFormLayout(g)
@@ -151,7 +186,7 @@ class HeatsinkDialog(QDialog):
         row.addWidget(self.off_x)
         row.addWidget(self.off_y)
         f.addRow("Offset x, y", row)
-        lay.addWidget(g)
+        left.addWidget(g)
 
         self.rated_box = QGroupBox("Rating")
         f = QFormLayout(self.rated_box)
@@ -175,7 +210,7 @@ class HeatsinkDialog(QDialog):
         row.addWidget(b)
         row.addStretch(1)
         f.addRow("", row)
-        lay.addWidget(self.rated_box)
+        right.addWidget(self.rated_box)
 
         self.fins_box = QGroupBox("Fins")
         f = QFormLayout(self.fins_box)
@@ -225,7 +260,7 @@ class HeatsinkDialog(QDialog):
                      "from its base")
         b.clicked.connect(self._read_step)
         f.addRow("", b)
-        lay.addWidget(self.fins_box)
+        right.addWidget(self.fins_box)
 
         g = QGroupBox("Interface (between the part and the sink)")
         f = QFormLayout(g)
@@ -250,7 +285,8 @@ class HeatsinkDialog(QDialog):
         self.tim_k.setPlaceholderText(f"W/m·K (blank: {hsm.DEFAULT_TIM_K:g} assumed)")
         f.addRow("Thickness", self.tim_t)
         f.addRow("Conductivity", self.tim_k)
-        lay.addWidget(g)
+        right.addWidget(g)
+        right.addStretch(1)
 
         g = QGroupBox("Drawing")
         f = QFormLayout(g)
@@ -263,7 +299,8 @@ class HeatsinkDialog(QDialog):
         row.addWidget(self.step, 1)
         row.addWidget(b)
         f.addRow("Model", row)
-        lay.addWidget(g)
+        left.addWidget(g)
+        left.addStretch(1)
 
         self.preview = QLabel("")
         self.preview.setWordWrap(True)
@@ -289,7 +326,15 @@ class HeatsinkDialog(QDialog):
             w.textChanged.connect(self._update)
         self.ducted.toggled.connect(self._update)
         self.curve.itemChanged.connect(self._update)
+        self.kind.currentIndexChanged.connect(self._fit)
+        # Long library names would otherwise widen the columns past the screen;
+        # the drop-down list still shows them in full.
+        for combo in body.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(18)
         self._update()
+        self._fit()
 
     # --- reading the form -----------------------------------------------------------
 
@@ -405,7 +450,34 @@ class HeatsinkDialog(QDialog):
         for _label, w in self.pin_rows:
             form.setRowVisible(w, kind == hsm.KIND_PIN)
         self.preview.setText(self.preview_text())
-        self.adjustSize()
+
+    def _screen_width(self) -> int:
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        return screen.availableGeometry().width() if screen is not None else 900
+
+    def _fit(self, *_a) -> None:
+        """Size the dialog to its content, but never past the screen's
+        working area (the form scrolls instead), and keep it on screen."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            self.adjustSize()
+            return
+        avail = screen.availableGeometry()
+        for w in (self.rated_box, self.fins_box, self.scroll.widget()):
+            w.layout().activate()
+        self.scroll.updateGeometry()     # its hint follows the content's
+        self.layout().activate()
+        frame_h = (self.frameGeometry().height() - self.geometry().height()
+                   if self.isVisible() else 40)
+        want = self.sizeHint()
+        w = min(max(want.width(), self.minimumWidth()), avail.width() - 16)
+        h = min(want.height(), avail.height() - frame_h - 16)
+        self.resize(w, h)
+        if self.isVisible():
+            g = self.frameGeometry()
+            x = min(max(g.x(), avail.left()), avail.right() - g.width())
+            y = min(max(g.y(), avail.top()), avail.bottom() - g.height())
+            self.move(x, y)
 
     def preview_text(self) -> str:
         """θSA at a 40 K rise in still air and in the Conditions tab's air."""

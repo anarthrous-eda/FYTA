@@ -171,6 +171,8 @@ class ViewToolbar(QWidget):
         """Centred along the top of the board view, clear of the editor's
         panel when it is open."""
         v = self.parentWidget()
+        if v is None:
+            return
         self.adjustSize()
         width = v.width()
         editor = getattr(self.win, "editor", None)

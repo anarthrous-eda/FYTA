@@ -13,7 +13,7 @@ import logging
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -34,7 +35,9 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
+from fyta.importers import part_data as pd
 from fyta.importers.altium.extract import STACK_PLY_COPPER
+from fyta.importers.tables import WORKBOOK_SUFFIXES, parse_text
 from fyta.parts import (
     FROM_USER,
     POWER_SIMPLE,
@@ -116,6 +119,8 @@ class PartsTab(QWidget):
     partPicked = Signal(str)
     #: The Auto Setup button.
     autoSetupRequested = Signal()
+    #: The Import button: ask for a file of part data.
+    importRequested = Signal()
 
     #: A ``(name, kind)`` heading carries the shown unit (unit_widgets.headers).
     COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", ("θJC", du.TRES),
@@ -128,6 +133,11 @@ class PartsTab(QWidget):
     _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
     #: The columns shown in the chosen units, and their kind.
     _KIND = {C_JC: du.TRES, C_JB: du.TRES, C_JCB: du.TRES, C_TJ: du.TEMP}
+    #: What a block pasted without headings puts in each column it lands on.
+    _PASTE = {C_DES: pd.DESIGNATOR, C_P: pd.POWER_W, C_PKG: pd.PKG, C_JC: "theta_jc",
+              C_JB: "theta_jb", C_JCB: "theta_jc_bot", C_TJ: "tj_max_c", C_EX: pd.EXCLUDED}
+    #: Files that can be dropped on the tab.
+    _DROP_SUFFIXES = (".csv", ".tsv", ".txt", *WORKBOOK_SUFFIXES)
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -147,7 +157,8 @@ class PartsTab(QWidget):
             "θJC bot to an exposed pad). Values in grey italics come from the design's "
             "FYTA_* parameters, a data sheet (Auto Setup), the package library or a "
             "footprint guess; hover for the source. Type over one to make it yours, clear "
-            "it to give it back.")
+            "it to give it back. A spreadsheet of these values can be read with Import…, or "
+            "its cells copied and pasted into the table.")
         info.setWordWrap(True)
         lay.addWidget(info)
         bar = QHBoxLayout()
@@ -157,6 +168,14 @@ class PartsTab(QWidget):
                                  "folder of data sheets. You review the suggestions first.")
         self.auto_btn.clicked.connect(self.autoSetupRequested)
         bar.addWidget(self.auto_btn)
+        self.import_btn = QPushButton("Import…")
+        self.import_btn.setToolTip(
+            "Read each part's power, supply rails and package values from a spreadsheet "
+            "or a CSV file (also File > Import Part Data…). You review the values first. "
+            "A block copied from a spreadsheet can be pasted straight into the table "
+            "(Ctrl+V), and a file dropped on it.")
+        self.import_btn.clicked.connect(self.importRequested)
+        bar.addWidget(self.import_btn)
         self.sink_btn = QPushButton("Heatsink…")
         self.sink_btn.setToolTip("Add, change or remove the selected part's heatsink: its "
                                  "rating or its fins, the interface, how it is mounted")
@@ -203,10 +222,20 @@ class PartsTab(QWidget):
         self.table.itemChanged.connect(self._on_edit)
         self.table.cellDoubleClicked.connect(self._on_double)
         self.table.itemSelectionChanged.connect(self._on_select)
-        tl.addWidget(self.table, 1)
+        paste = QShortcut(QKeySequence(QKeySequence.StandardKey.Paste), self.table)
+        paste.setContext(Qt.ShortcutContext.WidgetShortcut)
+        paste.activated.connect(self.paste_clipboard)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_menu)
+        self.setAcceptDrops(True)
+        # Above the table and at its right, as FYPA's tables: clear the column
+        # filters, how many rows are shown, and Export table.
         row = QHBoxLayout()
-        row.addWidget(self.filter.make_clear_button())
         row.addStretch(1)
+        row.addWidget(self.filter.make_clear_button())
+        self.count = QLabel("")
+        self.count.setStyleSheet(f"QLabel {{ color: {_T()['fg_muted']}; }}")
+        row.addWidget(self.count)
         self.export = TableCsvExport(
             self.table, name="Parts", numeric_cols=self._NUMERIC,
             file_stem=lambda: window.design.stem if window.design else "design",
@@ -214,6 +243,7 @@ class PartsTab(QWidget):
             notify=notify)
         row.addWidget(self.export.make_button())
         tl.addLayout(row)
+        tl.addWidget(self.table, 1)
         split.addWidget(top)
 
         self.sink_box = QGroupBox("Supply sinks")
@@ -363,7 +393,9 @@ class PartsTab(QWidget):
     def _apply_filter(self) -> None:
         only_hot = self.only_hot.isChecked()
         only_ics = self.only_ics.isChecked()
-        for r in range(self.table.rowCount()):
+        total = self.table.rowCount()
+        shown = 0
+        for r in range(total):
             it = self.table.item(r, self.C_P)
             hot = it is not None and bool(it.text())
             des = self.table.item(r, self.C_DES)
@@ -371,6 +403,8 @@ class PartsTab(QWidget):
             show = (self.filter.accepts(r) and (hot or not only_hot)
                     and (ic or not only_ics))
             self.table.setRowHidden(r, not show)
+            shown += int(show)
+        self.count.setText(f"{shown} of {total} part(s)")
 
     def selected_part(self) -> str | None:
         rows = {i.row() for i in self.table.selectedItems()}
@@ -451,6 +485,115 @@ class PartsTab(QWidget):
         else:
             return
         self._store(des, s)
+
+    # --- pasting and dropping part data ---------------------------------------------
+
+    def _on_table_menu(self, pos) -> None:
+        menu = QMenu(self.table)
+        paste = menu.addAction("Paste")
+        paste.setShortcut(QKeySequence(QKeySequence.StandardKey.Paste))
+        paste.setEnabled(self.main.project is not None
+                         and bool(QGuiApplication.clipboard().text().strip()))
+        paste.triggered.connect(self.paste_clipboard)
+        imp = menu.addAction("Import Part Data…")
+        imp.setEnabled(self.main.project is not None)
+        imp.triggered.connect(self.importRequested)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def paste_clipboard(self) -> None:
+        self.paste_text(QGuiApplication.clipboard().text())
+
+    def _say(self, text: str) -> None:
+        self.main.statusBar().showMessage(text, 7000)
+
+    def paste_text(self, text: str):
+        """Paste *text* (a block copied from a spreadsheet) into the table.
+
+        One cell goes into the selected cell as if typed. A block with a
+        heading row is read by its headings; one without lands where the
+        selected cell is, column by column and down the rows shown, or by
+        its designators when it starts in the Part column. Either way the
+        import window shows what will change first; it is returned (None when
+        nothing was opened)."""
+        if self.main.project is None:
+            return None
+        block = parse_text(text or "", name="Clipboard")
+        if not block.rows:
+            self._say("Nothing to paste: copy the cells in the spreadsheet first.")
+            return None
+        if len(block.rows) == 1 and block.n_cols == 1:
+            self._paste_cell(block.rows[0][0])
+            return None
+        from fyta.viewer.prefs import load_import_headings
+        if pd.find_header_row(block, load_import_headings()) is not None:
+            return self.main.open_part_import(table=block, review=True)
+        row, col = self.table.currentRow(), self.table.currentColumn()
+        if row < 0 or col < 0:
+            self._say("The pasted block has no headings: select the cell to paste it at "
+                      "first.")
+            return None
+        params = [self._PASTE.get(col + j) for j in range(block.n_cols)]
+        if not any(p not in (None, pd.DESIGNATOR) for p in params):
+            self._say("Nothing to paste there: power, package, θ and Tj max can be pasted. "
+                      "Select the cell in one of those columns to paste at.")
+            return None
+
+        def heading(j: int) -> str:
+            it = self.table.horizontalHeaderItem(col + j)
+            return it.text() if it is not None and col + j < self.table.columnCount() else ""
+        # A column that lands where nothing can be pasted is left out without
+        # a question: it carries no heading for the import to ask about.
+        columns = [pd.Column(j, heading(j) if p else "", p, known=True)
+                   for j, p in enumerate(params)]
+        if col != self.C_DES:
+            # No designators in the block: it goes down the rows shown.
+            shown = [r for r in range(row, self.table.rowCount())
+                     if not self.table.isRowHidden(r)]
+            names = [it.text() for r in shown
+                     if (it := self.table.item(r, self.C_DES)) is not None]
+            n = min(len(names), len(block.rows))
+            over = len(block.rows) - n
+            block = type(block)(
+                [[names[i], *block.rows[i]] for i in range(n)], name=block.name,
+                notes=((f"{over} pasted row(s) had no row of the table to go to.",)
+                       if over else ()))
+            for c in columns:
+                c.index += 1
+            columns.insert(0, pd.Column(0, "Part", pd.DESIGNATOR, known=True))
+        cmap = pd.ColumnMap(None, pd.LAYOUT_PART, columns)
+        pd.fill_samples(block, cmap)
+        return self.main.open_part_import(table=block, cmap=cmap, review=True)
+
+    def _paste_cell(self, text: str) -> None:
+        it = self.table.currentItem()
+        if it is None or not (it.flags() & Qt.ItemFlag.ItemIsEditable) \
+                or it.column() not in (*self._FIELD, self.C_PKG):
+            self._say("Select a power, package, θ or Tj max cell to paste a value into.")
+            return
+        if it.column() == self.C_PKG:
+            text = pd.match_package(text) or text
+        it.setText(text)            # as if typed: _on_edit takes it
+
+    def _dropped_file(self, event):
+        from pathlib import Path
+        for url in event.mimeData().urls() if event.mimeData().hasUrls() else ():
+            path = Path(url.toLocalFile())
+            if path.suffix.lower() in self._DROP_SUFFIXES:
+                return path
+        return None
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.main.project is not None and self._dropped_file(event) is not None:
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        path = self._dropped_file(event)
+        if path is not None:
+            event.acceptProposedAction()
+            self.main.open_part_import(path)
 
     # --- the sinks of one part ------------------------------------------------------
 

@@ -149,6 +149,8 @@ fyta/
   importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via FYSA);
                         gerber/ (FYPA's, with X2/X3 and the job file), placement.py and
                         bom.py (pick-and-place and BOM readers), placement_parts.py;
+                        tables.py (CSV, pasted text and .xlsx to a grid of cells) and
+                        part_data.py (Import Part Data: headings, layouts, plan, apply);
                         geometry/step_model.py (STEP -> triangles, via cascadio)
   thermal/
     mesh.py             one Triangle mesh: conforming to every layer's copper, or by
@@ -280,6 +282,32 @@ work on pypdf's text, which keeps table rows only roughly, so each value keeps
 the text it came from. `tests/test_autosetup.py` uses synthetic data sheets
 (made-up parts in TI's layout) through the `text_reader` hook, and one PDF
 written with reportlab; never commit a vendor's data sheet.
+
+**Import Part Data.** `fyta/importers/tables.py` reads a file, a workbook
+sheet (openpyxl, imported only then) or pasted text to a `Table` of cell
+texts and knows nothing of what the columns mean. `fyta/importers/part_data.py`
+does the rest without Qt, in four steps the window shows one by one:
+`detect` finds the heading row, the layout (a row per part, a row per part
+and rail, a column per rail) and each column's parameter, by the heading
+lists; `extract` turns any layout into the same records (a part, its fields,
+its rails); `plan` matches them to the design's resolved parts and gives
+every value a status (new, changed, same, cleared, error, blank) without
+writing anything; `apply` writes the ticked parts' new and changed values as
+ordinary `PartSetup`s. The review edits the plan (`edit_field`, `edit_sink`),
+never the project. `PARAMS` is the list of what a column can hold and is the
+only FYTA-specific part besides `apply`: FYPA's import is meant to be the same
+file with its own parameters. Headings compare by `heading_key` (case and
+punctuation dropped, a bracketed unit taken off as the column's unit), and
+`heading_conflicts` is what keeps one heading to one parameter; the saved
+lists are in `fyta/viewer/prefs.py` (only the lists that differ from the
+built-in ones are stored). "Same" means "shows the same on the Parts tab"
+(`same_value`), so the table's own export reads back as no change and a
+library value is never turned into a user's by a round trip.
+`fyta/viewer/part_import_dialog.py` is the two-step window,
+`fyta/viewer/import_headings.py` the heading-names editor (Settings and the
+window share it), and `PartsTab.paste_text` the paste: a block without
+headings is given a `ColumnMap` from the table columns it lands on. The
+pencil on an edited value is FYPA's (`fyta/viewer/edit_mark.py`).
 
 **Heat routes.** `ThermalModel.part_routes` splits a part's power into net
 flows out of its footprint on the mounting layer (case to air, vias,

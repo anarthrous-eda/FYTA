@@ -173,6 +173,7 @@ def test_enter_power_and_run(window, design):
     assert a.result.t_max_c > a.result.ambient_c
     assert w.temps_tab.parts.rowCount() == 1
     assert w.temps_tab.layers.rowCount() == 2
+    assert w.temps_tab.parts_count.text() == "1 of 1 part(s)"
     assert w.temps_tab.kpi.texts()[0].endswith("hottest point")
     # The board view reads the solution back at the hotspot.
     la = a.layer_rows[0]
@@ -447,6 +448,18 @@ def test_physical_layers_panel(window):
     assert gl._n_indices > n2d
     w.view3d_act.setChecked(False)
     w.copper_only.setChecked(False)
+    # Other layers: off by default, only the active layer's copper in 2D; on,
+    # the other shown layers' copper too, the nearest drawn last (on top).
+    assert not w.other_layers.isChecked()
+    assert v._layer_outlines() == []
+    w.other_layers.setChecked(True)
+    rgbs = [c for _s, c, _z in v._layer_outlines()]
+    assert rgbs == [v._layer_rgb(1, faded=True)]
+    w.view3d_act.setChecked(True)
+    assert not w.other_layers.isEnabled()
+    w.view3d_act.setChecked(False)
+    assert w.other_layers.isEnabled()
+    w.other_layers.setChecked(False)
 
 
 def test_physical_layers_saved_in_project(window, design):
@@ -671,7 +684,8 @@ def test_ics_only_filter(window):
     ed._emit()
     assert load_ic_designators() == ["IC?"]
     assert shown() == set()
-    ed.add_edit.setText("u2")                         # literal, case insensitive
+    assert tab.count.text() == f"0 of {t.rowCount()} part(s)"
+    ed.add_edit.setText("u2")                       # literal, case insensitive
     ed._add_from_edit()
     assert load_ic_designators() == ["IC?", "u2"]
     assert shown() == {"U2"}
@@ -1150,3 +1164,297 @@ def test_outline_that_crosses_itself_by_nanometres():
     mixed = shapely.GeometryCollection([two, shapely.LineString([(0, 0), (5, 5)])])
     assert _board_pieces(mixed).area == pytest.approx(200.0)
     assert _board_pieces(shapely.LineString([(0, 0), (5, 5)])).is_empty
+
+
+# --- Import Part Data ------------------------------------------------------------------
+
+def _clean_parts(w, parts=None) -> None:
+    """A known start for an import: these part setups only, metric units."""
+    from fyta import display_units as du
+    du.set_units(du.METRIC, du.CELSIUS)
+    w.project.parts = dict(parts or {})
+    w._on_parts_changed()
+
+
+def test_import_part_data_from_a_file(window, tmp_path):
+    """File > Import Part Data: the Columns step finds the heading row and
+    what it knows, a column is pointed at a value by hand, the review shows
+    new / changed / unreadable and rows not in the design, an edit carries
+    the pencil, and Apply writes the parts and remembers the heading."""
+    from fyta.importers import part_data as pd
+    from fyta.viewer.part_import_dialog import _EDITED_ROLE
+    from fyta.viewer.prefs import load_import_headings
+    w = window
+    _clean_parts(w, {"U2": {"power_w": 0.3}})
+    f = tmp_path / "power.csv"
+    f.write_text("Power budget,,,\n\nRefDes,Heat (mW),Theta JC,Tj max\n"
+                 "U1,500,8,125\nU2,400,,hot\nU7,10,,\n", encoding="utf-8")
+    assert w.part_data_act.isEnabled()
+    dlg = w.open_part_import(f)
+    assert dlg is not None and dlg.pages.currentIndex() == 0
+    assert dlg.cmap.header_row == 2 and dlg.header_row.value() == 3
+    assert dlg.layout_combo.currentData() == pd.LAYOUT_PART
+    assert [c.param for c in dlg.cmap.columns] == [pd.DESIGNATOR, None, "theta_jc",
+                                                   "tj_max_c"]
+    assert dlg.rails_box.isHidden() and dlg.sheet.isHidden()
+    dlg.set_column(1, pd.POWER_W)                    # "Heat" is not a heading FYTA knows
+    assert dlg.columns.cellWidget(1, dlg.M_UNIT).currentText() == "mW"
+    assert dlg.next_btn.isEnabled()
+    # Two columns for one value stop the read, and say so.
+    dlg.set_column(2, pd.POWER_W)
+    assert not dlg.next_btn.isEnabled() and "2 columns" in dlg.problems.text()
+    assert not dlg.show_review() and dlg.pages.currentIndex() == 0
+    dlg.set_column(2, "theta_jc")
+    assert dlg.show_review() and dlg.pages.currentIndex() == 1
+
+    by = {p.designator: p for p in dlg.plan.parts}
+    assert by["U1"].fields[pd.POWER_W].status == pd.NEW
+    assert by["U2"].fields[pd.POWER_W].status == pd.CHANGED
+    assert by["U2"].fields["tj_max_c"].status == pd.ERROR
+    assert "U7 (row 6)" in dlg.unmatched.text()
+    assert "1 not readable" in dlg.summary() and "2 of 2 part(s) ticked" in dlg.summary()
+    tops = {pp.designator: top for top, pp in dlg._tops}
+    col = dlg._col
+    assert tops["U1"].text(col[pd.POWER_W]) == "0.5"
+    assert tops["U2"].text(col[pd.POWER_W]) == "0.3 → 0.4"
+    assert tops["U2"].text(col["tj_max_c"]) == "hot"
+    assert dlg.tree.isColumnHidden(col[pd.PKG]) and dlg.tree.isColumnHidden(col["voltage"])
+    assert not dlg.tree.isColumnHidden(col["theta_jc"])
+    # Edit the value that did not read: the pencil, and it is imported.
+    assert tops["U2"].icon(col["tj_max_c"]).isNull()
+    dlg.edit_cell("U2", "tj_max_c", "110")
+    assert not tops["U2"].icon(col["tj_max_c"]).isNull()
+    assert tops["U2"].data(col["tj_max_c"], _EDITED_ROLE) is True
+    assert tops["U2"].font(col["tj_max_c"]).bold()
+    assert tops["U2"].icon(col[pd.POWER_W]).isNull()
+    assert "not readable" not in dlg.summary()
+    # Back to the columns and forward again keeps the edit.
+    dlg.pages.setCurrentIndex(0)
+    assert dlg.show_review()
+    assert {p.designator: p for p in dlg.plan.parts}["U2"].fields["tj_max_c"].new == 110.0
+    dlg.apply()
+    assert dlg.applied == 2 and not dlg.isVisible()
+    assert w.project.parts == {"U1": {"power_w": 0.5, "theta_jc": 8.0, "tj_max_c": 125.0},
+                               "U2": {"power_w": 0.4, "tj_max_c": 110.0}}
+    t = w.parts_tab.table
+    assert t.item(_row(t, "U1"), w.parts_tab.C_P).text() == "0.5"
+    assert next(p for p in w.parts if p.designator == "U2").tj_max_c == 110.0
+    # The heading pointed at Power is one of its names now, here and in Settings.
+    assert "Heat" in load_import_headings()[pd.POWER_W]
+    assert "Heat" in w.import_headings_editor.editors[pd.POWER_W].items()
+    dlg = w.open_part_import(f)
+    assert dlg.cmap.columns[1].param == pd.POWER_W and dlg.cmap.columns[1].known
+    dlg.reject()
+    w.import_headings_editor._on_reset_all()
+    assert "Heat" not in load_import_headings()[pd.POWER_W]
+
+
+def test_parts_table_export_reads_back_unchanged(window, tmp_path):
+    """The Parts tab's own export, imported: every value is the same as now,
+    so nothing is ticked and a library value does not become the user's."""
+    from fyta.importers import part_data as pd
+    w = window
+    _clean_parts(w, {"U1": {"power_w": 1.23456, "package": "SOIC-8", "theta_jb": 31.4159},
+                     "U2": {"excluded": True}})
+    f = tmp_path / "parts.csv"
+    assert w.parts_tab.export.write_csv(str(f), full=True) == 2
+    dlg = w.open_part_import(f)
+    assert pd.map_problems(dlg.cmap) == [] and dlg.cmap.layout == pd.LAYOUT_PART
+    held = {c.param for c in dlg.cmap.columns}
+    assert {pd.DESIGNATOR, pd.POWER_W, pd.PKG, "theta_jc", "theta_jb", "theta_jc_bot",
+            "tj_max_c", pd.EXCLUDED} <= held
+    assert dlg.show_review()
+    assert {p.designator for p in dlg.plan.parts} == {"U1", "U2"}
+    assert not any(p.ticked for p in dlg.plan.parts)
+    assert dlg.plan.counts()[pd.NEW] == dlg.plan.counts()[pd.CHANGED] == 0
+    assert not dlg.apply_btn.isEnabled()
+    dlg.reject()
+
+
+def test_import_heading_names_belong_to_one_value(window):
+    """Settings > Import heading names: a heading another value has is
+    refused, naming the value that has it."""
+    from fyta.importers import part_data as pd
+    from fyta.viewer.prefs import load_import_headings
+    ed = window.import_headings_editor
+    defaults = pd.clean_headings(pd.default_headings())
+    assert load_import_headings() == defaults
+    assert not ed.add(pd.RAIL_POWER, "power (W)")           # the Power value's heading
+    assert "already a heading of Power" in ed.warning.text()
+    assert "power (W)" not in ed.editors[pd.RAIL_POWER].items()
+    assert load_import_headings() == defaults
+    assert ed.add(pd.POWER_W, "Heat") and not ed.warning.text()
+    assert load_import_headings()[pd.POWER_W][-1] == "Heat"
+    assert not ed.add("theta_jc", "HEAT")
+    ed._on_reset_all()
+    assert load_import_headings() == defaults
+
+
+def test_import_part_data_rails_from_a_workbook(window, tmp_path):
+    """A workbook with a column per rail and a total: the rails become
+    supply sinks on the design's net, and a total that disagrees is flagged."""
+    from openpyxl import Workbook
+
+    from fyta.importers import part_data as pd
+    from fyta.parts import FROM_SINKS
+    w = window
+    _clean_parts(w)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Budget"
+    ws.append(["Part", "5V (mA)", "Total (W)"])
+    ws.append(["U1", 200, 1.0])
+    ws.append(["U2", 100, 0.9])
+    wb.create_sheet("Notes").append(["ignore"])
+    f = tmp_path / "budget.xlsx"
+    wb.save(f)
+    dlg = w.open_part_import(f)
+    assert dlg is not None and not dlg.sheet.isHidden()
+    assert [dlg.sheet.itemText(i) for i in range(dlg.sheet.count())] == ["Budget", "Notes"]
+    assert dlg.cmap.layout == pd.LAYOUT_COLUMNS
+    assert [(c.param, c.rail, c.unit) for c in dlg.cmap.columns] == [
+        (pd.DESIGNATOR, "", ""), (pd.AMPS, "5V", "mA"), (pd.POWER_W, "", "W")]
+    assert not dlg.rails_box.isHidden() and not dlg.power_from.isHidden()
+    rail = dlg.rails["5V"]
+    assert (rail.net, rail.in_design, rail.voltage) == ("+5V", True, 5.0)
+    assert dlg.rails_table.cellWidget(0, dlg.R_NET).currentText() == "+5V"
+    assert dlg.show_review()
+    by = {p.designator: p for p in dlg.plan.parts}
+    assert [(k.net, k.voltage, k.current) for k in by["U1"].sinks] == [("+5V", 5.0, 0.2)]
+    assert by["U1"].notes == [] and any("0.9 W" in n for n in by["U2"].notes)
+    tops = {pp.designator: top for top, pp in dlg._tops}
+    col = dlg._col
+    assert tops["U1"].text(col[pd.POWER_W]) == "1"
+    assert tops["U1"].child(0).text(dlg.V_PART) == "+5V"
+    assert tops["U1"].child(0).text(col["current"]) == "0.2"
+    assert "sum of its rails" in tops["U2"].text(col["note"])
+    dlg.edit_cell("U2", "current", "180mA", net="+5V")
+    assert not tops["U2"].child(0).icon(col["current"]).isNull()
+    assert tops["U2"].text(col[pd.POWER_W]) == "0.9"
+    dlg.apply()
+    assert dlg.applied == 2
+    u1 = next(p for p in w.parts if p.designator == "U1")
+    u2 = next(p for p in w.parts if p.designator == "U2")
+    assert u1.power_w == pytest.approx(1.0) and u1.power_from == FROM_SINKS
+    assert u2.power_w == pytest.approx(0.9)
+    assert w.project.parts["U2"]["sinks"] == [
+        {"net": "+5V", "voltage_v": 5.0, "current_a": 0.18, "note": "entered"}]
+    # The same sheet again: U1 is as the sheet has it and is left unticked;
+    # U2's current was edited, so the sheet's would change it back.
+    dlg = w.open_part_import(f)
+    assert dlg.show_review()
+    by = {p.designator: p for p in dlg.plan.parts}
+    assert not by["U1"].ticked and by["U1"].sinks[0].status == pd.SAME
+    assert by["U2"].ticked and by["U2"].sinks[0].status == pd.CHANGED
+    tops = {pp.designator: top for top, pp in dlg._tops}
+    assert tops["U2"].child(0).text(col["current"]) == "0.18 → 0.1"
+    dlg.reject()
+    # The total instead, from a clean start: one figure each and no sinks.
+    _clean_parts(w)
+    dlg = w.open_part_import(f)
+    dlg.power_from.setCurrentIndex(dlg.power_from.findData(pd.POWER_TOTAL))
+    dlg._on_power_from(0)
+    assert dlg.show_review()
+    assert all(not p.sinks for p in dlg.plan.parts)
+    assert dlg.tree.isColumnHidden(dlg._col["current"])
+    dlg.apply()
+    assert w.project.parts == {"U1": {"power_w": 1.0}, "U2": {"power_w": 0.9}}
+
+
+def test_paste_into_the_parts_table(window, tmp_path):
+    """Ctrl+V on the Parts table: one cell as typed; a block without headings
+    where the selected cell is; a block with headings, or starting in the
+    Part column, by designator. A dropped file opens the import too."""
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    from fyta.importers import part_data as pd
+    from fyta.viewer.part_import_dialog import PartImportDialog
+    w = window
+    _clean_parts(w)
+    tab = w.parts_tab
+    t = tab.table
+    # One cell: as if typed into the selected cell.
+    t.setCurrentCell(_row(t, "U1"), tab.C_P)
+    assert tab.paste_text("750mW") is None
+    assert w.project.parts["U1"]["power_w"] == pytest.approx(0.75)
+    # No headings: down the rows shown, from the selected cell.
+    names = [t.item(r, tab.C_DES).text() for r in range(t.rowCount())
+             if not t.isRowHidden(r)]
+    assert len(names) == 2
+    t.setCurrentCell(0, tab.C_P)
+    dlg = tab.paste_text("0.25\tSOT-223\n0.5\tSOIC-8\n0.9\tSOIC-8\n")
+    assert dlg is not None and dlg.pages.currentIndex() == 1        # straight to the review
+    assert "1 pasted row(s)" in dlg.read_notes.text()
+    assert [p.designator for p in dlg.plan.parts] == names
+    assert [p.fields[pd.POWER_W].new for p in dlg.plan.parts] == [0.25, 0.5]
+    assert dlg.plan.parts[0].fields[pd.PKG].new == "SOT-223"
+    dlg.apply()
+    assert w.project.parts[names[0]] == {"power_w": 0.25, "package": "SOT-223"}
+    assert w.project.parts[names[1]] == {"power_w": 0.5, "package": "SOIC-8"}
+    # Headings: by designator, whatever the order.
+    dlg = tab.paste_text("Ref\tTj max\nU2\t110\nU1\t105\n")
+    assert dlg is not None and dlg.pages.currentIndex() == 1
+    dlg.apply()
+    assert w.project.parts["U1"]["tj_max_c"] == 105.0
+    assert w.project.parts["U2"]["tj_max_c"] == 110.0
+    # Starting in the Part column: the block's own designators.
+    t.setCurrentCell(0, tab.C_DES)
+    dlg = tab.paste_text("U2\t-\t-\t-\t1.5\nU1\t-\t-\t-\t1.25\n")
+    assert dlg is not None
+    assert {p.designator: p.fields[pd.POWER_W].new for p in dlg.plan.parts} == {
+        "U2": 1.5, "U1": 1.25}
+    dlg.reject()
+    assert w.project.parts["U2"]["power_w"] != 1.5                  # cancelled: nothing written
+    # Nowhere a value can go.
+    t.setCurrentCell(0, tab.C_FP)
+    assert tab.paste_text("a\tb\nc\td\n") is None
+    # A file dropped on the tab.
+    f = tmp_path / "drop.csv"
+    f.write_text("Ref,Power\nU1,2\n", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f))])
+    tab.dropEvent(QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime,
+                             Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    open_now = [d for d in w.findChildren(PartImportDialog) if d.isVisible()]
+    assert len(open_now) == 1 and open_now[0].table.name == "drop.csv"
+    open_now[0].reject()
+    _clean_parts(w)
+
+
+def test_import_settings_preview_and_live_apply(window, tmp_path):
+    """Import Settings: the preview lists only what differs, an unticked row is
+    kept, and the window shows the imported settings at once."""
+    import json
+
+    from PySide6.QtCore import Qt
+
+    from fyta.viewer import prefs
+    from fyta.viewer import settings_file as sf
+    from fyta.viewer.settings_file_dialog import ImportSettingsDialog
+    w = window
+    before = (prefs.load_orthographic_3d(), prefs.load_show_board_origin(),
+              prefs.load_ic_designators())
+    f = sf.export_settings(tmp_path / "team")
+    assert f.suffix == ".json"
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["settings"]["view"]["orthographic_3d"] = not before[0]
+    doc["settings"]["view"]["show_board_origin"] = not before[1]
+    doc["settings"]["parts"]["ic_designators"] = ["U?", "Q?"]
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    dlg = ImportSettingsDialog(sf.read_settings_file(f), w)
+    assert dlg.table.rowCount() == 3
+    names = [dlg.table.item(r, dlg.C_NAME).text() for r in range(3)]
+    keep = names.index("View: board origin")
+    dlg.table.item(keep, dlg.C_TICK).setCheckState(Qt.CheckState.Unchecked)
+    assert len(dlg.chosen()) == 2
+    sf.apply_changes(dlg.chosen())
+    w.apply_saved_prefs()
+    try:
+        assert w.ortho_act.isChecked() is (not before[0])
+        assert prefs.load_show_board_origin() is before[1]           # unticked: kept
+        assert w.ic_designators_editor.items() == ["U?", "Q?"]
+    finally:
+        w.ortho_act.setChecked(before[0])
+        prefs.save_ic_designators(None)
+        w.apply_saved_prefs()

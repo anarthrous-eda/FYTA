@@ -41,6 +41,12 @@ Copied directly from FYPA at commit e37b443:
                                               Awesome Free icon, CC BY 4.0: see
                                               Third-party components)
 
+Copied directly from FYPA at commit 9e500dd:
+
+  fyta/viewer/edit_mark.py                 <- fypa/viewer/tabs/capacitors.py (the
+                                              pencil icon and the outline of an
+                                              edited cell)
+
 Copied from FYPA by way of FYSA (each header names the FYPA file and commit;
 most at a2c931c):
 
@@ -192,7 +198,7 @@ Font Awesome Free - the editor-mode icon
 * Used as:  assets/icon_editmode.svg (by way of FYPA), unmodified
 
 Other dependencies (numpy, scipy, shapely, triangle, pypardiso, PySide6,
-PyOpenGL, matplotlib, reportlab, pyclipr, pypdf, cryptography) are used unmodified as PyPI
+PyOpenGL, matplotlib, reportlab, openpyxl, pyclipr, pypdf, cryptography) are used unmodified as PyPI
 packages under their own licences.
 
 ================================================================================

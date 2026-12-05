@@ -40,6 +40,8 @@ dependencies = [
     "pypardiso==0.4.7",
     # --- Design report PDF (Reports > Generate Report..., and `FYTA report`) ---
     "reportlab==4.4.4",
+    # --- Excel workbooks for Import Part Data (fyta/importers/tables.py) ---
+    "openpyxl==3.1.5",
     # --- Qt + GUI (same releases as FYPA) ---
     "PySide6==6.11.1",
     # --- OpenGL board canvas ---

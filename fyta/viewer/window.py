@@ -102,7 +102,11 @@ class _Loaded:
 
 
 class _LoadWorker(QObject):
-    progress = Signal(str)
+    """Loads a design; its signals are what FYPA's progress dialog
+    (:mod:`fyta.viewer.fypa_copies.solve_progress`) listens to."""
+
+    stage_changed = Signal(str)
+    substage_changed = Signal(str)
     done = Signal(object)
     failed = Signal(str)
 
@@ -110,16 +114,19 @@ class _LoadWorker(QObject):
         super().__init__()
         self.path = path
         self.clean = clean
+        # Set by Cancel on the dialog. The steps can't be interrupted, so the
+        # load runs on and its result is dropped.
+        self.cancel = False
 
     def run(self) -> None:
         try:
-            self.progress.emit(f"Reading {self.path.name}…")
+            self.stage_changed.emit(f"Reading {self.path.name}…")
             project = load_beside(self.path)
             board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
             board.set_stackup_overrides(project.stackup_overrides)
             copper = load_or_build_copper(board, project_cache_dir(self.path),
                                           read_cache=not self.clean,
-                                          progress=self.progress.emit)
+                                          progress=self.stage_changed.emit)
             board.attach_copper(copper.shapes)
             self.done.emit(_Loaded(board, project, copper))
         except Exception as e:  # noqa: BLE001 - reported to the user
@@ -268,6 +275,13 @@ class FytaWindow(QMainWindow):
         self.pnp_act.triggered.connect(self._on_import_placement)
         self.pnp_act.setEnabled(False)
         m.addAction(self.pnp_act)
+        self.part_data_act = QAction("Import Part &Data…", self)
+        self.part_data_act.setToolTip(
+            "Read each part's power, supply rails and package values from a spreadsheet "
+            "or a CSV file; you review the values before they are applied")
+        self.part_data_act.triggered.connect(self._on_import_part_data)
+        self.part_data_act.setEnabled(False)
+        m.addAction(self.part_data_act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
         self.reload_act.setToolTip("Read the design again, ignoring the caches")
@@ -275,11 +289,23 @@ class FytaWindow(QMainWindow):
         self.reload_act.setEnabled(False)
         m.addAction(self.reload_act)
         m.addSeparator()
-        act = QAction("&Close", self)
+        act = QAction("Export &Settings…", self)
+        act.setToolTip("Save FYTA's settings to a file, to use them on another computer or "
+                       "share them with a team")
+        act.triggered.connect(self._on_export_settings)
+        m.addAction(act)
+        act = QAction("&Import Settings…", self)
+        act.setToolTip("Read FYTA's settings from a file exported by Export Settings; you see "
+                       "what changes first")
+        act.triggered.connect(self._on_import_settings)
+        m.addAction(act)
+        m.addSeparator()
+        act = QAction("&Close Project", self)
         act.setShortcut(QKeySequence.StandardKey.Close)
         act.setToolTip("Close this design and go back to the launcher")
         act.triggered.connect(self._close_to_launcher)
         m.addAction(act)
+        m.addSeparator()
         act = QAction("E&xit", self)
         act.setShortcut(QKeySequence.StandardKey.Quit)
         act.triggered.connect(self._quit_app)
@@ -511,6 +537,7 @@ class FytaWindow(QMainWindow):
         self.parts_tab.changed.connect(self._on_parts_changed)
         self.parts_tab.partPicked.connect(self.show_part)
         self.parts_tab.autoSetupRequested.connect(self.open_autosetup)
+        self.parts_tab.importRequested.connect(self._on_import_part_data)
         self._tab_parts = self.tabs.addTab(self.parts_tab, "Parts")
         self.stackup_tab = StackupTab(self, lambda m: notify(m, 6000))
         self.stackup_tab.changed.connect(self._on_stackup_changed)
@@ -654,8 +681,12 @@ class FytaWindow(QMainWindow):
             "unit width (W/m), which shows the paths heat takes; Power density, where heat "
             "enters the layer (W/m²); Air temperature and Convection coefficient, the air "
             "over the layer's nearer face; Copper, the layer's copper as meshed. Copper only "
-            "hides the board between the copper. M / Shift+M step through the modes.")
-        self._mode_label = mode_head.itemAt(0).widget()
+            "hides the board between the copper. Other layers (2D) draws the other shown "
+            "layers' copper over the colours, nearest on top. M / Shift+M step through the "
+            "modes.")
+        head_item = mode_head.itemAt(0)
+        assert head_item is not None
+        self._mode_label = head_item.widget()
         side.addLayout(mode_head)
         self.mode_combo = QComboBox()
         self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
@@ -666,6 +697,13 @@ class FytaWindow(QMainWindow):
         self.copper_only = QCheckBox("Copper only")
         self.copper_only.toggled.connect(self._on_copper_only)
         side.addWidget(self.copper_only)
+        self.other_layers = QCheckBox("Other layers")
+        self.other_layers.setToolTip(
+            "Draw the other shown layers' copper over the active layer's colours, nearest "
+            "layer on top. The colours are the active layer's alone; the copper under it "
+            "shows where heat is carried sideways. 2D only.")
+        self.other_layers.toggled.connect(self._on_other_layers)
+        side.addWidget(self.other_layers)
         # Relief view (FYPA's fypa/viewer/ui_build.py, e37b443): 3D only; the
         # height slider only while a relief is on, the axis box only in the
         # ignoring-layers relief.
@@ -742,6 +780,7 @@ class FytaWindow(QMainWindow):
     def _build_settings_tab(self) -> QWidget:
         w = QWidget()
         outer = QVBoxLayout(w)
+        outer.addWidget(self._build_settings_file_box())
         g = QGroupBox("Appearance")
         f = QFormLayout(g)
         self.theme_combo = QComboBox()
@@ -758,8 +797,83 @@ class FytaWindow(QMainWindow):
         f.addRow("Variant", self.variant_combo)
         outer.addWidget(g)
         outer.addWidget(self._build_ic_designators_box())
+        outer.addWidget(self._build_import_headings_box())
         outer.addStretch(1)
-        return w
+        # The boxes are taller than a small window: scroll them.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(w)
+        return scroll
+
+    def _build_settings_file_box(self) -> QGroupBox:
+        """Export Settings / Import Settings, to share the settings below with
+        another computer or user (also on the File menu)."""
+        g = QGroupBox("Share settings")
+        lay = QVBoxLayout(g)
+        note = QLabel("Save these settings to a file, or read them from one, to use the same "
+                      "settings on another computer or across a team. Theme, units, table "
+                      "export, 3D view options, IC designators and import heading names; "
+                      "not recent designs. You see what an import changes before it does.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        btn = QPushButton("Export Settings…")
+        btn.clicked.connect(self._on_export_settings)
+        row.addWidget(btn)
+        btn = QPushButton("Import Settings…")
+        btn.clicked.connect(self._on_import_settings)
+        row.addWidget(btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        return g
+
+    def _settings_start_dir(self) -> str:
+        return str(self.design.parent) if self.design else ""
+
+    def _on_export_settings(self) -> None:
+        from fyta.viewer.settings_file_dialog import export_settings_interactive
+        path = export_settings_interactive(self, self._settings_start_dir())
+        if path is not None:
+            self.statusBar().showMessage(f"Settings exported to {path}", 6000)
+            log.info("Settings exported to %s", path)
+
+    def _on_import_settings(self) -> None:
+        from fyta.viewer.settings_file_dialog import import_settings_interactive
+        done = import_settings_interactive(self, self._settings_start_dir())
+        if done is None:
+            return
+        self.apply_saved_prefs()
+        self.statusBar().showMessage(f"Imported {len(done)} setting(s)", 6000)
+        log.info("Imported %d setting(s): %s", len(done), ", ".join(done))
+
+    def apply_saved_prefs(self) -> None:
+        """Show the saved preferences again after they changed underneath
+        (Import Settings). Units and the import headings follow by themselves."""
+        from fyta.viewer.fypa_copies.theme import load_saved_theme_mode
+        from fyta.viewer.prefs import (
+            _THEME_QS_KEY,
+            _settings,
+            load_ic_designators,
+            load_orthographic_3d,
+            load_show_board_origin,
+            load_show_relief_axis,
+        )
+        try:
+            mode = str(_settings().value(_THEME_QS_KEY, load_saved_theme_mode()))
+        except Exception:  # noqa: BLE001
+            mode = current_theme_mode()
+        if mode in ("dark", "light") and mode != current_theme_mode():
+            self.theme_combo.setCurrentIndex(0 if mode == "dark" else 1)   # -> _on_theme
+        self.ortho_act.setChecked(load_orthographic_3d())
+        self.relief_axis_box.setChecked(load_show_relief_axis())
+        self._set_show_board_origin(load_show_board_origin())
+        editor = getattr(self, "ic_designators_editor", None)
+        if editor is not None:
+            editor.blockSignals(True)
+            editor.set_items(load_ic_designators())
+            editor.blockSignals(False)
 
     def _build_units_box(self) -> QGroupBox:
         """What numbers are shown and typed in, for the app (the project file
@@ -859,6 +973,20 @@ class FytaWindow(QMainWindow):
             None if list(keys) == list(DEFAULT_IC_DESIGNATORS) else keys))
         self.ic_designators_editor = editor
         lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
+    def _build_import_headings_box(self) -> QGroupBox:
+        """The headings Import Part Data reads a sheet by. Saved for the app
+        straight away; the import window opens the same lists."""
+        from fyta.viewer.import_headings import HELP_TEXT, HeadingNamesEditor
+        g = QGroupBox("Import heading names")
+        lay = QVBoxLayout(g)
+        note = QLabel(HELP_TEXT)
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        lay.addWidget(note)
+        self.import_headings_editor = HeadingNamesEditor(g)
+        lay.addWidget(self.import_headings_editor)
         return g
 
     def _install_hotkeys(self) -> None:
@@ -979,13 +1107,10 @@ class FytaWindow(QMainWindow):
             return
         self.stop()
         self._flush_layers_save()
-        self.view.viewer.set_overlay_top_left(f"Loading {path.name}…")
-        self.statusBar().showMessage(f"Loading {path.name}…")
         thread = QThread(self)
         worker = _LoadWorker(path, clean)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.progress.connect(self._on_progress)
         worker.done.connect(self._on_load_done)
         worker.failed.connect(self._on_load_failed)
         worker.done.connect(thread.quit)
@@ -993,7 +1118,41 @@ class FytaWindow(QMainWindow):
         thread.finished.connect(self._on_load_thread_finished)
         self._thread, self._worker = thread, worker
         self._pending_path = path
+        self._open_load_dialog(worker, path, clean)
         thread.start()
+
+    def _open_load_dialog(self, worker: _LoadWorker, path: Path, clean: bool) -> None:
+        """FYPA's import dialog (fypa/viewer/project_open.py, 'Loading project'):
+        the stage with its time, the total elapsed time and Cancel."""
+        from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
+        title = "Loading project (clean)" if clean else "Loading project"
+        text = (f"Loading {path.name} (ignoring cache)…" if clean
+                else f"Loading {path.name}…")
+        dlg = self._progress_dialog(title, text, self._cancel_load)
+        self._load_dialog = dlg
+        self._load_updater = _SolveProgressUpdater(dlg, worker, self)
+
+    def _close_load_dialog(self) -> None:
+        dlg = getattr(self, "_load_dialog", None)
+        upd = getattr(self, "_load_updater", None)
+        self._load_dialog = self._load_updater = None
+        if upd is not None:
+            upd.stop()
+            upd.deleteLater()
+        if dlg is not None:
+            # close() routes through cancel(): drop the handler first so a
+            # finished load isn't taken for a Cancel.
+            dlg.canceled.disconnect(self._cancel_load)
+            dlg.close()
+            dlg.deleteLater()
+
+    def _cancel_load(self) -> None:
+        """Cancel on the loading dialog: forget the load (it finishes in the
+        background, and its result is dropped)."""
+        if self._worker is not None:
+            self._worker.cancel = True
+        self._close_load_dialog()
+        log.info("Loading %s cancelled", getattr(self, "_pending_path", "?"))
 
     def wait_loaded(self, timeout_ms: int = 300000) -> bool:
         """Block (processing events) until a load finishes. For tests."""
@@ -1012,11 +1171,8 @@ class FytaWindow(QMainWindow):
             time.sleep(0.01)
         return done()
 
-    def _on_progress(self, msg: str) -> None:
-        self.view.viewer.set_overlay_top_left(msg)
-        self.statusBar().showMessage(msg)
-
     def _on_load_thread_finished(self) -> None:
+        self._close_load_dialog()
         if self._thread is not None:
             self._thread.deleteLater()
         if self._worker is not None:
@@ -1025,12 +1181,23 @@ class FytaWindow(QMainWindow):
         self._worker = None
 
     def _on_load_failed(self, msg: str) -> None:
-        self.view.viewer.set_overlay_top_left(f"Could not open the design. {msg}")
-        self.statusBar().showMessage("Could not open the design.", 8000)
-        log.error("Could not open %s: %s", getattr(self, "_pending_path", "?"), msg)
+        self._close_load_dialog()
+        path = getattr(self, "_pending_path", None)
+        log.error("Could not open %s: %s", path or "?", msg)
+        if self._worker is not None and self._worker.cancel:
+            return
+        box = QMessageBox(QMessageBox.Icon.Critical, "Loading project",
+                          f"Could not open {path.name if path else 'the design'}.\n\n{msg}"
+                          "\n\nMessages has the details.",
+                          QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
     def _on_load_done(self, res: _Loaded) -> None:
+        if self._worker is not None and self._worker.cancel:
+            return
         self.show_loaded(self._pending_path, res.board, res.project, res.copper)
+        self._close_load_dialog()
 
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
                     copper: BoardCopper) -> None:
@@ -1044,6 +1211,7 @@ class FytaWindow(QMainWindow):
         board = self.board
         self.copper = copper
         self.pnp_act.setEnabled(True)
+        self.part_data_act.setEnabled(True)
         self.edit_gerber_act.setEnabled(board.kind == GERBER)
         self.analysis = None
         self._shown = None
@@ -1218,6 +1386,44 @@ class FytaWindow(QMainWindow):
         self._on_editor_edited()
         return res
 
+    def _on_import_part_data(self) -> None:
+        """File > Import Part Data… and the Parts tab's Import…: ask for the
+        file."""
+        from fyta.importers.tables import FILE_FILTER
+        if self.board is None or self.project is None:
+            return
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Import Part Data", start, FILE_FILTER)
+        if path:
+            self.open_part_import(Path(path))
+
+    def open_part_import(self, path: Path | None = None, *, table=None, cmap=None,
+                         review: bool = False):
+        """The Import Part Data window on a file (*path*) or a table already
+        read (a pasted block, with *cmap* when its columns are known). With
+        *review* it opens on the review when the columns need no answer.
+        Returned (shown modal) for tests; None when the file cannot be read."""
+        if self.board is None or self.project is None:
+            return None
+        from fyta.importers.tables import read_table
+        from fyta.viewer.part_import_dialog import PartImportDialog
+        if table is None:
+            if path is None:
+                return None
+            try:
+                table = read_table(path)
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, "Import Part Data", str(e))
+                return None
+            if not table.rows:
+                QMessageBox.warning(self, "Import Part Data", f"{path.name} is empty.")
+                return None
+        self.tabs.setCurrentWidget(self.parts_tab)
+        dlg = PartImportDialog(self, table, path=path, cmap=cmap, review=review)
+        dlg.setModal(True)
+        dlg.show()
+        return dlg
+
     def _resolve_parts(self) -> None:
         if self.board is None or self.project is None:
             self.parts = []
@@ -1332,21 +1538,27 @@ class FytaWindow(QMainWindow):
         time, a bar that fills stage by stage, and Cancel."""
         from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
         name = self.design.name if self.design is not None else "the board"
-        dlg = QProgressDialog(f"Starting the thermal solve of {name}…", "Cancel", 0, 0, self)
-        dlg.setWindowTitle("Solving")
+        dlg = self._progress_dialog("Solving", f"Starting the thermal solve of {name}…",
+                                    self.stop)
+        self._solve_dialog = dlg
+        self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
+
+    def _progress_dialog(self, title: str, text: str, on_cancel) -> QProgressDialog:
+        """FYPA's progress dialog: application-modal, barber pole until the
+        worker says how many stages, Cancel, 44 % wider than Qt's own size."""
+        dlg = QProgressDialog(text, "Cancel", 0, 0, self)
+        dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
-        dlg.canceled.connect(self.stop)
+        dlg.canceled.connect(on_cancel)
         dlg.show()
         QApplication.processEvents()
-        # 44 % wider than Qt's own size, as FYPA's, so the stage lines fit.
         size = dlg.size()
         dlg.setFixedSize(int(size.width() * 1.44), size.height())
-        self._solve_dialog = dlg
-        self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
+        return dlg
 
     def _close_solve_dialog(self) -> None:
         dlg = getattr(self, "_solve_dialog", None)
@@ -1655,6 +1867,10 @@ class FytaWindow(QMainWindow):
         self.view.copper_only = on
         self.view.redraw()
 
+    def _on_other_layers(self, on: bool) -> None:
+        self.view.other_layers = on
+        self.view.redraw()
+
     def _on_3d(self, on: bool) -> None:
         self.view.three_d = on
         self.view.levels = None
@@ -1677,6 +1893,8 @@ class FytaWindow(QMainWindow):
         in_3d = self.view3d_act.isChecked()
         mode = self.relief_combo.currentIndex() if in_3d else 0
         self.relief_row.setVisible(in_3d)
+        # 3D shows every layer in place; the overlay is a 2D aid.
+        self.other_layers.setEnabled(not in_3d)
         self.relief_height_label.setVisible(mode != 0)
         self.relief_height_slider.setVisible(mode != 0)
         self.relief_axis_box.setVisible(mode == 2)

@@ -259,6 +259,7 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                 edges.append(shapely.boundary(g))
         xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg, clock,
                                            refine, refine_area_mm2)
+    assert xy is not None and tris is not None and extra_idx is not None
     mesh = ThermalMesh(xy=xy, tris=tris, copper=np.zeros((len(copper), len(tris))),
                        layer_ids=list(layer_ids), points=extra_idx)
     if conform:

@@ -91,6 +91,9 @@ a = Analysis(
         'triangle',
         # The report's temperature maps.
         'matplotlib.backends.backend_agg',
+        # Excel workbooks (Import Part Data), imported lazily inside
+        # fyta.importers.tables.read_workbook.
+        'openpyxl',
         # Clipper2 fuse backend (compiled pybind11 ext) is imported behind a
         # try/except in fyta/geometry/_clipper_fuse.py, which PyInstaller's
         # analysis can skip - name it explicitly so the fast path ships.

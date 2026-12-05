@@ -44,8 +44,8 @@ Units come, in order of precedence, from a suffix on the value
 header line (``Units used = mm``, ``Unit: mil``); otherwise mm is assumed and
 noted. Coordinates are returned in mm, rotation in degrees as written.
 
-Excel workbooks are not read (openpyxl is not a FYTA dependency): export
-the sheet as CSV.
+Excel workbooks are not read here (only Import Part Data reads them,
+:mod:`fyta.importers.tables`): export the sheet as CSV.
 """
 from __future__ import annotations
 

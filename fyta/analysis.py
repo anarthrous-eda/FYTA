@@ -269,7 +269,7 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
             tj: float | None = pr.t_junction_c
             ep = pt is not None and pt.board_path == BOARD_PATH_EP
             level, acc = (LEVEL_2R_EP if ep else LEVEL_2R), ACCURACY_2R
-            psi = {"t_board_edge_c": pr.t_board_edge_c,
+            psi: dict[str, Any] = {"t_board_edge_c": pr.t_board_edge_c,
                    "board_edge_on": pt.ref_on if pt is not None else "",
                    "psi_jt": pr.psi_jt,
                    "psi_jb": pr.psi_jb,
@@ -278,7 +278,7 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
         else:
             used, status, tj = None, UNCHECKED, None
             level, acc = LEVEL_BOARD, ACCURACY_BOARD
-            psi = {}
+            psi: dict[str, Any] = {}
         rows.append(PartRow(
             **psi, t_sink_c=pr.t_sink_c,
             designator=rp.designator, footprint=rp.footprint, side=rp.side,

@@ -161,8 +161,13 @@ class TemperaturesTab(QWidget):
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(QLabel("<b>Parts</b> - sorted worst first. Budget used = (Tj - "
-                            "ambient) / (Tj max - ambient); over 85 % warns."))
+        # The heading, then at the right, as FYPA's tables: clear the column
+        # filters, how many rows are shown, and Export table.
+        head = QHBoxLayout()
+        head.addWidget(QLabel("<b>Parts</b> - sorted worst first. Budget used = (Tj - "
+                              "ambient) / (Tj max - ambient); over 85 % warns."))
+        head.addStretch(1)
+        tl.addLayout(head)
         self.parts = _table(self.PART_COLS)
         for col, tip in self.ROUTE_TIPS.items():
             h = self.parts.horizontalHeaderItem(col)
@@ -180,29 +185,32 @@ class TemperaturesTab(QWidget):
         self.parts.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.parts.setSortingEnabled(True)
         self.parts.cellDoubleClicked.connect(self._on_part_double)
-        tl.addWidget(self.parts, 1)
-        row = QHBoxLayout()
-        row.addWidget(self.parts_filter.make_clear_button())
-        row.addStretch(1)
+        head.addWidget(self.parts_filter.make_clear_button())
+        self.parts_count = QLabel("")
+        self.parts_count.setStyleSheet(f"QLabel {{ color: {_T()['fg_muted']}; }}")
+        head.addWidget(self.parts_count)
         self.parts_export = TableCsvExport(self.parts, name="Part temperatures",
                                            numeric_cols=self.NUMERIC,
                                            file_stem=stem, start_dir=start, notify=notify)
-        row.addWidget(self.parts_export.make_button())
-        tl.addLayout(row)
+        head.addWidget(self.parts_export.make_button())
+        tl.addWidget(self.parts, 1)
         split.addWidget(top)
 
         bottom = QWidget()
         bl = QHBoxLayout(bottom)
         bl.setContentsMargins(0, 0, 0, 0)
         col = QVBoxLayout()
-        col.addWidget(QLabel("<b>Layers</b>"))
         self.layers = _table(self.LAYER_COLS)
         self.layers.cellDoubleClicked.connect(lambda r, _c: self.layerPicked.emit(r))
-        col.addWidget(self.layers, 1)
         self.layers_export = TableCsvExport(self.layers, name="Layer temperatures",
                                             numeric_cols=(1, 2, 3, 4), file_stem=stem,
                                             start_dir=start, notify=notify)
-        col.addWidget(self.layers_export.make_button(), 0, Qt.AlignmentFlag.AlignRight)
+        lhead = QHBoxLayout()
+        lhead.addWidget(QLabel("<b>Layers</b>"))
+        lhead.addStretch(1)
+        lhead.addWidget(self.layers_export.make_button())
+        col.addLayout(lhead)
+        col.addWidget(self.layers, 1)
         bl.addLayout(col, 3)
         col = QVBoxLayout()
         col.addWidget(QLabel("<b>Where the heat goes</b>"))
@@ -244,6 +252,7 @@ class TemperaturesTab(QWidget):
         self.kpi.clear()
         for t in (self.parts, self.layers, self.routes):
             t.setRowCount(0)
+        self.parts_count.setText("")
         self.model_info.setText("")
 
     def show_analysis(self, a: an.Analysis) -> None:
@@ -362,5 +371,10 @@ class TemperaturesTab(QWidget):
             self.partPicked.emit(it.text())
 
     def _apply_filter(self) -> None:
-        for r in range(self.parts.rowCount()):
-            self.parts.setRowHidden(r, not self.parts_filter.accepts(r))
+        total = self.parts.rowCount()
+        shown = 0
+        for r in range(total):
+            keep = self.parts_filter.accepts(r)
+            self.parts.setRowHidden(r, not keep)
+            shown += int(keep)
+        self.parts_count.setText(f"{shown} of {total} part(s)")
