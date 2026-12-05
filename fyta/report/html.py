@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 from html import escape as esc
 
+from fyta import display_units as du
 from fyta.report.model import FAIL, INFO, PASS, UNCHECKED, WARN, Report, severity_of
 
 # FYPA's report stylesheet, unchanged.
@@ -105,13 +106,20 @@ def chip(sev: str, text: str) -> str:
     return f'<span class="chip {_CHIP.get(sev, "na")}">{esc(text)}</span>'
 
 
-def _f(v, spec: str = ".1f") -> str:
-    return "-" if v is None else format(v, spec)
+def _u(v, kind: str, spec: str = ".1f") -> str:
+    """An SI number in the report's units, without the unit."""
+    return du.number(v, kind, spec, none="-")
+
+
+def _th(name: str, kind: str | None = None, num: bool = True) -> str:
+    """A heading cell; with *kind* it names the report's unit."""
+    text = du.label(name, kind) if kind is not None else name
+    return f'<th class="num">{esc(text)}</th>' if num else f"<th>{esc(text)}</th>"
 
 
 def _header(r: Report) -> str:
     rows = [("Design", r.design_path), ("Tool", r.tool), ("Variant", r.variant),
-            ("Generated", r.generated), ("FYTA", r.fyta_version)]
+            ("Generated", r.generated), ("FYTA", r.fyta_version), ("Units", du.describe())]
     if r.settings.revision:
         rows.append(("Revision", r.settings.revision))
     rows.append(("Prepared by", r.settings.author or "-"))
@@ -140,10 +148,11 @@ def _summary(r: Report) -> str:
            f'{esc(head)}</div><div>{esc(why)}</div></div>'
            f'<div class="counts">{"".join(counts)}</div></div>']
     w, h = r.board_size_mm
-    kpis = [("Hottest point", f"{r.t_max_c:.1f} °C", f"ambient {r.ambient_c:g} °C"),
+    kpis = [("Hottest point", du.fmt(r.t_max_c, du.TEMP),
+             f"ambient {du.fmt_g(r.ambient_c, du.TEMP)}"),
             ("Dissipated", f"{r.total_power_w:.3g} W", f"{r.hot_count} part(s)"),
-            ("Board", f"{w:.0f} × {h:.0f} mm",
-             f"{r.layer_count} layers, {r.board_thickness_mm:.2f} mm"),
+            ("Board", du.fmt_dims((w, h), du.LENGTH_BIG, ".0f", " × "),
+             f"{r.layer_count} layers, {du.fmt(r.board_thickness_mm, du.LENGTH, '.2f')}"),
             ("Parts", str(r.part_count), f"variant {r.variant}")]
     out.append('<div class="kpis">' + "".join(
         f'<div class="kpi"><div class="l">{esc(a)}</div><div class="v">{esc(b)}</div>'
@@ -174,19 +183,19 @@ def _parts(r: Report, n: int) -> str:
             f'<tr class="{cls}"><td>{esc(p["designator"])}</td>'
             f'<td>{chip(sev, p["status"])}</td>'
             f'<td class="num">{budget}</td>'
-            f'<td class="num">{_f(p["t_junction_c"])}</td>'
-            f'<td class="num">{_f(p["tj_max_c"], ".0f")}</td>'
-            f'<td class="num">{_f(p["t_case_c"])}</td>'
-            f'<td class="num">{_f(p["t_board_c"])}</td>'
-            f'<td class="num">{_f(p.get("psi_jt"), ".3g")}</td>'
-            f'<td class="num">{_f(p.get("psi_jb"), ".3g")}</td>'
+            f'<td class="num">{_u(p["t_junction_c"], du.TEMP)}</td>'
+            f'<td class="num">{_u(p["tj_max_c"], du.TEMP, ".0f")}</td>'
+            f'<td class="num">{_u(p["t_case_c"], du.TEMP)}</td>'
+            f'<td class="num">{_u(p["t_board_c"], du.TEMP)}</td>'
+            f'<td class="num">{_u(p.get("psi_jt"), du.TRES, ".3g")}</td>'
+            f'<td class="num">{_u(p.get("psi_jb"), du.TRES, ".3g")}</td>'
             f'<td class="num">{p["power_w"]:.3g}</td>'
             f'<td>{esc(p["level"])}</td><td>{esc(p["footprint"])}</td></tr>')
     out.append('<div class="scroll"><table><thead><tr><th>Part</th><th>Status</th>'
-               '<th class="num">Budget used</th><th class="num">Tj (°C)</th>'
-               '<th class="num">Tj max (°C)</th><th class="num">T case (°C)</th>'
-               '<th class="num">T board (°C)</th><th class="num">ΨJT (°C/W)</th>'
-               '<th class="num">ΨJB (°C/W)</th><th class="num">Power (W)</th>'
+               '<th class="num">Budget used</th>' + _th("Tj", du.TEMP)
+               + _th("Tj max", du.TEMP) + _th("T case", du.TEMP) + _th("T board", du.TEMP)
+               + _th("ΨJT", du.TRES) + _th("ΨJB", du.TRES)
+               + '<th class="num">Power (W)</th>'
                "<th>Model</th><th>Footprint</th></tr></thead><tbody>"
                + "".join(rows) + "</tbody></table></div>")
     if any(p.get("psi_jb") is not None or p.get("psi_jt") is not None for p in r.parts):
@@ -207,15 +216,15 @@ def _inputs(r: Report, n: int) -> str:
         f'<tr><td>{esc(i["designator"])}</td><td class="num">{i["power_w"]:.3g}</td>'
         f'<td>{esc(i["power_from"])}</td><td>{esc(i["package"] or "-")}</td>'
         f'<td>{esc(i["package_from"] or "-")}</td>'
-        f'<td class="num">{_f(i["theta_jc"], ".3g")}</td>'
-        f'<td class="num">{_f(i["theta_jb"], ".3g")}</td>'
-        f'<td class="num">{_f(i["tj_max_c"], ".0f")}</td>'
+        f'<td class="num">{_u(i["theta_jc"], du.TRES, ".3g")}</td>'
+        f'<td class="num">{_u(i["theta_jb"], du.TRES, ".3g")}</td>'
+        f'<td class="num">{_u(i["tj_max_c"], du.TEMP, ".0f")}</td>'
         f'<td class="muted">{esc(i["library_source"])}</td></tr>' for i in r.inputs)
     out.append('<div class="scroll"><table><thead><tr><th>Part</th>'
                '<th class="num">Power (W)</th><th>Power from</th><th>Package</th>'
-               '<th>Package from</th><th class="num">θJC (°C/W)</th>'
-               '<th class="num">θJB (°C/W)</th><th class="num">Tj max (°C)</th>'
-               "<th>Library source</th></tr></thead><tbody>"
+               '<th>Package from</th>' + _th("θJC", du.TRES) + _th("θJB", du.TRES)
+               + _th("Tj max", du.TEMP)
+               + "<th>Library source</th></tr></thead><tbody>"
                + rows + "</tbody></table></div>")
     out.append(_heatsinks(r))
     return "\n".join(out)
@@ -226,15 +235,16 @@ def _heatsinks(r: Report) -> str:
         return ""
     rows = "".join(
         f'<tr><td>{esc(s["designator"])}</td><td>{esc(s["description"])}</td>'
-        f'<td>{esc(s["attached"])}</td><td class="num">{s["t_sink_c"]:.1f}</td>'
-        f'<td class="num">{s["t_air_c"]:.1f}</td><td class="num">{s["heat_w"]:.3g}</td>'
-        f'<td class="num">{_f(s["theta_sa"], ".3g")}</td>'
+        f'<td>{esc(s["attached"])}</td><td class="num">{_u(s["t_sink_c"], du.TEMP)}</td>'
+        f'<td class="num">{_u(s["t_air_c"], du.TEMP)}</td>'
+        f'<td class="num">{s["heat_w"]:.3g}</td>'
+        f'<td class="num">{_u(s["theta_sa"], du.TRES, ".3g")}</td>'
         f'<td class="muted">{esc(s["how"])}</td></tr>' for s in r.heatsinks)
     return ("<h3>Heatsinks</h3><p class='muted'>θSA here is the sink's own: its rise over "
             "the air it sits in over the heat through it, radiation included.</p>"
             '<div class="scroll"><table><thead><tr><th>Part</th><th>Heatsink</th>'
-            '<th>Joined to</th><th class="num">T sink (°C)</th><th class="num">T air (°C)'
-            '</th><th class="num">Heat (W)</th><th class="num">θSA (°C/W)</th><th>Model</th>'
+            '<th>Joined to</th>' + _th("T sink", du.TEMP) + _th("T air", du.TEMP)
+            + '<th class="num">Heat (W)</th>' + _th("θSA", du.TRES) + '<th>Model</th>'
             "</tr></thead><tbody>" + rows + "</tbody></table></div>")
 
 
@@ -248,13 +258,14 @@ def _maps(r: Report, n: int) -> str:
                         f'{data}"><figcaption>{esc(f.caption)}</figcaption></figure>')
         out.append('<div class="figs">' + "".join(figs) + "</div>")
     rows = "".join(
-        f'<tr><td>{esc(la["name"])}</td><td class="num">{la["t_max_c"]:.1f}</td>'
-        f'<td class="num">{la["t_mean_c"]:.1f}</td><td class="num">'
-        f'{la["hotspot_xy_mm"][0]:.1f}, {la["hotspot_xy_mm"][1]:.1f}</td></tr>'
+        f'<tr><td>{esc(la["name"])}</td><td class="num">{_u(la["t_max_c"], du.TEMP)}</td>'
+        f'<td class="num">{_u(la["t_mean_c"], du.TEMP)}</td><td class="num">'
+        f'{_u(la["hotspot_xy_mm"][0], du.LENGTH)}, {_u(la["hotspot_xy_mm"][1], du.LENGTH)}'
+        '</td></tr>'
         for la in r.layers)
     out.append('<h3>Per layer</h3><table><thead><tr><th>Layer</th>'
-               '<th class="num">T max (°C)</th><th class="num">T mean (°C)</th>'
-               '<th class="num">Hotspot (mm)</th></tr></thead><tbody>'
+               + _th("T max", du.TEMP) + _th("T mean", du.TEMP) + _th("Hotspot", du.LENGTH)
+               + '</tr></thead><tbody>'
                + rows + "</tbody></table>")
     return "\n".join(out)
 
@@ -311,15 +322,17 @@ def _scenarios(r: Report, n: int) -> str:
         changes = "".join(f"<li>{esc(c)}</li>" for c in sc["changes"]) or \
             "<li>no changes</li>"
         rows = "".join(
-            f'<tr><td>{esc(p["designator"])}</td><td class="num">{_f(p["base_t_c"])}</td>'
-            f'<td class="num">{_f(p["t_c"])}</td><td class="num">{p["delta_k"]:+.1f}</td>'
+            f'<tr><td>{esc(p["designator"])}</td>'
+            f'<td class="num">{_u(p["base_t_c"], du.TEMP)}</td>'
+            f'<td class="num">{_u(p["t_c"], du.TEMP)}</td>'
+            f'<td class="num">{_u(p["delta_k"], du.DTEMP, "+.1f")}</td>'
             f'<td>{esc(p["base_status"])} → {esc(p["status"])}</td></tr>'
             for p in sc["parts"])
         out.append(f'<h3>{esc(sc["scenario"]["name"])}</h3><ul>{changes}</ul>'
                    f'<p>{esc(sc["summary"])}</p><div class="scroll"><table><thead><tr>'
-                   '<th>Part</th><th class="num">As designed (°C)</th>'
-                   '<th class="num">Scenario (°C)</th><th class="num">Change (K)</th>'
-                   "<th>Status</th></tr></thead><tbody>" + rows + "</tbody></table></div>")
+                   '<th>Part</th>' + _th("As designed", du.TEMP) + _th("Scenario", du.TEMP)
+                   + _th("Change", du.DTEMP)
+                   + "<th>Status</th></tr></thead><tbody>" + rows + "</tbody></table></div>")
     return "\n".join(out)
 
 
@@ -329,13 +342,13 @@ def _setup(r: Report, n: int) -> str:
     for p in r.stackup:
         default = ' <span class="muted">(default)</span>' if p.assumed else ""
         rows.append(f'<tr><td>{esc(p.name)}</td><td>{esc(p.kind)}</td>'
-                    f'<td class="num">{p.thickness_mm * 1000:.1f}</td>'
+                    f'<td class="num">{_u(p.thickness_mm, du.THIN, ".4f")}</td>'
                     f"<td>{esc(p.material)}{default}</td>"
                     f'<td class="num">{p.k_xy:g}</td><td class="num">{p.k_z:g}</td>'
                     f'<td class="muted">{esc(p.source)}</td></tr>')
     return (f'<h2 id="setup">{n} · Conditions and stackup</h2>'
             f'<dl class="meta">{cond}</dl><h3>Stackup</h3><div class="scroll"><table>'
-            "<thead><tr><th>Ply</th><th>Kind</th><th class=\"num\">t (µm)</th>"
+            "<thead><tr><th>Ply</th><th>Kind</th>" + _th("t", du.THIN) +
             "<th>Material</th><th class=\"num\">k in-plane (W/m·K)</th>"
             "<th class=\"num\">k through (W/m·K)</th><th>Source</th></tr></thead><tbody>"
             + "".join(rows) + "</tbody></table></div>")
@@ -374,6 +387,12 @@ def _signoff() -> str:
 
 
 def render_html(r: Report) -> str:
+    """The report as one HTML page, in the units it was built in."""
+    with du.using(*r.units):
+        return _render_html(r)
+
+
+def _render_html(r: Report) -> str:
     sections = [_parts, _inputs, _maps, _heat]
     if r.scenarios:
         sections.append(_scenarios)

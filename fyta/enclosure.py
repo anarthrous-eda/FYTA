@@ -49,11 +49,13 @@ class BoxResult:
     vent_m3_h: float
 
     def describe(self) -> str:
-        vent = (f", {self.vents_w:.3g} W out with {self.vent_m3_h:g} m³/h of air"
+        from fyta import display_units as du
+        vent = (f", {self.vents_w:.3g} W out with {du.fmt_g(self.vent_m3_h, du.FLOW)} of air"
                 if self.vent_m3_h > 0 else "")
-        return (f"Box air {self.t_air_c:.1f} °C, walls {self.t_wall_in_c:.1f} °C inside and "
-                f"{self.t_wall_out_c:.1f} °C outside; {self.walls_w:.3g} W through the walls"
-                f"{vent}.")
+        return (f"Box air {du.fmt(self.t_air_c, du.TEMP)}, walls "
+                f"{du.fmt(self.t_wall_in_c, du.TEMP)} inside and "
+                f"{du.fmt(self.t_wall_out_c, du.TEMP)} outside; {self.walls_w:.3g} W through "
+                f"the walls{vent}.")
 
 
 def _faces(l_m: float, w_m: float, h_m: float) -> list[tuple[str, float, float]]:

@@ -225,19 +225,22 @@ class Heatsink:
     # --- words ---------------------------------------------------------------
 
     def describe(self) -> str:
+        from fyta import display_units as du
         where = "on its case" if self.mount == MOUNT_CASE else "board-mounted"
-        size = f"{self.length_mm:g} x {self.width_mm:g} x {self.height_mm:g} mm"
+        size = du.fmt_dims((self.length_mm, self.width_mm, self.height_mm))
         if self.kind == KIND_RATED:
-            what = (f"rated θSA {self.theta_sa:g} °C/W" if self.theta_sa is not None
+            what = (f"rated θSA {du.fmt_g(self.theta_sa, du.TRES)}" if self.theta_sa is not None
                     else "rated (no θSA)")
             if self.curve:
                 what += f", curve of {len(self.curve)} points"
         elif self.kind == KIND_PLATE:
-            what = (f"plate fin, {self.fin_count} fins {self.fin_thickness_mm:g} mm, "
-                    f"base {self.base_mm:g} mm")
+            what = (f"plate fin, {self.fin_count} fins "
+                    f"{du.fmt_g(self.fin_thickness_mm, du.LENGTH_BIG)}, "
+                    f"base {du.fmt_g(self.base_mm, du.LENGTH_BIG)}")
         else:
-            what = (f"pin fin, {self.pins_x} x {self.pins_y} pins ⌀{self.pin_diameter_mm:g} "
-                    f"mm, base {self.base_mm:g} mm")
+            what = (f"pin fin, {self.pins_x} x {self.pins_y} pins "
+                    f"⌀{du.fmt_g(self.pin_diameter_mm, du.LENGTH_BIG)}, "
+                    f"base {du.fmt_g(self.base_mm, du.LENGTH_BIG)}")
         out = f"{what}, {size}, {where}"
         if self.also_on:
             out += ", also on " + ", ".join(self.also_on)
@@ -501,8 +504,9 @@ def sink_conductance(hs: Heatsink, t_sink_c: float, t_air_c: float, t_surround_c
     """The sink's conductance to the air at its temperature."""
     if hs.kind == KIND_RATED:
         th = rated_theta(hs, air)
-        how = f"rated, curve at {air.speed_m_s:.3g} m/s" if (air.forced and hs.curve) \
-            else "rated θSA"
+        from fyta import display_units as du
+        how = (f"rated, curve at {du.fmt(air.speed_m_s, du.SPEED, '.3g')}"
+               if (air.forced and hs.curve) else "rated θSA")
         extrap = bool(air.forced and hs.curve
                       and not hs.curve[0][0] <= air.speed_m_s <= hs.curve[-1][0])
         return SinkAir(1.0 / max(th or 1e9, 1e-9), 0.0, how, 0.0, extrap)

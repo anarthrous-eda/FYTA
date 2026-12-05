@@ -34,6 +34,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.project_file import ProjectFile, load_beside
 
@@ -42,6 +43,28 @@ _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
 
 def _fmt(v: float | None, spec: str = ".1f", none: str = "-") -> str:
     return none if v is None else format(v, spec)
+
+
+def _u(v: float | None, kind: str, spec: str = ".1f", none: str = "-") -> str:
+    """An SI number in the --units / --temp units, without the unit."""
+    return du.number(v, kind, spec, none=none)
+
+
+def _quantity(text: str | None, kind: str, option: str) -> float | None:
+    """An option's value in SI (None when not given): a bare number in the
+    --units / --temp units, or with its own unit (``--ambient 77F``,
+    ``--air-heating 0.5in``)."""
+    if text is None:
+        return None
+    return _given(text, kind, option)
+
+
+def _given(text: str, kind: str, option: str) -> float:
+    """A given option's value in SI (see :func:`_quantity`)."""
+    try:
+        return du.parse(text, kind)
+    except ValueError as e:
+        raise SystemExit(f"FYTA: {option}: {e}") from None
 
 
 def cmd_summary(board: Board) -> str:
@@ -53,13 +76,14 @@ def cmd_summary(board: Board) -> str:
     try:
         ol = board_outline(board)
         x0, y0, x1, y1 = ol.bounds
-        lines.append(f"Board: {x1 - x0:.1f} x {y1 - y0:.1f} mm, {ol.area / 100:.1f} cm^2, "
-                     f"{st.total_thickness_mm:.3f} mm thick")
+        lines.append(f"Board: {du.fmt_dims((x1 - x0, y1 - y0), du.LENGTH_BIG, ".1f")}, "
+                     f"{ol.area / 100:.1f} cm^2, "
+                     f"{du.fmt(st.total_thickness_mm, du.LENGTH, '.3f')} thick")
     except ValueError as e:
         lines.append(f"Board: {e}")
     lines.append(f"Copper layers: {len(st.copper)}")
     for c in st.copper:
-        lines.append(f"  {c.name:<16} {c.thickness_mm * 1000:6.1f} um"
+        lines.append(f"  {c.name:<16} {_u(c.thickness_mm, du.THIN, '6.4f')} {du.unit(du.THIN)}"
                      + ("  plane" if c.is_plane else ""))
     fitted = [c for c in board.components if c.fitted]
     lines.append(f"Parts: {len(board.components)} ({len(fitted)} fitted)")
@@ -79,14 +103,15 @@ def cmd_stackup(board: Board, project: ProjectFile) -> str:
     from fyta.thermal.build import ply_material
     settings = ThermalSettings.from_dict(project.thermal_settings)
     cu = mt.conductors()[settings.conductor]
-    lines = [f"{'Ply':<18} {'Kind':<11} {'t (um)':>8}  {'k_xy':>6} {'k_z':>6}  Material"]
+    t_head = f"t ({du.unit(du.THIN)})"
+    lines = [f"{'Ply':<18} {'Kind':<11} {t_head:>8}  {'k_xy':>6} {'k_z':>6}  Material"]
     for p in board.stackup.plies:
         if p.kind == STACK_PLY_COPPER:
-            lines.append(f"{p.name:<18} {p.kind:<11} {p.thickness_mm * 1000:8.1f}  "
+            lines.append(f"{p.name:<18} {p.kind:<11} {_u(p.thickness_mm, du.THIN, '8.4f')}  "
                          f"{cu.k:6.0f} {cu.k:6.0f}  {cu.name}")
         else:
             m, assumed = ply_material(p, settings, project.ply_materials)
-            lines.append(f"{p.name:<18} {p.kind:<11} {p.thickness_mm * 1000:8.1f}  "
+            lines.append(f"{p.name:<18} {p.kind:<11} {_u(p.thickness_mm, du.THIN, '8.4f')}  "
                          f"{m.k_xy:6.2f} {m.k_z:6.2f}  {m.name}{' (assumed)' if assumed else ''}")
     return "\n".join(lines)
 
@@ -94,15 +119,16 @@ def cmd_stackup(board: Board, project: ProjectFile) -> str:
 def cmd_parts(board: Board, project: ProjectFile) -> str:
     from fyta.parts import resolve_parts
     rows = resolve_parts(board, project.parts)
-    lines = [f"{'Part':<8} {'Footprint':<26} {'Side':<6} {'Power W':>8} {'thJC':>6} "
+    lines = [f"Thermal resistances in {du.unit(du.TRES)}, Tj max in {du.unit(du.TEMP)}.",
+             f"{'Part':<8} {'Footprint':<26} {'Side':<6} {'Power W':>8} {'thJC':>6} "
              f"{'thJB':>6} {'Tjmax':>6}  Package / sources"]
     for r in rows:
         src = ", ".join(f"{k}: {v}" for k, v in (
             ("power", r.power_from), ("package", r.package_from),
             ("theta", r.theta_jb_from), ("Tj", r.tj_max_from)) if v)
         lines.append(f"{r.designator:<8} {r.footprint[:26]:<26} {r.side[:6]:<6} "
-                     f"{_fmt(r.power_w, '.3g'):>8} {_fmt(r.theta_jc, '.1f'):>6} "
-                     f"{_fmt(r.theta_jb, '.1f'):>6} {_fmt(r.tj_max_c, '.0f'):>6}  "
+                     f"{_fmt(r.power_w, '.3g'):>8} {_u(r.theta_jc, du.TRES):>6} "
+                     f"{_u(r.theta_jb, du.TRES):>6} {_u(r.tj_max_c, du.TEMP, '.0f'):>6}  "
                      f"{r.package.name if r.package else ''}"
                      f"{'  [' + src + ']' if src else ''}"
                      f"{'' if r.fitted else '  (not fitted)'}")
@@ -139,8 +165,10 @@ def _apply_overrides(args, project: ProjectFile):
     from fyta.parts import PartSetup, parse_quantity
     from fyta.settings import ThermalSettings
     settings = ThermalSettings.from_dict(project.thermal_settings)
-    for key, value in (("ambient_c", args.ambient), ("orientation", args.orientation),
-                       ("h_mode", args.h_mode), ("air_speed_m_s", args.air_speed),
+    for key, value in (("ambient_c", _quantity(args.ambient, du.TEMP, "--ambient")),
+                       ("orientation", args.orientation),
+                       ("h_mode", args.h_mode),
+                       ("air_speed_m_s", _quantity(args.air_speed, du.SPEED, "--air-speed")),
                        ("mesh_max_area_mm2", args.mesh_area),
                        ("flow_angle_deg", args.flow_angle), ("altitude_m", args.altitude)):
         if value is not None:
@@ -158,31 +186,34 @@ def _apply_overrides(args, project: ProjectFile):
         setups[des] = s.to_dict()
     if args.air_heating is not None:
         settings.air_heating = True
-        settings.channel_top_mm = settings.channel_bottom_mm = args.air_heating
+        settings.channel_top_mm = settings.channel_bottom_mm = _given(
+            args.air_heating, du.LENGTH_BIG, "--air-heating")
     if args.enclosure:
         try:
-            dims = [float(x) for x in args.enclosure.lower().split("x")]
+            dims = [du.parse(x, du.LENGTH_BIG) for x in args.enclosure.lower().split("x")
+                    if x.strip()]
             settings.box_l_mm, settings.box_w_mm, settings.box_h_mm = dims
         except ValueError:
-            raise SystemExit("FYTA: --enclosure wants LxWxH in mm, e.g. 200x150x60, got "
-                             f"{args.enclosure!r}") from None
+            raise SystemExit(f"FYTA: --enclosure wants LxWxH in {du.unit(du.LENGTH_BIG)}, "
+                             f"e.g. 200x150x60, got {args.enclosure!r}") from None
         settings.enclosure = True
     if args.wakes:
         settings.wakes = True
     if args.air_mixing is not None:
-        settings.air_mixing_mm = args.air_mixing
+        settings.air_mixing_mm = _given(args.air_mixing, du.LENGTH_BIG, "--air-mixing")
     if args.surround is not None:
-        settings.surround_same, settings.surround_c = False, args.surround
+        settings.surround_same = False
+        settings.surround_c = _given(args.surround, du.TEMP, "--surround")
     for spec in args.heatsink or ():
         des, _, val = spec.partition("=")
         theta, _, tim = val.partition(":")
         try:
-            hs = {"theta_sa": float(theta)}
+            hs = {"theta_sa": du.parse(theta, du.TRES)}
             if tim:
-                hs["tim_r_c_w"] = float(tim)
+                hs["tim_r_c_w"] = du.parse(tim, du.TRES)
         except ValueError:
             raise SystemExit("FYTA: --heatsink wants DESIGNATOR=THETA_SA[:R_INTERFACE] "
-                             f"(C/W), got {spec!r}") from None
+                             f"({du.unit(du.TRES)}), got {spec!r}") from None
         if not des:
             raise SystemExit(f"FYTA: --heatsink wants a designator, got {spec!r}")
         s = PartSetup.from_dict(setups.get(des))
@@ -218,19 +249,23 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         gaps = ck.find_gaps(board, project, an.parts)
         return cli_json.dumps(cli_json.run_doc(board, an, gaps)), code
     r = an.result
-    lines = [f"Hottest point {r.t_max_c:.1f} C; {r.power_in_w:.3g} W dissipated; ambient "
-             f"{r.ambient_c:g} C.",
+    tu = du.unit(du.TEMP)
+    lines = [f"Hottest point {du.fmt(r.t_max_c, du.TEMP)}; {r.power_in_w:.3g} W dissipated; "
+             f"ambient {du.fmt_g(r.ambient_c, du.TEMP)}.",
+             f"Temperatures in {tu}, psi in {du.unit(du.TRES)}.",
              f"Parts: {c[FAIL]} over limit, {c[WARN]} over 85 % of budget, "
              f"{c[UNCHECKED]} without a junction model, {c['pass']} pass.", ""]
     lines.append(f"{'Part':<8} {'Power W':>8} {'Model':<9} {'T board':>8} {'T case':>7} "
                  f"{'Tj':>7} {'Tj max':>7} {'Budget':>7} {'psiJT':>6} {'psiJB':>6}  Status")
     for p in an.part_rows:
-        lines.append(f"{p.designator:<8} {p.power_w:8.3g} {p.level:<9} {p.t_board_c:8.1f} "
-                     f"{_fmt(p.t_case_c):>7} {_fmt(p.t_junction_c):>7} "
-                     f"{_fmt(p.tj_max_c, '.0f'):>7} "
+        lines.append(f"{p.designator:<8} {p.power_w:8.3g} {p.level:<9} "
+                     f"{_u(p.t_board_c, du.TEMP):>8} "
+                     f"{_u(p.t_case_c, du.TEMP):>7} {_u(p.t_junction_c, du.TEMP):>7} "
+                     f"{_u(p.tj_max_c, du.TEMP, '.0f'):>7} "
                      f"{_fmt(None if p.budget_used is None else 100 * p.budget_used, '.0f'):>6}"
                      f"{'%' if p.budget_used is not None else ' '} "
-                     f"{_fmt(p.psi_jt, '.3g'):>6} {_fmt(p.psi_jb, '.3g'):>6}  {p.status}")
+                     f"{_u(p.psi_jt, du.TRES, '.3g'):>6} {_u(p.psi_jb, du.TRES, '.3g'):>6}  "
+                     f"{p.status}")
     lines += ["", "Where each part's heat goes (W; net flows out of its footprint):",
               f"{'Part':<8} {'case':>7} {'vias':>7} {'laminate':>9} {'face':>7} "
               f"{'sideways':>9}"]
@@ -240,10 +275,11 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
             lines.append(f"{p.designator:<8} {rt['case to air']:7.3f} {rt['vias']:7.3f} "
                          f"{rt['laminate']:9.3f} {rt['board face to air']:7.3f} "
                          f"{rt['sideways']:9.3f}")
-    lines += ["", f"{'Layer':<16} {'T max':>7} {'T mean':>7}  Hotspot (mm)"]
+    lines += ["", f"{'Layer':<16} {'T max':>7} {'T mean':>7}  Hotspot ({du.unit(du.LENGTH)})"]
     for la in an.layer_rows:
-        lines.append(f"{la.name:<16} {la.t_max_c:7.1f} {la.t_mean_c:7.1f}  "
-                     f"({la.hotspot_xy[0]:.1f}, {la.hotspot_xy[1]:.1f})")
+        lines.append(f"{la.name:<16} {_u(la.t_max_c, du.TEMP, '7.1f')} "
+                     f"{_u(la.t_mean_c, du.TEMP, '7.1f')}  "
+                     f"({_u(la.hotspot_xy[0], du.LENGTH)}, {_u(la.hotspot_xy[1], du.LENGTH)})")
     lines += ["", "Heat routes:"]
     for k, v in r.routes_w.items():
         share = 100 * v / r.power_in_w if r.power_in_w else 0.0
@@ -289,15 +325,18 @@ def cmd_scenarios(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         return cli_json.dumps(doc), 0
     lines = []
     for r in results:
+        tu, dk = du.unit(du.TEMP), du.unit(du.DTEMP)
         lines += [f"Scenario {r.scenario.name}: {r.scenario.describe()}", f"  {r.summary()}",
-                  f"  {'Part':<8} {'Base C':>8} {'Scen. C':>8} {'Delta K':>8}  "
+                  f"  {'Part':<8} {'Base ' + tu:>8} {'Scen. ' + tu:>8} {'Delta ' + dk:>8}  "
                   f"{'Status':<18} Via share"]
         for row in r.rows:
             vs = ("-" if row.via_share is None else
                   f"{_fmt(None if row.base_via_share is None else 100 * row.base_via_share, '.0f')}"
                   f" -> {100 * row.via_share:.0f} %")
-            lines.append(f"  {row.designator:<8} {row.base_t_c:8.1f} {row.t_c:8.1f} "
-                         f"{row.delta_k:+8.1f}  {row.base_status + ' -> ' + row.status:<18} {vs}")
+            lines.append(f"  {row.designator:<8} {_u(row.base_t_c, du.TEMP, '8.1f')} "
+                         f"{_u(row.t_c, du.TEMP, '8.1f')} "
+                         f"{_u(row.delta_k, du.DTEMP, '+8.1f')}  "
+                         f"{row.base_status + ' -> ' + row.status:<18} {vs}")
         lines.append("")
     return "\n".join(lines).rstrip(), 0
 
@@ -410,6 +449,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Assembly variant ('' for the base design)")
         sp.add_argument("--clean", action="store_true",
                         help="Ignore the extract and copper caches")
+        sp.add_argument("--units", choices=du.DISTANCES, default=du.METRIC,
+                        help="Lengths and air in text output and bare option values: metric "
+                             "(mm, m/s, m^3/h, Pa) or imperial (mil, in, LFM, CFM, inH2O). "
+                             "JSON stays SI. Default metric")
+        sp.add_argument("--temp", choices=du.TEMPERATURES, default=du.CELSIUS,
+                        help="Temperatures in text output and bare option values: C, F or "
+                             "K. JSON stays SI. Default C")
         return sp
 
     design_cmd("summary", "Layers, stackup, parts and outline")
@@ -426,26 +472,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fail-on-warn", action="store_true",
                     help="With --fail-exit: also fail on parts over 85 %% of their budget "
                          "or without a junction model")
-    sp.add_argument("--ambient", type=float, help="Ambient air, C")
+    sp.add_argument("--ambient", help="Ambient air, in the --temp units or with its own "
+                    "(25, 77F, 300K)")
     sp.add_argument("--orientation", choices=("horizontal", "vertical"))
     sp.add_argument("--h-mode", choices=("natural", "forced", "fixed"))
-    sp.add_argument("--air-speed", type=float, help="Air speed for --h-mode forced, m/s")
+    sp.add_argument("--air-speed", help="Air speed for --h-mode forced, m/s (LFM with "
+                    "--units imperial), or with its unit (2m/s, 400lfm)")
     sp.add_argument("--no-radiation", action="store_true", help="Leave radiation out")
     sp.add_argument("--flow-angle", type=float,
                     help="Forced air's direction, degrees from the board's +x axis")
-    sp.add_argument("--air-heating", type=float, metavar="MM",
-                    help="Forced air warms along the board, in a channel this high (mm)")
-    sp.add_argument("--surround", type=float, help="Radiation surroundings, C")
+    sp.add_argument("--air-heating", metavar="HEIGHT",
+                    help="Forced air warms along the board, in a channel this high (mm; in "
+                         "with --units imperial; or with its unit, 10mm, 0.4in)")
+    sp.add_argument("--surround", help="Radiation surroundings, in the --temp units or with "
+                    "its own")
     sp.add_argument("--altitude", type=float, help="Altitude, m")
     sp.add_argument("--enclosure", metavar="LxWxH",
-                    help="The board in a closed box this size (mm), e.g. 200x150x60")
+                    help="The board in a closed box this size (mm; in with --units "
+                         "imperial), e.g. 200x150x60 or 8inx6inx2.4in")
     sp.add_argument("--wakes", action="store_true",
                     help="Forced air: wakes behind tall parts change the coefficient")
-    sp.add_argument("--air-mixing", type=float, metavar="MM",
-                    help="Warming air mixes sideways (a diffusion length, mm)")
+    sp.add_argument("--air-mixing", metavar="LENGTH",
+                    help="Warming air mixes sideways (a diffusion length, mm; in with "
+                         "--units imperial)")
     sp.add_argument("--heatsink", action="append", metavar="DES=THETA[:R]",
                     help="A rated heatsink on a part: θSA and optionally the interface, "
-                         "C/W (repeatable)")
+                         "C/W (F/W with --temp F) (repeatable)")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
     sp.add_argument("--power", action="append", metavar="DES=W",
                     help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")
@@ -514,6 +566,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.design.exists():
         print(f"FYTA: design not found: {args.design}", file=sys.stderr)
         return 2
+    du.set_units(args.units, args.temp)
     project = load_beside(args.design)
     variant = args.variant if args.variant is not None else project.variant
     board = load_board(args.design, read_cache=not args.clean, variant=variant)

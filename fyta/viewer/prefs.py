@@ -4,7 +4,7 @@
 (:mod:`fypa.viewer.prefs`), under FYTA's own application name so the two
 products' settings stay apart.
 
-Only the preferences the FYTA viewer uses are here: theme, table export,
+Only the preferences the FYTA viewer uses are here: theme, units, table export,
 recent designs, the IC designators, and the aggressor / victim colours.
 """
 from __future__ import annotations
@@ -20,6 +20,8 @@ _THEME_QS_KEY = "ui/theme"
 _TABLE_EXPORT_PLAIN_QS_KEY = "ui/table_export_plain_numbers"
 _TABLE_EXPORT_EXCEL_QS_KEY = "ui/table_export_excel_text"
 _SHOW_RELIEF_AXIS_QS_KEY = "ui/show_relief_axis"
+_SHOW_BOARD_ORIGIN_QS_KEY = "ui/show_board_origin"
+_ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
 _RECENT_QS_KEY = "files/recent_designs"
 RECENT_MAX = 10
 
@@ -102,6 +104,55 @@ def load_show_relief_axis() -> bool:
 
 def save_show_relief_axis(enabled: bool) -> None:
     _save(_SHOW_RELIEF_AXIS_QS_KEY, bool(enabled))
+
+
+def load_show_board_origin() -> bool:
+    """Whether the board view marks the board origin (0 mm, 0 mm), as
+    FYPA's ``load_show_board_origin``. Default: no."""
+    return _load_bool(_SHOW_BOARD_ORIGIN_QS_KEY, False)
+
+
+def save_show_board_origin(enabled: bool) -> None:
+    _save(_SHOW_BOARD_ORIGIN_QS_KEY, bool(enabled))
+
+
+def load_orthographic_3d() -> bool:
+    """Whether the 3D view is drawn orthographic rather than in
+    perspective. Default: no (perspective)."""
+    return _load_bool(_ORTHOGRAPHIC_3D_QS_KEY, False)
+
+
+def save_orthographic_3d(enabled: bool) -> None:
+    _save(_ORTHOGRAPHIC_3D_QS_KEY, bool(enabled))
+
+
+# --- units ---------------------------------------------------------------------
+#
+# What numbers are shown and typed in (fyta.display_units). For the app, not
+# the project: project files are SI whatever is shown.
+
+_UNITS_DISTANCE_QS_KEY = "ui/units_distance"
+_UNITS_TEMPERATURE_QS_KEY = "ui/units_temperature"
+
+
+def load_units() -> tuple[str, str]:
+    """``(distance, temperature)``: ``metric`` / ``imperial`` and ``C`` /
+    ``F`` / ``K``. Default metric and °C."""
+    from fyta import display_units as du
+    try:
+        qs = _settings()
+        d = str(qs.value(_UNITS_DISTANCE_QS_KEY, du.METRIC))
+        t = str(qs.value(_UNITS_TEMPERATURE_QS_KEY, du.CELSIUS))
+    except Exception as e:  # noqa: BLE001 - a preference is never worth a crash
+        log.debug("Could not read the units (%s); using metric, °C.", e)
+        return du.METRIC, du.CELSIUS
+    return (d if d in du.DISTANCES else du.METRIC,
+            t if t in du.TEMPERATURES else du.CELSIUS)
+
+
+def save_units(distance: str, temperature: str) -> None:
+    _save(_UNITS_DISTANCE_QS_KEY, distance)
+    _save(_UNITS_TEMPERATURE_QS_KEY, temperature)
 
 
 # --- IC designators ------------------------------------------------------------
@@ -273,8 +324,14 @@ def add_recent_design(path: str) -> list[str]:
 
 
 def remove_recent_project_entry(entry: dict) -> None:
+    remove_recent_project_entries([entry])
+
+
+def remove_recent_project_entries(entries) -> None:
+    """Drop several entries in one write (one listener refresh)."""
+    gone = {_key(e.get("path", "")) for e in entries}
     _save_recent_projects([e for e in load_recent_projects()
-                           if _key(e["path"]) != _key(entry.get("path", ""))])
+                           if _key(e["path"]) not in gone])
 
 
 def clear_recent_projects() -> None:

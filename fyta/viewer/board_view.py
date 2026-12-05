@@ -30,6 +30,7 @@ import numpy as np
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from fyta import display_units as du
 from fyta.viewer.colours import THERMAL_CMAP, cmap_lut
 from fyta.viewer.fypa_copies.gl_mesh_viewer import (
     CopperDraw,
@@ -58,7 +59,28 @@ MODE_CHANGE = "change"
 CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
 #: The diverging scheme the change view opens with (0 K in the middle).
 CHANGE_CMAP = "RdBu_r"
-MODE_LABEL = {k: (title, unit) for k, _menu, title, unit in (*MODES, CHANGE_MODE)}
+#: The quantity kind (fyta.display_units) of the modes shown in the chosen units.
+MODE_KIND = {MODE_TEMPERATURE: du.TEMP, MODE_AIR: du.TEMP, MODE_CHANGE: du.DTEMP}
+
+
+class _ModeLabels:
+    """``{mode: (title, unit)}``, the unit as the units now are (°C, °F or K)."""
+
+    _fixed = {k: (title, unit) for k, _menu, title, unit in (*MODES, CHANGE_MODE)}
+
+    def __getitem__(self, mode: str) -> tuple[str, str]:
+        title, unit = self._fixed[mode]
+        kind = MODE_KIND.get(mode)
+        return (title, du.unit(kind) if kind is not None else unit)
+
+    def get(self, mode: str, default=None):
+        return self[mode] if mode in self._fixed else default
+
+    def __contains__(self, mode: object) -> bool:
+        return mode in self._fixed
+
+
+MODE_LABEL = _ModeLabels()
 _MODE_LABEL = MODE_LABEL
 
 _BOARD_RGB = "#2a2e35"     # the logo's package-body grey
@@ -237,8 +259,8 @@ class BoardView(QWidget):
         # FYPA's viewer exaggerates z tenfold for real stackups; FYTA's 3D
         # spacing is already chosen for legibility.
         self.viewer.set_vertical_exaggeration(1.0)
-        # The text chip goes top right, above the legend; the top-left
-        # corner is the editor buttons'.
+        # The text chip goes bottom right (the legend has the top right);
+        # the top-left corner is the editor buttons'.
         self.viewer.set_overlay_text_right(True)
         # FYPA's viewer starts 3D looking straight down (pitch 89 deg), which
         # hides the stack; FYTA's 3D view exists to show the stack, so its
@@ -266,7 +288,9 @@ class BoardView(QWidget):
         #: what is shown, for the overlay ("Scenario: ...").
         self.base = None
         self.source_label = ""
-        self.layer_index = 0
+        #: The Physical layers panel's active layer (stackup index), or None
+        #: when its row was clicked again to clear it (see :attr:`layer_index`).
+        self.active_layer: int | None = 0
         self.mode = MODE_TEMPERATURE
         self.copper_only = False
         self.three_d = False
@@ -294,8 +318,10 @@ class BoardView(QWidget):
         self._shown_values: np.ndarray | None = None
         self._net_index: dict[int, tuple] = {}
         #: 3D: draw the parts' bodies (from the analysis), coloured by their
-        #: temperature in the Temperature view.
+        #: temperature in the Temperature view; grey before a run.
         self.show_bodies = True
+        #: Before a run: designator -> (body, on the bottom), drawn grey in 3D.
+        self.preview_bodies: dict[str, tuple[Any, bool]] = {}
         #: Animated air particles (View > Animate Air Flow).
         self.animate_air = False
         self._particles: np.ndarray | None = None
@@ -341,8 +367,10 @@ class BoardView(QWidget):
         self.source_label = ""
         if self.mode == MODE_CHANGE:
             self.mode = MODE_TEMPERATURE
-        self.layer_index = min(self.layer_index, max(len(layers) - 1, 0))
+        if self.active_layer is not None:
+            self.active_layer = min(self.active_layer, max(len(layers) - 1, 0))
         self.part_bodies = {}
+        self.preview_bodies = {}
         self.highlight = None
         self._fields = {}
         self._trifinder = None
@@ -357,6 +385,19 @@ class BoardView(QWidget):
     def set_parts(self, bodies: dict[str, tuple[int, Any, str]]) -> None:
         self.part_bodies = bodies
         self.redraw()
+
+    def set_preview_bodies(self, bodies: dict[str, tuple[Any, bool]],
+                           redraw: bool = True) -> None:
+        """The parts' bodies drawn (grey) in 3D before a run: designator ->
+        ``(fyta.bodies.BodyShape, on the bottom)``. Redrawn only when they
+        changed (and *redraw*)."""
+        old = self.preview_bodies
+        same = (bodies.keys() == old.keys()
+                and all(bodies[d][0] is old[d][0] and bodies[d][1] == old[d][1]
+                        for d in bodies))
+        self.preview_bodies = bodies
+        if not same and redraw and self.analysis is None and self.three_d:
+            self.redraw()
 
     def replace_board(self, board) -> None:
         """The same design with other parts (placed parts added or moved):
@@ -382,42 +423,66 @@ class BoardView(QWidget):
         self._trifinder = None
         self._interp = None
         self._mesh_edge_cache = {}
-        if analysis is not None:
-            self._fields[MODE_TEMPERATURE] = analysis.result.t_nodes
         self.levels = None
         self.redraw()
         if self.animate_air:
             self.set_animate_air(True)
 
+    def units_changed(self) -> None:
+        """The units changed: temperatures are held as shown, so build them
+        again, and the colour window with them."""
+        for mode in MODE_KIND:
+            self._fields.pop(mode, None)
+        self._shown_values = None
+        self._interp = None
+        self.levels = None
+        self.redraw()
+
     def field(self, mode: str) -> np.ndarray | None:
-        """(L, N) values of *mode* (None before a run)."""
-        a = self.analysis
-        if a is None:
+        """(L, N) values of *mode* (None before a run), temperatures in the
+        chosen units (:mod:`fyta.display_units`), so the colour scale, the
+        relief and the readout all read in them."""
+        if self.analysis is None:
             return None
         if mode not in self._fields:
-            m = a.model
-            if mode == MODE_HEAT_FLOW:
-                self._fields[mode] = m.heat_flow_density(a.result)
-            elif mode == MODE_POWER:
-                self._fields[mode] = m.power_density()
-            elif mode == MODE_CHANGE:
-                d = change_field(a, self.base) if self.base is not None else None
-                if d is None:
-                    return None
-                self._fields[mode] = d
-            elif mode == MODE_AIR:
-                self._fields[mode] = air_field(a)
-            elif mode == MODE_HTC:
-                self._fields[mode] = face_field(a, a.result.h_nodes, 0.0)
-            elif mode == MODE_COPPER:
-                mesh = m.mesh
-                out = np.zeros((len(m.layers), mesh.n_nodes))
-                for li in range(len(m.layers)):
-                    cu = mesh.copper[li].astype(float)
-                    for k in range(3):
-                        np.maximum.at(out[li], mesh.tris[:, k], cu)
-                self._fields[mode] = out
+            raw = self._raw_field(mode)
+            if raw is None:
+                return None
+            kind = MODE_KIND.get(mode)
+            if kind is not None:
+                # Linear: the offset (°F, K) only where the kind has one.
+                zero = du.from_display(0.0, kind)
+                per = du.from_display(1.0, kind) - zero
+                raw = (raw - zero) / per
+            self._fields[mode] = raw
         return self._fields.get(mode)
+
+    def _raw_field(self, mode: str) -> np.ndarray | None:
+        """(L, N) values of *mode* in SI."""
+        a = self.analysis
+        assert a is not None
+        m = a.model
+        if mode == MODE_TEMPERATURE:
+            return a.result.t_nodes
+        if mode == MODE_HEAT_FLOW:
+            return m.heat_flow_density(a.result)
+        if mode == MODE_POWER:
+            return m.power_density()
+        if mode == MODE_CHANGE:
+            return change_field(a, self.base) if self.base is not None else None
+        if mode == MODE_AIR:
+            return air_field(a)
+        if mode == MODE_HTC:
+            return face_field(a, a.result.h_nodes, 0.0)
+        if mode == MODE_COPPER:
+            mesh = m.mesh
+            out = np.zeros((len(m.layers), mesh.n_nodes))
+            for li in range(len(m.layers)):
+                cu = mesh.copper[li].astype(float)
+                for k in range(3):
+                    np.maximum.at(out[li], mesh.tris[:, k], cu)
+            return out
+        return None
 
     # --- drawing ----------------------------------------------------------------------
 
@@ -479,6 +544,25 @@ class BoardView(QWidget):
         x0, y0, x1, y1 = self.outline.bounds
         return 0.08 * max(x1 - x0, y1 - y0)
 
+    @property
+    def layer_index(self) -> int:
+        """The layer the view is drawn for (the 2D field, the outlines, the
+        star, the readout): the active layer, or with none active the
+        topmost shown layer (the top when every layer is hidden)."""
+        if self.active_layer is not None:
+            return self.active_layer
+        return next((k for k in range(len(self.layers)) if self.layer_shown(k)), 0)
+
+    @layer_index.setter
+    def layer_index(self, k: int | None) -> None:
+        self.active_layer = k
+
+    def nearest_shown_layer(self, k: int) -> int | None:
+        """The shown layer nearest layer *k* in the stackup (the upper one
+        on a tie), *k* itself if shown; None when every layer is hidden."""
+        shown = [j for j in range(len(self.layers)) if self.layer_shown(j)]
+        return min(shown, key=lambda j: (abs(j - k), j)) if shown else None
+
     def layer_shown(self, k: int) -> bool:
         """Layer *k*'s eye is open."""
         return k >= len(self.layer_visible) or self.layer_visible[k]
@@ -503,9 +587,12 @@ class BoardView(QWidget):
 
     def _copper_alpha(self, k: int) -> float:
         """FYSA's base copper opacity (fysa/viewer/canvas.py layer_alpha):
-        the active layer strongest, the others half; times the layer's
-        transparency."""
-        a = 0.85 if k == self.layer_index else 0.45
+        the active layer strongest, the others half (all alike when no
+        layer is active); times the layer's transparency."""
+        if self.active_layer is None:
+            a = 0.65
+        else:
+            a = 0.85 if k == self.active_layer else 0.45
         return a * self._layer_alpha(k)
 
     def _push_copper_draws(self) -> None:
@@ -576,6 +663,7 @@ class BoardView(QWidget):
             v.set_overlay_top_right_legend([])
             v.set_overlay_top_left(f"<b>{name}</b><br>Copper. Not run yet: F5 runs.")
             self._draw_outlines(-li * dz if self.three_d else 0.0, copper=True)
+            self._draw_bodies(dz)
             if fit:
                 v.fit_to_data()
             return
@@ -643,19 +731,19 @@ class BoardView(QWidget):
             face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1 \
                 else "bottom"
             txt += (f"<br>convection off the {face} face (radiation not included); "
-                    f"highest {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm; 0 where covered")
+                    f"highest {peak:.4g} at {du.fmt_xy(hx, hy)}; 0 where covered")
         elif self.mode == MODE_AIR:
             face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1                 else "bottom"
             if face in a.result.air_c:
                 txt += (f"<br>the air over the {face} face; warmest "
-                        f"{peak:.4g} at ({hx:.1f}, {hy:.1f}) mm")
+                        f"{peak:.4g} {unit} at {du.fmt_xy(hx, hy)}")
             else:
                 txt += ("<br>the air does not warm in this run: ambient everywhere "
                         "(Conditions: moving air that warms along the board)")
         elif change:
-            txt += f"<br>largest {peak:+.3g} K at ({hx:.1f}, {hy:.1f}) mm"
+            txt += f"<br>largest {peak:+.3g} {unit} at {du.fmt_xy(hx, hy)}"
         elif self.mode != MODE_COPPER:
-            txt += f"<br>max {peak:.4g} at ({hx:.1f}, {hy:.1f}) mm"
+            txt += f"<br>max {peak:.4g} at {du.fmt_xy(hx, hy)}"
         if self.source_label:
             txt = f"<b>{self.source_label}</b><br>" + txt
         if self.three_d:
@@ -679,10 +767,10 @@ class BoardView(QWidget):
     def drawn_solids(self) -> list[tuple[str, str]]:
         """``(kind, designator)`` of each solid drawn in 3D, in the order of
         :meth:`body_triangles`' owner index: the part bodies, then the
-        heatsinks."""
+        heatsinks; before a run, the preview bodies (no heatsinks)."""
         a = self.analysis
         if a is None:
-            return []
+            return [("body", d) for d in sorted(self.preview_bodies)]
         bodies = getattr(a, "bodies", None) or {}
         sinks = getattr(getattr(a, "info", None), "sink_places", None) or {}
         return ([("body", d) for d in sorted(bodies)]
@@ -690,16 +778,25 @@ class BoardView(QWidget):
 
     def body_triangles(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
         """``(positions (3k, 3), solid index per triangle)`` of every part body
-        and heatsink of the shown analysis (:meth:`drawn_solids`), standing on
-        its mounting layer at its true height (mm): a STEP model's own
-        triangles, else the outline extruded; a sink's generated fins."""
+        and heatsink of the shown analysis (:meth:`drawn_solids`), or before a
+        run of every preview body, standing on its mounting layer at its true
+        height (mm): a STEP model's own triangles, else the outline extruded;
+        a sink's generated fins."""
         a = self.analysis
         solids = self.drawn_solids()
-        if a is None or not solids:
+        if not solids:
             return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
-        bodies = getattr(a, "bodies", None) or {}
-        sinks = a.info.sink_places
-        n_l = len(a.model.layers)
+        if a is None:
+            bodies = {d: b for d, (b, _bot) in self.preview_bodies.items()}
+            bottoms = {d for d, (_b, bot) in self.preview_bodies.items() if bot}
+            sinks = {}
+            n_l = len(self.layers or ())
+        else:
+            bodies = getattr(a, "bodies", None) or {}
+            bottoms = {r.designator for r in a.part_rows
+                       if str(r.side).upper().startswith("B")}
+            sinks = a.info.sink_places
+            n_l = len(a.model.layers)
         pos, owner = [], []
         for k, (kind, des) in enumerate(solids):
             if kind == "sink":
@@ -714,8 +811,9 @@ class BoardView(QWidget):
                 owner.append(np.full(len(tri) // 3, k))
                 continue
             b = bodies[des]
-            row = next((r for r in a.part_rows if r.designator == des), None)
-            bottom = row is not None and str(row.side).upper().startswith("B")
+            # The body knows its side; the part rows (powered parts only)
+            # cover analyses saved before it did.
+            bottom = bool(getattr(b, "bottom", False)) or des in bottoms
             if not self.layer_shown(n_l - 1 if bottom else 0):
                 continue
             base = -(n_l - 1) * dz if bottom else 0.0
@@ -738,7 +836,7 @@ class BoardView(QWidget):
         v = self.viewer
         a = self.analysis
         if not (self.three_d and self.show_bodies and not self.relief_active()
-                and a is not None and self.drawn_solids()):
+                and self.drawn_solids()):
             v.clear_overlay_fills()
             return
         pos, owner = self.body_triangles(dz)
@@ -750,7 +848,7 @@ class BoardView(QWidget):
         for k, (kind, _des) in enumerate(solids):
             if kind == "sink":
                 rgba[k] = (0.72, 0.74, 0.78, 1.0)       # bare aluminium grey
-        if self.mode == MODE_TEMPERATURE:
+        if self.mode == MODE_TEMPERATURE and a is not None:
             lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
             lo, hi = self.levels if self.levels is not None else self.data_range()
             for k, (kind, des) in enumerate(solids):
@@ -758,6 +856,7 @@ class BoardView(QWidget):
                 t = sr.t_c if sr is not None else (
                     a.result.bodies_c.get(des) if kind == "body" else None)
                 if t is not None:
+                    t = du.to_display(t, du.TEMP)
                     f = 0.0 if hi <= lo else min(max((t - lo) / (hi - lo), 0.0), 1.0)
                     rgba[k] = lut[int(round(f * 255))]
         # Shade by facing, so a box reads as a box.
@@ -1003,13 +1102,18 @@ class BoardView(QWidget):
         own = pl == self.layer_index
         z_parts = z if own or not self.three_d else -pl * self._z_spacing()
         if not self.layer_shown(self.layer_index):
-            # The active layer is hidden: the board edge and the other
-            # layers; in editor mode the parts too, to click.
+            # The active layer is hidden: the board edge, on the nearest
+            # shown layer's plane in 3D (on its own empty plane it floats
+            # away from everything drawn), and the other layers; in editor
+            # mode the parts too, to click.
+            near = self.nearest_shown_layer(self.layer_index)
+            z_edge = (-near * self._z_spacing()
+                      if self.three_d and near is not None else z)
             flat = self._layer_outlines()
+            flat.append((ring_segments(self.outline), _rgb("#e6e6e6"), z_edge))
             if self.editing:
                 flat += [(p, c, z_parts) for p, c in self._part_outline_groups(pl)]
-            self._push_outlines([(ring_segments(self.outline), _rgb("#e6e6e6"), z)],
-                                flat, relief_on)
+            self._push_outlines([], flat, relief_on)
             return
         if relief_on:
             board_e, copper_e = self._mesh_edges(self.layer_index)
@@ -1433,7 +1537,8 @@ class BoardView(QWidget):
             return
         x, y = self.pick(x, y)
         self._last_pick = (x, y)
-        bits = [f"x {x:8.2f}  y {y:8.2f} mm"]
+        bits = [f"x {du.number(x, du.LENGTH, '8.2f')}  y {du.number(y, du.LENGTH, '8.2f')} "
+                f"{du.unit(du.LENGTH)}"]
         if self.layers:
             bits.append(self.layers[self.layer_index][1])
         val = self.value_at(x, y)

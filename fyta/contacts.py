@@ -72,14 +72,16 @@ class Contact:
         return 1.0 / max(self.r_k_cm2_w * 1e-4, 1e-12)
 
     def describe(self, ambient_c: float | None = None) -> str:
+        from fyta import display_units as du
         where = (f"{self.designator}'s footprint" if self.designator else
-                 ("rectangle " + " ".join(f"{v:g}" for v in self.rect) + " mm"
+                 ("rectangle " + du.fmt_dims(self.rect, du.LENGTH, sep=" ")
                   if self.rect else "no region"))
         t = self.t_c if self.t_c is not None else ambient_c
-        ts = f"{t:g} °C" if t is not None else "ambient"
+        ts = du.fmt_g(t, du.TEMP) if t is not None else "ambient"
         if self.mode == MODE_FIXED:
             return f"{self.name}: {self.side} face, {where}, held at {ts}"
-        return (f"{self.name}: {self.side} face, {where}, {self.r_k_cm2_w:g} K·cm²/W to a "
+        return (f"{self.name}: {self.side} face, {where}, "
+                f"{du.fmt_g(self.r_k_cm2_w, du.CONTACT_RES)} to a "
                 f"chassis at {ts}")
 
 

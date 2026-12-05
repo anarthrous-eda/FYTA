@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta import display_units as du
 from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.parts import (
     FROM_USER,
@@ -51,6 +52,7 @@ from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.unit_widgets import UNIT_ROLE, UnitSpinBox, headers, item_si, unit_item
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +76,11 @@ def _header_tip(table: QTableWidget, col: int, tip: str) -> None:
 
 def _fmt(v: float | None, spec: str) -> str:
     return "" if v is None else format(v, spec)
+
+
+def _unit_text(v: float, kind: str) -> str:
+    from fyta.viewer.unit_widgets import text
+    return text(v, kind)
 
 
 class _ComboDelegate(QStyledItemDelegate):
@@ -110,14 +117,17 @@ class PartsTab(QWidget):
     #: The Auto Setup button.
     autoSetupRequested = Signal()
 
-    COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", "θJC (°C/W)",
-            "θJB (°C/W)", "θJC bot (°C/W)", "Tj max (°C)", "Heatsink",
+    #: A ``(name, kind)`` heading carries the shown unit (unit_widgets.headers).
+    COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", ("θJC", du.TRES),
+            ("θJB", du.TRES), ("θJC bot", du.TRES), ("Tj max", du.TEMP), "Heatsink",
             "Exclude", "Sources", "Notes"]
     (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HS, C_EX,
      C_SRC, C_NOTE) = range(14)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
               C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
     _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
+    #: The columns shown in the chosen units, and their kind.
+    _KIND = {C_JC: du.TRES, C_JB: du.TRES, C_JCB: du.TRES, C_TJ: du.TEMP}
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -172,7 +182,7 @@ class PartsTab(QWidget):
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         self.table = QTableWidget(0, len(self.COLS))
-        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.setHorizontalHeaderLabels(headers(self.COLS))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         _header_tip(self.table, self.C_HS,
@@ -249,6 +259,7 @@ class PartsTab(QWidget):
         self._filling = True
         self._parts = {p.designator: p for p in parts}
         t = self.table
+        t.setHorizontalHeaderLabels(headers(self.COLS))
         t.setSortingEnabled(False)
         t.setRowCount(len(parts))
         dim = QBrush(QColor(_T()["fg_dim"]))
@@ -270,7 +281,13 @@ class PartsTab(QWidget):
                     (self.C_JB, p.theta_jb, p.theta_jb_from, ".3g"),
                     (self.C_JCB, p.theta_jc_bot, p.theta_jc_bot_from, ".3g"),
                     (self.C_TJ, p.tj_max_c, p.tj_max_from, ".0f")):
-                self._value_item(r, c, _fmt(value, spec), value, origin, dim)
+                kind = self._KIND.get(c)
+                if kind is not None:
+                    self._value_item(r, c, du.number(value, kind, spec),
+                                     None if value is None else du.to_display(value, kind),
+                                     origin, dim)
+                else:
+                    self._value_item(r, c, _fmt(value, spec), value, origin, dim)
             if p.power_mode == POWER_SINKS:
                 it = t.item(r, self.C_P)
                 if it is not None:
@@ -410,10 +427,13 @@ class PartsTab(QWidget):
             if c == self.C_P and s.mode == POWER_SINKS:
                 return
             if text:
-                v = parse_quantity(text, unit)
+                kind = self._KIND.get(c)
+                v = (du.try_parse(text, kind) if kind is not None
+                     else parse_quantity(text, unit))
                 if v is None or (c == self.C_P and v < 0):
                     self.main.statusBar().showMessage(
-                        f"{des}: '{text}' is not a value in {unit}", 6000)
+                        f"{des}: '{text}' is not a value in "
+                        f"{du.unit(kind) if kind is not None else unit}", 6000)
                     self.changed.emit()     # refill: the cell goes back
                     return
                 setattr(s, name, v)
@@ -587,7 +607,7 @@ class StackupTab(QWidget):
     """The plies with the thermal material of each."""
 
     changed = Signal()
-    COLS = ["Ply", "Kind", "Thickness (mm)", "Material", "k in-plane (W/m·K)",
+    COLS = ["Ply", "Kind", ("Thickness", du.LENGTH), "Material", "k in-plane (W/m·K)",
             "k through (W/m·K)", "Source"]
     DEFAULT = "(default)"
 
@@ -604,7 +624,7 @@ class StackupTab(QWidget):
         info.setWordWrap(True)
         lay.addWidget(info)
         self.table = QTableWidget(0, len(self.COLS))
-        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.setHorizontalHeaderLabels(headers(self.COLS))
         self.table.verticalHeader().setVisible(False)
         self.table.setItemDelegateForColumn(3, _ComboDelegate(self._material_choices,
                                                               self.table))
@@ -642,14 +662,17 @@ class StackupTab(QWidget):
         plies = list(w.board.stackup.plies)
         self._plies = plies
         t = self.table
+        t.setHorizontalHeaderLabels(headers(self.COLS))
         t.setRowCount(len(plies))
         dim = QBrush(QColor(_T()["fg_dim"]))
         for r, p in enumerate(plies):
             t.setItem(r, 0, _ro(p.name))
             t.setItem(r, 1, _ro(p.kind))
-            th = QTableWidgetItem(f"{p.thickness_mm:.4f}" + (" ✎" if "thickness_mm"
-                                                              in p.overridden else ""))
-            th.setData(Qt.ItemDataRole.UserRole, p.thickness_mm)
+            shown = du.number(p.thickness_mm, du.LENGTH, ".4f")
+            th = QTableWidgetItem(shown + (" ✎" if "thickness_mm" in p.overridden else ""))
+            th.setData(Qt.ItemDataRole.UserRole, du.to_display(p.thickness_mm, du.LENGTH))
+            # What is shown stands for the exact value (not the rounded text).
+            th.setData(UNIT_ROLE, (shown, p.thickness_mm))
             t.setItem(r, 2, th)
             if p.kind == STACK_PLY_COPPER:
                 mat = _ro(cu.name)
@@ -676,7 +699,7 @@ class StackupTab(QWidget):
         n_ass = sum(1 for p in plies if p.kind != STACK_PLY_COPPER
                     and p.name not in w.project.ply_materials)
         self.summary.setText(f"{len(w.board.stackup.copper)} copper layers, "
-                             f"{w.board.stackup.total_thickness_mm:.3f} mm; "
+                             f"{du.fmt(w.board.stackup.total_thickness_mm, du.LENGTH, '.3f')}; "
                              f"{n_ass} ply material(s) on the default")
         self._filling = False
 
@@ -689,13 +712,14 @@ class StackupTab(QWidget):
             return
         ply = self._plies[r]
         if item.column() == 2:
-            try:
-                v: float | None = float(item.text().replace("✎", "").replace("mm", "")
-                                        .replace(",", ".").strip())
-            except ValueError:
-                v = None
+            raw = item.text().replace("✎", "").strip()
+            held = item.data(UNIT_ROLE)
+            v: float | None = (held[1] if isinstance(held, (tuple, list)) and raw == held[0]
+                               else du.try_parse(raw, du.LENGTH))
             if v is None or v <= 0:
-                w.statusBar().showMessage("A thickness is a positive number of mm", 6000)
+                w.statusBar().showMessage(
+                    f"A thickness is a positive number of {du.unit(du.LENGTH)} (or with its "
+                    "unit: 0.035mm, 1.4mil, 1oz)", 6000)
             else:
                 w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
                 w.board.set_stackup_overrides(w.project.stackup_overrides)
@@ -740,11 +764,16 @@ class ConditionsTab(QWidget):
 
         def spin(lo: float, hi: float, step: float, decimals: int, suffix: str,
                  tip: str) -> QDoubleSpinBox:
-            s = QDoubleSpinBox()
-            s.setRange(lo, hi)
-            s.setSingleStep(step)
-            s.setDecimals(decimals)
-            s.setSuffix(suffix)
+            """*suffix* is the unit, or a fyta.display_units kind to show in
+            the chosen units."""
+            if suffix in du.KINDS:
+                s: QDoubleSpinBox = UnitSpinBox(suffix, lo, hi, step, decimals)
+            else:
+                s = QDoubleSpinBox()
+                s.setRange(lo, hi)
+                s.setSingleStep(step)
+                s.setDecimals(decimals)
+                s.setSuffix(suffix)
             s.setToolTip(tip)
             s.setKeyboardTracking(False)
             s.valueChanged.connect(self._on_change)
@@ -760,7 +789,7 @@ class ConditionsTab(QWidget):
 
         g = QGroupBox("Surroundings")
         f = QFormLayout(g)
-        self.ambient = spin(-60, 200, 1, 1, " °C", "Air temperature far from the board; the "
+        self.ambient = spin(-60, 200, 1, 1, du.TEMP, "Air temperature far from the board; the "
                             "surroundings it radiates to are taken at the same temperature")
         f.addRow("Ambient", self.ambient)
         self.orientation = combo([("Horizontal (components up)", "horizontal"),
@@ -771,7 +800,7 @@ class ConditionsTab(QWidget):
         self.surround_same = QCheckBox("Radiate to surroundings at the ambient")
         self.surround_same.toggled.connect(self._on_change)
         f.addRow(self.surround_same)
-        self.surround = spin(-60, 300, 1, 1, " °C", "Temperature of what the board radiates "
+        self.surround = spin(-60, 300, 1, 1, du.TEMP, "Temperature of what the board radiates "
                              "to (an enclosure's walls), when not the air's")
         f.addRow("Surroundings", self.surround)
         self.altitude = spin(-400, 11000, 250, 0, " m", "Height above sea level: thinner air "
@@ -787,7 +816,7 @@ class ConditionsTab(QWidget):
                             "Natural and forced use textbook correlations (Incropera) at each "
                             "face's mean temperature; fixed uses the values below")
         f.addRow("Mode", self.h_mode)
-        self.air_speed = spin(0.05, 50, 0.5, 2, " m/s", "Free-stream air speed along the "
+        self.air_speed = spin(0.05, 50, 0.5, 2, du.SPEED, "Free-stream air speed along the "
                               "board (laminar / turbulent flat-plate correlation)")
         f.addRow("Air speed", self.air_speed)
         self.h_top = spin(0, 10000, 1, 2, " W/m²K", "Top-face convection coefficient")
@@ -807,17 +836,17 @@ class ConditionsTab(QWidget):
                                "the board sits in (speed = flow / duct area), or as a fan's "
                                "curve: the flow is where it meets the system's resistance")
         f.addRow("Air given as", self.air_input)
-        self.air_volume = spin(0.0, 100000, 5, 1, " m³/h", "Volume flow (1 CFM = 1.699 m³/h)")
+        self.air_volume = spin(0.0, 100000, 5, 1, du.FLOW, "Volume flow (1 CFM = 1.699 m³/h)")
         f.addRow("Volume flow", self.air_volume)
-        self.duct_w = spin(1, 10000, 10, 1, " mm", "The duct's width across the flow")
-        self.duct_h = spin(1, 1000, 5, 1, " mm", "The duct's height")
+        self.duct_w = spin(1, 10000, 10, 1, du.LENGTH_BIG, "The duct's width across the flow")
+        self.duct_h = spin(1, 1000, 5, 1, du.LENGTH_BIG, "The duct's height")
         row = QHBoxLayout()
         row.addWidget(self.duct_w)
         row.addWidget(QLabel("x"))
         row.addWidget(self.duct_h)
         f.addRow("Duct", row)
         self.fan = QTableWidget(0, 2)
-        self.fan.setHorizontalHeaderLabels(["Flow (m³/h)", "Pressure (Pa)"])
+        self.fan.setHorizontalHeaderLabels(headers(self.FAN_COLS))
         self.fan.verticalHeader().setVisible(False)
         self.fan.setMaximumHeight(120)
         self.fan.setToolTip("The fan's data-sheet curve: static pressure against flow, from no "
@@ -834,10 +863,10 @@ class ConditionsTab(QWidget):
         row.addWidget(b)
         row.addStretch(1)
         f.addRow("", row)
-        self.sys_dp = spin(0.01, 100000, 5, 2, " Pa", "The system's pressure drop (duct, "
+        self.sys_dp = spin(0.01, 100000, 5, 2, du.PRESSURE, "The system's pressure drop (duct, "
                            "filters, vents, boards) at the flow beside it; it rises with "
                            "the flow squared")
-        self.sys_q = spin(0.01, 100000, 5, 1, " m³/h", "The flow that pressure drop is at")
+        self.sys_q = spin(0.01, 100000, 5, 1, du.FLOW, "The flow that pressure drop is at")
         row = QHBoxLayout()
         row.addWidget(self.sys_dp)
         row.addWidget(QLabel("at"))
@@ -846,7 +875,7 @@ class ConditionsTab(QWidget):
         self.bottom_same = QCheckBox("The bottom face sees the same air")
         self.bottom_same.toggled.connect(self._on_change)
         f.addRow(self.bottom_same)
-        self.bottom_speed = spin(0.0, 50, 0.5, 2, " m/s", "Air speed under the board")
+        self.bottom_speed = spin(0.0, 50, 0.5, 2, du.SPEED, "Air speed under the board")
         f.addRow("Bottom air speed", self.bottom_speed)
         self.local_h = QCheckBox("Local coefficient along the flow (highest at the leading edge)")
         self.local_h.toggled.connect(self._on_change)
@@ -855,9 +884,9 @@ class ConditionsTab(QWidget):
                                      "air)")
         self.air_heating.toggled.connect(self._on_change)
         f.addRow(self.air_heating)
-        self.ch_top = spin(0.5, 1000, 1, 1, " mm", "Height of the air channel over the top "
+        self.ch_top = spin(0.5, 1000, 1, 1, du.LENGTH_BIG, "Height of the air channel over the top "
                            "face: to the lid, or the next card")
-        self.ch_bot = spin(0.5, 1000, 1, 1, " mm", "Height of the air channel under the "
+        self.ch_bot = spin(0.5, 1000, 1, 1, du.LENGTH_BIG, "Height of the air channel under the "
                            "bottom face")
         row = QHBoxLayout()
         row.addWidget(QLabel("top"))
@@ -865,7 +894,7 @@ class ConditionsTab(QWidget):
         row.addWidget(QLabel("bottom"))
         row.addWidget(self.ch_bot)
         f.addRow("Channel height", row)
-        self.mixing = spin(0.0, 100, 0.5, 2, " mm", "Warming air mixes sideways between strips: "
+        self.mixing = spin(0.0, 100, 0.5, 2, du.LENGTH_BIG, "Warming air mixes sideways between strips: "
                            "a plume widens as sqrt(2 x this x distance). 0: no mixing. An "
                            "assumption to tune, not a measured value")
         self.mixing.setSpecialValueText("none")
@@ -900,14 +929,14 @@ class ConditionsTab(QWidget):
                                   "the room.")
         self.enclosure.toggled.connect(self._on_change)
         f.addRow(self.enclosure)
-        self.box_l = spin(1, 5000, 10, 1, " mm", "Outside length")
-        self.box_w = spin(1, 5000, 10, 1, " mm", "Outside width")
-        self.box_h = spin(1, 5000, 5, 1, " mm", "Outside height")
+        self.box_l = spin(1, 5000, 10, 1, du.LENGTH_BIG, "Outside length")
+        self.box_w = spin(1, 5000, 10, 1, du.LENGTH_BIG, "Outside width")
+        self.box_h = spin(1, 5000, 5, 1, du.LENGTH_BIG, "Outside height")
         row = QHBoxLayout()
         for wdg in (self.box_l, QLabel("x"), self.box_w, QLabel("x"), self.box_h):
             row.addWidget(wdg)
         f.addRow("Size", row)
-        self.box_wall = spin(0.05, 50, 0.5, 2, " mm", "Wall thickness")
+        self.box_wall = spin(0.05, 50, 0.5, 2, du.LENGTH_BIG, "Wall thickness")
         self.box_k = spin(0.01, 500, 1, 2, " W/m·K", "Wall conductivity: aluminium 167 "
                           "(6061-T6), steel about 50, ABS / polycarbonate about 0.2")
         row = QHBoxLayout()
@@ -917,7 +946,7 @@ class ConditionsTab(QWidget):
         self.box_eps = spin(0.01, 1.0, 0.05, 2, "", "Emissivity of the walls, inside and out "
                             "(anodised aluminium 0.77, painted about 0.9, bare 0.05 - 0.2)")
         f.addRow("Wall emissivity", self.box_eps)
-        self.box_vent = spin(0.0, 100000, 1, 2, " m³/h", "Room air through the box (vents, a "
+        self.box_vent = spin(0.0, 100000, 1, 2, du.FLOW, "Room air through the box (vents, a "
                              "fan); 0: sealed. A fan set under Moving air also counts")
         self.box_vent.setSpecialValueText("sealed")
         f.addRow("Air through it", self.box_vent)
@@ -926,11 +955,11 @@ class ConditionsTab(QWidget):
         g = QGroupBox("Chassis contacts")
         v = QVBoxLayout(g)
         v.addWidget(QLabel("Where a board face touches a chassis, a cold plate or a gap pad: "
-                           "a rectangle (mm) or a part's footprint (a mounting hole), held at "
-                           "a temperature or joined through an area resistance (K·cm²/W, as "
-                           "gap-pad data sheets give). Blank temperature: the ambient."))
+                           "a rectangle or a part's footprint (a mounting hole), held at "
+                           "a temperature or joined through an area resistance (as gap-pad "
+                           "data sheets give). Blank temperature: the ambient."))
         self.contacts = QTableWidget(0, len(self.CONTACT_COLS))
-        self.contacts.setHorizontalHeaderLabels(self.CONTACT_COLS)
+        self.contacts.setHorizontalHeaderLabels(headers(self.CONTACT_COLS))
         self.contacts.verticalHeader().setVisible(False)
         self.contacts.setItemDelegateForColumn(
             1, _ComboDelegate(lambda _r: ["top", "bottom"], self.contacts))
@@ -978,7 +1007,7 @@ class ConditionsTab(QWidget):
         self.include_vias = QCheckBox("Model vias and plated holes as copper barrels")
         self.include_vias.toggled.connect(self._on_change)
         f.addRow(self.include_vias)
-        self.plating = spin(0.001, 0.2, 0.005, 3, " mm", "Copper wall thickness of via and "
+        self.plating = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall thickness of via and "
                             "plated-hole barrels. 25 um is assumed unless you set it: ask "
                             "the fabricator")
         f.addRow("Via plating", self.plating)
@@ -1005,7 +1034,7 @@ class ConditionsTab(QWidget):
                               "by copper share)")
         self.mesh_area.setSpecialValueText("automatic")
         f.addRow("Largest triangle", self.mesh_area)
-        self.simplify = spin(0.0, 0.5, 0.005, 3, " mm", "Copper edges are simplified by "
+        self.simplify = spin(0.0, 0.5, 0.005, 3, du.LENGTH, "Copper edges are simplified by "
                              "this much before meshing")
         f.addRow("Simplify copper by", self.simplify)
         lay.addWidget(g)
@@ -1014,8 +1043,9 @@ class ConditionsTab(QWidget):
         lay.addWidget(self.note)
         lay.addStretch(1)
 
-    CONTACT_COLS = ["Name", "Face", "Part (or blank)", "Rectangle x0 y0 x1 y1 (mm)", "Mode",
-                    "K·cm²/W", "Chassis °C"]
+    CONTACT_COLS = ["Name", "Face", "Part (or blank)", ("Rectangle x0 y0 x1 y1", du.LENGTH),
+                    "Mode", ("Area resistance", du.CONTACT_RES), ("Chassis", du.TEMP)]
+    FAN_COLS = [("Flow", du.FLOW), ("Pressure", du.PRESSURE)]
 
     def fill(self) -> None:
         w = self.main
@@ -1043,10 +1073,11 @@ class ConditionsTab(QWidget):
         self.sys_dp.setValue(s.system_dp_pa)
         self.sys_q.setValue(s.system_flow_m3_h)
         self.fan.blockSignals(True)
+        self.fan.setHorizontalHeaderLabels(headers(self.FAN_COLS))
         self.fan.setRowCount(len(s.fan_curve))
         for r, (q, pr) in enumerate(s.fan_curve):
-            self.fan.setItem(r, 0, QTableWidgetItem(f"{q:g}"))
-            self.fan.setItem(r, 1, QTableWidgetItem(f"{pr:g}"))
+            self.fan.setItem(r, 0, unit_item(q, du.FLOW))
+            self.fan.setItem(r, 1, unit_item(pr, du.PRESSURE))
         self.fan.blockSignals(False)
         self.enclosure.setChecked(s.enclosure)
         for wdg, v in ((self.box_l, s.box_l_mm), (self.box_w, s.box_w_mm),
@@ -1113,9 +1144,10 @@ class ConditionsTab(QWidget):
                     self.speed_note.setText("Give the fan's curve: at least two points.")
                     return
                 q = op.flow_m3_h
-                pre = f"The fan runs at {q:.3g} m³/h and {op.pressure_pa:.3g} Pa: "
+                pre = (f"The fan runs at {du.fmt(q, du.FLOW, '.3g')} and "
+                       f"{du.fmt(op.pressure_pa, du.PRESSURE, '.3g')}: ")
             v = q / 3600.0 / max(area, 1e-9)
-            self.speed_note.setText(f"{pre}{v:.3g} m/s in the duct")
+            self.speed_note.setText(f"{pre}{du.fmt(v, du.SPEED, '.3g')} in the duct")
         else:
             self.speed_note.setText("")
         self.h_top.setEnabled(mode == "fixed")
@@ -1181,8 +1213,10 @@ class ConditionsTab(QWidget):
             if a is None or b is None:
                 continue
             try:
-                q, p = float(a.text()), float(b.text())
+                q, p = item_si(a, du.FLOW), item_si(b, du.PRESSURE)
             except ValueError:
+                continue
+            if q is None or p is None:
                 continue
             out.append([q, p])
         return sorted(out)
@@ -1208,12 +1242,17 @@ class ConditionsTab(QWidget):
         t = self.contacts
         cs = load_contacts(s)
         t.blockSignals(True)
+        t.setHorizontalHeaderLabels(headers(self.CONTACT_COLS))
         t.setRowCount(len(cs))
         for r, c in enumerate(cs):
-            vals = [c.name, c.side, c.designator, " ".join(f"{v:g}" for v in c.rect), c.mode,
-                    f"{c.r_k_cm2_w:g}", "" if c.t_c is None else f"{c.t_c:g}"]
+            rect = QTableWidgetItem()
+            shown = " ".join(_unit_text(v, du.LENGTH) for v in c.rect)
+            rect.setText(shown)
+            rect.setData(UNIT_ROLE, (shown, list(c.rect)))
+            vals = [c.name, c.side, c.designator, rect, c.mode,
+                    unit_item(c.r_k_cm2_w, du.CONTACT_RES), unit_item(c.t_c, du.TEMP)]
             for col, v in enumerate(vals):
-                t.setItem(r, col, QTableWidgetItem(v))
+                t.setItem(r, col, v if isinstance(v, QTableWidgetItem) else QTableWidgetItem(v))
         t.blockSignals(False)
         t.resizeColumnsToContents()
 
@@ -1227,16 +1266,19 @@ class ConditionsTab(QWidget):
                 return it.text().strip() if it is not None else ""
             d: dict = {"name": cell(0) or f"Contact {r + 1}", "side": cell(1) or "bottom",
                        "designator": cell(2), "mode": cell(4) or "resistance"}
-            try:
-                rect = [float(x) for x in cell(3).replace(",", " ").split()]
-                if len(rect) == 4:
-                    d["rect"] = rect
-            except ValueError:
-                pass
-            for key, col in (("r_k_cm2_w", 5), ("t_c", 6)):
+            rect_item = t.item(r, 3)
+            held = rect_item.data(UNIT_ROLE) if rect_item is not None else None
+            if isinstance(held, (tuple, list)) and cell(3) == str(held[0]).strip():
+                rect = list(held[1])
+            else:
+                rect = [du.try_parse(x, du.LENGTH) for x in cell(3).replace(",", " ").split()]
+            if len(rect) == 4 and all(v is not None for v in rect):
+                d["rect"] = rect
+            for key, col, kind in (("r_k_cm2_w", 5, du.CONTACT_RES), ("t_c", 6, du.TEMP)):
                 try:
-                    if cell(col):
-                        d[key] = float(cell(col))
+                    v = item_si(t.item(r, col), kind)
+                    if v is not None:
+                        d[key] = v
                 except ValueError:
                     pass
             out.append(Contact.from_dict(d).to_dict())
@@ -1250,9 +1292,9 @@ class ConditionsTab(QWidget):
         r = t.rowCount()
         t.blockSignals(True)
         t.insertRow(r)
-        for col, v in enumerate([f"Contact {r + 1}", "bottom", "", "", "resistance", "1",
-                                 ""]):
-            t.setItem(r, col, QTableWidgetItem(v))
+        for col, v in enumerate([f"Contact {r + 1}", "bottom", "", "", "resistance",
+                                 unit_item(1.0, du.CONTACT_RES), ""]):
+            t.setItem(r, col, v if isinstance(v, QTableWidgetItem) else QTableWidgetItem(v))
         t.blockSignals(False)
         self._on_change()
 

@@ -810,7 +810,9 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             # The user's heat area: the body inset by the margin, evenly.
             region = heat_region(body, margin)
             if region is None:
-                info.notes.append(f"{rp.designator}: a {margin:g} mm heat margin leaves no "
+                from fyta import display_units as du
+                info.notes.append(f"{rp.designator}: a {du.fmt_g(margin, du.LENGTH)} heat "
+                                  "margin leaves no "
                                   "area inside its body; its heat goes in at its centre.")
                 region = body.centroid.buffer(1e-3)
             spread = area_weights(mesh, region)

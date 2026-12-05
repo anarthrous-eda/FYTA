@@ -8,9 +8,9 @@ transparency, wire / solid. Shift+click an eye to show only that layer;
 Shift+click it again to show the rest.
 
 FYTA's changes: rows are keyed by stackup index (the board view's
-``layer_index``); there is always an active layer, the one the 2D view
-shows and the 3D view outlines, so clicking the active row does not clear
-it; wire means the layer's copper outline in its colour instead of the
+``layer_index``); the active layer is the one the 2D view shows and the
+3D view outlines, and clicking the active row clears it, as in FYPA (the
+view then follows the topmost shown layer); wire means the layer's copper outline in its colour instead of the
 filled field.
 """
 from __future__ import annotations
@@ -81,7 +81,7 @@ class LayersPanel(QWidget):
 
     #: Visibility, transparency or wire / solid changed.
     changed = Signal()
-    #: The active layer (stackup index) changed by a click.
+    #: The active layer (stackup index) changed by a click; -1: cleared.
     activeChanged = Signal(int)
 
     def __init__(self, parent=None) -> None:
@@ -99,13 +99,13 @@ class LayersPanel(QWidget):
         self.transp: dict[int, TransparencyButton] = {}
         self.fills: dict[int, FillToggleButton] = {}
         self.items: dict[int, QListWidgetItem] = {}
-        self.active = 0
+        self.active: int | None = 0
         self._isolated_key: int | None = None
         self._all_eye: EyeButton | None = None
         self._all_transp: TransparencyButton | None = None
         self._all_fill: FillToggleButton | None = None
 
-    def set_layers(self, names: list[str], active: int = 0) -> None:
+    def set_layers(self, names: list[str], active: int | None = 0) -> None:
         """``names`` top to bottom; every layer shown, opaque and solid."""
         self.names = list(names)
         n = len(names)
@@ -116,7 +116,7 @@ class LayersPanel(QWidget):
         self.fills.clear()
         self.items.clear()
         self._isolated_key = None
-        self.active = min(max(active, 0), max(n - 1, 0))
+        self.active = None if active is None else min(max(active, 0), max(n - 1, 0))
         self._all_eye = EyeButton(visible=True, tip_show="Show every layer",
                                   tip_hide="Hide every layer")
         self._all_eye.toggled_visible.connect(self._on_all_eye)
@@ -188,7 +188,8 @@ class LayersPanel(QWidget):
         return {"hidden": [names[k] for k, on in enumerate(self.visible()) if not on],
                 "steps": {names[k]: t.step() for k, t in self.transp.items() if t.step()},
                 "wire": [names[k] for k, f in self.fills.items() if not f.isSolid()],
-                "active": names[self.active] if names else None}
+                "active": names[self.active] if names and self.active is not None
+                else None}
 
     def set_state(self, st: dict | None) -> None:
         """Restore :meth:`state` (no signals). Names the stackup no longer
@@ -208,6 +209,8 @@ class LayersPanel(QWidget):
                 pass
         if st.get("active") in index:
             self.active = index[st["active"]]
+        elif "active" in st and st["active"] is None:
+            self.active = None
         if self._all_eye is not None:
             self._all_eye.setVisibleState(any(self.visible()), emit=False)
         if self._all_fill is not None:
@@ -258,15 +261,17 @@ class LayersPanel(QWidget):
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:
         k = next((j for j, it in self.items.items() if it is item), None)
-        if k is None or k == self.active:
+        if k is None:
             return
-        self.active = k
+        # Clicking the active row again clears it (FYPA's
+        # ``_on_layer_item_clicked``).
+        self.active = None if k == self.active else k
         self._highlight()
-        self.activeChanged.emit(k)
+        self.activeChanged.emit(-1 if self.active is None else k)
 
-    def set_active(self, k: int) -> None:
-        """Make layer *k* the active one (no signal)."""
-        if k in self.items:
+    def set_active(self, k: int | None) -> None:
+        """Make layer *k* the active one, None for none (no signal)."""
+        if k is None or k in self.items:
             self.active = k
             self._highlight()
 

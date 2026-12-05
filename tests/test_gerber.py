@@ -396,3 +396,209 @@ def test_import_dialog_offscreen(x2_set, tmp_path):
     assert ProjectFile.load(out).gerber["stackup"][0]["name"] == "F.Cu"
     w.deleteLater()
     app.processEvents()
+
+
+@pytest.fixture
+def cache_root(tmp_path, monkeypatch):
+    import fyta.board
+    root = tmp_path / "cache"
+    monkeypatch.setattr(fyta.board, "_writable_cache_root", lambda: root)
+    return root
+
+
+def test_import_dialog_reads_then_saves(x2_set, tmp_path, cache_root):
+    """Save reads the files on a worker (into the design's extract cache)
+    and only then writes the design, so opening it hits the cache."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from fyta.board import load_board, project_cache_dir
+    from fyta.importers.gerber.design import EXTRACT_CACHE_NAME
+    from fyta.viewer.gerber_import import STEP_REVIEW, GerberImportWizard
+    w = GerberImportWizard(None)
+    w.files_page.add_files(list(x2_set))
+    w._go_to(1)
+    w._go_to(STEP_REVIEW)
+    target = tmp_path / "read.fyta"
+    assert w.start_save(target)
+    assert w.is_reading() and not w.next_btn.isEnabled() and not w.back_btn.isEnabled()
+    assert w.cancel_btn.text() == "Stop Reading"
+    assert w.wait_read()
+    assert w.result() == w.DialogCode.Accepted and w.saved_path == target
+    assert target.is_file() and (project_cache_dir(target) / EXTRACT_CACHE_NAME).is_file()
+    board = load_board(target)
+    assert board.extract.pcb_components
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_import_dialog_read_failure_keeps_window(x2_set, tmp_path, cache_root):
+    """A file that can't be read (gone): nothing is saved, the window stays open
+    on the Review step with the reason."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from fyta.viewer.gerber_import import STEP_REVIEW, GerberImportWizard
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    files = []
+    for p in x2_set:
+        q = bad / p.name
+        q.write_bytes(p.read_bytes())
+        files.append(q)
+    w = GerberImportWizard(None)
+    w.files_page.add_files(files)
+    w._go_to(1)
+    w._go_to(STEP_REVIEW)
+    files[0].unlink()                       # the top copper went missing
+    target = tmp_path / "bad.fyta"
+    assert w.start_save(target)
+    assert w.wait_read()
+    assert not target.exists() and w.saved_path is None
+    assert w._current == STEP_REVIEW and "Could not read" in w.message_label.text()
+    assert w.next_btn.isEnabled() and w.back_btn.isEnabled()
+    w.saved_path = target           # skip the discard question
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_import_dialog_cancel_read(x2_set, tmp_path, cache_root):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from fyta.viewer import gerber_import as gi
+    w = gi.GerberImportWizard(None)
+    w.files_page.add_files(list(x2_set))
+    w._go_to(1)
+    w._go_to(gi.STEP_REVIEW)
+    target = tmp_path / "cancel.fyta"
+    assert w.start_save(target)
+    run = w._run
+    w.cancel_read()
+    assert not w.is_reading() and "stopped" in w.message_label.text()
+    assert run.wait()
+    app.processEvents()
+    assert not target.exists() and w.saved_path is None and not gi.any_read_running()
+    w.saved_path = target
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_edit_gerber_import(x2_set, tmp_path, cache_root):
+    """The window on an existing Gerber design: its files, roles (shown as
+    from the design file) and stackup filled in; Save writes the changes
+    back and keeps the rest of the project file."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from fyta.importers.gerber import create_gerber_design
+    from fyta.importers.gerber.design import ROLE_IGNORE
+    from fyta.project_file import ProjectFile
+    from fyta.viewer.gerber_import import FROM_DESIGN, STEP_REVIEW, GerberImportWizard
+    design = create_gerber_design(x2_set, tmp_path / "edit.fyta",
+                                  stackup=[{"layer_id": 1, "name": "TOP",
+                                            "copper_thickness_mm": 0.05,
+                                            "dielectric_thickness_mm": 1.2},
+                                           {"layer_id": 32, "name": "BOT",
+                                            "copper_thickness_mm": 0.05,
+                                            "dielectric_thickness_mm": 0.0}],
+                                  board_thickness_mm=1.3)
+    pf = ProjectFile.load(design)
+    pf.dismissed_gaps = ["kept-across-edit"]
+    pf.save(design)
+
+    w = GerberImportWizard(None, edit_design=design)
+    assert w.windowTitle().startswith("Edit Gerber Import")
+    assert [p.name for p in w.files_page.files()] == [p.name for p in x2_set]
+    assert w.files_page._table.item(0, 2).text() == FROM_DESIGN
+    w._go_to(STEP_REVIEW)                      # every step is reachable at once
+    assert w._current == STEP_REVIEW and w.next_btn.text() == "Save Changes"
+    rows = w.stackup_page.values()
+    assert [r.name for r in rows] == ["TOP", "BOT"]
+    assert rows[0].copper_thickness_mm == pytest.approx(0.05)
+    assert w.stackup_page.total_thickness_mm() == pytest.approx(1.3)
+    # Drop the component layer and save.
+    w._go_to(0)
+    w.files_page.set_role(4, ROLE_IGNORE)
+    w._go_to(1)
+    w._go_to(STEP_REVIEW)
+    w._on_next()                               # no save-as question in edit mode
+    assert w.wait_read()
+    assert w.saved_path == design
+    after = ProjectFile.load(design)
+    assert after.gerber["roles"][4] == ROLE_IGNORE
+    assert after.gerber["stackup"][0]["copper_thickness_mm"] == pytest.approx(0.05)
+    assert after.dismissed_gaps == ["kept-across-edit"]
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_edit_refuses_other_designs(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from fyta.project_file import ProjectFile
+    from fyta.viewer.gerber_import import GerberImportWizard
+    p = tmp_path / "board.fyta"
+    pf = ProjectFile()
+    pf.source_kind = "altium"
+    pf.save(p)
+    with pytest.raises(ValueError):
+        GerberImportWizard(None, edit_design=p)
+
+
+def test_launcher_file_menu_imports_gerber(monkeypatch, tmp_path):
+    """The launcher's File menu has Import Gerber Files…; a saved design
+    opens in the main window."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QApplication, QMenu
+    QApplication.instance() or QApplication([])
+    from fyta.viewer import gerber_import, launcher
+    lw = launcher.LauncherWindow()
+    (act,) = [a for a in lw.findChildren(QAction) if a.text() == "Import &Gerber Files…"]
+    assert any(m.title() == "&File" and act in m.actions()
+               for m in lw.menuBar().findChildren(QMenu))
+    opened = []
+    monkeypatch.setattr(gerber_import, "import_gerber_dialog",
+                        lambda parent, start_dir="": tmp_path / "x.fyta")
+    monkeypatch.setattr(lw, "open_design", lambda p, clean=False: opened.append(p))
+    act.trigger()
+    assert opened == [tmp_path / "x.fyta"]
+    assert "*.fyta" in launcher.DESIGN_FILTER
+    lw.close()
+
+
+def test_window_edit_gerber_import(x2_set, tmp_path, cache_root, monkeypatch):
+    """File > Edit Gerber Import… is on for a Gerber design only; once the
+    window saves, the design is read again with the new Gerber section."""
+    import shutil
+
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from fyta.importers.gerber import create_gerber_design
+    from fyta.importers.gerber.design import ROLE_IGNORE, gerber_section
+    from fyta.project_file import ProjectFile
+    from fyta.viewer import gerber_import
+    from fyta.viewer.window import FytaWindow
+    d = tmp_path / "set"
+    d.mkdir()
+    files = [Path(shutil.copy(p, d / p.name)) for p in x2_set]
+    design = create_gerber_design(files, d / "board.fyta")
+    w = FytaWindow()
+    w.show()
+    assert not w.edit_gerber_act.isEnabled()
+    w.open_design(design)
+    assert w.wait_loaded(120000) and w.board is not None
+    assert w.edit_gerber_act.isEnabled()
+    n_parts = len(w.design_board.extract.pcb_components)
+    assert n_parts
+
+    def edit(parent, path):
+        roles = list(ProjectFile.load(path).gerber["roles"])
+        roles[4] = ROLE_IGNORE                 # drop the X3 component layer
+        pf = ProjectFile.load(path)
+        pf.gerber = gerber_section(files, layer_assignments=roles)
+        pf.save(path)
+        return path
+    monkeypatch.setattr(gerber_import, "edit_gerber_dialog", edit)
+    w.edit_gerber_act.trigger()
+    assert w.project.gerber["roles"][4] == ROLE_IGNORE
+    assert w.wait_loaded(120000)
+    assert ProjectFile.load(design).gerber["roles"][4] == ROLE_IGNORE
+    w.editor._baseline = None
+    w.close()

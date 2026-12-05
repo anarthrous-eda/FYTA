@@ -24,18 +24,26 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
 )
 
+from fyta import display_units as du
 from fyta import heatsinks as hsm
 from fyta.heatsinks import Heatsink
 from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
+from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox, headers, item_si, unit_item
 
 
 def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = ""
           ) -> QDoubleSpinBox:
+    """*suffix* is the unit, or a fyta.display_units kind to show in the
+    chosen units."""
+    if suffix in du.KINDS:
+        u = UnitSpinBox(suffix, lo, hi, step, dec)
+        u.setToolTip(tip)
+        u.setKeyboardTracking(False)
+        return u
     s = QDoubleSpinBox()
     s.setRange(lo, hi)
     s.setSingleStep(step)
@@ -44,6 +52,13 @@ def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = "
     s.setToolTip(tip)
     s.setKeyboardTracking(False)
     return s
+
+
+def _opt_item(it, kind: str) -> float | None:
+    try:
+        return item_si(it, kind)
+    except ValueError:
+        return None
 
 
 def _opt(text: str) -> float | None:
@@ -112,10 +127,10 @@ class HeatsinkDialog(QDialog):
 
         g = QGroupBox("Size")
         f = QFormLayout(g)
-        self.size_l = _spin(0.1, 2000, 1, 2, " mm", "Along the fins")
-        self.size_w = _spin(0.1, 2000, 1, 2, " mm", "Across the fins")
-        self.size_h = _spin(0.1, 500, 1, 2, " mm", "Overall, base included")
-        self.base = _spin(0.05, 100, 0.5, 2, " mm", "Base plate thickness")
+        self.size_l = _spin(0.1, 2000, 1, 2, du.LENGTH_BIG, "Along the fins")
+        self.size_w = _spin(0.1, 2000, 1, 2, du.LENGTH_BIG, "Across the fins")
+        self.size_h = _spin(0.1, 500, 1, 2, du.LENGTH_BIG, "Overall, base included")
+        self.base = _spin(0.05, 100, 0.5, 2, du.LENGTH_BIG, "Base plate thickness")
         for w, v in ((self.size_l, hs.length_mm), (self.size_w, hs.width_mm),
                      (self.size_h, hs.height_mm), (self.base, hs.base_mm)):
             w.setValue(v)
@@ -128,8 +143,8 @@ class HeatsinkDialog(QDialog):
         self.rotation.setValue(hs.rotation_deg)
         f.addRow("Turned", self.rotation)
         off = list(hs.offset_mm) + [0.0, 0.0]
-        self.off_x = _spin(-1000, 1000, 0.5, 2, " mm")
-        self.off_y = _spin(-1000, 1000, 0.5, 2, " mm")
+        self.off_x = _spin(-1000, 1000, 0.5, 2, du.LENGTH)
+        self.off_y = _spin(-1000, 1000, 0.5, 2, du.LENGTH)
         self.off_x.setValue(off[0])
         self.off_y.setValue(off[1])
         row = QHBoxLayout()
@@ -140,19 +155,20 @@ class HeatsinkDialog(QDialog):
 
         self.rated_box = QGroupBox("Rating")
         f = QFormLayout(self.rated_box)
-        self.theta = QLineEdit("" if hs.theta_sa is None else f"{hs.theta_sa:g}")
-        self.theta.setPlaceholderText("°C/W in still air")
+        self.theta = UnitLineEdit(du.TRES, "{unit} in still air")
+        self.theta.set_si(hs.theta_sa)
         f.addRow("θSA", self.theta)
         self.curve = QTableWidget(0, 2)
-        self.curve.setHorizontalHeaderLabels(["Air speed (m/s)", "θSA (°C/W)"])
+        self.curve.setHorizontalHeaderLabels(headers([("Air speed", du.SPEED),
+                                                      ("θSA", du.TRES)]))
         self.curve.verticalHeader().setVisible(False)
         self.curve.setMaximumHeight(130)
         for sp, th in hs.curve:
-            self._curve_row(f"{sp:g}", f"{th:g}")
+            self._curve_row(sp, th)
         f.addRow("Curve", self.curve)
         row = QHBoxLayout()
         b = QPushButton("Add Point")
-        b.clicked.connect(lambda: self._curve_row("", ""))
+        b.clicked.connect(lambda: self._curve_row(None, None))
         row.addWidget(b)
         b = QPushButton("Remove Point")
         b.clicked.connect(lambda: self.curve.removeRow(self.curve.currentRow()))
@@ -166,7 +182,7 @@ class HeatsinkDialog(QDialog):
         self.fin_count = QSpinBox()
         self.fin_count.setRange(1, 500)
         self.fin_count.setValue(hs.fin_count)
-        self.fin_t = _spin(0.05, 20, 0.1, 2, " mm")
+        self.fin_t = _spin(0.05, 20, 0.1, 2, du.LENGTH_BIG)
         self.fin_t.setValue(hs.fin_thickness_mm)
         self.pins_x = QSpinBox()
         self.pins_x.setRange(1, 200)
@@ -174,7 +190,7 @@ class HeatsinkDialog(QDialog):
         self.pins_y = QSpinBox()
         self.pins_y.setRange(1, 200)
         self.pins_y.setValue(hs.pins_y)
-        self.pin_d = _spin(0.1, 50, 0.1, 2, " mm")
+        self.pin_d = _spin(0.1, 50, 0.1, 2, du.LENGTH_BIG)
         self.pin_d.setValue(hs.pin_diameter_mm)
         self.fin_rows = [("Fins", self.fin_count), ("Fin thickness", self.fin_t)]
         self.pin_rows = [("Pins along", self.pins_x), ("Pins across", self.pins_y),
@@ -216,19 +232,20 @@ class HeatsinkDialog(QDialog):
         self.tim_lib = QComboBox()
         self.tim_lib.addItem("Pick a material…", None)
         for name, e in hsm.interfaces().items():
-            self.tim_lib.addItem(f"{name} ({e['r_k_cm2_w']:g} K·cm²/W)", name)
+            self.tim_lib.addItem(f"{name} ({du.fmt_g(e['r_k_cm2_w'], du.CONTACT_RES)})", name)
         self.tim_lib.setToolTip("Interface materials with their data sheets' resistance "
                                 "(fyta/data/materials.json)")
         self.tim_lib.activated.connect(self._on_tim_library)
         f.addRow("Library", self.tim_lib)
-        self.tim_r = QLineEdit("" if hs.tim_r_c_w is None else f"{hs.tim_r_c_w:g}")
-        self.tim_r.setPlaceholderText("°C/W (or give the material below)")
+        self.tim_r = UnitLineEdit(du.TRES, "{unit} (or give the material below)")
+        self.tim_r.set_si(hs.tim_r_c_w)
         f.addRow("Resistance", self.tim_r)
-        self.tim_area = QLineEdit("" if hs.tim_r_k_cm2_w is None else f"{hs.tim_r_k_cm2_w:g}")
-        self.tim_area.setPlaceholderText("K·cm²/W, over the contact area")
+        self.tim_area = UnitLineEdit(du.CONTACT_RES, "{unit}, over the contact area")
+        self.tim_area.set_si(hs.tim_r_k_cm2_w)
         f.addRow("Area resistance", self.tim_area)
-        self.tim_t = QLineEdit("" if hs.tim_thickness_mm is None else f"{hs.tim_thickness_mm:g}")
-        self.tim_t.setPlaceholderText(f"mm (blank: {hsm.DEFAULT_TIM_MM:g} assumed)")
+        self.tim_t = UnitLineEdit(
+            du.LENGTH, f"{{unit}} (blank: {du.fmt_g(hsm.DEFAULT_TIM_MM, du.LENGTH)} assumed)")
+        self.tim_t.set_si(hs.tim_thickness_mm)
         self.tim_k = QLineEdit("" if hs.tim_k is None else f"{hs.tim_k:g}")
         self.tim_k.setPlaceholderText(f"W/m·K (blank: {hsm.DEFAULT_TIM_K:g} assumed)")
         f.addRow("Thickness", self.tim_t)
@@ -276,11 +293,11 @@ class HeatsinkDialog(QDialog):
 
     # --- reading the form -----------------------------------------------------------
 
-    def _curve_row(self, a: str, b: str) -> None:
+    def _curve_row(self, speed: float | None, theta: float | None) -> None:
         r = self.curve.rowCount()
         self.curve.insertRow(r)
-        self.curve.setItem(r, 0, QTableWidgetItem(a))
-        self.curve.setItem(r, 1, QTableWidgetItem(b))
+        self.curve.setItem(r, 0, unit_item(speed, du.SPEED))
+        self.curve.setItem(r, 1, unit_item(theta, du.TRES))
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
@@ -296,12 +313,12 @@ class HeatsinkDialog(QDialog):
         curve = []
         for r in range(self.curve.rowCount()):
             a, b = self.curve.item(r, 0), self.curve.item(r, 1)
-            sp, th = _opt(a.text() if a else ""), _opt(b.text() if b else "")
+            sp, th = _opt_item(a, du.SPEED), _opt_item(b, du.TRES)
             if sp is not None and th is not None and sp >= 0 and th > 0:
                 curve.append([sp, th])
         hs = Heatsink(
             kind=str(self.kind.currentData()), mount=str(self.mount.currentData()),
-            theta_sa=_opt(self.theta.text()), curve=sorted(curve),
+            theta_sa=self.theta.si_or_none(), curve=sorted(curve),
             length_mm=self.size_l.value(), width_mm=self.size_w.value(),
             height_mm=self.size_h.value(), base_mm=self.base.value(),
             fin_count=self.fin_count.value(), fin_thickness_mm=self.fin_t.value(),
@@ -310,13 +327,13 @@ class HeatsinkDialog(QDialog):
             offset_mm=[self.off_x.value(), self.off_y.value()]
             if (self.off_x.value() or self.off_y.value()) else [],
             material=str(self.material.currentData()), finish=str(self.finish.currentData()),
-            ducted=self.ducted.isChecked(), tim_r_c_w=_opt(self.tim_r.text()),
-            tim_thickness_mm=_opt(self.tim_t.text()), tim_k=_opt(self.tim_k.text()),
+            ducted=self.ducted.isChecked(), tim_r_c_w=self.tim_r.si_or_none(),
+            tim_thickness_mm=self.tim_t.si_or_none(), tim_k=_opt(self.tim_k.text()),
             step_model=self.step.text().strip() or None, label=self.label.text().strip(),
             also_on=[x.strip() for x in self.also_on.text().replace(";", ",").split(",")
                      if x.strip()],
             natural_factor=self.nat.value(), base_k=_opt(self.base_k.text()),
-            tim_r_k_cm2_w=_opt(self.tim_area.text()), library=self.library_name)
+            tim_r_k_cm2_w=self.tim_area.si_or_none(), library=self.library_name)
         return hs
 
     def _set_from(self, hs: Heatsink) -> None:
@@ -329,10 +346,10 @@ class HeatsinkDialog(QDialog):
         self.fin_count.setValue(max(hs.fin_count, 1))
         self.pins_x.setValue(hs.pins_x)
         self.pins_y.setValue(hs.pins_y)
-        self.theta.setText("" if hs.theta_sa is None else f"{hs.theta_sa:g}")
+        self.theta.set_si(hs.theta_sa)
         self.curve.setRowCount(0)
         for sp, th in hs.curve:
-            self._curve_row(f"{sp:g}", f"{th:g}")
+            self._curve_row(sp, th)
         self.material.setCurrentIndex(max(self.material.findData(hs.material), 0))
         self.finish.setCurrentIndex(max(self.finish.findData(hs.finish), 0))
         if hs.step_model:
@@ -358,8 +375,8 @@ class HeatsinkDialog(QDialog):
         entry = hsm.interfaces().get(name) if name else None
         if entry is None:
             return
-        self.tim_r.setText("")
-        self.tim_area.setText(f"{entry['r_k_cm2_w']:g}")
+        self.tim_r.set_si(None)
+        self.tim_area.set_si(float(entry["r_k_cm2_w"]))
 
     def _read_step(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
@@ -403,16 +420,17 @@ class HeatsinkDialog(QDialog):
         still = hsm.theta_sa(hs, dt_k=40.0, ambient_c=st.ambient_c,
                              air=hsm.AirState(base_vertical=vertical, p_ratio=p,
                                               radiation=st.radiation))
-        out = f"θSA <b>{still:.3g} °C/W</b> in still air at a 40 K rise"
+        rise = du.fmt(40.0, du.DTEMP, ".0f")
+        out = f"θSA <b>{du.fmt(still, du.TRES, '.3g')}</b> in still air at a {rise} rise"
         if st.h_mode == "forced":
             moving = hsm.theta_sa(hs, dt_k=40.0, ambient_c=st.ambient_c,
                                   air=hsm.AirState(speed_m_s=st.top_speed_m_s, forced=True,
                                                    base_vertical=vertical, p_ratio=p,
                                                    radiation=st.radiation))
-            out += (f", <b>{moving:.3g} °C/W</b> at {st.top_speed_m_s:.3g} m/s along the "
-                    "fins")
+            out += (f", <b>{du.fmt(moving, du.TRES, '.3g')}</b> at "
+                    f"{du.fmt(st.top_speed_m_s, du.SPEED, '.3g')} along the fins")
         r_tim = hsm.interface_resistance(hs, min(hs.base_area_mm2, 100.0))
-        out += (f". Interface about {r_tim:.3g} °C/W over 1 cm²"
+        out += (f". Interface about {du.fmt(r_tim, du.TRES, '.3g')} over 1 cm²"
                 + (" (assumed)" if hs.tim_assumed else "") + ".")
         if hs.kind != hsm.KIND_RATED:
             out += (" Computed from textbook correlations: check against the sink's data "

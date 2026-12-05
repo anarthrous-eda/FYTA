@@ -3,8 +3,10 @@
 # (GerberImportWizard) at commit e37b443. Changes: FYTA's roles (X3 component
 # layers, the job file) and their source shown; roles pre-filled from the job
 # file and the X2 file functions, the stackup from the job file; an Add
-# Folder... button; the last step saves the Gerber design (.fyta) instead of
-# importing in the window; FYTA's theme. AGPL-3.0-or-later; see NOTICE.
+# Folder... button; the last step reads the files (as FYPA's import does, with
+# its progress on the page) and then saves the Gerber design (.fyta); the
+# window can also edit an existing Gerber design; FYTA's theme.
+# AGPL-3.0-or-later; see NOTICE.
 """The Import Gerber Files window.
 
 One window with the steps listed down the left and the current step on the
@@ -17,10 +19,18 @@ right, as FYPA's:
 2. **Stackup** - copper and dielectric thickness per copper layer,
    pre-filled from the job file's material stackup when there is one.
 3. **Review & save** - a summary; Save asks where to write the Gerber
-   design (``.fyta``) and writes it
-   (:func:`fyta.importers.gerber.design.create_gerber_design`).
+   design (``.fyta``), then reads the Gerber files with the progress on the
+   page (:func:`fyta.importers.gerber.design.extract_gerber_design`, into
+   the design's extract cache, so opening it afterwards is quick). Only
+   when they read cleanly is the design written
+   (:func:`fyta.importers.gerber.design.save_gerber_design`). A failed or
+   cancelled read leaves the window open with everything as it was.
 
-Entry point: :func:`import_gerber_dialog`.
+With ``edit_design`` the window opens on an existing Gerber design, its
+files, roles and stackup filled in, and Save writes the changes back to it
+(its part setups and settings are kept).
+
+Entry points: :func:`import_gerber_dialog`, :func:`edit_gerber_dialog`.
 """
 from __future__ import annotations
 
@@ -29,7 +39,7 @@ import logging
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -44,6 +54,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QTableWidget,
@@ -52,22 +63,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta import display_units as du
 from fyta.importers.gerber.design import (
     COPPER_WEIGHTS,
     ROLE_JOB,
     ROLE_LABELS,
     Classified,
     MappingCheck,
+    SOURCE_KIND,
     classify_paths,
-    create_gerber_design,
     default_layer_name,
     default_stackup,
+    design_path_for,
+    gerber_section,
     role_label,
+    save_gerber_design,
     validate_mapping,
 )
 from fyta.importers.gerber.extract import GerberStackupLayer
 from fyta.importers.gerber.jobfile import DEFAULT_BOARD_MM, JobFile, read_job_file
 from fyta.viewer.fypa_copies.theme import _file_dialog_options, _T
+from fyta.viewer.unit_widgets import UnitSpinBox, headers
 
 log = logging.getLogger(__name__)
 
@@ -81,8 +97,11 @@ _STEPS = (
     ("Stackup",
      "Set the copper and dielectric thickness of each copper layer."),
     ("Review & save",
-     "Check the summary, then save the Gerber design. You can still go back."),
+     "Check the summary, then save: FYTA reads the files first. You can still go back."),
 )
+
+#: Where a role filled in from an existing Gerber design came from.
+FROM_DESIGN = "design file"
 
 #: File-picker filter for Add Files...
 GERBER_FILE_FILTER: str = (
@@ -296,6 +315,25 @@ class GerberFilesPage(QWidget):
         combo = self._combos[row]
         combo.setCurrentIndex(combo.findData(role))
 
+    def preset(self, files: list[Path], roles: list[int], source: str = FROM_DESIGN) -> None:
+        """Fill the list with ``files`` and their ``roles`` as given (an
+        existing Gerber design's), each shown as read from ``source`` and
+        kept when more files are added."""
+        self.add_files(list(files))
+        by_key = {_path_key(Path(p)): r for p, r in zip(files, roles, strict=True)}
+        for row, path in enumerate(self._files):
+            role = by_key.get(_path_key(path))
+            if role is None:
+                continue
+            self._set_row(row, Classified(path, role, source))
+            self._touched.add(row)
+            if role == ROLE_JOB:
+                try:
+                    self.job = read_job_file(path)
+                except ValueError as e:
+                    self._set_notice(str(e))
+        self.changed.emit()
+
     def _set_notice(self, text: str) -> None:
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
@@ -380,6 +418,8 @@ class GerberStackupPage(QWidget):
         self._building = False
         self._job: JobFile | None = None
         self._from_job = False
+        #: Rows from an existing Gerber design (:meth:`preset`), by layer id.
+        self._preset: dict[int, GerberStackupLayer] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -388,11 +428,7 @@ class GerberStackupPage(QWidget):
         layout.addWidget(self.intro)
 
         header = QFormLayout()
-        self._total_spin = QDoubleSpinBox(self)
-        self._total_spin.setRange(0.1, 50.0)
-        self._total_spin.setDecimals(3)
-        self._total_spin.setSingleStep(0.1)
-        self._total_spin.setSuffix(" mm")
+        self._total_spin = UnitSpinBox(du.LENGTH, 0.1, 50.0, 0.1, 3, self)
         self._total_spin.setValue(DEFAULT_BOARD_MM)
         self._total_spin.valueChanged.connect(self._emit_changed)
         header.addRow("Total board thickness:", self._total_spin)
@@ -407,16 +443,28 @@ class GerberStackupPage(QWidget):
         layout.addLayout(header)
 
         self._table = QTableWidget(0, 4, self)
-        self._table.setHorizontalHeaderLabels(
-            ["Layer", "Name", "Copper (mm)", "Dielectric below (mm)"])
+        self._table.setHorizontalHeaderLabels(headers(
+            ["Layer", "Name", ("Copper", du.LENGTH), ("Dielectric below", du.LENGTH)]))
         self._table.verticalHeader().setVisible(False)
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._table.itemChanged.connect(self._emit_changed)
         layout.addWidget(self._table, 1)
         self._set_intro()
 
+    def preset(self, rows: list[GerberStackupLayer], board_thickness_mm: float | None) -> None:
+        """Offer ``rows`` (an existing Gerber design's stackup) for their
+        layers, ahead of the job file's and the defaults."""
+        self._preset = {r.layer_id: r for r in rows}
+        if board_thickness_mm:
+            self._total_spin.setValue(float(board_thickness_mm))
+        self._built = False
+
     def _set_intro(self) -> None:
-        if self._from_job and self._job is not None:
+        if self._preset and not self._from_job:
+            self.intro.setText(
+                "The stackup saved with the design. Change any value; they only need to be "
+                "in the right ballpark.")
+        elif self._from_job and self._job is not None:
             self.intro.setText(
                 f"Filled in from the job file {self._job.path.name}. Check the values; "
                 "they only need to be in the right ballpark.")
@@ -424,8 +472,8 @@ class GerberStackupPage(QWidget):
             self.intro.setText(
                 "These Gerber files don't give the stackup. Enter the copper thickness "
                 "and the dielectric below each layer. Defaults assume 1 oz copper and a "
-                "1.6 mm board split evenly across the dielectrics; they only need to be "
-                "in the right ballpark.")
+                f"{du.fmt_g(DEFAULT_BOARD_MM, du.LENGTH)} board split evenly across the "
+                "dielectrics; they only need to be in the right ballpark.")
 
     def layer_ids(self) -> list[int]:
         return list(self._layer_ids)
@@ -439,7 +487,7 @@ class GerberStackupPage(QWidget):
         if job is not self._job:
             self._job = job
             self._built = False
-            if job is not None and job.board_thickness_mm:
+            if job is not None and job.board_thickness_mm and not self._preset:
                 self._total_spin.setValue(job.board_thickness_mm)
 
     def set_layers(self, ordered_layer_ids: list[int]) -> None:
@@ -449,7 +497,9 @@ class GerberStackupPage(QWidget):
         keep = {L.layer_id: L for L in self.values()} if self._built else {}
         rows = {r.layer_id: r for r in default_stackup(
             ordered, self._job, float(self._total_spin.value()), self._weight_mm())}
+        preset = {} if keep else self._preset
         self._from_job = (self._job is not None and not keep
+                          and not any(lid in preset for lid in ordered)
                           and len(self._job.copper) == len(ordered))
         self._building = True
         try:
@@ -457,24 +507,16 @@ class GerberStackupPage(QWidget):
             self._layer_ids = ordered
             self._table.setRowCount(len(ordered))
             for row, lid in enumerate(ordered):
-                src = keep.get(lid) or rows[lid]
+                src = keep.get(lid) or preset.get(lid) or rows[lid]
                 item = QTableWidgetItem(role_label(lid))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self._table.setItem(row, 0, item)
                 self._table.setItem(row, 1, QTableWidgetItem(src.name))
-                cu = QDoubleSpinBox(self)
-                cu.setRange(0.001, 1.0)
-                cu.setDecimals(4)
-                cu.setSingleStep(0.005)
-                cu.setSuffix(" mm")
+                cu = UnitSpinBox(du.LENGTH, 0.001, 1.0, 0.005, 4, self)
                 cu.setValue(src.copper_thickness_mm)
                 cu.valueChanged.connect(self._emit_changed)
                 self._table.setCellWidget(row, 2, cu)
-                di = QDoubleSpinBox(self)
-                di.setRange(0.0, 50.0)
-                di.setDecimals(3)
-                di.setSingleStep(0.05)
-                di.setSuffix(" mm")
+                di = UnitSpinBox(du.LENGTH, 0.0, 50.0, 0.05, 3, self)
                 di.setValue(src.dielectric_thickness_mm)
                 if row == len(ordered) - 1:
                     di.setValue(0.0)
@@ -551,24 +593,149 @@ class GerberStackupPage(QWidget):
         total = self.total_thickness_mm()
         if abs(summed - total) <= 0.1:
             return None
-        return (f"Copper + dielectric add up to {summed:.3f} mm, but the total board "
-                f"thickness is {total:.3f} mm. That's fine for an asymmetric stackup or "
+        return (f"Copper + dielectric add up to {du.fmt(summed, du.LENGTH, '.3f')}, but the "
+                f"total board thickness is {du.fmt(total, du.LENGTH, '.3f')}. That's fine for an asymmetric stackup or "
                 "thick soldermask; otherwise click Apply weight + re-distribute "
                 "dielectric.")
+
+
+# --- reading the files ----------------------------------------------------------
+
+#: Every read whose thread is still running, kept until it ends so the
+#: thread isn't destroyed under it (a cancelled read winds down after its
+#: window has let it go).
+_live_runs: set[GerberReadRun] = set()
+
+
+class _ReadWorker(QObject):
+    stage = Signal(str)
+    substage = Signal(str)
+    done = Signal(object)      # the ExtractedProject
+    failed = Signal(str)
+
+    def __init__(self, target: Path, g: dict) -> None:
+        super().__init__()
+        self.target = target
+        self.g = g
+
+    def run(self) -> None:
+        from fyta.board import project_cache_dir
+        from fyta.importers.gerber.design import extract_gerber_design
+
+        def cb(stage=None, substage=None) -> None:
+            if stage:
+                self.stage.emit(str(stage))
+            if substage is not None:
+                self.substage.emit(str(substage))
+        try:
+            self.stage.emit("Reading the Gerber files…")
+            proj = extract_gerber_design(self.target, self.g,
+                                         cache_dir=project_cache_dir(self.target),
+                                         progress_cb=cb)
+            if not proj.enabled_copper_layer_ids():
+                raise ValueError("No copper was read from the copper layers.")
+        except Exception as e:  # noqa: BLE001 - reported on the page
+            log.warning("Reading the Gerber files failed: %s", e)
+            self.failed.emit(f"{type(e).__name__}: {e}" if not isinstance(
+                e, (ValueError, FileNotFoundError, OSError)) else str(e))
+            return
+        self.done.emit(proj)
+
+
+class GerberReadRun(QObject):
+    """One read of a Gerber design's files on a worker thread
+    (:func:`fyta.importers.gerber.design.extract_gerber_design`), writing
+    the design's extract cache. :meth:`cancel` stops the render of the
+    copper layers and drops the outcome; the thread winds down by itself."""
+
+    stage = Signal(str)
+    substage = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, target: Path, g: dict) -> None:
+        super().__init__()
+        self.cancelled = False
+        self.finished = False
+        self._thread = QThread()
+        self._worker = _ReadWorker(target, g)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.stage.connect(self._on_stage)
+        self._worker.substage.connect(self._on_substage)
+        self._worker.done.connect(self._on_done)
+        self._worker.failed.connect(self._on_failed)
+        # Direct: the worker ends its own thread's loop (quit is thread-safe),
+        # so the thread ends even while the GUI thread is busy or waiting.
+        direct = Qt.ConnectionType.DirectConnection
+        self._worker.done.connect(self._thread.quit, direct)
+        self._worker.failed.connect(self._thread.quit, direct)
+        self._thread.finished.connect(self._on_thread_finished)
+
+    def start(self) -> None:
+        _live_runs.add(self)
+        self._thread.start()
+
+    def is_running(self) -> bool:
+        return not self.finished
+
+    def wait(self, ms: int = 300000) -> bool:
+        """Block until the thread ends (tests); True when it did."""
+        return self.finished or self._thread.wait(ms)
+
+    def cancel(self) -> None:
+        if self.finished or self.cancelled:
+            return
+        from fyta.importers.gerber.extract import cancel_active_gerber_pool
+        self.cancelled = True
+        cancel_active_gerber_pool()
+
+    def _on_stage(self, s: str) -> None:
+        if not self.cancelled:
+            self.stage.emit(s)
+
+    def _on_substage(self, s: str) -> None:
+        if not self.cancelled:
+            self.substage.emit(s)
+
+    def _on_done(self, proj) -> None:
+        if not self.cancelled:
+            self.done.emit(proj)
+
+    def _on_failed(self, msg: str) -> None:
+        if not self.cancelled:
+            self.failed.emit(msg)
+
+    def _on_thread_finished(self) -> None:
+        self.finished = True
+        _live_runs.discard(self)
+        self._worker.deleteLater()
+        self._thread.deleteLater()
+
+
+def any_read_running() -> bool:
+    """A read still running, a cancelled one winding down included."""
+    return any(r.is_running() for r in _live_runs)
 
 
 # --- the window ---------------------------------------------------------------
 
 class GerberImportWizard(QDialog):
-    def __init__(self, parent=None, *, start_dir: str = "", dialog_options=None) -> None:
+    def __init__(self, parent=None, *, start_dir: str = "", dialog_options=None,
+                 edit_design: Path | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Import Gerber Files")
         self.resize(940, 580)
         self.saved_path: Path | None = None
+        self.edit_design = Path(edit_design) if edit_design is not None else None
+        self.setWindowTitle("Import Gerber Files" if self.edit_design is None
+                            else f"Edit Gerber Import -- {self.edit_design.name}")
         self._current = STEP_FILES
         self._furthest = STEP_FILES
         self._dialog_options = dialog_options
         self._start_dir = start_dir
+        self._run: GerberReadRun | None = None
+        self._stage_text = ""
+        self._substage_text = ""
         t = _T()
         self._t = t
 
@@ -608,6 +775,15 @@ class GerberImportWizard(QDialog):
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         rl.addWidget(self.summary_label)
         rl.addStretch(1)
+        self.progress_label = QLabel(self.review_page)
+        self.progress_label.setWordWrap(True)
+        self.progress_label.hide()
+        rl.addWidget(self.progress_label)
+        self.progress_bar = QProgressBar(self.review_page)
+        self.progress_bar.setRange(0, 0)          # busy: the stages aren't counted
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.hide()
+        rl.addWidget(self.progress_bar)
 
         self.pages = QStackedWidget(self)
         for page in (self.files_page, self.stackup_page, self.review_page):
@@ -633,7 +809,7 @@ class GerberImportWizard(QDialog):
         for b in (self.cancel_btn, self.back_btn, self.next_btn):
             b.setAutoDefault(False)
             b.setDefault(False)
-        self.cancel_btn.clicked.connect(self.reject)
+        self.cancel_btn.clicked.connect(self._on_cancel_clicked)
         self.back_btn.clicked.connect(lambda: self._go_to(self._current - 1))
         self.next_btn.clicked.connect(self._on_next)
         buttons = QHBoxLayout()
@@ -650,7 +826,39 @@ class GerberImportWizard(QDialog):
         self.files_page.changed.connect(self._refresh)
         self.stackup_page.changed.connect(self._refresh)
         self._review_msg = ""
+        if self.edit_design is not None:
+            self._load_design(self.edit_design)
         self._show_step(STEP_FILES)
+
+    def _load_design(self, design: Path) -> None:
+        """Fill the pages from the Gerber design ``design``."""
+        from fyta.importers.gerber.design import _stackup_rows
+        from fyta.project_file import ProjectFile
+        pf = ProjectFile.load(design)
+        if pf.source_kind != SOURCE_KIND:
+            raise ValueError(f"{design.name} is not a Gerber design.")
+        g = pf.gerber or {}
+        files = [Path(f) for f in g.get("files") or ()]
+        roles = [int(r) for r in g.get("roles") or ()]
+        if len(roles) != len(files):
+            roles = []
+        here = [i for i, f in enumerate(files) if f.is_file()]
+        gone = [files[i].name for i in range(len(files)) if i not in here]
+        self.files_page.start_dir = str(design.parent)
+        if roles:
+            self.files_page.preset([files[i] for i in here], [roles[i] for i in here])
+        else:
+            self.files_page.add_files([files[i] for i in here])
+        if gone:
+            self.files_page._set_notice(
+                f"{len(gone)} file(s) the design names are gone and were left out: "
+                f"{', '.join(gone)}. Add them again from where they are now.")
+        try:
+            rows = _stackup_rows(g.get("stackup") or ())
+        except (KeyError, TypeError, ValueError):
+            rows = []
+        self.stackup_page.preset(rows, g.get("board_thickness_mm"))
+        self._furthest = STEP_REVIEW if self.files_page.check().ok else STEP_FILES
 
     # --- summary -------------------------------------------------------------
 
@@ -661,7 +869,7 @@ class GerberImportWizard(QDialog):
         rows = []
         for lid in chk.ordered_copper:
             L = stack.get(lid)
-            thick = f"{L.copper_thickness_mm:.4g} mm copper" if L is not None else ""
+            thick = f"{du.fmt_g(L.copper_thickness_mm, du.LENGTH)} copper" if L is not None else ""
             rows.append(
                 f"<tr><td style='padding:1px 14px 1px 0;'>{html.escape(role_label(lid))}"
                 f"</td><td style='padding:1px 14px 1px 0;'>"
@@ -683,8 +891,8 @@ class GerberImportWizard(QDialog):
             f"{names([chk.component_top, chk.component_bot])}<br>",
             f"<b>Job file:</b> {names([chk.job])}<br>",
             f"<b>Ignored:</b> {len(chk.ignored)} file(s)<br>",
-            f"<b>Board thickness:</b> {total:.3f} mm "
-            f"(stated {self.stackup_page.total_thickness_mm():.3f} mm)",
+            f"<b>Board thickness:</b> {du.fmt(total, du.LENGTH, '.3f')} "
+            f"(stated {du.fmt(self.stackup_page.total_thickness_mm(), du.LENGTH, '.3f')})",
             "<p style='margin:10px 0 2px 0;'>Parts, pads and nets are read from the "
             "files' Gerber X2 / X3 attributes when the design is opened.</p>",
         ]
@@ -783,28 +991,158 @@ class GerberImportWizard(QDialog):
         self.message_label.setText(msg)
         self.message_label.setVisible(bool(msg))
 
-        self.back_btn.setEnabled(step > 0)
+        running = self.is_reading()
+        self.step_list.setEnabled(not running)
+        self.back_btn.setEnabled(step > 0 and not running)
         if step == STEP_REVIEW:
-            self.next_btn.setText("Save Design...")
-            self.next_btn.setEnabled(self._can_reach(step))
+            self.next_btn.setText("Save Design..." if self.edit_design is None
+                                  else "Save Changes")
+            self.next_btn.setEnabled(self._can_reach(step) and not running)
         else:
             self.next_btn.setText("Next >")
             self.next_btn.setEnabled(not problems)
+        self.cancel_btn.setText("Stop Reading" if running else "Cancel")
 
     def _on_step_clicked(self, step: int) -> None:
-        if step != self._current:
+        if step != self._current and not self.is_reading():
             self._go_to(step)
         self.step_list.setCurrentRow(self._current)
 
     def _on_next(self) -> None:
+        if self.is_reading():
+            return
         if self._current != STEP_REVIEW:
             self._go_to(self._current + 1)
             return
-        target = self._ask_save_path()
-        if target is not None and self.write_design(target) is not None:
-            self.accept()
+        target = self.edit_design if self.edit_design is not None else self._ask_save_path()
+        if target is not None:
+            self.start_save(target)
 
-    # --- saving ------------------------------------------------------------------
+    # --- reading, then saving ----------------------------------------------------
+
+    def is_reading(self) -> bool:
+        return self._run is not None
+
+    def section(self) -> dict:
+        """The ``gerber`` section for what the pages hold
+        (:func:`fyta.importers.gerber.design.gerber_section`); ValueError
+        when it can't be made."""
+        chk = self.files_page.check()
+        return gerber_section(
+            self.files_page.files(),
+            layer_assignments=[r for _p, r in self.files_page.assignments()],
+            stackup=self.stackup_page.values(),
+            board_thickness_mm=self.stackup_page.total_thickness_mm(),
+            soldermask_mm=self.stackup_page.soldermask_mm() if chk.job else None)
+
+    def _say_error(self, head: str, msg: str) -> None:
+        self._review_msg = (f"<span style='color:{self._t['err']};'><b>{html.escape(head)}"
+                            f"</b> {html.escape(msg)}</span>")
+        self._refresh()
+
+    def start_save(self, target: Path) -> bool:
+        """Read the files into ``target``'s extract cache on a worker
+        thread; when they read cleanly, write the design there and close
+        (accept). False when the read could not start (the reason is on
+        the page)."""
+        if self.is_reading():
+            return False
+        target = design_path_for(target)
+        if (self.edit_design is None or target.resolve() != self.edit_design.resolve()) \
+                and target.is_file():
+            from fyta.project_file import ProjectFile
+            try:
+                kind = ProjectFile.load(target).source_kind
+            except (OSError, ValueError):
+                kind = None
+            if kind != SOURCE_KIND:
+                self._say_error("Could not save:", f"{target.name} is the project file of "
+                                "another design; choose another name for the Gerber design.")
+                return False
+        try:
+            g = self.section()
+        except ValueError as e:
+            self._say_error("Could not save:", str(e))
+            return False
+        self._review_msg = ""
+        self._stage_text, self._substage_text = "Starting…", ""
+        run = GerberReadRun(target, g)
+        run.stage.connect(self._on_stage)
+        run.substage.connect(self._on_substage)
+        run.done.connect(lambda _proj, t=target, gg=g: self._on_read_ok(t, gg))
+        run.failed.connect(self._on_read_failed)
+        self._run = run
+        self._show_progress(True)
+        self._refresh()
+        run.start()
+        return True
+
+    def wait_read(self, timeout_ms: int = 300000) -> bool:
+        """Block (processing events) until a read started by
+        :meth:`start_save` ends. For tests."""
+        import time
+
+        from PySide6.QtWidgets import QApplication
+        end = time.monotonic() + timeout_ms / 1000
+        while self._run is not None and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return self._run is None
+
+    def _on_stage(self, text: str) -> None:
+        self._stage_text, self._substage_text = text, ""
+        self._render_progress()
+
+    def _on_substage(self, text: str) -> None:
+        self._substage_text = text
+        self._render_progress()
+
+    def _render_progress(self) -> None:
+        sub = f"  ({self._substage_text})" if self._substage_text else ""
+        self.progress_label.setText(f"{self._stage_text}{sub}")
+
+    def _show_progress(self, on: bool) -> None:
+        self._render_progress()
+        self.progress_label.setVisible(on)
+        self.progress_bar.setVisible(on)
+
+    def _end_run(self) -> None:
+        self._run = None
+        self._show_progress(False)
+
+    def _on_read_ok(self, target: Path, g: dict) -> None:
+        self._end_run()
+        try:
+            out = save_gerber_design(target, g)
+        except (OSError, ValueError) as e:
+            log.warning("Saving the Gerber design failed: %s", e)
+            self._say_error("Could not save:", str(e))
+            return
+        self.saved_path = out
+        self.accept()
+
+    def _on_read_failed(self, msg: str) -> None:
+        self._end_run()
+        self._say_error("Could not read the Gerber files:", msg)
+
+    def cancel_read(self) -> None:
+        """Stop a read in progress; the window stays as it was."""
+        run = self._run
+        if run is None:
+            return
+        run.cancel()
+        self._end_run()
+        self._review_msg = (f"<span style='color:{self._t['warn']};'>Reading stopped. "
+                            "Nothing was saved.</span>")
+        self._refresh()
+
+    def _on_cancel_clicked(self) -> None:
+        if self.is_reading():
+            self.cancel_read()
+        else:
+            self.reject()
+
+    # --- where to save -------------------------------------------------------------
 
     def _suggested_path(self) -> Path:
         chk = self.files_page.check()
@@ -821,49 +1159,63 @@ class GerberImportWizard(QDialog):
         return Path(path) if path else None
 
     def write_design(self, target: Path) -> Path | None:
-        """Write the design to ``target``; on failure say why on the page and
-        return None."""
-        chk = self.files_page.check()
+        """Write the design to ``target`` without reading the files first
+        (scripts and tests); on failure say why on the page and return
+        None."""
         try:
-            out = create_gerber_design(
-                self.files_page.files(), target,
-                layer_assignments=[r for _p, r in self.files_page.assignments()],
-                stackup=self.stackup_page.values(),
-                board_thickness_mm=self.stackup_page.total_thickness_mm(),
-                soldermask_mm=self.stackup_page.soldermask_mm() if chk.job else None)
+            out = save_gerber_design(target, self.section())
         except (OSError, ValueError) as e:
             log.warning("Saving the Gerber design failed: %s", e)
-            self._review_msg = (f"<span style='color:{self._t['err']};'><b>Could not save:"
-                                f"</b> {html.escape(str(e))}</span>")
-            self._refresh()
+            self._say_error("Could not save:", str(e))
             return None
         self.saved_path = out
         return out
 
     def reject(self) -> None:
         if self.files_page.files() and self.saved_path is None and self.isVisible():
-            ans = QMessageBox.question(
-                self, "Discard this import?",
-                "Close the import window? The files and settings you entered will not "
-                "be kept.")
+            title, text = (("Discard these changes?",
+                            "Close the window? The Gerber design stays as it was.")
+                           if self.edit_design is not None else
+                           ("Discard this import?",
+                            "Close the import window? The files and settings you entered "
+                            "will not be kept."))
+            if self.is_reading():
+                text += " Reading the files will stop."
+            ans = QMessageBox.question(self, title, text)
             if ans != QMessageBox.StandardButton.Yes:
                 return
+        self.cancel_read()
         super().reject()
 
 
-def import_gerber_dialog(parent, start_dir: str = "") -> Path | None:
-    """Show the Import Gerber Files window over ``parent``: pick the files
-    (or a folder), check their roles and the stackup, and save the Gerber
-    design. Returns the saved ``.fyta`` path, or None when cancelled."""
-    dlg = GerberImportWizard(parent, start_dir=start_dir,
-                             dialog_options=_file_dialog_options())
+def _run_wizard(dlg: GerberImportWizard) -> Path | None:
     try:
         if dlg.exec() == QDialog.DialogCode.Accepted:
             return dlg.saved_path
         return None
     finally:
+        dlg.cancel_read()
         dlg.deleteLater()
 
 
-__all__ = ["GerberImportWizard", "GerberFilesPage", "GerberStackupPage",
-           "import_gerber_dialog", "STEP_FILES", "STEP_STACKUP", "STEP_REVIEW"]
+def import_gerber_dialog(parent, start_dir: str = "") -> Path | None:
+    """Show the Import Gerber Files window over ``parent``: pick the files
+    (or a folder), check their roles and the stackup, read them and save the
+    Gerber design. Returns the saved ``.fyta`` path, or None when
+    cancelled."""
+    return _run_wizard(GerberImportWizard(parent, start_dir=start_dir,
+                                          dialog_options=_file_dialog_options()))
+
+
+def edit_gerber_dialog(parent, design: Path) -> Path | None:
+    """Show the import window on the Gerber design ``design``: its files,
+    roles and stackup filled in. Save reads the files and writes the
+    changes back to ``design``. Returns its path when saved, None when
+    cancelled; raises ValueError when ``design`` is not a Gerber design."""
+    return _run_wizard(GerberImportWizard(parent, edit_design=Path(design),
+                                          dialog_options=_file_dialog_options()))
+
+
+__all__ = ["GerberImportWizard", "GerberFilesPage", "GerberStackupPage", "GerberReadRun",
+           "import_gerber_dialog", "edit_gerber_dialog", "any_read_running",
+           "STEP_FILES", "STEP_STACKUP", "STEP_REVIEW"]

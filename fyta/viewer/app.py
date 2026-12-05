@@ -22,9 +22,6 @@ def main(design: Path | None = None) -> int:
     existing = QApplication.instance()
     app = existing if isinstance(existing, QApplication) else QApplication(sys.argv)
     app.setApplicationName("FYTA")
-    # Closing the last window returns to the launcher; File > Exit quits.
-    from fyta.viewer.launcher import RETURN_PROPERTY
-    app.setProperty(RETURN_PROPERTY, True)
     # Preferences saved before the rename from HETA.
     from fyta.viewer.prefs import migrate_legacy_settings
     migrate_legacy_settings()

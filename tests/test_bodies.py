@@ -16,6 +16,7 @@ from fyta.bodies import (
     SOURCE_ENTERED,
     SOURCE_PACKAGE,
     part_bodies,
+    preview_bodies,
     resolve_model_path,
 )
 from fyta.parts import PartSetup, resolve_parts
@@ -152,6 +153,52 @@ def test_altium_body_record_round_trip(tmp_path):
     assert b.source == "altium body (extruded)"
 
 
+def _altium_rec(model: str, xf: tuple, outline=(), z_top=0.0, z_bottom=0.0,
+                kind: str = "model"):
+    from fyta.importers.altium.extract import Pt2D, RawComponentBody
+    return RawComponentBody(component_index=0, outline=tuple(Pt2D(*p) for p in outline),
+                            z_bottom_mm=z_bottom, z_top_mm=z_top,
+                            source=f"altium body ({kind})", model=model, model_transform=xf)
+
+
+def test_altium_bottom_model_is_the_top_seen_through_the_board():
+    """Altium stores a bottom body's rotation as seen through the board (rz
+    negated): the same model placed on the bottom at the same spot is the
+    top one mirrored in x, not turned half round."""
+    from fyta.bodies import _design_model
+
+    def bounds(rz, bottom):
+        rec = _altium_rec(str(BOX_STEP), (0.0, 0.0, 0.0, 0.0, 0.0, rz, 0.0))
+        b = _design_model(None, "J1", rec, None, 0.0, 0.0, 0.0, bottom, STEP_DIR, [])
+        return b.outline.bounds
+
+    x0, y0, x1, y1 = bounds(90.0, False)          # box x 5..15, y 3..9 turned 90 deg
+    assert (x0, y0, x1, y1) == pytest.approx((-9, 5, -3, 15))
+    assert bounds(-90.0, True) == pytest.approx((3, 5, 9, 15))   # mirrored in x
+
+
+def test_altium_extruded_pieces_make_one_body():
+    """A chip drawn as two end caps and a middle is one body over all three,
+    not one of its caps."""
+    from types import SimpleNamespace
+
+    from fyta.bodies import _one_body
+    from fyta.importers.altium.extract import Pt2D
+
+    caps = [((-0.5, -0.25), (-0.3, -0.25), (-0.3, 0.25), (-0.5, 0.25)),
+            ((-0.3, -0.25), (0.3, -0.25), (0.3, 0.25), (-0.3, 0.25)),
+            ((0.3, -0.25), (0.5, -0.25), (0.5, 0.25), (0.3, 0.25))]
+    recs = [_altium_rec("", (0,) * 7, outline=o, z_top=0.55, kind="extruded") for o in caps]
+    comp = SimpleNamespace(layer_name="TOP", center=Pt2D(0.0, 0.0), rotation_deg=0.0,
+                           parameters={})
+    board = SimpleNamespace(extract=SimpleNamespace(pcb_components=[comp]))
+    rp = SimpleNamespace(designator="C1", step_model="", body_mm=None, body_height_mm=None,
+                         standoff_mm=None, two_resistor=False)
+    b = _one_body(board, rp, 0, recs, STEP_DIR, STEP_DIR)
+    assert b.outline.bounds == pytest.approx((-0.5, -0.25, 0.5, 0.25))
+    assert (b.z_bottom_mm, b.z_top_mm) == pytest.approx((0.0, 0.55))
+
+
 # --- placed parts and resolution ------------------------------------------------
 
 def _copper_point(board, lid: int = 1) -> tuple[float, float]:
@@ -235,6 +282,44 @@ def test_entered_height_and_package_fallback(kicad_with_copper):
     p = bodies["HX2"]
     assert p.source == SOURCE_PACKAGE and not p.height_known
     assert p.top_area_mm2 == pytest.approx(9.0)
+
+
+def test_preview_bodies_read_only_what_changed(kicad_with_copper, monkeypatch):
+    import fyta.bodies as bodies_mod
+    board, _ = kicad_with_copper
+    x, y = _copper_point(board)
+    setups = {"HX1": {"power_w": 0.3, "body_height_mm": 1.2},
+              "HX2": {"power_w": 0.3, "body_height_mm": 2.0}}
+    read: list[str] = []
+    real = bodies_mod.part_bodies
+
+    def counting(b, parts, **kw):
+        parts = list(parts)
+        read.extend(p.designator for p in parts)
+        return real(b, parts, **kw)
+
+    monkeypatch.setattr(bodies_mod, "part_bodies", counting)
+
+    def shown(px):
+        b2 = with_placed_parts(board, [PlacedPart("HX1", px, y, 4.0, 4.0),
+                                       PlacedPart("HX2", x + 1, y + 1, 3.0, 3.0, 0.0,
+                                                  "BOTTOM")])
+        parts = [p for p in resolve_parts(b2, setups) if p.designator.startswith("HX")]
+        return preview_bodies(b2, parts, cache)
+
+    cache: dict = {}
+    out = shown(x)
+    assert set(out) == {"HX1", "HX2"} and sorted(read) == ["HX1", "HX2"]
+    assert not out["HX1"][1] and out["HX2"][1]            # HX2 on the bottom
+    assert out["HX1"][0].z_top_mm == pytest.approx(1.2)
+    read.clear()
+    again = shown(x)
+    assert not read and again["HX1"][0] is out["HX1"][0]  # nothing read again
+    moved = shown(x + 0.5)                                # HX1 dragged
+    assert read == ["HX1"] and moved["HX2"][0] is out["HX2"][0]
+    assert moved["HX1"][0].outline.centroid.x == pytest.approx(
+        out["HX1"][0].outline.centroid.x + 0.5)
+    assert len(cache) == len(moved)                       # no trail of old places
 
 
 def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):

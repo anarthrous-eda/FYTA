@@ -99,16 +99,27 @@ class Report:
     scenarios: list[dict] = field(default_factory=list)
     #: fyta.analysis.SinkRow.to_dict() of each heatsink.
     heatsinks: list[dict] = field(default_factory=list)
+    #: ``(distance, temperature)`` it is shown in (fyta.display_units): the
+    #: units in use when it was built. Its numbers stay SI.
+    units: tuple[str, str] = ("metric", "C")
 
     def count(self, severity: str) -> int:
         return sum(1 for f in self.findings if f.severity == severity)
 
     def verdict(self) -> tuple[str, str, str]:
-        """``(severity, headline, why)`` for the summary banner."""
+        """``(severity, headline, why)`` for the summary banner, in the
+        report's units."""
+        from fyta import display_units as du
+        with du.using(*self.units):
+            return self._verdict()
+
+    def _verdict(self) -> tuple[str, str, str]:
+        from fyta import display_units as du
+        hot = (f"Hottest point {du.fmt(self.t_max_c, du.TEMP)} at "
+               f"{du.fmt_g(self.ambient_c, du.TEMP)} ambient.")
         c = self.counts
         if c.get("fail"):
-            return (FAIL, f"{c['fail']} part(s) over their junction limit",
-                    f"Hottest point {self.t_max_c:.1f} °C at {self.ambient_c:g} °C ambient.")
+            return (FAIL, f"{c['fail']} part(s) over their junction limit", hot)
         if c.get("warn"):
             return (WARN, f"{c['warn']} part(s) over 85 % of their thermal budget",
                     "Within limits, with little margin.")
@@ -117,8 +128,7 @@ class Report:
                     "Their junction temperature is not known: the board under them is "
                     "reported instead.")
         if c.get("pass"):
-            return (PASS, "Every modelled part within its limit",
-                    f"Hottest point {self.t_max_c:.1f} °C at {self.ambient_c:g} °C ambient.")
+            return (PASS, "Every modelled part within its limit", hot)
         return (UNCHECKED, "Nothing to judge", "No part has a power.")
 
 

@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import analysis as an
+from fyta import display_units as du
 from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.parts import parse_quantity
 from fyta.scenarios import Scenario, ScenarioResult, ViaArray, run_scenario
@@ -47,11 +48,14 @@ from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.setup_tabs import _ComboDelegate
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.unit_widgets import UnitSpinBox, headers, item_si, unit_item
 
 log = logging.getLogger(__name__)
 
-RESULT_COLS = ["Part", "As designed (°C)", "Scenario (°C)", "Change (K)", "Status",
-               "Via share", "Model"]
+RESULT_COLS = ["Part", ("As designed", du.TEMP), ("Scenario", du.TEMP), ("Change", du.DTEMP),
+               "Status", "Via share", "Model"]
+STACK_COLS = ["Ply", "Kind", ("Thickness", du.THIN), ("Scenario thickness", du.THIN),
+              "Material", "Scenario material"]
 _DESIGN = "(as designed)"
 
 
@@ -80,6 +84,11 @@ class _Worker(QObject):
         except Exception as e:  # noqa: BLE001 - shown to the user
             log.exception("Scenario failed")
             self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+def _ro_u(v: float | None, kind: str, spec: str = ".1f") -> QTableWidgetItem:
+    """A read-only number in the shown unit, sorting by that number."""
+    return _ro(du.number(v, kind, spec), None if v is None else du.to_display(v, kind))
 
 
 def _ro(text: str, value: float | None = None) -> QTableWidgetItem:
@@ -164,7 +173,7 @@ class ScenariosTab(QWidget):
         self.status = QLabel("")
         bar.addWidget(self.status, 1)
         self.table = QTableWidget(0, len(RESULT_COLS))
-        self.table.setHorizontalHeaderLabels(RESULT_COLS)
+        self.table.setHorizontalHeaderLabels(headers(RESULT_COLS))
         self.table.verticalHeader().setVisible(False)
         self.table.setSortingEnabled(True)
         self.export = TableCsvExport(self.table, name="Scenario", numeric_cols=(1, 2, 3),
@@ -194,6 +203,10 @@ class ScenariosTab(QWidget):
         self.cond: dict[str, tuple[QCheckBox, QWidget]] = {}
 
         def spin(lo, hi, step, dec, suffix) -> QDoubleSpinBox:
+            """*suffix* is the unit, or a fyta.display_units kind to show
+            in the chosen units."""
+            if suffix in du.KINDS:
+                return UnitSpinBox(suffix, lo, hi, step, dec)
             s = QDoubleSpinBox()
             s.setRange(lo, hi)
             s.setSingleStep(step)
@@ -208,23 +221,23 @@ class ScenariosTab(QWidget):
             return c
 
         editors: list[tuple[str, str, QWidget]] = [
-            ("ambient_c", "Ambient", spin(-55, 150, 5, 1, " °C")),
+            ("ambient_c", "Ambient", spin(-55, 150, 5, 1, du.TEMP)),
             ("orientation", "Orientation", combo([("horizontal", "horizontal"),
                                                   ("vertical", "vertical")])),
             ("h_mode", "Convection", combo([("natural (still air)", "natural"),
                                             ("forced (moving air)", "forced"),
                                             ("fixed coefficients", "fixed")])),
-            ("air_speed_m_s", "Air speed", spin(0.1, 30, 0.5, 2, " m/s")),
+            ("air_speed_m_s", "Air speed", spin(0.1, 30, 0.5, 2, du.SPEED)),
             ("h_top", "h top (fixed)", spin(0, 1000, 1, 1, " W/m²K")),
             ("h_bottom", "h bottom (fixed)", spin(0, 1000, 1, 1, " W/m²K")),
             ("radiation", "Radiation", combo([("on", True), ("off", False)])),
             ("emissivity", "Emissivity", spin(0.01, 1.0, 0.05, 2, "")),
-            ("via_plating_mm", "Via plating", spin(0.005, 0.1, 0.005, 3, " mm")),
+            ("via_plating_mm", "Via plating", spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
             ("exposed_pad_path", "Exposed-pad path", combo([("on", True), ("off", False)])),
             ("flow_angle_deg", "Flow direction", spin(-360, 360, 45, 0, " °")),
             ("air_heating", "Air warms along the board", combo([("on", True), ("off", False)])),
             ("altitude_m", "Altitude", spin(-400, 11000, 500, 0, " m")),
-            ("surround_c", "Surroundings", spin(-55, 300, 5, 1, " °C")),
+            ("surround_c", "Surroundings", spin(-55, 300, 5, 1, du.TEMP)),
         ]
         for key, label, w in editors:
             box = QCheckBox(label)
@@ -268,16 +281,15 @@ class ScenariosTab(QWidget):
         g = QGroupBox("Stackup and materials (blank = as designed)")
         v = QVBoxLayout(g)
         self.stack = QTableWidget(0, 6)
-        self.stack.setHorizontalHeaderLabels(["Ply", "Kind", "Thickness (µm)",
-                                              "Scenario thickness (µm)", "Material",
-                                              "Scenario material"])
+        self.stack.setHorizontalHeaderLabels(headers(STACK_COLS))
         self.stack.verticalHeader().setVisible(False)
         self.stack.setItemDelegateForColumn(
             5, _ComboDelegate(lambda _r: [_DESIGN, *mt.dielectrics()], self.stack))
         self.stack.itemChanged.connect(self._on_stack_edit)
         self.stack.setMinimumHeight(140)
         v.addWidget(self.stack)
-        v.addWidget(QLabel("A copper ply's thickness is its copper weight (35 µm = 1 oz)."))
+        v.addWidget(QLabel("A copper ply's thickness is its copper weight (35 µm = 1.38 mil = "
+                           "1 oz); a thickness typed as 1oz is read so."))
         return g
 
     def _build_copper(self) -> QGroupBox:
@@ -297,14 +309,10 @@ class ScenariosTab(QWidget):
         self.via_cols = QSpinBox()
         self.via_cols.setRange(1, 20)
         self.via_cols.setValue(3)
-        self.via_pitch = QDoubleSpinBox()
-        self.via_pitch.setRange(0.3, 10)
+        self.via_pitch = UnitSpinBox(du.LENGTH, 0.3, 10, 0.1, 2)
         self.via_pitch.setValue(1.0)
-        self.via_pitch.setSuffix(" mm")
-        self.via_drill = QDoubleSpinBox()
-        self.via_drill.setRange(0.1, 2.0)
+        self.via_drill = UnitSpinBox(du.LENGTH, 0.1, 2.0, 0.05, 2)
         self.via_drill.setValue(0.3)
-        self.via_drill.setSuffix(" mm")
         add = QPushButton("Add")
         add.clicked.connect(self._add_vias)
         for w in (QLabel("part"), self.via_part, QLabel("rows"), self.via_rows,
@@ -326,16 +334,11 @@ class ScenariosTab(QWidget):
         v = QVBoxLayout(g)
         row = QHBoxLayout()
         self.sink_part = QComboBox()
-        self.sink_theta = QDoubleSpinBox()
-        self.sink_theta.setRange(0.01, 500)
+        self.sink_theta = UnitSpinBox(du.TRES, 0.01, 500, 1, 2)
         self.sink_theta.setValue(10.0)
-        self.sink_theta.setSuffix(" °C/W")
         self.sink_theta.setToolTip("The heatsink's rated θSA")
-        self.sink_tim = QDoubleSpinBox()
-        self.sink_tim.setRange(0.0, 50)
+        self.sink_tim = UnitSpinBox(du.TRES, 0.0, 50, 0.1, 2)
         self.sink_tim.setValue(0.5)
-        self.sink_tim.setDecimals(2)
-        self.sink_tim.setSuffix(" °C/W")
         self.sink_tim.setToolTip("The interface between the part and the sink")
         add = QPushButton("Rated Sink")
         add.setToolTip("Give the part a rated heatsink in this scenario")
@@ -542,9 +545,9 @@ class ScenariosTab(QWidget):
         for i, p in enumerate(plies):
             t.setItem(i, 0, _ro(p.name))
             t.setItem(i, 1, _ro(p.kind))
-            t.setItem(i, 2, _ro(f"{p.thickness_mm * 1000:.1f}", p.thickness_mm))
+            t.setItem(i, 2, _ro_u(p.thickness_mm, du.THIN, ".4f"))
             ov = s.stackup.get(p.name, {}).get("thickness_mm")
-            t.setItem(i, 3, QTableWidgetItem("" if ov is None else f"{ov * 1000:g}"))
+            t.setItem(i, 3, unit_item(ov, du.THIN))
             if p.kind == STACK_PLY_COPPER:
                 t.setItem(i, 4, _ro(mt.conductors()[base.conductor].name))
                 t.setItem(i, 5, _ro(""))
@@ -637,14 +640,15 @@ class ScenariosTab(QWidget):
                 s.stackup.pop(ply, None)
             else:
                 try:
-                    um = float(text)
-                    if um <= 0:
+                    mm = item_si(item, du.THIN)
+                    if mm is None or mm <= 0:
                         raise ValueError
                 except ValueError:
-                    self.notify(f"{text!r} is not a thickness in µm.")
+                    self.notify(f"{text!r} is not a thickness (in {du.unit(du.THIN)}, or with "
+                                "its unit: 35um, 1.4mil, 1oz).")
                     self._on_pick(self.list.currentRow())
                     return
-                s.stackup[ply] = {"thickness_mm": um / 1000.0}
+                s.stackup[ply] = {"thickness_mm": mm}
         else:
             if text in ("", _DESIGN):
                 s.ply_materials.pop(ply, None)
@@ -812,6 +816,13 @@ class ScenariosTab(QWidget):
         if s is not None and s.id in self.results:
             self.main.show_scenario_on_board(s.id)
 
+    def units_changed(self) -> None:
+        """Show the scenario and its result in the new units."""
+        self.table.setHorizontalHeaderLabels(headers(RESULT_COLS))
+        self.stack.setHorizontalHeaderLabels(headers(STACK_COLS))
+        if self.current() is not None:
+            self._on_pick(self.list.currentRow())
+
     def _show_result(self, res: ScenarioResult | None) -> None:
         t = self.table
         t.setSortingEnabled(False)
@@ -825,9 +836,9 @@ class ScenariosTab(QWidget):
         t.setRowCount(len(res.rows))
         for i, r in enumerate(res.rows):
             t.setItem(i, 0, _ro(r.designator))
-            t.setItem(i, 1, _ro(f"{r.base_t_c:.1f}", r.base_t_c))
-            t.setItem(i, 2, _ro(f"{r.t_c:.1f}", r.t_c))
-            t.setItem(i, 3, _ro(f"{r.delta_k:+.1f}", r.delta_k))
+            t.setItem(i, 1, _ro_u(r.base_t_c, du.TEMP))
+            t.setItem(i, 2, _ro_u(r.t_c, du.TEMP))
+            t.setItem(i, 3, _ro_u(r.delta_k, du.DTEMP, "+.1f"))
             t.setItem(i, 4, _ro(f"{r.base_status} → {r.status}"))
             vs = ("" if r.via_share is None else
                   f"{100 * (r.base_via_share or 0):.0f} → {100 * r.via_share:.0f} %")

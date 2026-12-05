@@ -69,19 +69,21 @@ in a project file beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
 """),
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
-outline; after a run it is coloured by the <b>Display</b> quantity:</p>
+outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
+<kbd>Shift+M</kbd> step through them):</p>
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
 (Shift+click: only this layer; again: the rest), the transparency button fades it a
 quarter at a click, and the wire-mesh / solid button draws it as its copper outline
-instead of filled. Click a row to make that layer the active one. Before a run every
+instead of filled. Click a row to make that layer the active one; click the active row
+again to clear it, and the view follows the topmost shown layer. Before a run every
 shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
-view colours the active layer by the Display quantity, with the other shown layers as
+view colours the active layer by the Mode quantity, with the other shown layers as
 outlines in their colours; in 3D every shown layer is coloured, and the active one
 carries the outlines and the star. The <i>All layers</i> row sets every layer at once. A
 hidden top or bottom layer hides the part bodies standing on it. These settings are kept
 in the project file.</p>
 <table>
-<tr><th>Display</th><th>Meaning</th></tr>
+<tr><th>Mode</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
@@ -97,8 +99,9 @@ the leading edge's high values with a local coefficient, the wakes behind tall p
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p><b>Showing</b> picks what the board shows: the design, or any scenario solved on the
-<i>Scenarios</i> tab (or press <i>Show on Board</i> there). The heatmap, the part outlines
+<p><b>Showing</b> appears above Mode once a scenario has been solved, and picks what the
+board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
+<i>Show on Board</i> there). The heatmap, the part outlines
 and <i>Hot parts</i> then follow that scenario; the <i>Temperatures</i> tab stays on the
 design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
@@ -111,6 +114,9 @@ use; click a row to hide or show those marks.</p>
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
 to find it.</p>
+<p><i>View &gt; Board Origin</i> marks the board origin (0 mm, 0 mm), the design's user
+origin that every coordinate shown is measured from, with a circle and cross. It is
+remembered for the next launch.</p>
 <p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
 each point of the board is raised by its value on the colour scale, so a hotspot is a
 peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
@@ -124,9 +130,24 @@ surface under the cursor. As in FYPA, which the relief view comes from.</p>
 flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
 coloured by the air's temperature. Chassis contacts are outlined in green.</p>
-<p><b>Part bodies</b> stand on the board in 3D (View &gt; Part Bodies in 3D), coloured
-by their temperature in the Temperature view: a STEP model's own shape, else the body
-extruded to its height. They are hidden in the relief.</p>
+<p><b>Part bodies</b> stand on the board in 3D (<kbd>Shift+Z</kbd>, View &gt; Part Bodies
+in 3D, or the box button above the board), coloured by their temperature in the
+Temperature view (grey before a run, or in the other views): a STEP model's own shape,
+else the body extruded to its height. Heatsinks appear after a run. They are hidden in
+the relief.</p>
+<p>The <b>buttons along the top of the board</b> switch the view: the cube toggles 2D /
+3D; in 3D the peak cycles the relief (as <kbd>Z</kbd>), the box shows or hides the part
+bodies (as <kbd>Shift+Z</kbd>) and the parallel lines switch Orthographic 3D on and
+off.</p>
+<p><b>Standard 3D views</b> (View &gt; Standard 3D Views) turn the board to face you from
+the top, bottom, front, back, left or right, or from the front right at an isometric
+angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch to 3D
+first). The bottom view turns the board over left to right, as Altium and KiCad do.
+The <b>view cube</b> above the readout box in 3D turns with the board: click a face for
+that view, near an edge to look along it, near a corner to look from it (top front right
+is the isometric view), or the house for the default view (as <kbd>0</kbd>).
+<b>View &gt; Orthographic 3D</b> draws 3D without perspective, so near and far parts are
+the same size and a side view reads as a true elevation of the stack. Remembered.</p>
 <p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
 as in FYPA): the board turns bluish with a millimetre grid, and every part is outlined
 (parts without a power, and placed parts at any time, in grey).</p>
@@ -144,7 +165,8 @@ a placed part's position, size and side can be edited, or the part deleted.</li>
 </ul>
 <p>Placed parts and every value are kept in the project file, never in the design.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
-3D, <kbd>Z</kbd> relief, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
+3D, <kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd> top, bottom, front, back, left, right,
+isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
 <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
@@ -153,8 +175,14 @@ not to scale.</p>
     ("Gerber and pick-and-place", """
 <p><b>File &gt; Import Gerber Files…</b> makes a design from Gerber and drill files, as
 FYPA does: pick the files, check each one's layer (from its X2 file function, a
-<kbd>.gbrjob</kbd> job file, or its name) and the stackup, and FYTA writes a
-<kbd>.fyta</kbd> design that opens like any other.</p>
+<kbd>.gbrjob</kbd> job file, or its name) and the stackup. On Save, FYTA reads the files
+first, with its progress in the window; only when they read cleanly does it write the
+<kbd>.fyta</kbd> design, which then opens like any other. If they don't, the window stays
+open so you can fix the files or their roles. It is on the launcher's File menu too.</p>
+<p><b>File &gt; Edit Gerber Import…</b> opens the same window on the Gerber design
+that's open, with its files, roles and stackup filled in, to add or swap a file, change
+a role or a thickness. Saving reads the design again; part setups and settings are
+kept.</p>
 <p>Gerber X2 attributes give the pads their nets and parts (<kbd>.N</kbd>, <kbd>.C</kbd>,
 <kbd>.P</kbd>); X3 component layers give each part's position, rotation, footprint,
 manufacturer part number and height (a body with an assumed gap); a job file gives the
@@ -388,6 +416,25 @@ file; the design
 is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
 there already).</p>
 """),
+    ("Units", """
+<p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
+project files keep SI values (mm, °C) whatever is chosen, so a project opens the same for
+everyone.</p>
+<table>
+<tr><th>Distance</th><th>Metric</th><th>Imperial</th></tr>
+<tr><td>Features, coordinates, thicknesses</td><td>mm</td><td>mil</td></tr>
+<tr><td>Boxes, ducts, heatsinks, channels</td><td>mm</td><td>in</td></tr>
+<tr><td>Ply thickness (Scenarios, report)</td><td>µm</td><td>mil</td></tr>
+<tr><td>Air speed, flow, pressure</td><td>m/s, m³/h, Pa</td><td>LFM, CFM, inH2O</td></tr>
+</table>
+<p>Temperature is °C, °F or K. A rise or a change follows it without the offset (K with
+°C or K, °F with °F), and so do thermal resistances (°C/W, °F/W, K/W). The colour scale,
+the tables, the report and its CSV exports follow the setting; W, W/m·K and W/m²K stay
+SI.</p>
+<p>A value typed with its unit is read in that unit whatever is shown: <kbd>10mil</kbd>,
+<kbd>0.5in</kbd>, <kbd>1oz</kbd> (35 µm of copper), <kbd>77F</kbd>, <kbd>300K</kbd>,
+<kbd>200 LFM</kbd>, <kbd>10 cfm</kbd>, <kbd>0.1 inH2O</kbd>.</p>
+"""),
     ("Accuracy", """
 <p>The board model is a finite-element model of the copper layers as conducting sheets
 joined through the laminate and the vias. On closed-form cases (a slab, a fin, an
@@ -432,6 +479,10 @@ JSON document on standard output (progress on standard error). With
 <kbd>--fail-exit</kbd> <kbd>run</kbd> exits with status 1 when a part is over its limit
 (<kbd>--fail-on-warn</kbd>: also over 85 % or unmodelled), for scripts and CI. A missing
 design exits with 2.</p>
+<p>Every command on a design takes <kbd>--units metric|imperial</kbd> and
+<kbd>--temp C|F|K</kbd> (default metric, °C) for its text output, its report and its
+options' bare numbers (<kbd>--ambient 77 --temp F</kbd>); a unit typed with a value wins
+(<kbd>--ambient 77F</kbd>). JSON stays SI.</p>
 """),
 )
 

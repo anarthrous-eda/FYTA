@@ -423,13 +423,27 @@ def create_gerber_design(files: Sequence[str | Path], out_path: str | Path, *,
     (:class:`GerberStackupLayer` or its dict); left out, it comes from the
     job file or the defaults. An existing Gerber design at ``out_path``
     keeps its part setups and settings; only its Gerber section changes."""
-    from fyta.project_file import PROJECT_FILE_SUFFIX, ProjectFile
-
-    out = Path(out_path)
-    if out.suffix.lower() != PROJECT_FILE_SUFFIX:
-        out = out.with_suffix(PROJECT_FILE_SUFFIX)
     g = gerber_section(files, layer_assignments=layer_assignments, stackup=stackup,
                        board_thickness_mm=board_thickness_mm, soldermask_mm=soldermask_mm)
+    return save_gerber_design(out_path, g)
+
+
+def design_path_for(out_path: str | Path) -> Path:
+    """``out_path`` with the design-file suffix (``.fyta``)."""
+    from fyta.project_file import PROJECT_FILE_SUFFIX
+    out = Path(out_path)
+    return out if out.suffix.lower() == PROJECT_FILE_SUFFIX else \
+        out.with_suffix(PROJECT_FILE_SUFFIX)
+
+
+def save_gerber_design(out_path: str | Path, g: Mapping[str, Any]) -> Path:
+    """Write the ``gerber`` section ``g`` (:func:`gerber_section`) as the
+    Gerber design at ``out_path`` and return its path. An existing Gerber
+    design there keeps everything but its Gerber section; another design's
+    project file there is refused (``ValueError``)."""
+    from fyta.project_file import ProjectFile
+
+    out = design_path_for(out_path)
     pf = None
     if out.is_file():
         try:
@@ -444,7 +458,7 @@ def create_gerber_design(files: Sequence[str | Path], out_path: str | Path, *,
     pf.design_path = str(out.resolve())
     pf.source_kind = SOURCE_KIND
     pf.variant = None
-    pf.gerber = g
+    pf.gerber = dict(g)
     out.parent.mkdir(parents=True, exist_ok=True)
     pf.save(out)
     return out

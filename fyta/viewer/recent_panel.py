@@ -51,6 +51,7 @@ from fyta.viewer.prefs import (
     recent_project_label,
     recent_entry_exists,
     recent_project_tooltip,
+    remove_recent_project_entries,
     remove_recent_project_entry,
     remove_recent_projects_listener,
     save_recent_panel_expanded,
@@ -191,7 +192,10 @@ class RecentPanel(QWidget):
         self._table.setTextElideMode(Qt.ElideMiddle)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
+        # Ctrl+click toggles rows, Shift+click selects a range; several
+        # selected rows can only be removed together (the row icons still
+        # open just their own row).
+        self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._table.setFocusPolicy(Qt.NoFocus)
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._on_context_menu)
@@ -369,13 +373,23 @@ class RecentPanel(QWidget):
         # click we are still inside.
         QTimer.singleShot(0, lambda: self._window.open_design(path, clean=clean))
 
+    def _selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self._table.selectionModel().selectedRows()})
+
     def _on_context_menu(self, pos) -> None:
         row = self._table.rowAt(pos.y())
         if not 0 <= row < len(self._entries):
             return
         entry = self._entries[row]
         menu = QMenu(self)
-        menu.addAction("Open", lambda: self._open_row(row, clean=False))
+        rows = self._selected_rows()
+        if len(rows) > 1 and row in rows:
+            chosen = [dict(self._entries[r]) for r in rows]
+            menu.addAction("Remove from list",
+                           lambda: remove_recent_project_entries(chosen))
+            menu.exec(self._table.viewport().mapToGlobal(pos))
+            return
+        menu.addAction("Open",lambda: self._open_row(row, clean=False))
         menu.addAction("Clean open", lambda: self._open_row(row, clean=True))
         folder = _entry_path_for_folder(entry)
         if folder is not None and folder.exists():

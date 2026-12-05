@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
@@ -53,7 +54,7 @@ from fyta import __version__
 from fyta import analysis as an
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.copper import BoardCopper, load_or_build_copper
-from fyta.importers.design_source import is_design_path
+from fyta.importers.design_source import GERBER, is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.placed import placed_parts, with_placed_parts
 from fyta.project_file import ProjectFile, load_beside, save_beside
@@ -193,16 +194,36 @@ class FytaWindow(QMainWindow):
         self._solver: _SolveWorker | None = None
         self._stale = False
         self.last_report: Path | None = None
+        #: fyta.bodies.preview_bodies' cache: the parts' bodies drawn before a run.
+        self._preview_body_cache: dict = {}
 
         from fyta import log_buffer
         log_buffer.install()
         if logging.getLogger().level > logging.INFO or logging.getLogger().level == 0:
             logging.getLogger().setLevel(logging.INFO)
 
+        # The app's units before any field is built (fields follow later changes).
+        from fyta import display_units as du
+        from fyta.viewer.prefs import load_units
+        du.set_units(*load_units())
         self._build_menus()
         self._build_ui()
         self._install_hotkeys()
         self._show_empty_state()
+        # A weak hook: a closed window must not hold itself alive through it.
+        ref = weakref.ref(self)
+
+        def units_hook() -> None:
+            w = ref()
+            if w is None:
+                du.remove_listener(units_hook)
+                return
+            try:
+                w._on_units_changed()
+            except RuntimeError:        # its widgets are gone
+                du.remove_listener(units_hook)
+        self._units_hook = units_hook
+        du.add_listener(units_hook)
 
     # ======================================================================
     # Construction
@@ -234,6 +255,13 @@ class FytaWindow(QMainWindow):
                        "a job file when there are)")
         act.triggered.connect(self._on_import_gerber)
         m.addAction(act)
+        self.edit_gerber_act = QAction("&Edit Gerber Import…", self)
+        self.edit_gerber_act.setToolTip(
+            "Change this Gerber design's files, their roles or its stackup (part setups "
+            "and settings are kept)")
+        self.edit_gerber_act.triggered.connect(self._on_edit_gerber)
+        self.edit_gerber_act.setEnabled(False)
+        m.addAction(self.edit_gerber_act)
         self.pnp_act = QAction("Import &Pick-and-Place…", self)
         self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
                                 "parts")
@@ -250,7 +278,7 @@ class FytaWindow(QMainWindow):
         act = QAction("&Close", self)
         act.setShortcut(QKeySequence.StandardKey.Close)
         act.setToolTip("Close this design and go back to the launcher")
-        act.triggered.connect(self.close)
+        act.triggered.connect(self._close_to_launcher)
         m.addAction(act)
         act = QAction("E&xit", self)
         act.setShortcut(QKeySequence.StandardKey.Quit)
@@ -282,10 +310,24 @@ class FytaWindow(QMainWindow):
         self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
         self.relief_axis_act.setEnabled(False)
         v.addAction(self.relief_axis_act)
+        # FYPA's View > Board origin (fypa/viewer/file_menu.py); the glyph is
+        # applied to the viewer once it exists (_build_ui).
+        from fyta.viewer.prefs import load_show_board_origin
+        self.board_origin_act = QAction(self)
+        self.board_origin_act.setToolTip(
+            "Mark the board origin (0 mm, 0 mm) - the design's user origin, which every "
+            "coordinate shown is measured from - with a circle and cross. Remembered.")
+        self.board_origin_act.triggered.connect(
+            lambda: self._set_show_board_origin(not self.view.viewer.show_board_origin()))
+        self._refresh_board_origin_label(load_show_board_origin())
+        v.addAction(self.board_origin_act)
         self.bodies_act = QAction("Part &Bodies in 3D", self)
         self.bodies_act.setCheckable(True)
         self.bodies_act.setChecked(True)
-        self.bodies_act.setToolTip("3D: draw the parts' bodies, coloured by their temperature")
+        # Shift+Z, as Altium's toggle for 3D bodies (Z alone cycles the relief).
+        self.bodies_act.setShortcut("Shift+Z")
+        self.bodies_act.setToolTip("3D: draw the parts' bodies, coloured by their temperature "
+                                   "(grey before a run)")
         self.bodies_act.toggled.connect(self._on_bodies_shown)
         v.addAction(self.bodies_act)
         self.animate_act = QAction("&Animate Air Flow", self)
@@ -305,6 +347,31 @@ class FytaWindow(QMainWindow):
         act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
                               if self.view3d_act.isChecked() else None)
         v.addAction(act)
+        # Standard views: turn the board to face the camera from one side
+        # and frame it, animated. From 2D they switch to 3D first.
+        sv = v.addMenu("Standard 3D &Views")
+        self.standard_view_acts = {}
+        for name, label, key in (("top", "&Top", "Ctrl+1"),
+                                 ("bottom", "&Bottom", "Ctrl+2"),
+                                 ("front", "&Front", "Ctrl+3"),
+                                 ("back", "B&ack", "Ctrl+4"),
+                                 ("left", "&Left", "Ctrl+5"),
+                                 ("right", "&Right", "Ctrl+6"),
+                                 ("isometric", "&Isometric", "Ctrl+7")):
+            act = QAction(label, self)
+            act.setShortcut(key)
+            act.triggered.connect(lambda _=False, n=name: self._show_standard_view(n))
+            sv.addAction(act)
+            self.standard_view_acts[name] = act
+        from fyta.viewer.prefs import load_orthographic_3d
+        self.ortho_act = QAction("&Orthographic 3D", self)
+        self.ortho_act.setCheckable(True)
+        self.ortho_act.setChecked(load_orthographic_3d())
+        self.ortho_act.setToolTip(
+            "3D: draw without perspective, so sizes don't shrink with distance and side "
+            "views read as true elevations. Off: perspective. Remembered.")
+        self.ortho_act.toggled.connect(self._on_orthographic)
+        v.addAction(self.ortho_act)
         self.tooltip_act = QAction("Cursor &Tooltip", self)
         self.tooltip_act.setCheckable(True)
         self.tooltip_act.setChecked(False)
@@ -374,6 +441,10 @@ class FytaWindow(QMainWindow):
         # Toasts stack from the board view's corner; FYPA's toast bar looks
         # for this name.
         self._gl_viewer = self.view.viewer
+        from fyta.viewer.prefs import load_show_board_origin
+        self.view.viewer.set_show_board_origin(load_show_board_origin())
+        self.view.viewer.set_projection(
+            "orthographic" if self.ortho_act.isChecked() else "perspective")
         try:
             from fyta.viewer.fypa_copies.spacemouse_nav import SpaceMouseController
             self.spacemouse = SpaceMouseController(self.view.viewer,
@@ -401,6 +472,12 @@ class FytaWindow(QMainWindow):
         self.editor = PartEditor(self)
         self.editor.edited.connect(self._on_editor_edited)
         self.editor.toggle_btn.toggled.connect(self._sync_editor_act)
+        from fyta.viewer.view_toolbar import ViewToolbar
+        self.view_toolbar = ViewToolbar(self)
+        self.view.redrawn.connect(self.view_toolbar.position)
+        from fyta.viewer.view_cube import ViewCube
+        self.view_cube = ViewCube(self)
+        self.view.redrawn.connect(self.view_cube.position)
         side_widget.setFixedWidth(self._SIDEBAR_DEFAULT_W)
         self._sidebar_widget = side_widget
         self._sidebar_requested_w = self._SIDEBAR_DEFAULT_W
@@ -545,31 +622,41 @@ class FytaWindow(QMainWindow):
         self.layers_panel.changed.connect(self._on_layers_changed)
         side.addWidget(self.layers_panel)
 
-        side.addSpacing(8)
-        side.addLayout(self._section_header(
-            "Display",
-            "What the colours show. Temperature (°C); Heat flow, the in-plane heat flow per "
-            "unit width (W/m), which shows the paths heat takes; Power density, where heat "
-            "enters the layer (W/m²); Copper, the layer's copper as meshed. Copper only hides "
-            "the board between the copper. Showing picks the design or a solved scenario; "
-            "with a scenario, Change from design is the scenario's temperature less the "
-            "design's (K)."))
+        # Design or scenario: hidden until the Scenarios tab has a solved
+        # scenario to offer (_refresh_sources shows it).
+        self.source_box = QWidget()
+        box = QVBoxLayout(self.source_box)
+        box.setContentsMargins(0, 8, 0, 0)
+        box.setSpacing(side.spacing())
+        box.addLayout(self._section_header(
+            "Showing",
+            "Which result the board shows: the design, or a scenario solved on the "
+            "Scenarios tab. With a scenario shown, the Change from design mode is the "
+            "scenario's temperature less the design's (K)."))
         self.source_combo = QComboBox()
         self.source_combo.setToolTip(
             "What the board shows: the design, or a scenario run on the Scenarios tab")
         self.source_combo.addItem("Showing: design", None)
-        self.source_combo.setEnabled(False)
         self.source_combo.currentIndexChanged.connect(self._on_source)
-        side.addWidget(self.source_combo)
+        box.addWidget(self.source_combo)
+        self.source_box.setVisible(False)
+        side.addWidget(self.source_box)
         #: The scenario shown on the board (None: the design).
         self._shown = None
         #: The colour scheme of the absolute views and of the change view.
         self._cmaps = {"abs": THERMAL_CMAP, "change": CHANGE_CMAP}
-        # The Mode label and combo as FYPA's (fypa/viewer/ui_build.py, e37b443);
+        # The Mode combo as FYPA's (fypa/viewer/ui_build.py, e37b443);
         # M / Shift+M cycle it (fypa/viewer/viewport.py's _cycle_mode).
         side.addSpacing(8)
-        self._mode_label = QLabel("<b>Mode</b>")
-        side.addWidget(self._mode_label)
+        mode_head = self._section_header(
+            "Mode",
+            "What the colours show. Temperature (in the units Settings sets); Heat flow, the in-plane heat flow per "
+            "unit width (W/m), which shows the paths heat takes; Power density, where heat "
+            "enters the layer (W/m²); Air temperature and Convection coefficient, the air "
+            "over the layer's nearer face; Copper, the layer's copper as meshed. Copper only "
+            "hides the board between the copper. M / Shift+M step through the modes.")
+        self._mode_label = mode_head.itemAt(0).widget()
+        side.addLayout(mode_head)
         self.mode_combo = QComboBox()
         self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
         for key, label, _title, _unit in MODES:
@@ -663,6 +750,7 @@ class FytaWindow(QMainWindow):
         self.theme_combo.currentIndexChanged.connect(self._on_theme)
         f.addRow("Theme", self.theme_combo)
         outer.addWidget(g)
+        outer.addWidget(self._build_units_box())
         g = QGroupBox("Assembly variant")
         f = QFormLayout(g)
         self.variant_combo = QComboBox()
@@ -672,6 +760,77 @@ class FytaWindow(QMainWindow):
         outer.addWidget(self._build_ic_designators_box())
         outer.addStretch(1)
         return w
+
+    def _build_units_box(self) -> QGroupBox:
+        """What numbers are shown and typed in, for the app (the project file
+        stays SI). Every field, table, the colour scale and the report follow."""
+        from fyta import display_units as du
+        g = QGroupBox("Units")
+        f = QFormLayout(g)
+        self.distance_units = QComboBox()
+        self.distance_units.addItem("Metric (mm, µm, m/s, m³/h, Pa)", du.METRIC)
+        self.distance_units.addItem("Imperial (mil, in, LFM, CFM, inH2O)", du.IMPERIAL)
+        self.distance_units.setToolTip(
+            "Lengths and air. Imperial: features, coordinates and thicknesses in mil; "
+            "boxes, ducts, heatsinks and channels in inches; air speed in LFM (ft/min), "
+            "flow in CFM, pressure in inH2O. A value typed with its unit (10mil, 0.5in, "
+            "1oz, 200 LFM) is read in that unit whatever is shown.")
+        self.temperature_units = QComboBox()
+        self.temperature_units.addItem("°C", du.CELSIUS)
+        self.temperature_units.addItem("°F", du.FAHRENHEIT)
+        self.temperature_units.addItem("K", du.KELVIN)
+        self.temperature_units.setToolTip(
+            "Temperatures; rises and changes follow (K with °C or K, °F with °F), and so "
+            "do thermal resistances (°C/W, °F/W, K/W). A value typed with its unit (77F, "
+            "300 K) is read in that unit.")
+        u = du.current()
+        self.distance_units.setCurrentIndex(max(self.distance_units.findData(u.distance), 0))
+        self.temperature_units.setCurrentIndex(
+            max(self.temperature_units.findData(u.temperature), 0))
+        self.distance_units.currentIndexChanged.connect(self._on_units_picked)
+        self.temperature_units.currentIndexChanged.connect(self._on_units_picked)
+        f.addRow("Distance", self.distance_units)
+        f.addRow("Temperature", self.temperature_units)
+        note = QLabel("For FYTA, not the project: project files keep SI values (mm, °C).")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        f.addRow(note)
+        return g
+
+    def _on_units_picked(self, _index: int = 0) -> None:
+        from fyta import display_units as du
+        from fyta.viewer.prefs import save_units
+        d = str(self.distance_units.currentData())
+        t = str(self.temperature_units.currentData())
+        save_units(d, t)
+        du.set_units(d, t)          # -> every window's _on_units_changed
+
+    def _on_units_changed(self) -> None:
+        """The units changed (here or in another window): show everything in
+        the new ones. Fields follow by themselves; tables and texts refill."""
+        from fyta import display_units as du
+        u = du.current()
+        for combo, val in ((self.distance_units, u.distance),
+                           (self.temperature_units, u.temperature)):
+            k = combo.findData(val)
+            if k >= 0 and k != combo.currentIndex():
+                combo.blockSignals(True)
+                combo.setCurrentIndex(k)
+                combo.blockSignals(False)
+        self.view.units_changed()
+        self._update_scale(reset=True)
+        if self.project is None:
+            return
+        self.parts_tab.fill(self.parts)
+        self.stackup_tab.fill()
+        self.conditions_tab.fill()
+        self.scenarios_tab.units_changed()
+        if self.analysis is not None:
+            self.temps_tab.show_analysis(self.analysis)
+            self._set_run_label(self.analysis)
+        self._fill_part_list()
+        if getattr(self, "editor", None) is not None:
+            self.editor.units_changed()
 
     def _build_ic_designators_box(self) -> QGroupBox:
         """Which designators the Parts tab's "ICs only" filter keeps, as FYPA's
@@ -807,6 +966,10 @@ class FytaWindow(QMainWindow):
         from fyta.viewer.launcher import quit_app
         quit_app()
 
+    def _close_to_launcher(self) -> None:
+        from fyta.viewer.launcher import close_to_launcher
+        close_to_launcher(self)
+
     def open_design(self, path: Path, clean: bool = False) -> None:
         if not is_design_path(path) or not path.exists():
             QMessageBox.warning(self, "FYTA", f"Not a design FYTA can open:\n{path}")
@@ -881,8 +1044,10 @@ class FytaWindow(QMainWindow):
         board = self.board
         self.copper = copper
         self.pnp_act.setEnabled(True)
+        self.edit_gerber_act.setEnabled(board.kind == GERBER)
         self.analysis = None
         self._shown = None
+        self._preview_body_cache = {}
         self._set_change_mode_offered(False)
         self._stale = False
         self.setWindowTitle(f"FYTA -- {path.stem}")
@@ -969,6 +1134,7 @@ class FytaWindow(QMainWindow):
 
     def _on_bodies_shown(self, on: bool) -> None:
         self.view.show_bodies = on
+        self._update_preview_bodies()
         self.view.redraw()
 
     def _on_import_gerber(self) -> None:
@@ -977,6 +1143,36 @@ class FytaWindow(QMainWindow):
         path = import_gerber_dialog(self, start)
         if path is not None:
             self.open_design(Path(path))
+
+    def _on_edit_gerber(self) -> None:
+        """File > Edit Gerber Import…: the import window on this Gerber
+        design; when saved, the design is read again."""
+        from fyta.viewer.gerber_import import edit_gerber_dialog
+        if self.design is None or self.design_board is None \
+                or self.design_board.kind != GERBER:
+            return
+        if self._thread is not None or self._solve_thread is not None:
+            self.statusBar().showMessage(
+                "Wait for the load or run to finish before editing the import.", 6000)
+            return
+        self._flush_layers_save()
+        try:
+            path = edit_gerber_dialog(self, self.design)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Edit Gerber Import",
+                                f"Could not read {self.design.name}: {e}")
+            return
+        if path is None:
+            return
+        # The .fyta is this design's project file too: take the new Gerber
+        # section in, so a save before the reload finishes doesn't put the old
+        # one back.
+        if self.project is not None:
+            try:
+                self.project.gerber = ProjectFile.load(path).gerber
+            except (OSError, ValueError) as e:
+                log.warning("Could not read back %s: %s", path, e)
+        self.open_design(Path(path))
 
     def _on_import_placement(self) -> None:
         """Ask for a pick-and-place file and, optionally, its BOM."""
@@ -1204,15 +1400,19 @@ class FytaWindow(QMainWindow):
         self.run_label.setText("Stopped." + (" The results shown are older." if self.analysis
                                              else ""))
 
+    def _set_run_label(self, a: an.Analysis) -> None:
+        from fyta import display_units as du
+        c = a.counts
+        self.run_label.setText(
+            f"Solved in {a.elapsed_s:.1f} s. Hottest {du.fmt(a.result.t_max_c, du.TEMP)}; "
+            f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, {c[an.UNCHECKED]} unchecked.")
+
     def _on_solved(self, a: an.Analysis) -> None:
         self._close_solve_dialog()
         self.analysis = a
         self._stale = False
         r = a.result
-        c = a.counts
-        self.run_label.setText(
-            f"Solved in {a.elapsed_s:.1f} s. Hottest {r.t_max_c:.1f} °C; "
-            f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, {c[an.UNCHECKED]} unchecked.")
+        self._set_run_label(a)
         if not r.converged:
             self.notify("The convection / radiation iteration did not converge: the results "
                         "are approximate (see Messages).", 15000)
@@ -1243,7 +1443,32 @@ class FytaWindow(QMainWindow):
         if self.board is not None:
             a, parts = self._shown_analysis()
             editing = getattr(self, "editor", None) is not None and self.editor.active
+            self._update_preview_bodies(redraw=False)     # set_parts redraws
             self.view.set_parts(an.part_outlines(self.board, parts, a, every=editing))
+        else:
+            self._update_preview_bodies()
+
+    def _update_preview_bodies(self, redraw: bool = True) -> None:
+        """Before a run, the parts' bodies for the 3D view (grey): read only
+        while they would be drawn, and again only for parts that changed."""
+        a, _parts = self._shown_analysis()
+        if (self.board is None or a is not None or not self.view.three_d
+                or not self.view.show_bodies):
+            self.view.set_preview_bodies({}, redraw)
+            return
+        from fyta.bodies import preview_bodies
+        project_dir = (Path(self.project.design_path).parent
+                       if self.project is not None and self.project.design_path else None)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            bodies = preview_bodies(self.board, self.parts, self._preview_body_cache,
+                                    project_dir=project_dir)
+        except Exception:  # noqa: BLE001 - a picture, not a result
+            log.exception("Part bodies for the 3D view")
+            bodies = {}
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.view.set_preview_bodies(bodies, redraw)
 
     # --- what the board shows: the design or a scenario ---------------------------------
 
@@ -1260,8 +1485,8 @@ class FytaWindow(QMainWindow):
             c.addItem(f"Showing: {r.scenario.name}", r.scenario.id)
         idx = c.findData(keep) if keep is not None else 0
         c.setCurrentIndex(max(idx, 0))
-        c.setEnabled(len(results) > 0)
         c.blockSignals(False)
+        self.source_box.setVisible(len(results) > 0)
         if keep is not None and idx < 0:
             self._show_source(None)
 
@@ -1319,6 +1544,7 @@ class FytaWindow(QMainWindow):
         self.scale.setColormap(name)
 
     def _fill_part_list(self) -> None:
+        from fyta import display_units as du
         self.part_list.blockSignals(True)
         self.part_list.clear()
         shown, parts = self._shown_analysis()
@@ -1332,10 +1558,10 @@ class FytaWindow(QMainWindow):
                 text = f"{des}   {power.get(des) or 0:.3g} W"
                 colour = self.view.status_colour(an.UNCHECKED)
             elif r.t_junction_c is not None and r.budget_used is not None:
-                text = f"{des}   Tj {r.t_junction_c:.1f} °C   {100 * r.budget_used:.0f} %"
+                text = f"{des}   Tj {du.fmt(r.t_junction_c, du.TEMP)}   {100 * r.budget_used:.0f} %"
                 colour = self.view.status_colour(r.status)
             else:
-                text = f"{des}   board {r.t_board_c:.1f} °C   (no Tj)"
+                text = f"{des}   board {du.fmt(r.t_board_c, du.TEMP)}   (no Tj)"
                 colour = self.view.status_colour(r.status)
             it = QListWidgetItem(f"●  {text}")
             it.setData(Qt.ItemDataRole.UserRole, des)
@@ -1353,7 +1579,7 @@ class FytaWindow(QMainWindow):
         body = self.view.part_bodies.get(designator) if designator else None
         if body is not None:
             li, geom, _s = body
-            if li != self.view.layer_index:
+            if li != self.view.active_layer:
                 self._set_layer(li)
             self.view.redraw()
             if not self.view3d_act.isChecked():
@@ -1377,8 +1603,16 @@ class FytaWindow(QMainWindow):
         self.view.layer_colours = list(p.colours)
 
     def _on_layers_changed(self) -> None:
+        before = self.view.layer_index
         self._push_layer_style()
-        self.view.redraw()
+        if self.view.layer_index != before:
+            # No active layer: the view follows the topmost shown layer,
+            # which an eye just changed.
+            self.view.levels = None
+            self.view.redraw()
+            self._update_scale(reset=True)
+        else:
+            self.view.redraw()
         self._remember_layers()
 
     def _remember_layers(self) -> None:
@@ -1399,9 +1633,8 @@ class FytaWindow(QMainWindow):
             self._save_project()
 
     def _on_layer(self, row: int) -> None:
-        if row < 0:
-            return
-        self.view.layer_index = row
+        """The active layer changed; *row* < 0: none is active."""
+        self.view.layer_index = row if row >= 0 else None
         self.view.levels = None
         self.view.redraw()
         self._update_scale(reset=True)
@@ -1425,6 +1658,7 @@ class FytaWindow(QMainWindow):
     def _on_3d(self, on: bool) -> None:
         self.view.three_d = on
         self.view.levels = None
+        self._update_preview_bodies()
         # The view mode first: the relief (and the star on it) is only in 3D.
         self.view.viewer.set_view_mode("3d" if on else "2d")
         self.view.redraw()
@@ -1466,6 +1700,31 @@ class FytaWindow(QMainWindow):
             self.view.apply_relief()
             self._marker_timer.start()
 
+    def _refresh_board_origin_label(self, on: bool) -> None:
+        self.board_origin_act.setText(
+            "Board Origin (0, 0) [shown]" if on else "Board Origin (0, 0) [hidden]")
+
+    def _show_standard_view(self, name: str) -> None:
+        """View > Standard 3D Views: switch to 3D if needed, then turn the
+        camera to *name* and frame the board."""
+        if not self.view3d_act.isChecked():
+            self.view3d_act.setChecked(True)
+        self.view.viewer.set_standard_view(name)
+
+    def _on_orthographic(self, on: bool) -> None:
+        """View > Orthographic 3D: persist and apply the projection."""
+        from fyta.viewer.prefs import save_orthographic_3d
+        save_orthographic_3d(on)
+        self.view.viewer.set_projection("orthographic" if on else "perspective")
+
+    def _set_show_board_origin(self, on: bool) -> None:
+        """View > Board Origin: persist and apply the origin glyph."""
+        from fyta.viewer.prefs import save_show_board_origin
+        on = bool(on)
+        save_show_board_origin(on)
+        self.view.viewer.set_show_board_origin(on)
+        self._refresh_board_origin_label(on)
+
     def _on_relief_axis(self, on: bool) -> None:
         from fyta.viewer.prefs import save_show_relief_axis
         save_show_relief_axis(on)
@@ -1487,6 +1746,10 @@ class FytaWindow(QMainWindow):
             self._position_scale_overlay()
             if getattr(self, "editor", None) is not None:
                 self.editor.position()
+            if getattr(self, "view_toolbar", None) is not None:
+                self.view_toolbar.position()
+            if getattr(self, "view_cube", None) is not None:
+                self.view_cube.position()
         return super().eventFilter(obj, event)
 
     def _position_scale_overlay(self) -> None:
@@ -1636,9 +1899,6 @@ class FytaWindow(QMainWindow):
                 th.quit()
                 th.wait(5000)
         super().closeEvent(ev)
-        if ev.isAccepted():
-            from fyta.viewer.launcher import return_to_launcher
-            return_to_launcher(self)
 
 
 __all__ = ["DESIGN_FILTER", "FytaWindow"]

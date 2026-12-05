@@ -24,6 +24,7 @@ import html
 import logging
 import math
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -44,11 +45,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta import display_units as du
 from fyta.parts import PartSetup, parse_quantity
 from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
+from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
 
 log = logging.getLogger(__name__)
 
@@ -153,11 +156,17 @@ def _num_edit(placeholder: str = "") -> QLineEdit:
     return e
 
 
-def _spin(lo: float, hi: float, step: float, decimals: int = 3) -> QDoubleSpinBox:
-    s = QDoubleSpinBox()
-    s.setRange(lo, hi)
-    s.setDecimals(decimals)
-    s.setSingleStep(step)
+def _spin(lo: float, hi: float, step: float, decimals: int = 3,
+          kind: str | None = None) -> QDoubleSpinBox:
+    """A buttonless number field; with a fyta.display_units *kind*, in the
+    chosen units."""
+    if kind is not None:
+        s: QDoubleSpinBox = UnitSpinBox(kind, lo, hi, step, decimals)
+    else:
+        s = QDoubleSpinBox()
+        s.setRange(lo, hi)
+        s.setDecimals(decimals)
+        s.setSingleStep(step)
     s.setKeyboardTracking(False)
     # Sized by the panel, not by the widest value the range allows (which
     # would push the form wider than the panel).
@@ -241,14 +250,14 @@ class PartPanel(_ClickAbsorbingPanel):
         self.des = QLineEdit()
         self.side = QComboBox()
         self.side.addItems(["Top", "Bottom"])
-        self.pos_x = _spin(-10000, 10000, 0.1)
-        self.pos_y = _spin(-10000, 10000, 0.1)
-        self.size_w = _spin(0.01, 1000, 0.1)
-        self.size_h = _spin(0.01, 1000, 0.1)
+        self.pos_x = _spin(-10000, 10000, 0.1, kind=du.LENGTH)
+        self.pos_y = _spin(-10000, 10000, 0.1, kind=du.LENGTH)
+        self.size_w = _spin(0.01, 1000, 0.1, kind=du.LENGTH)
+        self.size_h = _spin(0.01, 1000, 0.1, kind=du.LENGTH)
         self.rot = _spin(-360, 360, 15, 1)
-        for label, w in (("Designator", self.des), ("Side", self.side), ("X (mm)", self.pos_x),
-                         ("Y (mm)", self.pos_y), ("Width (mm)", self.size_w),
-                         ("Height (mm)", self.size_h), ("Rotation (deg)", self.rot)):
+        for label, w in (("Designator", self.des), ("Side", self.side), ("X", self.pos_x),
+                         ("Y", self.pos_y), ("Width", self.size_w),
+                         ("Height", self.size_h), ("Rotation (deg)", self.rot)):
             f.addRow(label, w)
         pl.addLayout(f)
         form_lay.addWidget(self.placement)
@@ -260,11 +269,11 @@ class PartPanel(_ClickAbsorbingPanel):
         self.package.addItem("(none)", "")
         for name in sorted(mt.packages()):
             self.package.addItem(name, name)
-        self.theta_jc = _num_edit("C/W")
-        self.theta_jb = _num_edit("C/W")
-        self.theta_jc_bot = _num_edit("C/W (exposed pad)")
-        self.tj_max = _num_edit("C")
-        self.heat_margin = _num_edit("mm (blank: through its pads)")
+        self.theta_jc = UnitLineEdit(du.TRES, "{unit}")
+        self.theta_jb = UnitLineEdit(du.TRES, "{unit}")
+        self.theta_jc_bot = UnitLineEdit(du.TRES, "{unit} (exposed pad)")
+        self.tj_max = UnitLineEdit(du.TEMP, "{unit}")
+        self.heat_margin = UnitLineEdit(du.LENGTH, "{unit} (blank: through its pads)")
         for label, w in (("Power", self.power), ("Package", self.package),
                          ("θJC", self.theta_jc), ("θJB", self.theta_jb),
                          ("θJC bottom", self.theta_jc_bot), ("Tj max", self.tj_max)):
@@ -284,8 +293,9 @@ class PartPanel(_ClickAbsorbingPanel):
 
         form_lay.addWidget(QLabel("<b>Body</b>"))
         f = _form()
-        self.body_h = _num_edit("mm (no 3D model)")
-        self.standoff = _num_edit("mm (unknown: 0.1 assumed)")
+        self.body_h = UnitLineEdit(du.LENGTH, "{unit} (no 3D model)")
+        self.standoff = UnitLineEdit(
+            du.LENGTH, f"{{unit}} (unknown: {du.number(0.1, du.LENGTH, '.1f')} assumed)")
         f.addRow("Body height", self.body_h)
         f.addRow("Standoff", self.standoff)
         row = QHBoxLayout()
@@ -298,7 +308,7 @@ class PartPanel(_ClickAbsorbingPanel):
         row.addWidget(self.step, 1)
         row.addWidget(browse)
         f.addRow("STEP model", row)
-        self.off = [_spin(-1000, 1000, 0.1) for _ in range(3)]
+        self.off = [_spin(-1000, 1000, 0.1, kind=du.LENGTH) for _ in range(3)]
         self.rotm = [_spin(-360, 360, 90, 1) for _ in range(3)]
         for label, ws in (("Offset x, y, z", self.off), ("Rotate x, y, z", self.rotm)):
             r = QHBoxLayout()
@@ -402,13 +412,13 @@ class PartPanel(_ClickAbsorbingPanel):
         self.power.setText(_fmt(setup.power_w))
         i = self.package.findData(setup.package or "")
         self.package.setCurrentIndex(max(i, 0))
-        self.theta_jc.setText(_fmt(setup.theta_jc))
-        self.theta_jb.setText(_fmt(setup.theta_jb))
-        self.theta_jc_bot.setText(_fmt(setup.theta_jc_bot))
-        self.tj_max.setText(_fmt(setup.tj_max_c))
-        self.heat_margin.setText(_fmt(setup.heat_margin_mm))
-        self.body_h.setText(_fmt(setup.body_height_mm))
-        self.standoff.setText(_fmt(setup.standoff_mm))
+        self.theta_jc.set_si(setup.theta_jc)
+        self.theta_jb.set_si(setup.theta_jb)
+        self.theta_jc_bot.set_si(setup.theta_jc_bot)
+        self.tj_max.set_si(setup.tj_max_c)
+        self.heat_margin.set_si(setup.heat_margin_mm)
+        self.body_h.set_si(setup.body_height_mm)
+        self.standoff.set_si(setup.standoff_mm)
         self.step.setText(setup.step_model or "")
         from fyta.heatsinks import Heatsink
         hs = Heatsink.from_dict(setup.heatsink) if setup.heatsink else None
@@ -431,11 +441,18 @@ class PartPanel(_ClickAbsorbingPanel):
         """What the form holds now, to tell whether it was edited."""
         out: dict[str, object] = {}
         for k, w in self._fields().items():
-            if isinstance(w, QLineEdit):
+            if isinstance(w, UnitLineEdit):
+                # The value, so the same value in other units is no edit; text
+                # that is not a value yet stays text.
+                try:
+                    out[k] = w.si()
+                except ValueError:
+                    out[k] = ("text", w.text())
+            elif isinstance(w, QLineEdit):
                 out[k] = w.text()
             elif isinstance(w, QComboBox):
                 out[k] = w.currentIndex()
-            else:
+            elif isinstance(w, QDoubleSpinBox):
                 out[k] = w.value()
         return out
 
@@ -443,12 +460,17 @@ class PartPanel(_ClickAbsorbingPanel):
         fields = self._fields()
         for k, v in vals.items():
             w = fields[k]
-            if isinstance(w, QLineEdit):
-                w.setText(v)
+            if isinstance(w, UnitLineEdit):
+                if isinstance(v, tuple):
+                    w.setText(str(v[1]))
+                else:
+                    w.set_si(cast("float | None", v))
+            elif isinstance(w, QLineEdit):
+                w.setText(str(v))
             elif isinstance(w, QComboBox):
-                w.setCurrentIndex(v)
-            else:
-                w.setValue(v)
+                w.setCurrentIndex(cast(int, v))
+            elif isinstance(w, QDoubleSpinBox):
+                w.setValue(cast(float, v))
 
     def placed_part(self, old: PlacedPart) -> PlacedPart:
         return PlacedPart(designator=self.des.text().strip() or old.designator,
@@ -465,13 +487,13 @@ class PartPanel(_ClickAbsorbingPanel):
         new = {
             "power_w": _opt(self.power.text(), "W"),
             "package": self.package.currentData() or None,
-            "theta_jc": _opt(self.theta_jc.text(), ""),
-            "theta_jb": _opt(self.theta_jb.text(), ""),
-            "theta_jc_bot": _opt(self.theta_jc_bot.text(), ""),
-            "tj_max_c": _opt(self.tj_max.text(), ""),
-            "heat_margin_mm": _opt(self.heat_margin.text(), "mm"),
-            "body_height_mm": _opt(self.body_h.text(), ""),
-            "standoff_mm": _opt(self.standoff.text(), ""),
+            "theta_jc": self.theta_jc.si_or_none(),
+            "theta_jb": self.theta_jb.si_or_none(),
+            "theta_jc_bot": self.theta_jc_bot.si_or_none(),
+            "tj_max_c": self.tj_max.si_or_none(),
+            "heat_margin_mm": self.heat_margin.si_or_none(),
+            "body_height_mm": self.body_h.si_or_none(),
+            "standoff_mm": self.standoff.si_or_none(),
             "step_model": self.step.text().strip() or None,
         }
         for k, v in new.items():
@@ -564,7 +586,7 @@ class PartEditor(QObject):
 
     def position(self) -> None:
         """The editor buttons pinned to the view's top-left corner, as in
-        FYPA (the viewer's text chip is in the top-right corner); the panel
+        FYPA (the viewer's text chip is in the bottom-right corner); the panel
         on the right edge, the text and legend moved clear of it (FYPA's
         legend inset)."""
         v = self.viewer
@@ -736,6 +758,12 @@ class PartEditor(QObject):
             self.apply()
         self._baseline = None
         return True
+
+    def units_changed(self) -> None:
+        """The units changed: the fields follow by themselves; show the part
+        again for its texts (its heatsink's), keeping edits not applied."""
+        if self.selected is not None:
+            self.select(self.selected)
 
     def select(self, designator: str | None) -> None:
         if designator != self.selected and not self.confirm_leave():

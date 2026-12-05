@@ -1,6 +1,6 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
 # e37b443; the navlib_camera import path differs, and FYTA can draw the top-left chip
-# in the top-right corner above the legend (set_overlay_text_right). AGPL-3.0-or-later;
+# in the bottom-right corner (set_overlay_text_right). AGPL-3.0-or-later;
 # see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -761,7 +761,8 @@ vec4 over(vec4 dst, vec4 c, float a) {
 float marker_depth() {
     if (u_occlude == 0 || v_params.w < 0.5) return 0.0;
     vec3 p = v_world;
-    if (u_persp == 1) {
+    // u_persp: 1 = perspective 3D, 2 = orthographic 3D, 0 = 2D.
+    if (u_persp >= 1) {
         // Where this pixel's view ray meets the marker's copper plane, so
         // the whole glyph lies on that plane: its own layer can't cut it
         // at an oblique angle, copper above the plane still does.
@@ -1152,6 +1153,11 @@ class GLMeshViewer(QOpenGLWidget):
         self._cam_yaw_deg: float = self._CAM_DEFAULT_YAW_DEG
         self._cam_pitch_deg: float = self._CAM_DEFAULT_PITCH_DEG  # 0 = side view, 90 = top
         self._cam_distance: float = 1.0    # mm
+        # 3D projection: "perspective" or "orthographic". The orthographic
+        # view shows the same height at the target as the perspective
+        # one (distance * tan(fov / 2)), so zoom, pan and the switch
+        # between the two keep working off ``_cam_distance``.
+        self._cam_projection: str = "perspective"
         # Vertical exaggeration applied ONLY in 3D mode so layer
         # separation is visually distinguishable on a 1-2 mm thick
         # stackup vs a 200+ mm wide board.
@@ -1222,11 +1228,10 @@ class GLMeshViewer(QOpenGLWidget):
         # can push the legend left when a floating side panel overlays
         # the right edge. Set via :meth:`set_legend_right_inset`.
         self._legend_right_inset: float = 0.0
-        # FYTA: draw the top-left chip in the top-right corner instead, with
-        # the legend under it (the editor buttons keep the top-left corner);
-        # where that chip ends this paint (px from the top, 0: none).
+        # FYTA: draw the top-left chip in the bottom-right corner instead
+        # (the editor buttons keep the top-left corner, the legend the top
+        # right).
         self._overlay_text_right: bool = False
-        self._text_chip_bottom: float = 0.0
         # Hit-test rects for the structured legend, rebuilt each paint by
         # :meth:`_draw_legend_chip`. Each entry: (widget-pixel rect, key).
         self._legend_row_rects: list[tuple[QRectF, str]] = []
@@ -2674,11 +2679,193 @@ class GLMeshViewer(QOpenGLWidget):
         z = tz + self._cam_distance * math.sin(pitch)
         return x, y, z
 
+    def _orbit_up_vector(self) -> tuple[float, float, float]:
+        """The camera's up direction: the derivative of the camera
+        position with respect to pitch. Perpendicular to the view
+        direction at every pitch, so lookAt stays defined straight
+        above or below the board (pitch +/-90), where world +Z would be
+        parallel to the view. Below 90 it gives the same picture as
+        world +Z up. At pitch 90, yaw 0 it is +Y: north up, as in 2D."""
+        yaw = math.radians(self._cam_yaw_deg)
+        pitch = math.radians(self._cam_pitch_deg)
+        return (-math.sin(pitch) * math.sin(yaw),
+                math.sin(pitch) * math.cos(yaw),
+                math.cos(pitch))
+
+    def _scene_z_top_scaled(self) -> float:
+        """Top of the drawn stack in 3D world units (exaggerated z plus
+        the relief lift). The bottom is z = 0."""
+        return max(0.0, self._data_z_max * self._vertical_exaggeration
+                   + self._relief_height_mm)
+
+    def _scene_radius_about_target(self) -> float | None:
+        """Radius around the camera target that holds the whole scene
+        (the board box, with room for bodies, heatsinks and air above
+        it), or None when there is nothing to frame yet."""
+        bounds = self._frame_bounds()
+        if bounds is None:
+            return None
+        x_min, x_max, y_min, y_max = bounds
+        tx, ty, tz = self._cam_target
+        z_top = self._scene_z_top_scaled()
+        # Generous z headroom: part bodies, heatsinks and enclosures can
+        # stand well above the copper.
+        span = max(x_max - x_min, y_max - y_min, 1.0)
+        z_lo, z_hi = -span, z_top + span
+        r2 = 0.0
+        for x in (x_min, x_max):
+            for y in (y_min, y_max):
+                for z in (z_lo, z_hi):
+                    r2 = max(r2, (x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2)
+        return math.sqrt(r2) * 1.1 + 1.0
+
     def _clip_planes_3d(self) -> tuple[float, float]:
-        """Near / far planes of the 3D perspective projection."""
+        """Near / far planes of the 3D projection, as eye-space distances.
+
+        Perspective: a ratio of the camera distance. Orthographic: a slab
+        around the target that holds the whole scene. Near may be
+        negative there - an orthographic camera sees behind its own
+        position, so zooming in (moving the camera closer) never cuts
+        the board."""
+        if self._cam_projection == "orthographic":
+            radius = self._scene_radius_about_target()
+            if radius is None:
+                radius = max(self._cam_distance * 100.0, 1.0)
+            return self._cam_distance - radius, self._cam_distance + radius
         near = max(self._cam_distance * 0.01, 0.1)
         far = max(self._cam_distance * 100.0, near + 1.0)
         return near, far
+
+    # --- 3D projection (perspective / orthographic) -----------------------
+
+    PROJECTIONS: tuple[str, ...] = ("perspective", "orthographic")
+
+    def projection(self) -> str:
+        """The 3D projection: ``"perspective"`` or ``"orthographic"``."""
+        return self._cam_projection
+
+    def set_projection(self, projection: str) -> None:
+        """Draw 3D in perspective or orthographic. The size of the board
+        at the camera target stays the same across the switch. 2D is
+        always orthographic and doesn't change."""
+        projection = projection.lower()
+        if projection not in self.PROJECTIONS:
+            raise ValueError(f"unknown projection: {projection!r}")
+        if projection == self._cam_projection:
+            return
+        self._cam_projection = projection
+        self.viewChanged.emit()
+        self.update()
+
+    # --- Standard views -----------------------------------------------------
+
+    # (yaw, pitch) in degrees for each named view. Yaw 0 puts the camera
+    # on -Y looking north; pitch 90 is straight down. Bottom uses yaw 180
+    # so the board turns over about its Y axis (left and right swap, top
+    # stays at the top), as Altium and KiCad show the underside.
+    # Isometric: from the front right, at the true-isometric elevation.
+    STANDARD_VIEWS: dict[str, tuple[float, float]] = {
+        "top": (0.0, 90.0),
+        "bottom": (180.0, -90.0),
+        "front": (0.0, 0.0),
+        "back": (180.0, 0.0),
+        "left": (-90.0, 0.0),
+        "right": (90.0, 0.0),
+        "isometric": (45.0, math.degrees(math.atan(1.0 / math.sqrt(2.0)))),
+    }
+
+    def _standard_view_pose(
+        self, yaw_deg: float, pitch_deg: float,
+    ) -> tuple[tuple[float, float, float], float] | None:
+        """Target and distance that frame the board's box when seen from
+        (yaw, pitch), or None when there's nothing to frame.
+
+        The box (board outline by the stack height) is projected onto the
+        camera's right and up axes and the distance chosen so that both
+        fit, with the same padding as Fit. In perspective the near face
+        sits closer than the target, so the box's half-depth is added.
+        """
+        from fyta.viewer.fypa_copies.navlib_camera import NAVLIB_FIT_PADDING
+
+        bounds = self._frame_bounds()
+        if bounds is None:
+            return None
+        x_min, x_max, y_min, y_max = bounds
+        z_top = self._scene_z_top_scaled()
+        target = ((x_min + x_max) * 0.5, (y_min + y_max) * 0.5, z_top * 0.5)
+        yaw = math.radians(yaw_deg)
+        pitch = math.radians(pitch_deg)
+        right = (math.cos(yaw), math.sin(yaw), 0.0)
+        up = (-math.sin(pitch) * math.sin(yaw),
+              math.sin(pitch) * math.cos(yaw),
+              math.cos(pitch))
+        back = (math.cos(pitch) * math.sin(yaw),
+                -math.cos(pitch) * math.cos(yaw),
+                math.sin(pitch))
+        half = ((x_max - x_min) * 0.5, (y_max - y_min) * 0.5, z_top * 0.5)
+
+        def _half_extent(axis):
+            return sum(abs(a) * h for a, h in zip(axis, half))
+
+        half_w = max(_half_extent(right), 0.5)
+        half_h = max(_half_extent(up), 0.5)
+        half_d = _half_extent(back)
+        w_px = max(1, int(self.width() - self._legend_right_inset))
+        h_px = max(1, self.height())
+        tan_h = max(math.tan(math.radians(self._cam_fov_deg) * 0.5), 1e-9)
+        tan_w = tan_h * (w_px / h_px)
+        distance = max(half_w * NAVLIB_FIT_PADDING / tan_w,
+                       half_h * NAVLIB_FIT_PADDING / tan_h, 1.0)
+        if self._cam_projection != "orthographic":
+            distance += half_d
+        return target, distance
+
+    def set_standard_view(self, name: str, *, animate: bool = True) -> None:
+        """Turn the 3D camera to a named view (see :attr:`STANDARD_VIEWS`)
+        and frame the board. Animated by default, so the user sees which
+        way the board turned. Does nothing in 2D."""
+        if name not in self.STANDARD_VIEWS:
+            raise ValueError(f"unknown standard view: {name!r}")
+        yaw, pitch = self.STANDARD_VIEWS[name]
+        self.set_view_angles(yaw, pitch, animate=animate)
+
+    def set_view_angles(self, yaw_deg: float, pitch_deg: float, *,
+                        animate: bool = True) -> None:
+        """Turn the 3D camera to look from (yaw, pitch) and frame the
+        board, as a standard view does but from any direction (the view
+        cube's edges and corners). Pitch is clamped to +/-90. Does
+        nothing in 2D."""
+        if self._view_mode != "3d":
+            return
+        yaw = float(yaw_deg)
+        pitch = max(-90.0, min(90.0, float(pitch_deg)))
+        pose = self._standard_view_pose(yaw, pitch)
+        if pose is None:
+            self._cam_yaw_deg, self._cam_pitch_deg = yaw, pitch
+            self.viewChanged.emit()
+            self.update()
+            return
+        target, distance = pose
+        if animate:
+            self._animate_3d_view_to(yaw_deg=yaw, pitch_deg=pitch,
+                                     target=target, distance=distance,
+                                     duration_ms=self._STANDARD_VIEW_ANIM_MS)
+            return
+        if self._view_anim_timer is not None:
+            self._view_anim_timer.stop()
+        self._view_anim = None
+        self._cam_yaw_deg, self._cam_pitch_deg = yaw, pitch
+        self._cam_target = target
+        self._cam_distance = distance
+        self.viewChanged.emit()
+        self.update()
+
+    _STANDARD_VIEW_ANIM_MS: int = 350
+
+    def view_angles(self) -> tuple[float, float]:
+        """The 3D camera's (yaw, pitch) in degrees, as set_view_angles
+        takes them."""
+        return self._cam_yaw_deg, self._cam_pitch_deg
 
     def _current_mvp(self) -> QMatrix4x4:
         """Compute the MVP matrix for the current view mode. In 2D this
@@ -2692,13 +2879,21 @@ class GLMeshViewer(QOpenGLWidget):
             h_px = max(1, self.height())
             aspect = w_px / h_px
             near, far = self._clip_planes_3d()
-            mvp.perspective(self._cam_fov_deg, aspect, near, far)
+            if self._cam_projection == "orthographic":
+                # Same visible height at the target as the perspective.
+                half_h = self._cam_distance * math.tan(
+                    math.radians(self._cam_fov_deg) * 0.5)
+                half_w = half_h * aspect
+                mvp.ortho(-half_w, half_w, -half_h, half_h, near, far)
+            else:
+                mvp.perspective(self._cam_fov_deg, aspect, near, far)
             cam_x, cam_y, cam_z = self._camera_position()
             tx, ty, tz = self._cam_target
+            ux, uy, uz = self._orbit_up_vector()
             mvp.lookAt(
                 QVector3D(cam_x, cam_y, cam_z),
                 QVector3D(tx, ty, tz),
-                QVector3D(0.0, 0.0, 1.0),
+                QVector3D(ux, uy, uz),
             )
             # Per-vertex z exaggeration goes into the model matrix.
             mvp.scale(1.0, 1.0, self._vertical_exaggeration)
@@ -2748,8 +2943,9 @@ class GLMeshViewer(QOpenGLWidget):
         self.update()
 
     def set_overlay_text_right(self, on: bool) -> None:
-        """FYTA: draw the :meth:`set_overlay_top_left` chip in the top-right
-        corner, the legend below it (both kept clear of the right inset)."""
+        """FYTA: draw the :meth:`set_overlay_top_left` chip in the bottom-right
+        corner, leaving the top right to the legend (both kept clear of the
+        right inset)."""
         on = bool(on)
         if on == self._overlay_text_right:
             return
@@ -4076,12 +4272,17 @@ class GLMeshViewer(QOpenGLWidget):
 
         mvp = self._current_mvp()
         inv, ok = mvp.inverted()
-        persp = self._view_mode == "3d"
-        if persp:
+        in_3d = self._view_mode == "3d"
+        ortho_3d = in_3d and self._cam_projection == "orthographic"
+        persp = in_3d and not ortho_3d
+        if in_3d:
             near, far = self._clip_planes_3d()
             # Eye-space allowance: the marker rides its copper's top face.
             tol = (0.02 * float(self._vertical_exaggeration)
                    + 0.001 * float(self._cam_distance))
+            if ortho_3d:
+                # Orthographic depth is linear: the same allowance in NDC.
+                tol = 2.0 * tol / max(far - near, 1e-9)
         else:
             near, far = -1e6, 1e6
             # NDC allowance in 2D: ~1.25 steps of the 24-bit depth buffer
@@ -4099,7 +4300,9 @@ class GLMeshViewer(QOpenGLWidget):
                        float(dev_h))
         GL.glUniform1f(self._mk_u_px_loc, float(dpr))
         GL.glUniform1i(self._mk_u_occlude_loc, 1 if occlude else 0)
-        GL.glUniform1i(self._mk_u_persp_loc, 1 if (persp and ok) else 0)
+        # 1 = perspective 3D, 2 = orthographic 3D, 0 = 2D (see marker_depth).
+        GL.glUniform1i(self._mk_u_persp_loc,
+                       1 if (persp and ok) else 2 if (ortho_3d and ok) else 0)
         GL.glUniform1f(self._mk_u_near_loc, float(near))
         GL.glUniform1f(self._mk_u_far_loc, float(far))
         GL.glUniform1f(self._mk_u_tol_loc, float(tol))
@@ -4957,7 +5160,6 @@ class GLMeshViewer(QOpenGLWidget):
         self._draw_board_origin(painter)
         self._draw_relief_axis(painter)
         self._draw_measurement_line(painter)
-        self._text_chip_bottom = 0.0
         self._draw_overlay_chip(
             painter, self._overlay_top_left_html, anchor_right=False
         )
@@ -5676,10 +5878,11 @@ class GLMeshViewer(QOpenGLWidget):
         else:
             painter.drawEllipse(QPointF(px, py), r, r)
 
-    def _draw_overlay_chip(self, painter: QPainter, html: str,
-                           anchor_right: bool) -> None:
+    def _overlay_chip_layout(self, html: str, anchor_right: bool):
+        """The chip's laid-out document and its rect in widget px, or None
+        when there is no text."""
         if not html:
-            return
+            return None
         # Cache the parsed + laid-out QTextDocument keyed on the HTML. The chip
         # content is static while panning/zooming (only its position moves), so
         # this skips the setHtml + adjustSize reparse every frame; only
@@ -5710,9 +5913,29 @@ class GLMeshViewer(QOpenGLWidget):
             x = self.width() - chip_w - margin - self._legend_right_inset
         else:
             x = margin
-        y = margin
         if not anchor_right and self._overlay_text_right:
-            self._text_chip_bottom = y + chip_h
+            # FYTA: bottom-right corner, so the legend keeps the top right.
+            y = max(margin, self.height() - chip_h - margin)
+        else:
+            y = margin
+        return doc, QRectF(x, y, chip_w, chip_h)
+
+    def bottom_right_chip_rect(self) -> QRectF | None:
+        """Where the title chip sits when it is in the bottom-right corner
+        (set_overlay_text_right), or None when it isn't there or is empty.
+        Lets the host stack its own widgets above it."""
+        if not self._overlay_text_right:
+            return None
+        layout = self._overlay_chip_layout(self._overlay_top_left_html, False)
+        return None if layout is None else layout[1]
+
+    def _draw_overlay_chip(self, painter: QPainter, html: str,
+                           anchor_right: bool) -> None:
+        layout = self._overlay_chip_layout(html, anchor_right)
+        if layout is None:
+            return
+        doc, rect = layout
+        x, y, chip_w, chip_h = rect.x(), rect.y(), rect.width(), rect.height()
         # Background + border in one drawRect. Setting BOTH pen and
         # brush explicitly here is critical - _draw_markers leaves the
         # painter's brush set to whatever the last marker group used
@@ -5759,8 +5982,6 @@ class GLMeshViewer(QOpenGLWidget):
         x = (self.width() - chip_w - self._LEGEND_MARGIN
              - self._legend_right_inset)
         y = self._LEGEND_MARGIN
-        if self._text_chip_bottom:
-            y = self._text_chip_bottom + 6       # FYTA: under the text chip
 
         painter.save()
         painter.setPen(QColor("#666"))
@@ -5990,7 +6211,9 @@ class GLMeshViewer(QOpenGLWidget):
                                   + dy_px / self._ROTATE_PIXELS_PER_DEG)
                     # Clamp so we never flip past straight-up or straight-
                     # down (avoids gimbal-style camera roll surprises).
-                    self._cam_pitch_deg = max(-89.0, min(89.0, new_pitch))
+                    # Exactly +/-90 is fine: _orbit_up_vector keeps the
+                    # camera's up defined there.
+                    self._cam_pitch_deg = max(-90.0, min(90.0, new_pitch))
                 else:
                     # Pan: shift the camera target in the view plane.
                     # mm per screen pixel at the target depth ≈

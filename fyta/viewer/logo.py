@@ -32,12 +32,17 @@ from PySide6.QtGui import (
 _LOGO = Path(__file__).resolve().parents[2] / "assets" / "logo"
 
 #: The mark's SVG canvas (450 x 450).
-MARK_BOUNDS = QRectF(0, 0, 450, 450)
+MARK_CANVAS = QRectF(0, 0, 450, 450)
+#: The part of the canvas the scales cover (outer corner 185.5 units from the
+#: centre, the pen's half-width included), so the drawn mark fills its pixmap
+#: as FYSA's eye and FYPA's fangs fill theirs.
+MARK_BOUNDS = QRectF(37, 37, 376, 376)
 _RAMP = ((0.0, "#e8261b"), (0.26, "#ff7a1a"), (0.48, "#ffe14d"), (0.72, "#00a6d6"),
          (1.0, "#1b2a8c"))
-#: The scales: 80-unit squares, radius 15, on a 92-unit pitch, 3 x 3, turned
-#: 45 degrees about the canvas centre.
-_SCALE, _PITCH, _CORNER = 80.0, 92.0, 15.0
+#: The scales: 84-unit squares, radius 17, on a 92-unit pitch, 3 x 3, turned
+#: 45 degrees about the canvas centre, outlined 6 wide (thinned from 10 on
+#: 5 Dec 2026 to FYPA's outline weight, the outer edge kept where it was).
+_SCALE, _PITCH, _CORNER, _OUTLINE = 84.0, 92.0, 17.0, 6.0
 
 
 def _pen(width: float, colour: str = "#000", alpha: float = 1.0) -> QPen:
@@ -57,7 +62,7 @@ def paint_mark(p: QPainter) -> None:
     for pos, col in _RAMP:
         g.setColorAt(pos, QColor(col))
     p.setBrush(QBrush(g))
-    p.setPen(_pen(10))
+    p.setPen(_pen(_OUTLINE))
     for i in (-1, 0, 1):
         for j in (-1, 0, 1):
             x = i * _PITCH - _SCALE / 2
@@ -73,6 +78,7 @@ def mark_image(size: int) -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(size / MARK_BOUNDS.width(), size / MARK_BOUNDS.height())
+    p.translate(-MARK_BOUNDS.x(), -MARK_BOUNDS.y())
     paint_mark(p)
     p.end()
     return img
@@ -119,15 +125,17 @@ def wordmark_pixmap(height: int, letter_colour: str = "#000000",
     size = r.defaultSize()
     dpr = _dpr()
     w = round(height * size.width() / size.height())
-    pm = QPixmap(round(w * dpr), round(height * dpr))
+    # The viewBox is tight round the letters (as FYSA's), so *height* is the
+    # letters' height; an outline gets its own margin round the pixmap.
+    pad = math.ceil(outline_px) if outline else 0
+    pm = QPixmap(round((w + 2 * pad) * dpr), round((height + 2 * pad) * dpr))
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    target = QRectF(0, 0, w * dpr, height * dpr)
+    target = QRectF(pad * dpr, pad * dpr, w * dpr, height * dpr)
     if outline:
         # The letters' shape in the outline colour, stamped round a circle of
         # outline_px: an even edge everywhere, the strokes' square ends too.
-        # The viewBox's margin (10-12 of 260 units) leaves room for it.
         under = QSvgRenderer(_silhouette(svg, outline).encode("utf-8"))
         if under.isValid():
             shape = QPixmap(pm.size())

@@ -7,6 +7,7 @@ import datetime as _dt
 from pathlib import Path
 
 from fyta import analysis as an
+from fyta import display_units as du
 from fyta.report.model import (
     FAIL,
     INFO,
@@ -52,15 +53,17 @@ def _findings(a: an.Analysis, gaps) -> list[Finding]:
     out: list[Finding] = []
     for r in a.part_rows:
         if r.status == an.FAIL:
-            out.append(Finding(FAIL, f"{r.designator}: junction {r.t_junction_c:.1f} °C, over "
-                               f"its {r.tj_max_c:.0f} °C limit",
+            out.append(Finding(FAIL, f"{r.designator}: junction "
+                               f"{du.fmt(r.t_junction_c, du.TEMP)}, over its "
+                               f"{du.fmt(r.tj_max_c, du.TEMP, '.0f')} limit",
                                f"{r.power_w:.3g} W; budget used {100 * (r.budget_used or 0):.0f}"
                                " %. Spread the heat (copper, vias, a heatsink) or lower the "
                                "power."))
         elif r.status == an.WARN:
             out.append(Finding(WARN, f"{r.designator}: {100 * (r.budget_used or 0):.0f} % of its "
                                "thermal budget used",
-                               f"Junction {r.t_junction_c:.1f} °C against {r.tj_max_c:.0f} °C."))
+                               f"Junction {du.fmt(r.t_junction_c, du.TEMP)} against "
+                               f"{du.fmt(r.tj_max_c, du.TEMP, '.0f')}."))
     unchecked = [r.designator for r in a.part_rows if r.status == an.UNCHECKED]
     if unchecked:
         out.append(Finding(WARN, f"{len(unchecked)} hot part(s) without a junction model",
@@ -141,20 +144,23 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                        "theta_jb": p.theta_jb, "theta_from": p.theta_jb_from,
                        "tj_max_c": p.tj_max_c, "tj_max_from": p.tj_max_from,
                        "library_source": p.package.source if p.package else ""})
-    forced = (f"forced, {ts.top_speed_m_s:.3g} m/s"
-              + (f" ({ts.air_volume_m3_h:g} m³/h through {ts.duct_width_mm:g} x "
-                 f"{ts.duct_height_mm:g} mm)" if ts.air_input == "volume" else "")
-              + ("" if ts.bottom_air_same else f", bottom {ts.air_speed_bottom_m_s:g} m/s")
+    forced = (f"forced, {du.fmt(ts.top_speed_m_s, du.SPEED, '.3g')}"
+              + (f" ({du.fmt_g(ts.air_volume_m3_h, du.FLOW)} through "
+                 f"{du.fmt_dims((ts.duct_width_mm, ts.duct_height_mm))})"
+                 if ts.air_input == "volume" else "")
+              + ("" if ts.bottom_air_same
+                 else f", bottom {du.fmt_g(ts.air_speed_bottom_m_s, du.SPEED)}")
               + f", from {ts.flow_angle_deg:g}° (+x = 0°)"
               + (", local coefficient" if ts.local_h else ""))
     conditions = [
-        ("Ambient", f"{ts.ambient_c:g} °C"),
+        ("Ambient", du.fmt_g(ts.ambient_c, du.TEMP)),
         ("Orientation", ts.orientation),
         ("Convection", {"natural": "natural (still air)", "forced": forced,
                         "fixed": f"fixed, h {ts.h_top:g} / {ts.h_bottom:g} W/m²K"}[ts.h_mode]),
-        ("Radiation", (f"emissivity {ts.emissivity:g}, surroundings {ts.t_surround_c:g} °C"
+        ("Radiation", (f"emissivity {ts.emissivity:g}, surroundings "
+                       f"{du.fmt_g(ts.t_surround_c, du.TEMP)}"
                        if ts.radiation else "off")),
-        ("Via plating", f"{ts.via_plating_mm * 1000:g} µm" if ts.include_vias
+        ("Via plating", du.fmt_g(ts.via_plating_mm, du.THIN) if ts.include_vias
          else "vias not modelled"),
     ]
     if ts.altitude_m:
@@ -163,17 +169,21 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
         from fyta.fans import operating_point
         op = operating_point(ts.fan_curve, ts.system_dp_pa, ts.system_flow_m3_h)
         conditions.append(("Fan", "no curve given" if op is None else
-                           f"{op.flow_m3_h:.3g} m³/h at {op.pressure_pa:.3g} Pa (its curve "
-                           f"against {ts.system_dp_pa:g} Pa at {ts.system_flow_m3_h:g} m³/h)"))
+                           f"{du.fmt(op.flow_m3_h, du.FLOW, '.3g')} at "
+                           f"{du.fmt(op.pressure_pa, du.PRESSURE, '.3g')} (its curve against "
+                           f"{du.fmt_g(ts.system_dp_pa, du.PRESSURE)} at "
+                           f"{du.fmt_g(ts.system_flow_m3_h, du.FLOW)})"))
     if ts.h_mode == "forced" and ts.wakes:
         conditions.append(("Wakes", f"behind tall parts: x {ts.wake_factor:g}, then "
                            f"x {ts.wake_peak:g} at reattachment (assumed factors)"))
     if a.box is not None:
-        conditions.append(("Enclosure", f"{ts.box_l_mm:g} x {ts.box_w_mm:g} x {ts.box_h_mm:g} mm; "
+        conditions.append(("Enclosure",
+                           f"{du.fmt_dims((ts.box_l_mm, ts.box_w_mm, ts.box_h_mm))}; "
                            + a.box.describe()))
     if ts.h_mode == "forced" and ts.air_heating:
-        conditions.append(("Air warming", f"channels {ts.channel_top_mm:g} / "
-                           f"{ts.channel_bottom_mm:g} mm; " + " ".join(a.air_summary())))
+        conditions.append(("Air warming", "channels "
+                           f"{du.fmt_dims((ts.channel_top_mm, ts.channel_bottom_mm), sep=' / ')}"
+                           "; " + " ".join(a.air_summary())))
     from fyta.contacts import load_contacts
     for c in load_contacts(ts):
         conditions.append(("Chassis contact", c.describe(ts.ambient_c)))
@@ -212,4 +222,5 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
         findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
         accuracy=list(_ACCURACY) + ([_SINK_ACCURACY] if a.sink_rows else []), figures=figures,
         scenarios=[sr.to_dict() for sr in scenario_results or ()],
-        heatsinks=[s.to_dict() for s in a.sink_rows])
+        heatsinks=[s.to_dict() for s in a.sink_rows],
+        units=(du.current().distance, du.current().temperature))

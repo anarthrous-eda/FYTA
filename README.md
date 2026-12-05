@@ -99,7 +99,8 @@ somewhere permanent and double-click `FYTA.exe`.
 
 1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
    `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`; or *File >
-   Import Gerber Files…* to make one from Gerbers.
+   Import Gerber Files…* to make one from Gerbers (*File > Edit Gerber
+   Import…* changes its files, layer roles or stackup later).
 2. **Say which parts get warm.** On the *Parts* tab, type each one's power
    (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
    its data sheet.
@@ -234,6 +235,14 @@ assumptions, as one JSON document on stdout; progress on stderr). With
 when a high-priority item is open. `scenarios` takes `--name` (repeatable) to
 solve only some, and `--json`. A missing design or bad arguments exit
 with 2.
+
+Units: every command on a design takes `--units metric|imperial` and
+`--temp C|F|K` (default metric, °C). They set the text output, the report,
+and how bare numbers in the options above are read (`--temp F --ambient 77`).
+A unit typed with a value always wins (`--ambient 77F`, `--air-heating 0.4in`,
+`--enclosure 8inx6inx2.4in`). JSON output stays SI, as its keys say. In the
+viewer the same choice is under Settings > Units, saved for the app. Project
+files are SI whatever is shown.
 
 ## License
 

@@ -23,6 +23,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from fyta import display_units as du
 from fyta.report.model import FAIL, PASS, UNCHECKED, WARN, Report, severity_of
 
 _SEV_COLOUR = {FAIL: colors.HexColor("#b3261e"), WARN: colors.HexColor("#8a5a00"),
@@ -65,11 +66,22 @@ def _table(head: list[str], rows: list[list], widths=None, status_col: int | Non
     return t
 
 
-def _f(v, spec: str = ".1f") -> str:
-    return "-" if v is None else format(v, spec)
+def _u(v, kind: str, spec: str = ".1f") -> str:
+    """An SI number in the report's units, without the unit."""
+    return du.number(v, kind, spec, none="-")
+
+
+def _h(name: str, kind: str) -> str:
+    return du.label(name, kind)
 
 
 def render_pdf(r: Report) -> bytes:
+    """The report as a PDF, in the units it was built in."""
+    with du.using(*r.units):
+        return _render_pdf(r)
+
+
+def _render_pdf(r: Report) -> bytes:
     st = _styles()
     buf = io.BytesIO()
     page_w = landscape(A4)[0]
@@ -79,7 +91,7 @@ def render_pdf(r: Report) -> bytes:
     story: list = [Paragraph("FYTA · THERMAL ASSESSMENT", st["kicker"]),
                    Paragraph(esc(r.project_name), st["h1"])]
     meta = [["Design", r.design_path], ["Tool / variant", f"{r.tool} / {r.variant}"],
-            ["Generated", r.generated], ["FYTA", r.fyta_version],
+            ["Generated", r.generated], ["FYTA", r.fyta_version], ["Units", du.describe()],
             ["Prepared by", r.settings.author or "-"]]
     if r.settings.revision:
         meta.append(["Revision", r.settings.revision])
@@ -95,10 +107,14 @@ def render_pdf(r: Report) -> bytes:
         ("LEFTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     w, h = r.board_size_mm
+    board = du.fmt_dims((w, h), du.LENGTH_BIG, ".0f", " × ")
     story += [banner, Spacer(1, 3 * mm), Paragraph(
-        f"Hottest point <b>{r.t_max_c:.1f} °C</b> at {r.ambient_c:g} °C ambient; "
-        f"{r.total_power_w:.3g} W in {r.hot_count} part(s). Board {w:.0f} × {h:.0f} mm, "
-        f"{r.layer_count} copper layers, {r.board_thickness_mm:.2f} mm.", st["body"])]
+        f"Hottest point <b>{du.fmt(r.t_max_c, du.TEMP)}</b> at "
+        f"{du.fmt_g(r.ambient_c, du.TEMP)} ambient; {r.total_power_w:.3g} W in "
+        f"{r.hot_count} part(s). Board "
+        f"{board}, "
+        f"{r.layer_count} copper layers, {du.fmt(r.board_thickness_mm, du.LENGTH, '.2f')}.",
+        st["body"])]
     for f in r.findings:
         story.append(Paragraph(f"<b>[{esc(f.severity.lower())}]</b> {esc(f.title)} - "
                                f"{esc(f.detail)}", st["body"]))
@@ -113,12 +129,14 @@ def render_pdf(r: Report) -> bytes:
     if r.parts:
         rows = [[p["designator"], p["status"],
                  "-" if p["budget_used"] is None else f"{100 * p['budget_used']:.0f} %",
-                 _f(p["t_junction_c"]), _f(p["tj_max_c"], ".0f"), _f(p["t_case_c"]),
-                 _f(p["t_board_c"]), _f(p.get("psi_jt"), ".3g"), _f(p.get("psi_jb"), ".3g"),
+                 _u(p["t_junction_c"], du.TEMP), _u(p["tj_max_c"], du.TEMP, ".0f"),
+                 _u(p["t_case_c"], du.TEMP), _u(p["t_board_c"], du.TEMP),
+                 _u(p.get("psi_jt"), du.TRES, ".3g"), _u(p.get("psi_jb"), du.TRES, ".3g"),
                  f"{p['power_w']:.3g}", p["level"], p["footprint"]]
                 for p in r.parts]
-        story.append(_table(["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)",
-                             "T case (°C)", "T board (°C)", "ΨJT (°C/W)", "ΨJB (°C/W)",
+        story.append(_table(["Part", "Status", "Budget used", _h("Tj", du.TEMP),
+                             _h("Tj max", du.TEMP), _h("T case", du.TEMP),
+                             _h("T board", du.TEMP), _h("ΨJT", du.TRES), _h("ΨJB", du.TRES),
                              "Power (W)", "Model", "Footprint"],
                             rows, status_col=1,
                             statuses=[severity_of(p["status"]) for p in r.parts]))
@@ -128,21 +146,22 @@ def render_pdf(r: Report) -> bytes:
     story.append(Paragraph("3 · Part inputs and their sources", st["h2"]))
     if r.inputs:
         story.append(_table(
-            ["Part", "Power (W)", "Power from", "Package", "Package from", "θJC (°C/W)",
-             "θJB (°C/W)", "Tj max (°C)", "Library source"],
+            ["Part", "Power (W)", "Power from", "Package", "Package from", _h("θJC", du.TRES),
+             _h("θJB", du.TRES), _h("Tj max", du.TEMP), "Library source"],
             [[i["designator"], f"{i['power_w']:.3g}", i["power_from"], i["package"] or "-",
-              i["package_from"] or "-", _f(i["theta_jc"], ".3g"), _f(i["theta_jb"], ".3g"),
-              _f(i["tj_max_c"], ".0f"), i["library_source"]] for i in r.inputs],
+              i["package_from"] or "-", _u(i["theta_jc"], du.TRES, ".3g"),
+              _u(i["theta_jb"], du.TRES, ".3g"), _u(i["tj_max_c"], du.TEMP, ".0f"),
+              i["library_source"]] for i in r.inputs],
             widths=[16 * mm, 18 * mm, 30 * mm, 30 * mm, 30 * mm, 18 * mm, 18 * mm, 18 * mm,
                     None]))
     if r.heatsinks:
         story.append(Paragraph("Heatsinks", st["h3"]))
         story.append(_table(
-            ["Part", "Heatsink", "Joined to", "T sink (°C)", "T air (°C)", "Heat (W)",
-             "θSA (°C/W)", "Model"],
-            [[s["designator"], s["description"], s["attached"], f"{s['t_sink_c']:.1f}",
-              f"{s['t_air_c']:.1f}", f"{s['heat_w']:.3g}", _f(s["theta_sa"], ".3g"),
-              s["how"]] for s in r.heatsinks],
+            ["Part", "Heatsink", "Joined to", _h("T sink", du.TEMP), _h("T air", du.TEMP),
+             "Heat (W)", _h("θSA", du.TRES), "Model"],
+            [[s["designator"], s["description"], s["attached"], _u(s["t_sink_c"], du.TEMP),
+              _u(s["t_air_c"], du.TEMP), f"{s['heat_w']:.3g}",
+              _u(s["theta_sa"], du.TRES, ".3g"), s["how"]] for s in r.heatsinks],
             widths=[14 * mm, 60 * mm, 16 * mm, 16 * mm, 16 * mm, 14 * mm, 16 * mm, None]))
 
     story.append(Paragraph("4 · Temperature maps", st["h2"]))
@@ -153,9 +172,11 @@ def render_pdf(r: Report) -> bytes:
         img.drawHeight = img.imageHeight * scale
         story.append(KeepTogether([img, Paragraph(esc(f.caption), st["muted"]),
                                    Spacer(1, 3 * mm)]))
-    story.append(_table(["Layer", "T max (°C)", "T mean (°C)", "Hotspot (mm)"],
-                        [[la["name"], f"{la['t_max_c']:.1f}", f"{la['t_mean_c']:.1f}",
-                          f"{la['hotspot_xy_mm'][0]:.1f}, {la['hotspot_xy_mm'][1]:.1f}"]
+    story.append(_table(["Layer", _h("T max", du.TEMP), _h("T mean", du.TEMP),
+                         _h("Hotspot", du.LENGTH)],
+                        [[la["name"], _u(la["t_max_c"], du.TEMP), _u(la["t_mean_c"], du.TEMP),
+                          f"{_u(la['hotspot_xy_mm'][0], du.LENGTH)}, "
+                          f"{_u(la['hotspot_xy_mm'][1], du.LENGTH)}"]
                          for la in r.layers]))
 
     story.append(Paragraph("5 · Where the heat goes", st["h2"]))
@@ -193,10 +214,10 @@ def render_pdf(r: Report) -> bytes:
             for c in sc["changes"] or ["no changes"]:
                 story.append(Paragraph("• " + esc(c), st["body"]))
             story.append(Paragraph(esc(sc["summary"]), st["body"]))
-            story.append(_table(["Part", "As designed (°C)", "Scenario (°C)", "Change (K)",
-                                 "Status"],
-                                [[p["designator"], _f(p["base_t_c"]), _f(p["t_c"]),
-                                  f"{p['delta_k']:+.1f}",
+            story.append(_table(["Part", _h("As designed", du.TEMP), _h("Scenario", du.TEMP),
+                                 _h("Change", du.DTEMP), "Status"],
+                                [[p["designator"], _u(p["base_t_c"], du.TEMP),
+                                  _u(p["t_c"], du.TEMP), _u(p["delta_k"], du.DTEMP, "+.1f"),
                                   f"{p['base_status']} to {p['status']}"]
                                  for p in sc["parts"]]))
 
@@ -204,9 +225,9 @@ def render_pdf(r: Report) -> bytes:
     story.append(_table(["Condition", "Value"], [list(c) for c in r.conditions],
                         widths=[45 * mm, 120 * mm]))
     story.append(Spacer(1, 3 * mm))
-    story.append(_table(["Ply", "Kind", "t (µm)", "Material", "k in-plane", "k through",
-                         "Source"],
-                        [[p.name, p.kind, f"{p.thickness_mm * 1000:.1f}",
+    story.append(_table(["Ply", "Kind", _h("t", du.THIN), "Material", "k in-plane",
+                         "k through", "Source"],
+                        [[p.name, p.kind, _u(p.thickness_mm, du.THIN, ".4f"),
                           p.material + (" (default)" if p.assumed else ""), f"{p.k_xy:g}",
                           f"{p.k_z:g}", p.source] for p in r.stackup],
                         widths=[30 * mm, 22 * mm, 16 * mm, 40 * mm, 18 * mm, 18 * mm, None]))

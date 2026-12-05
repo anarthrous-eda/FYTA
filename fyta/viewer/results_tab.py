@@ -22,11 +22,13 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import analysis as an
+from fyta import display_units as du
 from fyta.viewer import kpi
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.unit_widgets import headers
 
 _STATUS = {an.PASS: kpi.PASS, an.WARN: kpi.WARN, an.FAIL: kpi.FAIL,
            an.UNCHECKED: kpi.UNCHECKED}
@@ -52,6 +54,11 @@ def _f(v: float | None, spec: str = ".1f") -> str:
     return "" if v is None else format(v, spec)
 
 
+def _u(v: float | None, kind: str, spec: str = ".1f") -> QTableWidgetItem:
+    """A number cell in the shown unit; it sorts and filters by that number."""
+    return _num(du.number(v, kind, spec), None if v is None else du.to_display(v, kind))
+
+
 def psi_tip(p: an.PartRow, which: str) -> str:
     """A part's ΨJT ("jt") or ΨJB ("jb") cell's tooltip: what it was taken
     from, and the data sheet's value where the library has one."""
@@ -64,23 +71,26 @@ def psi_tip(p: an.PartRow, which: str) -> str:
             return "The package's edge is off the board"
         return ""
     if which == "jt":
-        lines = [f"(Tj {p.t_junction_c:.1f} °C - T case {p.t_case_c:.1f} °C) / "
-                 f"{p.power_w:.3g} W"]
+        lines = [f"(Tj {du.fmt(p.t_junction_c, du.TEMP)} - T case "
+                 f"{du.fmt(p.t_case_c, du.TEMP)}) / {p.power_w:.3g} W"]
     else:
         where = ("on the lead's pad at the middle of its longest side"
                  if p.board_edge_on == "pad" else
-                 "on the board at the middle of its longest side, 0.5 mm outside the body")
-        lines = [f"(Tj {p.t_junction_c:.1f} °C - T board {p.t_board_edge_c:.1f} °C) / "
-                 f"{p.power_w:.3g} W", f"T board read {where}"]
+                 "on the board at the middle of its longest side, "
+                 f"{du.fmt(0.5, du.LENGTH, '.1f')} outside the body")
+        lines = [f"(Tj {du.fmt(p.t_junction_c, du.TEMP)} - T board "
+                 f"{du.fmt(p.t_board_edge_c, du.TEMP)}) / {p.power_w:.3g} W",
+                 f"T board read {where}"]
     if sheet is not None:
         pkg = p.sources.get("package_name") or "package"
-        lines.append(f"Data sheet ({pkg}): {sheet:g} °C/W, on a JEDEC board in still air")
+        lines.append(f"Data sheet ({pkg}): {du.fmt_g(sheet, du.TRES)}, on a JEDEC board in "
+                     "still air")
     return "\n".join(lines)
 
 
-def _table(cols: list[str]) -> QTableWidget:
+def _table(cols: list) -> QTableWidget:
     t = QTableWidget(0, len(cols))
-    t.setHorizontalHeaderLabels(cols)
+    t.setHorizontalHeaderLabels(headers(cols))
     t.verticalHeader().setVisible(False)
     t.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     return t
@@ -92,8 +102,10 @@ class TemperaturesTab(QWidget):
     #: A layer row was double-clicked: show that layer's hotspot.
     layerPicked = Signal(int)
 
-    PART_COLS = ["Part", "Status", "Budget used", "Tj (°C)", "Tj max (°C)", "T case (°C)",
-                 "T sink (°C)", "T board (°C)", "ΨJT (°C/W)", "ΨJB (°C/W)", "Power (W)",
+    #: A ``(name, kind)`` heading carries the shown unit (unit_widgets.headers).
+    PART_COLS = ["Part", "Status", "Budget used", ("Tj", du.TEMP), ("Tj max", du.TEMP),
+                 ("T case", du.TEMP), ("T sink", du.TEMP), ("T board", du.TEMP),
+                 ("ΨJT", du.TRES), ("ΨJB", du.TRES), "Power (W)",
                  "Case to air (W)", "Heatsink (W)", "Vias (W)", "Laminate (W)",
                  "Board face (W)", "Sideways (W)", "Via share", "Model", "Footprint", "Side"]
     NUMERIC = tuple(range(2, 18))
@@ -124,7 +136,8 @@ class TemperaturesTab(QWidget):
            "longest side, where the standard solders the thermocouple. Measure it there "
            "and Tj = T board + ΨJB × power",
     }
-    LAYER_COLS = ["Layer", "T max (°C)", "T mean (°C)", "Hotspot x (mm)", "Hotspot y (mm)"]
+    LAYER_COLS = ["Layer", ("T max", du.TEMP), ("T mean", du.TEMP), ("Hotspot x", du.LENGTH),
+                  ("Hotspot y", du.LENGTH)]
     ROUTE_COLS = ["Heat leaves by", "Power (W)", "Share"]
 
     def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
@@ -214,6 +227,17 @@ class TemperaturesTab(QWidget):
         split.setStretchFactor(1, 2)
         lay.addWidget(split, 1)
 
+    def _set_headers(self) -> None:
+        """Headings in the units as they are now."""
+        self.parts.setHorizontalHeaderLabels(headers(self.PART_COLS))
+        self.layers.setHorizontalHeaderLabels(headers(self.LAYER_COLS))
+        for col, tip in {**self.ROUTE_TIPS, **self.PSI_TIPS}.items():
+            h = self.parts.horizontalHeaderItem(col)
+            if h is not None:
+                h.setToolTip(tip + (". Net flows out of the footprint: a neighbour's heat "
+                                    "passing through mixes in." if col in self.ROUTE_TIPS
+                                    else "."))
+
     def clear(self) -> None:
         self.analysis = None
         self.headline.setText("Not run yet. Press Run on the Board tab (F5).")
@@ -226,9 +250,10 @@ class TemperaturesTab(QWidget):
         self.analysis = a
         r = a.result
         c = a.counts
+        self._set_headers()
         self.headline.setText(
-            f"Hottest point <b>{r.t_max_c:.1f} °C</b> with {r.power_in_w:.3g} W in "
-            f"{r.ambient_c:g} °C air. {c[an.FAIL]} part(s) over their limit, {c[an.WARN]} "
+            f"Hottest point <b>{du.fmt(r.t_max_c, du.TEMP)}</b> with {r.power_in_w:.3g} W in "
+            f"{du.fmt_g(r.ambient_c, du.TEMP)} air. {c[an.FAIL]} part(s) over their limit, {c[an.WARN]} "
             f"over {an.WARN_BUDGET:.0%} of their budget, {c[an.UNCHECKED]} without a "
             "junction model.")
         self.headline.setTextFormat(Qt.TextFormat.RichText)
@@ -244,17 +269,17 @@ class TemperaturesTab(QWidget):
             t.setItem(i, 2, _num("" if p.budget_used is None else
                                  f"{100 * p.budget_used:.0f} %",
                                  None if p.budget_used is None else 100 * p.budget_used))
-            t.setItem(i, 3, _num(_f(p.t_junction_c), p.t_junction_c))
-            tj = _num(_f(p.tj_max_c, ".0f"), p.tj_max_c)
+            t.setItem(i, 3, _u(p.t_junction_c, du.TEMP))
+            tj = _u(p.tj_max_c, du.TEMP, ".0f")
             tj.setToolTip(f"From the {p.sources.get('tj_max') or 'nowhere'}")
             t.setItem(i, 4, tj)
-            t.setItem(i, 5, _num(_f(p.t_case_c), p.t_case_c))
-            t.setItem(i, 6, _num(_f(p.t_sink_c), p.t_sink_c))
-            t.setItem(i, 7, _num(_f(p.t_board_c), p.t_board_c))
-            jt = _num(_f(p.psi_jt, ".3g"), p.psi_jt)
+            t.setItem(i, 5, _u(p.t_case_c, du.TEMP))
+            t.setItem(i, 6, _u(p.t_sink_c, du.TEMP))
+            t.setItem(i, 7, _u(p.t_board_c, du.TEMP))
+            jt = _u(p.psi_jt, du.TRES, ".3g")
             jt.setToolTip(psi_tip(p, "jt"))
             t.setItem(i, self.C_PSI_JT, jt)
-            jb = _num(_f(p.psi_jb, ".3g"), p.psi_jb)
+            jb = _u(p.psi_jb, du.TRES, ".3g")
             jb.setToolTip(psi_tip(p, "jb"))
             t.setItem(i, self.C_PSI_JB, jb)
             pw = _num(f"{p.power_w:.3g}", p.power_w)
@@ -285,10 +310,10 @@ class TemperaturesTab(QWidget):
         lt.setRowCount(len(a.layer_rows))
         for i, la in enumerate(a.layer_rows):
             lt.setItem(i, 0, _txt(la.name))
-            lt.setItem(i, 1, _num(f"{la.t_max_c:.1f}", la.t_max_c))
-            lt.setItem(i, 2, _num(f"{la.t_mean_c:.1f}", la.t_mean_c))
-            lt.setItem(i, 3, _num(f"{la.hotspot_xy[0]:.2f}", la.hotspot_xy[0]))
-            lt.setItem(i, 4, _num(f"{la.hotspot_xy[1]:.2f}", la.hotspot_xy[1]))
+            lt.setItem(i, 1, _u(la.t_max_c, du.TEMP))
+            lt.setItem(i, 2, _u(la.t_mean_c, du.TEMP))
+            lt.setItem(i, 3, _u(la.hotspot_xy[0], du.LENGTH, ".2f"))
+            lt.setItem(i, 4, _u(la.hotspot_xy[1], du.LENGTH, ".2f"))
         lt.resizeColumnsToContents()
 
         rt = self.routes
@@ -308,14 +333,14 @@ class TemperaturesTab(QWidget):
                          f"({fh.correlation}{', outside its range' if fh.extrapolated else ''}"
                          f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K")
         for s in a.sink_rows:
-            th = f", θSA {s.theta_sa:.3g} °C/W" if s.theta_sa is not None else ""
-            lines.append(f"<b>Heatsink on {s.designator}</b>: {s.t_sink_c:.1f} °C in "
-                         f"{s.t_air_c:.1f} °C air, {s.heat_w:.3g} W{th}; joined to its "
+            th = f", θSA {du.fmt(s.theta_sa, du.TRES, '.3g')}" if s.theta_sa is not None else ""
+            lines.append(f"<b>Heatsink on {s.designator}</b>: {du.fmt(s.t_sink_c, du.TEMP)} in "
+                         f"{du.fmt(s.t_air_c, du.TEMP)} air, {s.heat_w:.3g} W{th}; joined to its "
                          f"{s.attached}. {s.how}.")
         lines.extend(f"<b>Air</b>: {x}" for x in a.air_summary())
         if a.box is not None:
             lines.append(f"<b>Enclosure</b>: {a.box.describe()} Margins are judged against "
-                         f"the room ({a.room_c:g} °C).")
+                         f"the room ({du.fmt_g(a.room_c, du.TEMP)}).")
         info = r.info
         mesh = a.model.mesh
         lines.append(f"<b>Mesh</b>: {mesh.n_nodes} nodes × {len(a.model.layers)} layers, "

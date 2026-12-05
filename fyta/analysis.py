@@ -31,6 +31,7 @@ from typing import Any
 
 import numpy as np
 
+from fyta import display_units as du
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.settings import ThermalSettings
 from fyta.thermal.build import BuildInfo, ModelEdits, build_model
@@ -170,8 +171,10 @@ class Analysis:
         out = []
         for name, t in self.result.air_c.items():
             if len(t):
-                out.append(f"Air over the {name} face leaves at up to {float(t.max()):.1f} °C "
-                           f"({float(t.max()) - self.result.ambient_c:+.1f} K).")
+                t_hi = float(t.max())
+                out.append(f"Air over the {name} face leaves at up to {du.fmt(t_hi, du.TEMP)} "
+                           f"({du.number(t_hi - self.result.ambient_c, du.DTEMP, '+.1f')} "
+                           f"{du.unit(du.DTEMP)}).")
         return out
 
     @property
@@ -191,7 +194,7 @@ class Analysis:
         ``""`` for a figure that is not a verdict."""
         c = self.counts
         r = self.result
-        tiles = [(f"{r.t_max_c:.1f} °C", "hottest point", "")]
+        tiles = [(du.fmt(r.t_max_c, du.TEMP), "hottest point", "")]
         if c[FAIL]:
             tiles.append((str(c[FAIL]), "parts over their limit", FAIL))
         tiles.append((str(c[WARN]), f"parts over {WARN_BUDGET:.0%} of their budget",

@@ -77,6 +77,31 @@ def test_launcher(qapp):
     lw.close()
 
 
+def test_x_closes_completely_and_file_close_returns_to_launcher(qapp):
+    """As in FYPA: the window's X closes the last window without bringing the
+    launcher back (so the app quits); File > Close shows the launcher."""
+    from fyta.viewer import launcher
+    from fyta.viewer.window import FytaWindow
+
+    def visible_launchers():
+        return [w for w in qapp.topLevelWidgets()
+                if isinstance(w, launcher.LauncherWindow) and w.isVisible()]
+
+    for lw in visible_launchers():
+        lw.close()
+    w = FytaWindow()
+    w.show()
+    assert w.close()
+    assert not visible_launchers()
+    w = FytaWindow()
+    w.show()
+    assert launcher.close_to_launcher(w)
+    assert not w.isVisible() and len(visible_launchers()) == 1
+    for lw in visible_launchers():
+        lw.close()
+    launcher._launchers.clear()
+
+
 def test_load_and_before_run(window):
     w = window
     assert w.windowTitle().startswith("FYTA -- ")
@@ -86,6 +111,36 @@ def test_load_and_before_run(window):
     assert w.checklist.open_count() >= 1           # no part has a power yet
     assert w.temps_tab.parts.rowCount() == 0
     assert not w.scale.isVisible()
+
+
+def test_part_bodies_in_3d_before_a_run(window):
+    w = window
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+    try:
+        w.project.parts.setdefault("U1", {})["body_height_mm"] = 1.5
+        w._on_parts_changed()
+        assert not w.view.preview_bodies                   # 2D: nothing read
+        w.view3d_act.setChecked(True)
+        assert "U1" in w.view.preview_bodies
+        assert ("body", "U1") in w.view.drawn_solids()
+        pos, owner = w.view.body_triangles(1.0)
+        assert len(pos) and owner.max() <= len(w.view.drawn_solids()) - 1
+        assert float(pos[:, 2].max()) == pytest.approx(1.5, abs=1e-6)
+        w.bodies_act.setChecked(False)
+        assert not w.view.preview_bodies
+        w.bodies_act.setChecked(True)
+        assert "U1" in w.view.preview_bodies
+    finally:
+        w.view3d_act.setChecked(False)
+        w.bodies_act.setChecked(True)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
+    assert not w.view.preview_bodies
 
 
 def test_enter_power_and_run(window, design):
@@ -141,6 +196,7 @@ def test_enter_power_and_run(window, design):
     assert bar.isVisible()
     # M / Shift+M cycle the Mode, wrapping, as FYPA's do.
     assert w._mode_label.text() == "<b>Mode</b>"
+    assert w.source_box.isHidden()       # no scenario solved yet
     w._cycle_mode(-1)
     assert w.mode_combo.currentIndex() == w.mode_combo.count() - 1
     w._cycle_mode(+1)
@@ -174,6 +230,175 @@ def test_enter_power_and_run(window, design):
     assert gl.relief_z_span() == 0.0 and not w.relief_row.isVisible()
 
 
+def test_board_origin_menu(window):
+    """View > Board Origin (FYPA's): off by default, toggles the glyph at
+    (0 mm, 0 mm), says its state and is remembered."""
+    from fyta.viewer.prefs import load_show_board_origin
+    w, gl, act = window, window.view.viewer, window.board_origin_act
+    assert not gl.show_board_origin() and not load_show_board_origin()
+    assert act.text() == "Board Origin (0, 0) [hidden]"
+    act.trigger()
+    assert gl.show_board_origin() and load_show_board_origin()
+    assert act.text() == "Board Origin (0, 0) [shown]"
+    w.view3d_act.setChecked(False)
+    gl.grabFramebuffer()                    # paints the glyph without error
+    act.trigger()
+    assert not gl.show_board_origin() and not load_show_board_origin()
+    assert act.text() == "Board Origin (0, 0) [hidden]"
+
+
+def _wait_view_animation(gl, timeout_ms: int = 3000) -> None:
+    from PySide6.QtTest import QTest
+    waited = 0
+    while gl._view_anim is not None and waited < timeout_ms:
+        QTest.qWait(20)
+        waited += 20
+    assert gl._view_anim is None, "the view animation never finished"
+
+
+def _board_corners_on_screen(w, gl) -> bool:
+    x0, y0, x1, y1 = w.view.outline.bounds
+    for x in (x0, x1):
+        for y in (y0, y1):
+            px, py = gl.world_to_screen(x, y, 0.0)
+            if not (0.0 <= px <= gl.width() and 0.0 <= py <= gl.height()):
+                return False
+    return True
+
+
+def test_standard_views_and_projection(window):
+    """View > Standard 3D Views turn the camera to face the board from each
+    side and frame it, animated; from 2D they switch to 3D. View >
+    Orthographic 3D swaps the projection, keeps the size at the target and
+    is remembered."""
+    from fyta.viewer.prefs import load_orthographic_3d
+    w, gl = window, window.view.viewer
+    assert not w.ortho_act.isChecked() and gl.projection() == "perspective"
+    assert {n: a.shortcut().toString() for n, a in w.standard_view_acts.items()} == {
+        "top": "Ctrl+1", "bottom": "Ctrl+2", "front": "Ctrl+3", "back": "Ctrl+4",
+        "left": "Ctrl+5", "right": "Ctrl+6", "isometric": "Ctrl+7"}
+    x0, y0, x1, y1 = w.view.outline.bounds
+    cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+    dx = (x1 - x0) * 0.25
+    dy = (y1 - y0) * 0.25
+
+    # From 2D the menu entry goes to 3D, then animates to the view.
+    w.view3d_act.setChecked(False)
+    w.standard_view_acts["top"].trigger()
+    assert w.view3d_act.isChecked() and gl._view_anim is not None
+    _wait_view_animation(gl)
+    assert (gl._cam_yaw_deg, gl._cam_pitch_deg) == pytest.approx((0.0, 90.0))
+    # Straight down, north up, as in 2D (no gimbal flip at 90 degrees).
+    lx, ly = gl.world_to_screen(cx - dx, cy, 0.0)
+    rx, ry = gl.world_to_screen(cx + dx, cy, 0.0)
+    _, ny = gl.world_to_screen(cx, cy + dy, 0.0)
+    assert rx > lx and ry == pytest.approx(ly, abs=0.5) and ny < ly
+    assert _board_corners_on_screen(w, gl)
+
+    # Bottom: turned over about Y, so +x is on the left and north stays up.
+    gl.set_standard_view("bottom", animate=False)
+    lx, _ = gl.world_to_screen(cx - dx, cy, 0.0)
+    rx, ry = gl.world_to_screen(cx + dx, cy, 0.0)
+    _, ny = gl.world_to_screen(cx, cy + dy, 0.0)
+    assert rx < lx and ny < ry
+    assert _board_corners_on_screen(w, gl)
+
+    # Front: +x to the right, higher z higher on the screen.
+    gl.set_standard_view("front", animate=False)
+    lx, _ = gl.world_to_screen(cx - dx, cy, 0.0)
+    rx, _ = gl.world_to_screen(cx + dx, cy, 0.0)
+    _, low = gl.world_to_screen(cx, cy, 0.0)
+    _, high = gl.world_to_screen(cx, cy, 1.0)
+    assert rx > lx and high < low
+    # Left and right look along x; back mirrors front.
+    gl.set_standard_view("right", animate=False)
+    nx, _ = gl.world_to_screen(cx, cy + dy, 0.0)
+    sx, _ = gl.world_to_screen(cx, cy - dy, 0.0)
+    assert nx > sx
+    gl.set_standard_view("isometric", animate=False)
+    assert _board_corners_on_screen(w, gl)
+    gl.grabFramebuffer()
+
+    # Orthographic: menu toggle, remembered, same size at the target.
+    gl.set_standard_view("top", animate=False)
+    before = gl.world_to_screen(cx + dx, cy + dy, gl._cam_target[2])
+    w.ortho_act.trigger()
+    assert gl.projection() == "orthographic" and load_orthographic_3d()
+    after = gl.world_to_screen(cx + dx, cy + dy, gl._cam_target[2])
+    assert after == pytest.approx(before, abs=0.5)
+    m = gl._current_mvp()
+    assert (m.row(3).x(), m.row(3).y(), m.row(3).z(), m.row(3).w()) == (0, 0, 0, 1)
+    # Picking still unprojects onto a layer's plane.
+    px, py = gl.world_to_screen(cx + dx, cy - dy, 0.0)
+    assert gl.screen_to_world_at_z(px, py, 0.0) == pytest.approx((cx + dx, cy - dy), abs=1e-3)
+    for name in gl.STANDARD_VIEWS:
+        gl.set_standard_view(name, animate=False)
+        gl.grabFramebuffer()                # paints every view without error
+    gl.set_standard_view("front", animate=False)
+    assert _board_corners_on_screen(w, gl)
+    w.ortho_act.trigger()
+    assert gl.projection() == "perspective" and not load_orthographic_3d()
+    w.view3d_act.setChecked(False)
+    gl.set_standard_view("top")              # 2D: ignored, no animation
+    assert gl._view_anim is None
+
+
+def test_view_cube(window):
+    """The view cube: 3D only, just above the readout box at the bottom
+    right; it turns with the camera, and a click on a face, edge, corner or
+    the house turns the view."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+
+    from fyta.viewer import view_cube as vc
+    w, gl, cube = window, window.view.viewer, window.view_cube
+    assert vc.direction_angles((0, -1, 0)) == pytest.approx((0.0, 0.0))
+    assert vc.direction_angles((1, 0, 0)) == pytest.approx((90.0, 0.0))
+    assert vc.direction_angles((0, 0, -1)) == pytest.approx(gl.STANDARD_VIEWS["bottom"])
+    assert vc.direction_angles((1, -1, 1)) == pytest.approx(gl.STANDARD_VIEWS["isometric"])
+
+    w.view3d_act.setChecked(False)
+    assert not cube.isVisible()
+    w.view3d_act.setChecked(True)
+    assert cube.isVisible()
+    chip = gl.bottom_right_chip_rect()
+    assert chip is not None
+    g = cube.geometry()
+    assert g.bottom() < chip.top() and abs((g.x() + g.width()) - chip.right()) <= 1
+
+    gl.set_standard_view("top", animate=False)
+    faces = {f[0][0] for f in cube.visible_faces()}
+    assert faces == {"top"}                        # straight down: one face
+    c = cube._centre()
+    assert cube.target_at(c) == (0, 0, 1)
+    assert cube.target_at(QPointF(c.x(), c.y() + vc._HALF * 0.85)) == (0, -1, 1)
+    assert cube.target_at(QPointF(c.x() + vc._HALF * 0.85, c.y() + vc._HALF * 0.85)) \
+        == (1, -1, 1)
+    assert cube.target_at(QPointF(2, vc.SIZE - 2)) is None     # empty corner
+    assert cube.target_at(vc._HOME.center()) == "home"
+    assert cube.toolTip() == ""                   # no tooltips on the cube
+
+    # A click on the top face's front-right corner: the isometric view.
+    QTest.mouseClick(cube, Qt.MouseButton.LeftButton, pos=QPointF(
+        c.x() + vc._HALF * 0.85, c.y() + vc._HALF * 0.85).toPoint())
+    _wait_view_animation(gl)
+    assert gl.view_angles() == pytest.approx(gl.STANDARD_VIEWS["isometric"])
+    assert {f[0][0] for f in cube.visible_faces()} == {"top", "front", "right"}
+    # An edge: the front-top diagonal.
+    cube.activate((0, -1, 1))
+    _wait_view_animation(gl)
+    assert gl.view_angles() == pytest.approx((0.0, 45.0))
+    cube.activate("home")
+    _wait_view_animation(gl)
+    assert gl.view_angles() == pytest.approx(
+        (gl._CAM_DEFAULT_YAW_DEG, gl._CAM_DEFAULT_PITCH_DEG))
+    cube._set_hover((1, -1, 1))
+    cube.grab()                                    # paints, hover and all
+    cube._set_hover(None)
+    w.view3d_act.setChecked(False)
+    assert not cube.isVisible()
+
+
 def test_physical_layers_panel(window):
     """FYSA's Physical layers rows: eye, transparency and wire / solid style
     the 3D view; a row click makes the layer active; Shift+click isolates."""
@@ -204,11 +429,12 @@ def test_physical_layers_panel(window):
     p._isolate(1)
     assert v.layer_visible == [True, False]
     p._on_all_eye(True)
-    # A row click makes that layer the active one; clicking it again keeps it.
+    # A row click makes that layer the active one; clicking it again clears
+    # it, and the view follows the topmost shown layer.
     p._on_item_clicked(p.items[1])
     assert v.layer_index == 1 and p.active == 1
     p._on_item_clicked(p.items[1])
-    assert v.layer_index == 1
+    assert p.active is None and v.layer_index == 0
     p._on_item_clicked(p.items[0])
     w.view3d_act.setChecked(False)
     assert v.layer_index == 0
@@ -292,6 +518,40 @@ def test_report_from_window(window, tmp_path):
     assert pdf.read_bytes()[:4] == b"%PDF"
 
 
+def test_units_setting(window):
+    """Settings > Units: every view follows, the project file stays SI and
+    the choice is kept for the app."""
+    from fyta import display_units as du
+    from fyta.viewer.board_view import MODE_LABEL, MODE_TEMPERATURE
+    from fyta.viewer.prefs import load_units
+    w = window
+    assert w.analysis is not None
+    before = dict(w.project.thermal_settings)
+    ambient = w.conditions_tab.ambient.value()
+    t_lo, t_hi = w.view.data_range() if w.view.mode == MODE_TEMPERATURE else (None, None)
+    try:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(du.IMPERIAL))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.FAHRENHEIT))
+        assert load_units() == (du.IMPERIAL, du.FAHRENHEIT)
+        head = [w.temps_tab.parts.horizontalHeaderItem(c).text()
+                for c in range(w.temps_tab.parts.columnCount())]
+        assert "Tj (°F)" in head and "ΨJT (°F/W)" in head
+        assert w.conditions_tab.ambient.text().endswith("°F")
+        assert w.conditions_tab.ambient.value() == pytest.approx(ambient)   # still °C inside
+        assert w.conditions_tab.duct_w.suffix() == " in"
+        assert w.project.thermal_settings == before                       # nothing re-saved
+        assert MODE_LABEL[MODE_TEMPERATURE][1] == "°F"
+        if t_lo is not None:
+            lo, hi = w.view.data_range()
+            assert hi == pytest.approx(t_hi * 1.8 + 32, rel=1e-6)
+        assert "°F" in w.run_label.text()
+    finally:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(du.METRIC))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.CELSIUS))
+    assert du.current() == du.Units(du.METRIC, du.CELSIUS)
+    assert w.conditions_tab.ambient.text().endswith("°C")
+
+
 def test_scenarios_tab(window, design):
     from fyta.project_file import ProjectFile
     from fyta.scenarios import ViaArray
@@ -317,6 +577,7 @@ def test_scenarios_tab(window, design):
 
     from fyta.viewer.board_view import MODE_CHANGE, MODE_TEMPERATURE
     assert tab.board_btn.isEnabled() and w.source_combo.count() == 2
+    assert not w.source_box.isHidden()
     tab.board_btn.click()
     v = w.view
     assert w.tabs.currentWidget() is w.board_page
@@ -344,6 +605,7 @@ def test_scenarios_tab(window, design):
     box.setChecked(False)
     assert "ambient_c" not in s.conditions and s.id not in tab.results
     assert w._shown is None and w.source_combo.count() == 1 and v.base is None
+    assert w.source_box.isHidden()       # nothing to choose: Showing goes
     # The routes show on the Temperatures tab.
     from fyta.analysis import ROUTE_KEYS
     t = w.temps_tab.parts
@@ -532,7 +794,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert len(gl._editor_selection_bboxes) == 1
     # A placed part offers the heat margin, with its ⓘ help.
     assert ed.panel.heat_margin.isVisible() and ed.panel.heat_margin_help.isVisible()
-    # The editor buttons sit in the corner; the text chip is top right, and
+    # The editor buttons sit in the corner; the text chip is bottom right, and
     # it and the legend move clear of the panel.
     assert ed.toggle_btn.pos().y() == 8
     assert gl._overlay_text_right
@@ -579,6 +841,32 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     w.bodies_act.setChecked(False)
     assert gl._n_ovl_vertices == 0
     w.bodies_act.setChecked(True)
+    # The view toolbar mirrors the actions both ways; Shift+Z is the bodies key.
+    tb = w.view_toolbar
+    assert w.bodies_act.shortcut().toString() == "Shift+Z"
+    assert tb.bodies_btn.isVisible() and tb.relief_btn.isVisible()
+    assert tb.view3d_btn.isChecked() and tb.bodies_btn.isChecked()
+    tb.bodies_btn.click()
+    assert not w.bodies_act.isChecked() and gl._n_ovl_vertices == 0
+    w.bodies_act.setChecked(True)
+    assert tb.bodies_btn.isChecked() and gl._n_ovl_vertices > 0
+    tb.relief_btn.click()
+    assert w.relief_combo.currentIndex() == 1 and tb.relief_btn.isChecked()
+    tb.relief_btn.click()
+    tb.relief_btn.click()
+    assert w.relief_combo.currentIndex() == 0 and not tb.relief_btn.isChecked()
+    # Orthographic: the button and View > Orthographic 3D follow each other.
+    assert tb.ortho_btn.isVisible() and not tb.ortho_btn.isChecked()
+    tb.ortho_btn.click()
+    assert w.ortho_act.isChecked() and gl.projection() == "orthographic"
+    w.ortho_act.setChecked(False)
+    assert not tb.ortho_btn.isChecked() and gl.projection() == "perspective"
+    tb.view3d_btn.click()
+    assert not w.view3d_act.isChecked()
+    assert tb.view3d_btn.isVisible() and not tb.bodies_btn.isVisible()
+    assert not tb.relief_btn.isVisible() and not tb.ortho_btn.isVisible()
+    tb.view3d_btn.click()
+    assert w.view3d_act.isChecked()
     w.view3d_act.setChecked(False)
     # Delete the placed part; leave editor mode.
     ed.select("PP1")
@@ -619,6 +907,41 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     w.editor_act.setChecked(False)
     assert not v.editing and v.parts_layer() == v.layer_index == 0
     p.eyes[0].setVisibleState(True)
+    w._flush_layers_save()
+
+
+def test_click_active_layer_again_clears_it(window):
+    """Clicking the active layer's row again leaves no active layer (as in
+    FYPA): the view follows the topmost shown layer, and the panel's state
+    keeps the choice. In 3D a hidden active layer's board edge is drawn on
+    the nearest shown layer's plane."""
+    w = window
+    v, p = w.view, w.layers_panel
+    n = len(p.names)
+    assert n >= 2 and p.active == 0 == v.active_layer
+    p._on_item_clicked(p.items[1])
+    assert p.active == 1 == v.active_layer == v.layer_index
+    p._on_item_clicked(p.items[1])
+    assert p.active is None and v.active_layer is None
+    assert v.layer_index == 0 and p.state()["active"] is None
+    # With the top hidden the view follows the next shown layer.
+    p.eyes[0].setVisibleState(False)
+    assert v.layer_index == 1
+    p.set_state(p.state())
+    assert p.active is None
+    p.eyes[0].setVisibleState(True)
+    assert v.layer_index == 0
+    # A hidden active layer: the edge sits on the nearest shown one.
+    p._on_item_clicked(p.items[n - 1])
+    for k in range(n):
+        p.eyes[k].setVisibleState(k == 0)
+    assert v.nearest_shown_layer(n - 1) == 0
+    p.eyes[n - 1].setVisibleState(True)
+    assert v.nearest_shown_layer(n - 1) == n - 1
+    for k in range(n):
+        p.eyes[k].setVisibleState(True)
+    p._on_item_clicked(p.items[0])
+    assert p.active == 0 == v.active_layer
     w._flush_layers_save()
 
 

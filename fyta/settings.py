@@ -186,13 +186,15 @@ class ThermalSettings:
         return self.ambient_c if self.surround_same else self.surround_c
 
     def assumptions(self) -> list[str]:
-        """What these settings take as given, in words for the report."""
+        """What these settings take as given, in words for the report, in the
+        units shown (:mod:`fyta.display_units`)."""
+        from fyta import display_units as du
         if self.surround_same:
-            out = [f"Ambient air {self.ambient_c:g} C; surroundings for radiation at the "
-                   "same temperature, black (a large room)."]
+            out = [f"Ambient air {du.fmt_g(self.ambient_c, du.TEMP)}; surroundings for "
+                   "radiation at the same temperature, black (a large room)."]
         else:
-            out = [f"Ambient air {self.ambient_c:g} C; surroundings for radiation at "
-                   f"{self.surround_c:g} C, black."]
+            out = [f"Ambient air {du.fmt_g(self.ambient_c, du.TEMP)}; surroundings for "
+                   f"radiation at {du.fmt_g(self.surround_c, du.TEMP)}, black."]
         if self.altitude_m:
             from fyta.thermal.convection import pressure_ratio
             out.append(f"Altitude {self.altitude_m:g} m: air at {pressure_ratio(self.altitude_m):.3f}"
@@ -202,25 +204,30 @@ class ThermalSettings:
                        "coefficients from correlations at each face's mean temperature.")
         elif self.h_mode == "forced":
             q = self.flow_m3_h
-            src = (f"{q:.3g} m^3/h through a {self.duct_width_mm:g} x "
-                   f"{self.duct_height_mm:g} mm duct" if q is not None else "")
+            src = (f"{du.fmt(q, du.FLOW, '.3g')} through a "
+                   f"{du.fmt_dims((self.duct_width_mm, self.duct_height_mm))} duct"
+                   if q is not None else "")
             if self.air_input == "fan":
                 src += (f", where the fan's curve meets the system's resistance "
-                        f"({self.system_dp_pa:g} Pa at {self.system_flow_m3_h:g} m^3/h, "
+                        f"({du.fmt_g(self.system_dp_pa, du.PRESSURE)} at "
+                        f"{du.fmt_g(self.system_flow_m3_h, du.FLOW)}, "
                         "pressure drop with the flow squared)")
-            speed = f"{self.top_speed_m_s:.3g} m/s" + (f" ({src})" if src else "")
+            speed = du.fmt(self.top_speed_m_s, du.SPEED, ".3g") + (f" ({src})" if src else "")
             if not self.bottom_air_same:
-                speed += f" over the top, {self.air_speed_bottom_m_s:g} m/s under the bottom"
+                speed += (f" over the top, {du.fmt_g(self.air_speed_bottom_m_s, du.SPEED)} "
+                          "under the bottom")
             out.append(f"Forced convection, {speed}, flowing at {self.flow_angle_deg:g} deg "
                        "from the board's +x axis; flat-plate correlation over the board's "
                        "length along the flow, "
                        + ("local along the flow (Incropera eq. 7.23 / 7.36)."
                           if self.local_h else "averaged (a starting estimate)."))
             if self.air_heating:
-                out.append(f"The air warms as it passes the board: channels {self.channel_top_mm:g}"
-                           f" mm (top) and {self.channel_bottom_mm:g} mm (bottom) high, each "
-                           "streamline taking the heat of the board under it, "
-                           + (f"mixing sideways with a {self.air_mixing_mm:g} mm diffusion "
+                out.append(f"The air warms as it passes the board: channels "
+                           f"{du.fmt_g(self.channel_top_mm, du.LENGTH_BIG)} (top) and "
+                           f"{du.fmt_g(self.channel_bottom_mm, du.LENGTH_BIG)} (bottom) high, "
+                           "each streamline taking the heat of the board under it, "
+                           + (f"mixing sideways with a "
+                              f"{du.fmt_g(self.air_mixing_mm, du.LENGTH_BIG)} diffusion "
                               "length (assumed)." if self.air_mixing_mm > 0
                               else "no mixing across the flow."))
             if self.wakes:
@@ -244,7 +251,7 @@ class ThermalSettings:
         if c is not None:
             out.append(f"Copper k {c.k:g} W/(m K) ({c.name}). {c.assumption}".strip())
         if self.include_vias:
-            out.append(f"Plated barrels {self.via_plating_mm * 1000:g} um wall (assumed); "
+            out.append(f"Plated barrels {du.fmt_g(self.via_plating_mm, du.THIN)} wall (assumed); "
                        "via fill not modelled.")
         else:
             out.append("Vias left out of the model.")
@@ -263,10 +270,11 @@ class ThermalSettings:
             out.append("Part bodies off: a two-resistor part's case loses heat from its top "
                        "only, and the board under it is covered.")
         if self.enclosure:
-            vent = (f", {self.box_vent_m3_h:g} m^3/h of room air through it"
+            vent = (f", {du.fmt_g(self.box_vent_m3_h, du.FLOW)} of room air through it"
                     if self.box_vent_m3_h > 0 else ", sealed")
-            out.append(f"In a {self.box_l_mm:g} x {self.box_w_mm:g} x {self.box_h_mm:g} mm box"
-                       f"{vent}: its air is one temperature, its walls ({self.box_wall_mm:g} mm, "
+            out.append(f"In a {du.fmt_dims((self.box_l_mm, self.box_w_mm, self.box_h_mm))} box"
+                       f"{vent}: its air is one temperature, its walls "
+                       f"({du.fmt_g(self.box_wall_mm, du.LENGTH_BIG)}, "
                        f"k {self.box_wall_k:g}, emissivity {self.box_emissivity:g}) cool to the "
                        "room by natural convection and radiation; the board sees the box's "
                        "air and radiates to its walls.")
@@ -278,7 +286,8 @@ class ThermalSettings:
                }.get(self.mesh_mode, "following every copper edge unless the board is too "
                      "dense for it, then each triangle a mix of copper and laminate by its "
                      "copper share")
-        out.append(f"Mesh: {how}; copper edges simplified by {self.mesh_simplify_mm:g} mm"
+        out.append(f"Mesh: {how}; copper edges simplified by "
+                   f"{du.fmt_g(self.mesh_simplify_mm, du.LENGTH)}"
                    + (f", triangles up to {self.mesh_max_area_mm2:g} mm^2."
                       if self.mesh_max_area_mm2 > 0 else ", automatic size."))
         return out

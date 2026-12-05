@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fyta import analysis as an
+from fyta import display_units as du
 from fyta.settings import ThermalSettings
 from fyta.thermal.build import ModelEdits
 
@@ -74,6 +75,18 @@ CONDITION_LABELS: dict[str, str] = {
     "box_vent_m3_h": "air through the box (m³/h)",
     "fan_curve": "fan curve",
 }
+#: Conditions shown in the chosen units (fyta.display_units): their label's
+#: "(unit)" gives way to the shown one.
+CONDITION_KINDS: dict[str, str] = {
+    "ambient_c": du.TEMP, "surround_c": du.TEMP, "air_speed_m_s": du.SPEED,
+    "air_speed_bottom_m_s": du.SPEED, "via_plating_mm": du.THIN, "air_volume_m3_h": du.FLOW,
+    "box_vent_m3_h": du.FLOW, "channel_top_mm": du.LENGTH_BIG,
+    "channel_bottom_mm": du.LENGTH_BIG, "air_mixing_mm": du.LENGTH_BIG,
+}
+_PART_KINDS: dict[str, str] = {
+    "theta_jc": du.TRES, "theta_jb": du.TRES, "theta_jc_bot": du.TRES, "tj_max_c": du.TEMP,
+    "heat_margin_mm": du.LENGTH, "body_height_mm": du.LENGTH, "standoff_mm": du.LENGTH,
+}
 
 
 @dataclass
@@ -93,7 +106,8 @@ class ViaArray:
 
     def describe(self) -> str:
         return (f"{self.count} vias under {self.designator} ({self.rows}x{self.cols}, "
-                f"{self.pitch_mm:g} mm pitch, {self.drill_mm:g} mm drill)")
+                f"{du.fmt_g(self.pitch_mm, du.LENGTH)} pitch, "
+                f"{du.fmt_g(self.drill_mm, du.LENGTH)} drill)")
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -166,7 +180,11 @@ class Scenario:
         out = []
         for k, v in self.conditions.items():
             label = CONDITION_LABELS.get(k, k)
-            out.append(f"{label} {_fmt(v)}")
+            kind = CONDITION_KINDS.get(k)
+            if kind is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+                out.append(f"{label.split(' (')[0]} {du.fmt_g(float(v), kind)}")
+            else:
+                out.append(f"{label} {_fmt(v)}")
         if self.power_scale != 1.0:
             out.append(f"every part's power x{self.power_scale:g}")
         for des, d in sorted(self.parts.items()):
@@ -175,7 +193,7 @@ class Scenario:
         for ply, mat in self.ply_materials.items():
             out.append(f"{ply}: {mat}")
         for ply, d in self.stackup.items():
-            out.append(f"{ply}: {d['thickness_mm']:g} mm thick")
+            out.append(f"{ply}: {du.fmt_g(d['thickness_mm'], du.THIN)} thick")
         for name in self.filled_layers:
             out.append(f"{name} filled with copper")
         out.extend(v.describe() for v in self.via_arrays)
@@ -191,6 +209,10 @@ def _part_change(key: str, value: Any) -> str:
         from fyta.heatsinks import Heatsink
         hs = Heatsink.from_dict(value)
         return "heatsink removed" if hs is None else f"heatsink {hs.describe()}"
+    kind = _PART_KINDS.get(key)
+    if kind is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+        name = key.removesuffix("_mm").removesuffix("_c").replace("_", " ")
+        return f"{name} {du.fmt_g(float(value), kind)}"
     return f"{key.replace('_', ' ')} {_fmt(value)}"
 
 
@@ -325,12 +347,14 @@ class ScenarioResult:
 
     def summary(self) -> str:
         d = self.t_max - self.base_t_max
-        out = (f"Hottest point {self.base_t_max:.1f} → {self.t_max:.1f} °C "
-               f"({d:+.1f} K).")
+        dk = du.unit(du.DTEMP)
+        out = (f"Hottest point {du.number(self.base_t_max, du.TEMP)} → "
+               f"{du.fmt(self.t_max, du.TEMP)} ({du.number(d, du.DTEMP, '+.1f')} {dk}).")
         worst = max(self.rows, key=lambda r: r.t_c, default=None)
         if worst is not None:
-            out += (f" Hottest part {worst.designator}: {worst.base_t_c:.1f} → "
-                    f"{worst.t_c:.1f} °C ({worst.delta_k:+.1f} K).")
+            out += (f" Hottest part {worst.designator}: {du.number(worst.base_t_c, du.TEMP)} → "
+                    f"{du.fmt(worst.t_c, du.TEMP)} "
+                    f"({du.number(worst.delta_k, du.DTEMP, '+.1f')} {dk}).")
         bc, sc = self.base.counts, self.analysis.counts
         if (bc[an.FAIL], bc[an.WARN]) != (sc[an.FAIL], sc[an.WARN]):
             out += (f" Over limit {bc[an.FAIL]} → {sc[an.FAIL]}; over 85 % "
@@ -338,7 +362,8 @@ class ScenarioResult:
         if self.n_vias:
             per = self.via_effect()
             if per is not None:
-                out += f" Added vias: {per:+.2f} K per via on the parts they sit under."
+                out += (f" Added vias: {du.number(per, du.DTEMP, '+.2f')} {dk} per via on the "
+                        "parts they sit under.")
         return out
 
     def via_effect(self) -> float | None:

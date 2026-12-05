@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -42,18 +42,12 @@ from fyta.viewer.fypa_copies.theme import (
 )
 from fyta.viewer.recent_panel import RecentPanel
 
-DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro);;"
+# As the main window's (fyta.viewer.window.DESIGN_FILTER; not imported, to
+# keep the launcher light).
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
-                 "KiCad board or project (*.kicad_pcb *.kicad_pro)")
-
-
-#: Launchers shown again after a window closed (kept so they aren't
-#: collected; each holds the window it opens).
-_launchers: list[LauncherWindow] = []
-#: The application property that turns returning to the launcher on (set by
-#: fyta.viewer.app.main, so scripts and tests that open windows aren't affected).
-RETURN_PROPERTY = "fyta_launcher_on_close"
-_QUITTING = "fyta_quitting"
+                 "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
+                 "Imported Gerber design (*.fyta *.heta)")
 
 
 def _main_windows(app) -> list:
@@ -62,20 +56,33 @@ def _main_windows(app) -> list:
             if isinstance(w, (FytaWindow, LauncherWindow)) and w.isVisible()]
 
 
-def return_to_launcher(closing) -> LauncherWindow | None:
-    """After *closing* (a board window) closes: show the launcher
-    when it was the last FYTA window, unless the app is quitting (File >
-    Exit) or was not started as the app."""
+#: Launchers shown by File > Close (kept so they aren't collected; each
+#: holds the window it opens).
+_launchers: list[LauncherWindow] = []
+
+
+def close_to_launcher(window) -> bool:
+    """File > Close: close *window* (a board window, which may ask to save)
+    and, when it was the last FYTA window, show the launcher. The
+    window's X just closes it, so closing the last one quits, as in FYPA.
+    False when the window stays open."""
     app = QApplication.instance()
-    if not isinstance(app, QApplication) or not app.property(RETURN_PROPERTY) \
-            or app.property(_QUITTING):
-        return None
-    if any(w is not closing for w in _main_windows(app)):
-        return None
-    lw = LauncherWindow()
-    lw.show()
-    _launchers.append(lw)
-    return lw
+    if not isinstance(app, QApplication):
+        return window.close()
+    last = not any(w is not window for w in _main_windows(app))
+    # FYPA's Close Project: no window is visible between the close and the
+    # launcher showing, which would otherwise quit the app.
+    prev_quit = app.quitOnLastWindowClosed()
+    app.setQuitOnLastWindowClosed(False)
+    try:
+        closed = window.close()
+        if closed and last:
+            lw = LauncherWindow()
+            lw.show()
+            _launchers.append(lw)
+    finally:
+        QTimer.singleShot(0, lambda: app.setQuitOnLastWindowClosed(prev_quit))
+    return closed
 
 
 def quit_app() -> bool:
@@ -84,10 +91,8 @@ def quit_app() -> bool:
     app = QApplication.instance()
     if not isinstance(app, QApplication):
         return False
-    app.setProperty(_QUITTING, True)
     for w in _main_windows(app):
         if not w.close():
-            app.setProperty(_QUITTING, False)
             return False
     app.quit()
     return True
@@ -153,6 +158,13 @@ class LauncherWindow(QMainWindow):
                 a.triggered.connect(lambda _c=False, p=path: self.open_design(p))
                 ex.addAction(a)
             ex.setToolTipsVisible(True)
+        m.addSeparator()
+        act = QAction("Import &Gerber Files…", self)
+        act.setToolTip("Make a design from Gerber and drill files (with X2/X3 attributes and "
+                       "a job file when there are)")
+        act.triggered.connect(self.import_gerber)
+        m.addAction(act)
+        m.setToolTipsVisible(True)
         m.addSeparator()
         act = QAction("E&xit", self)
         act.setShortcut(QKeySequence.StandardKey.Quit)
@@ -335,6 +347,14 @@ class LauncherWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open Design", "", DESIGN_FILTER)
         if path:
             self.open_design(Path(path), clean=clean)
+
+    def import_gerber(self) -> None:
+        """File > Import Gerber Files…: the import window; the saved Gerber
+        design opens in the main window."""
+        from fyta.viewer.gerber_import import import_gerber_dialog
+        path = import_gerber_dialog(self)
+        if path is not None:
+            self.open_design(Path(path))
 
     def open_design(self, path: Path, clean: bool = False) -> None:
         from fyta.viewer.window import FytaWindow

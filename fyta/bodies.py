@@ -72,6 +72,8 @@ class BodyShape:
     mesh_xyz: np.ndarray | None = None
     mesh_tris: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
+    #: Mounted on the bottom side (heights then go down from the bottom face).
+    bottom: bool = False
 
     @property
     def height_mm(self) -> float:
@@ -267,9 +269,55 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
             notes.append(f"{rp.designator}: its 3D body could not be read ({e}).")
             body = None
         if body is not None:
+            body.bottom = str(x.pcb_components[ci].layer_name).upper().startswith("B")
             out[rp.designator] = body
             notes.extend(body.notes)
     return out, notes
+
+
+def preview_bodies(board, parts: Iterable, cache: dict, *,
+                   project_dir: Path | None = None) -> dict[str, tuple[BodyShape, bool]]:
+    """The bodies of *parts* (fitted, not excluded) for drawing before a
+    run: designator -> ``(body, on the bottom)``. *cache* (kept by the
+    caller) holds each part's body under what it is made from (the part's
+    placement, its body records and its entered body), so only parts that
+    changed are read again (a placed part being dragged); entries for parts
+    no longer as they were are dropped."""
+    x = board.extract
+    index = {c.designator: i for i, c in enumerate(x.pcb_components)}
+    records: dict[int, list] = {}
+    for b in x.component_bodies:
+        records.setdefault(b.component_index, []).append(b)
+    out: dict[str, tuple[BodyShape, bool]] = {}
+    missing, keys = [], {}
+    for rp in parts:
+        if not rp.fitted or rp.excluded:
+            continue
+        ci = index.get(rp.designator)
+        if ci is None:
+            continue
+        key = (repr(x.pcb_components[ci]), repr(records.get(ci, [])), rp.step_model,
+               rp.step_offset, rp.step_rotate, rp.body_height_mm, rp.standoff_mm,
+               rp.body_mm, rp.two_resistor, str(project_dir))
+        keys[rp.designator] = key
+        if key in cache:
+            if cache[key] is not None:
+                out[rp.designator] = cache[key]
+        else:
+            missing.append(rp)
+    if missing:
+        got, _notes = part_bodies(board, missing, project_dir=project_dir)
+        for rp in missing:
+            b = got.get(rp.designator)
+            entry = None if b is None else (b, str(rp.side).upper().startswith("B"))
+            cache[keys[rp.designator]] = entry
+            if entry is not None:
+                out[rp.designator] = entry
+    # Only what the parts are now: a dragged part leaves no trail.
+    used = set(keys.values())
+    for k in [k for k in cache if k not in used]:
+        del cache[k]
+    return out
 
 
 def _one_body(board, rp, ci: int, records: list, design_dir: Path,
@@ -300,15 +348,14 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
             notes.append(f"{des}: the STEP model {p} is not there; its body comes from the "
                          "design or its package instead.")
 
-    rec = max(records, key=lambda r: r.z_top_mm, default=None)
-    rec_outline = (shapely.Polygon([(q.x, q.y) for q in rec.outline]).buffer(0)
-                   if rec is not None and len(rec.outline) >= 3 else None)
+    # A record with a model first, then the tallest.
+    rec = max(records, key=lambda r: (bool(r.model), r.z_top_mm), default=None)
 
     # 2. The design's own model.
     if rec is not None and rec.model:
         try:
-            body = _design_model(board, des, rec, rec_outline, cx, cy, rot, bottom, design_dir,
-                                 notes)
+            body = _design_model(board, des, rec, _record_outline(rec), cx, cy, rot, bottom,
+                                 design_dir, notes)
         except Exception as e:  # noqa: BLE001
             notes.append(f"{des}: its 3D model {rec.model} could not be read ({e}).")
             body = None
@@ -316,14 +363,20 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
             body.notes = notes
             return body
 
-    # 3. A body record with heights, or a height entered.
-    if rec is not None and rec.z_top_mm > 0 and rec_outline is not None:
+    # 3. Body records with heights, or a height entered. A part may be drawn
+    # as several extruded pieces (a chip's two end caps and its middle): its
+    # body is all of them together.
+    tall = [r for r in records if r.z_top_mm > 0 and _record_outline(r) is not None]
+    if tall:
+        outline = shapely.union_all([_record_outline(r) for r in tall])
         # Gerber X3 gives a height but no standoff.
-        body = _box(des, rec_outline, rec.z_bottom_mm, rec.z_top_mm, SOURCE_RECORD,
-                    gap_assumed=rec.source == "gerber X3")
+        body = _box(des, outline, min(r.z_bottom_mm for r in tall),
+                    max(r.z_top_mm for r in tall), SOURCE_RECORD,
+                    gap_assumed=any(r.source == "gerber X3" for r in tall))
         body.notes = notes
         return body
-    outline = rec_outline
+    outlines = [o for o in map(_record_outline, records) if o is not None]
+    outline = shapely.union_all(outlines) if outlines else None
     if rec is not None and rec.source == "kicad footprint" and rp.body_mm is not None:
         # A KiCad courtyard has a clearance round the body: a package size,
         # when given, is the body itself.
@@ -346,6 +399,13 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
                          side_area_mm2=0.0, bottom_area_mm2=a, source=SOURCE_PACKAGE,
                          height_known=False, gap_assumed=True, notes=notes)
     return None
+
+
+def _record_outline(rec) -> BaseGeometry | None:
+    if len(rec.outline) < 3:
+        return None
+    poly = shapely.Polygon([(q.x, q.y) for q in rec.outline]).buffer(0)
+    return None if poly.is_empty else poly
 
 
 def _package_outline(board, ci: int, rp) -> BaseGeometry | None:
@@ -377,19 +437,31 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
     xyz, tris = _read(src)
     if rec.source.startswith("altium") and len(xf) >= 7:
         # Altium: the model's own rotation, its lift, then its turn and
-        # position on the board.
+        # position on the board, all already in board terms. A bottom-side
+        # body's angles and position are stored as seen through the board
+        # (its rotation about z is the top's negated), so the model itself is
+        # mirrored first and the stored rotations then apply as they are.
         x2, y2, dz, rx, ry, rz, r2 = xf[:7]
+        if bottom:
+            xyz = xyz * np.array([-1.0, 1.0, 1.0])
         xyz = _apply(_model_matrix((0.0, 0.0, dz), (rx, ry, rz)), xyz)
-        placed = _place(xyz, 0.0, 0.0, r2, bottom)
-        placed[:, 0] += x2
-        placed[:, 1] += y2
+        placed = _place(xyz, x2, y2, r2, False)
         body = _from_mesh(des, placed, tris, SOURCE_DESIGN_MODEL, label)
         if rec.z_top_mm > 0 and abs(body.z_top_mm - rec.z_top_mm) > 0.25 + 0.1 * rec.z_top_mm:
+            # Altium draws the model, so it is kept when it sits where the
+            # body record does (the record's height is then just stale).
+            fits = (rec_outline is None or body.outline.is_empty
+                    or body.outline.intersection(rec_outline).area
+                    >= 0.5 * body.outline.union(rec_outline).area)
+            if fits:
+                notes.append(f"{des}: its 3D model is {body.z_top_mm:.2f} mm tall but its body "
+                             f"says {rec.z_top_mm:.2f} mm; the model is used.")
+                return body
             notes.append(f"{des}: its 3D model is {body.z_top_mm:.2f} mm tall but its body "
-                         f"says {rec.z_top_mm:.2f} mm; the body's extrusion is used.")
-            if rec_outline is not None:
-                return _box(des, rec_outline, rec.z_bottom_mm, rec.z_top_mm, SOURCE_RECORD,
-                            notes=notes)
+                         f"says {rec.z_top_mm:.2f} mm, and does not sit where the body does; "
+                         "the body's extrusion is used.")
+            return _box(des, rec_outline, rec.z_bottom_mm, rec.z_top_mm, SOURCE_RECORD,
+                        notes=notes)
         return body
     if len(xf) >= 9:
         # KiCad (as its 3D viewer): scale, rotate by minus the angles about
