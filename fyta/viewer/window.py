@@ -241,7 +241,12 @@ class FytaWindow(QMainWindow):
         m = mb.addMenu("&File")
         act = QAction("&Open Design…", self)
         act.setShortcut(QKeySequence.StandardKey.Open)
-        act.triggered.connect(self._on_open)
+        act.triggered.connect(lambda: self._on_open(clean=False))
+        m.addAction(act)
+        act = QAction("Open Design (&Clean)…", self)
+        act.setShortcut("Ctrl+Shift+L")
+        act.setToolTip("Open without the extract and copper caches")
+        act.triggered.connect(lambda: self._on_open(clean=True))
         m.addAction(act)
         act = QAction("Open &Recent…", self)
         act.triggered.connect(lambda: RecentDialog(self).exec())
@@ -1080,11 +1085,11 @@ class FytaWindow(QMainWindow):
             ".PcbDoc or a KiCad .kicad_pcb; File &gt; Import Gerber Files… makes a design "
             "from Gerber and drill files.")
 
-    def _on_open(self) -> None:
+    def _on_open(self, clean: bool = False) -> None:
         start = str(self.design.parent) if self.design else ""
         path, _ = QFileDialog.getOpenFileName(self, "Open Design", start, DESIGN_FILTER)
         if path:
-            self.open_design(Path(path))
+            self.open_design(Path(path), clean=clean)
 
     def _reload(self, clean: bool) -> None:
         if self.design is not None:
