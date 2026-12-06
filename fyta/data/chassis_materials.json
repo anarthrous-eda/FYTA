@@ -1,0 +1,29 @@
+{
+  "_about": "Materials for the parts of an imported 3D model (fyta.chassis). k: thermal conductivity W/(m K) at room temperature; emissivity: a typical surface as delivered (the user sets the finish they have). Sources: Incropera, DeWitt, Bergman, Lavine, Fundamentals of Heat and Mass Transfer, 6th ed., Table A.1 (metals, 300 K) and Table A.11 (emissivities); NADCA Product Specification Standards for Die Castings, 2018, Table A-3-2 (die-cast alloys); Copper Development Association data (C36000 brass); generic polymer values are the ranges makers publish (ABS 0.14 - 0.21, PC 0.19 - 0.22), taken mid-range. An effective board conductivity is an assumption (see its note).",
+  "materials": {
+    "Aluminium A380 (die cast)": {"k": 96.2, "emissivity": 0.2,
+      "note": "NADCA A-3-2; as-cast surface, lightly oxidised (Incropera A.11: oxidised aluminium 0.11 - 0.19; rougher castings higher)"},
+    "Aluminium ADC12 (die cast)": {"k": 96.0, "emissivity": 0.2,
+      "note": "JIS ADC12 is A383-like; NADCA A-3-2 gives 96.2 for A383"},
+    "Aluminium 6061-T6": {"k": 167.0, "emissivity": 0.2,
+      "note": "Incropera A.1 (2024-T6 177; 6061-T6 from ASM, 167); bare, oxidised"},
+    "Aluminium 5052-H32": {"k": 138.0, "emissivity": 0.2, "note": "ASM Handbook vol. 2"},
+    "Aluminium, black anodised (6063)": {"k": 209.0, "emissivity": 0.82,
+      "note": "k as FYTA's heatsink library (Aluminium 6063-T5); Incropera A.11: anodised aluminium 0.82"},
+    "Steel, low carbon (AISI 1010)": {"k": 63.9, "emissivity": 0.3,
+      "note": "Incropera A.1; zinc-plated or lightly oxidised sheet (bright zinc ~0.1, oxidised steel ~0.8)"},
+    "Steel, stainless (AISI 304)": {"k": 14.9, "emissivity": 0.17,
+      "note": "Incropera A.1; A.11: polished stainless 0.17 (cleaned 0.22, oxidised up to 0.6)"},
+    "Steel, powder coated": {"k": 63.9, "emissivity": 0.9, "note": "Steel with a paint or powder finish (paints 0.85 - 0.95)"},
+    "Brass (C36000)": {"k": 115.0, "emissivity": 0.1, "note": "Copper Development Association; polished brass 0.03 - 0.1"},
+    "Copper (C110)": {"k": 388.0, "emissivity": 0.05, "note": "Incropera A.1 (pure copper 401)"},
+    "ABS": {"k": 0.17, "emissivity": 0.9, "note": "Makers' ranges 0.14 - 0.21 W/(m K); plastics 0.85 - 0.95"},
+    "Polycarbonate": {"k": 0.2, "emissivity": 0.9, "note": "Makers' ranges 0.19 - 0.22 W/(m K)"},
+    "PC/ABS": {"k": 0.18, "emissivity": 0.9, "note": "Between PC and ABS"},
+    "Nylon PA66, 30 % glass": {"k": 0.35, "emissivity": 0.9, "note": "Makers' ranges 0.3 - 0.4 W/(m K) across the flow"},
+    "Gap pad (3 W/(m K))": {"k": 3.0, "emissivity": 0.9, "note": "A mid-range gap pad; set the pad's own value"},
+    "Circuit board (effective)": {"k": 20.0, "emissivity": 0.9,
+      "note": "Assumption: a board with copper planes taken as one material, in-plane, the order of a four-layer board with two planes (FR-4 alone is 0.8)"},
+    "Package (moulded plastic)": {"k": 0.7, "emissivity": 0.9, "note": "Epoxy mould compound, 0.6 - 1.0 W/(m K) in makers' tables"}
+  }
+}

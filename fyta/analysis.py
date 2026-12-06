@@ -159,6 +159,9 @@ class Analysis:
     box: Any = None
     #: How long each stage of the run took: ``(stage, seconds)``.
     stage_times: list[tuple[str, float]] = field(default_factory=list)
+    #: The 3D model around the board (:class:`fyta.chassis.run.ChassisRun`),
+    #: or None.
+    chassis: Any = None
 
     @property
     def room_c(self) -> float:
@@ -235,7 +238,30 @@ class Analysis:
             "heatsinks": [s.to_dict() for s in self.sink_rows],
             "air": {k: {"t_max_c": float(v.max()), "t_mean_c": float(v.mean())}
                     for k, v in r.air_c.items() if len(v)},
+            "chassis": self._chassis_dict(),
             "assumptions": self.settings.assumptions(),
+        }
+
+    def _chassis_dict(self) -> dict | None:
+        ch = self.chassis
+        cres = self.result.extras.get("chassis")
+        if ch is None or cres is None:
+            return None
+        enc = ch.enclosure
+        return {
+            "file": ch.setup.file,
+            "solids": [{"path": s.path, "role": s.role, "material": s.material,
+                        "t_c": s.t_c, "t_min_c": s.t_min_c, "t_max_c": s.t_max_c,
+                        "power_w": s.power_w, "convection_w": s.conv_w,
+                        "radiation_w": s.rad_w} for s in cres.solids.values()],
+            "contacts": [{"lower": c.lower, "upper": c.upper, "area_mm2": c.area_mm2,
+                          "gap_mm": c.gap_mm, "r_k_cm2_w": c.r_k_cm2_w,
+                          "heat_w": c.heat_w} for c in cres.contacts],
+            "enclosure": (None if enc is None else
+                          {"t_air_c": enc.t_air_c, "t_wall_in_c": enc.t_wall_in_c,
+                           "vent_w": enc.vent_w, "radiation_to_walls_w":
+                           enc.radiation_to_walls_w, "solves": enc.evaluations,
+                           "converged": enc.converged}),
         }
 
 
@@ -401,7 +427,14 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     check()
     box = None
     solve_settings = settings
-    if settings.enclosure:
+    design_dir = (Path(project.design_path).parent if project is not None
+                  and project.design_path else Path(board.path).parent)
+    chassis_box = False
+    if settings.chassis:
+        from fyta.chassis.run import setup_of
+        cs = setup_of(settings, design_dir)
+        chassis_box = cs is not None and cs.enclosure
+    if settings.enclosure and not chassis_box:
         from fyta.enclosure import box_air
         power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)             + settings.spread_power_w
         vent = settings.box_vent_m3_h
@@ -418,6 +451,16 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     if box is not None:
         info.notes.append(box.describe())
     info.notes.extend(body_notes)
+    chassis_run = None
+    if settings.chassis:
+        from fyta.chassis.run import prepare
+        if progress is not None:
+            progress("Placing the 3D model's solids…")
+        chassis_run = prepare(settings, board, model, bodies, design_dir, detail=detail)
+        if chassis_run is not None:
+            info.notes.extend(chassis_run.notes)
+            if settings.enclosure and chassis_box:
+                info.notes.append("The 3D model is the enclosure: the plain box is not used.")
     check()
     if progress is not None:
         progress("Solving: convection and radiation iterate…")
@@ -428,8 +471,18 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             detail(f"iteration {k}, largest change {change:.3g} K (stops below {tol:g} K)")
         check()
 
-    result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
-                         t_surround_c=solve_settings.t_surround_c)
+    if chassis_run is not None and chassis_run.solids is not None:
+        from fyta.chassis.run import solve as solve_with_chassis
+        result = solve_with_chassis(chassis_run, model, settings, solve_settings, board,
+                                    tol_k=tol, on_step=on_step, detail=detail)
+        if chassis_run.enclosure is not None:
+            info.notes.append(chassis_run.enclosure.describe())
+        cres = result.extras.get("chassis")
+        if cres is not None:
+            info.notes.extend(n for n in cres.notes if n not in info.notes)
+    else:
+        result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
+                             t_surround_c=solve_settings.t_surround_c)
     check()
     progress("Collecting the results…")
     if not result.converged:
@@ -439,7 +492,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                    part_rows=_part_rows(parts, result, model, settings.ambient_c),
                    layer_rows=_layer_rows(model, result),
                    elapsed_s=time.perf_counter() - t0, bodies=bodies,
-                   sink_rows=_sink_rows(parts, result), box=box)
+                   sink_rows=_sink_rows(parts, result), box=box, chassis=chassis_run)
     timer.finish(f"{result.info['unknowns']} unknowns, {model.mesh.n_tris} triangles "
                  f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
     out.stage_times = timer.times
