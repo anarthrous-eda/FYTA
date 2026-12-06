@@ -130,6 +130,11 @@ class UnitLineEdit(QLineEdit):
     def _apply_placeholder(self) -> None:
         self.setPlaceholderText(self._placeholder.replace("{unit}", du.unit(self.kind)))
 
+    def set_placeholder(self, placeholder: str) -> None:
+        """A new placeholder (``{unit}`` names the shown unit)."""
+        self._placeholder = placeholder
+        self._apply_placeholder()
+
     def _on_edited(self, s: str) -> None:
         self._typed = du.try_parse(s, self.kind) if s.strip() else None
 

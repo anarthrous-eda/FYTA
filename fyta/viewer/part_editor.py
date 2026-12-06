@@ -340,22 +340,37 @@ class PartPanel(_ClickAbsorbingPanel):
         form_lay.addLayout(f)
 
         form_lay.addWidget(QLabel("<b>Body</b>"))
+        # Where the body comes from when it is not the height typed here: the
+        # design's 3D model or body, or a STEP model chosen below.
+        self.model_info = QLabel("")
+        self.model_info.setWordWrap(True)
+        self.model_info.hide()
+        form_lay.addWidget(self.model_info)
         f = _form()
         self.body_h = UnitLineEdit(du.LENGTH, "{unit} (no 3D model)")
-        self.standoff = UnitLineEdit(
-            du.LENGTH, f"{{unit}} (unknown: {du.number(0.1, du.LENGTH, '.1f')} assumed)")
+        self.standoff = UnitLineEdit(du.LENGTH, "")
         f.addRow("Body height", self.body_h)
         f.addRow("Standoff", self.standoff)
         row = QHBoxLayout()
         self.step = QLineEdit()
-        self.step.setPlaceholderText("STEP model (.step / .stp)")
-        browse = QPushButton("…")
-        browse.setFixedWidth(28)
-        browse.setToolTip("Choose a STEP model for the part's body")
-        browse.clicked.connect(self._browse)
+        self.step_browse = QPushButton("…")
+        self.step_browse.setFixedWidth(28)
+        self.step_browse.clicked.connect(self._browse)
         row.addWidget(self.step, 1)
-        row.addWidget(browse)
-        f.addRow("STEP model", row)
+        row.addWidget(self.step_browse)
+        self.step_label = QLabel("STEP model")
+        f.addRow(self.step_label, row)
+        #: The body the design gives on its own (fyta.bodies.design_body) and
+        #: why a model it names was not used; what the body fields hold while
+        #: they are locked (body height, standoff as entered); and the lock
+        #: shown: None, "design" (its model or body) or "step" (a STEP model
+        #: chosen here). A locked height and standoff are not used, so Apply
+        #: leaves them as they were.
+        self._design_body = None
+        self._design_notes: list[str] = []
+        self._entered_body: tuple[float | None, float | None] = (None, None)
+        self._body_lock: str | None = None
+        self.step.textChanged.connect(self._sync_body_fields)
         self.off = [_spin(-1000, 1000, 0.1, kind=du.LENGTH) for _ in range(3)]
         self.rotm = [_spin(-360, 360, 90, 1) for _ in range(3)]
         for label, ws in (("Offset x, y, z", self.off), ("Rotate x, y, z", self.rotm)):
@@ -599,7 +614,11 @@ class PartPanel(_ClickAbsorbingPanel):
             self.step.setText(path)
 
     def show_part(self, designator: str, placed: PlacedPart | None, comp,
-                  setup: PartSetup, design_part_number: str = "") -> None:
+                  setup: PartSetup, design_part_number: str = "", design_body=None,
+                  design_notes: list[str] | tuple[str, ...] = ()) -> None:
+        """Fill the form for one part. *design_body* is the body the design
+        gives it on its own (:func:`fyta.bodies.design_body`; None: none),
+        *design_notes* why a model the design names was not used."""
         kind = "Placed part" if placed is not None else "Component"
         self.title.setText(f"{kind} <b>{html.escape(designator)}</b>")
         self.hint.setText("Placed by hand: its pads are the copper under it. Drag it to "
@@ -637,15 +656,106 @@ class PartPanel(_ClickAbsorbingPanel):
         self.theta_jc_bot.set_si(setup.theta_jc_bot)
         self.tj_max.set_si(setup.tj_max_c)
         self.heat_margin.set_si(setup.heat_margin_mm)
+        self._design_body = design_body
+        prefix = f"{designator}: "
+        self._design_notes = [n[len(prefix):] if n.startswith(prefix) else n
+                              for n in design_notes]
+        self._body_lock = None
+        self._entered_body = (setup.body_height_mm, setup.standoff_mm)
         self.body_h.set_si(setup.body_height_mm)
         self.standoff.set_si(setup.standoff_mm)
+        self.step.blockSignals(True)
         self.step.setText(setup.step_model or "")
+        self.step.blockSignals(False)
         from fyta.heatsinks import Heatsink
         hs = Heatsink.from_dict(setup.heatsink) if setup.heatsink else None
         self.sink_info.setText(hs.describe() if hs is not None else "None")
         for ws, vals in ((self.off, setup.step_offset), (self.rotm, setup.step_rotate)):
             for w, v in zip(ws, list(vals or ()) + [0.0] * (3 - len(vals or ())), strict=True):
                 w.setValue(v)
+        self._sync_body_fields()
+
+    def _sync_body_fields(self) -> None:
+        """Lock the body height and standoff when they would not be used:
+        the design has a 3D model or body (it comes before a height typed
+        here), or a STEP model is chosen here (it comes before both). Shown
+        locked: the design's own height and standoff, or blank for a STEP
+        model (read when the board is drawn). Offset and rotate move only a
+        STEP model chosen here, so they are open only with one."""
+        has_step = bool(self.step.text().strip())
+        db = self._design_body
+        lock = "step" if has_step else ("design" if db is not None else None)
+        if lock != self._body_lock:
+            if self._body_lock is None:
+                # Leaving the open state: keep what was typed for coming back.
+                self._entered_body = (self.body_h.si_or_none(), self.standoff.si_or_none())
+            if lock is None:
+                self.body_h.set_si(self._entered_body[0])
+                self.standoff.set_si(self._entered_body[1])
+            elif db is not None and lock == "design":
+                self.body_h.set_si(round(db.height_mm, 3))
+                self.standoff.set_si(None if db.gap_assumed else round(db.z_bottom_mm, 3))
+            else:
+                self.body_h.set_si(None)
+                self.standoff.set_si(None)
+            self._body_lock = lock
+        assumed = du.number(0.1, du.LENGTH, ".1f")
+        if lock == "step":
+            self.body_h.set_placeholder("{unit} (from the STEP model)")
+            self.standoff.set_placeholder("{unit} (from the STEP model)")
+        elif lock == "design":
+            self.standoff.set_placeholder(f"{{unit}} (not in the design: {assumed} assumed)")
+        else:
+            self.body_h.set_placeholder("{unit} (no 3D model)")
+            self.standoff.set_placeholder(f"{{unit}} (unknown: {assumed} assumed)")
+        for w in (self.body_h, self.standoff):
+            w.setEnabled(lock is None)
+        for w in (*self.off, *self.rotm):
+            w.setEnabled(has_step)
+
+        what = ""
+        if db is not None:
+            from fyta.bodies import SOURCE_DESIGN_MODEL
+            if db.source == SOURCE_DESIGN_MODEL:
+                name = ("embedded in the design file" if db.model == "embedded model"
+                        else Path(db.model).name)
+                what = f"3D model imported from the design ({html.escape(name)})"
+                kind = "model"
+            else:
+                what = "3D body from the design (extruded, no model)"
+                kind = "3D body"
+            self.step_label.setText("Replace with")
+            self.step.setPlaceholderText(f"blank: the design's {kind} is used")
+            self.step_browse.setToolTip(f"Choose a STEP model to use instead of the design's "
+                                        f"{kind}")
+        else:
+            self.step_label.setText("STEP model")
+            self.step.setPlaceholderText("STEP model (.step / .stp)")
+            self.step_browse.setToolTip("Choose a STEP model for the part's body")
+        if has_step and db is not None:
+            info = (f"{what}, replaced by the STEP model below: the body, its height and "
+                    "standoff come from that.")
+        elif has_step:
+            info = "The body, its height and standoff come from the STEP model below."
+        elif db is not None:
+            info = f"{what}. Its height and standoff are used; they are not entered here."
+        elif self._design_notes:
+            info = ("The design names a 3D model that could not be used: "
+                    f"{html.escape(self._design_notes[0])} The height and standoff below "
+                    "are used instead.")
+        else:
+            info = ""
+        self.model_info.setText(info)
+        self.model_info.setVisible(bool(info))
+        if has_step:
+            self.note.setText("The model's origin is placed at the part's centre, z up from "
+                              "the board; offset and rotate it in that frame.")
+        elif db is not None:
+            self.note.setText("Offset and rotate move only a STEP model chosen here, not the "
+                              "design's.")
+        else:
+            self.note.setText("A STEP model's origin is placed at the part's centre, z up "
+                              "from the board; offset and rotate it in that frame.")
 
     def entered_part_number(self) -> str | None:
         """The part number typed over the design's (None: the design's,
@@ -690,12 +800,22 @@ class PartPanel(_ClickAbsorbingPanel):
                 out[k] = w.currentIndex()
             elif isinstance(w, QDoubleSpinBox):
                 out[k] = w.value()
+        if self._body_lock is not None:
+            # Locked fields show the design's or nothing: what counts is
+            # what was entered.
+            out["body_h"], out["standoff"] = self._entered_body
         return out
 
     def set_values(self, vals: dict[str, object]) -> None:
         fields = self._fields()
         for k, v in vals.items():
             w = fields[k]
+            if k in ("body_h", "standoff") and self._body_lock is not None:
+                # Locked: what was entered, shown again when unlocked.
+                h, so = self._entered_body
+                num = None if isinstance(v, tuple) else cast("float | None", v)
+                self._entered_body = (num, so) if k == "body_h" else (h, num)
+                continue
             if isinstance(w, UnitLineEdit):
                 if isinstance(v, tuple):
                     w.setText(str(v[1]))
@@ -733,6 +853,9 @@ class PartPanel(_ClickAbsorbingPanel):
             "step_model": self.step.text().strip() or None,
             "part_number": self.entered_part_number(),
         }
+        if self._body_lock is not None:
+            # Not used while locked (a model gives them): kept as entered.
+            del new["body_height_mm"], new["standoff_mm"]
         for k, v in new.items():
             if getattr(s, k) != v:
                 setattr(s, k, v)
@@ -1066,8 +1189,21 @@ class PartEditor(QObject):
         if self.win.design is not None:
             self.panel.start_dir = str(self.win.design.parent)
         bc = next((c for c in self.win.board.components if c.designator == designator), None)
+        # The design's own 3D model or body, which comes before a height
+        # entered here (a model is read once and then kept).
+        db, dnotes = None, []
+        if comp is not None:
+            from fyta.bodies import design_body
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                db, dnotes = design_body(self.win.board, designator)
+            except Exception:  # noqa: BLE001 - the form still opens
+                log.exception("%s: the design's 3D body", designator)
+            finally:
+                QApplication.restoreOverrideCursor()
         self.panel.show_part(designator, self._placed_by_name(designator), comp, setup,
-                             part_number_of(bc.parameters) if bc is not None else "")
+                             part_number_of(bc.parameters) if bc is not None else "",
+                             design_body=db, design_notes=dnotes)
         fresh = self.panel.values()
         self._baseline = fresh
         if kept and old is not None:

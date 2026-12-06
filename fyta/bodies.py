@@ -348,33 +348,14 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
             notes.append(f"{des}: the STEP model {p} is not there; its body comes from the "
                          "design or its package instead.")
 
-    # A record with a model first, then the tallest.
-    rec = max(records, key=lambda r: (bool(r.model), r.z_top_mm), default=None)
-
-    # 2. The design's own model.
-    if rec is not None and rec.model:
-        try:
-            body = _design_model(board, des, rec, _record_outline(rec), cx, cy, rot, bottom,
-                                 design_dir, notes)
-        except Exception as e:  # noqa: BLE001
-            notes.append(f"{des}: its 3D model {rec.model} could not be read ({e}).")
-            body = None
-        if body is not None:
-            body.notes = notes
-            return body
-
-    # 3. Body records with heights, or a height entered. A part may be drawn
-    # as several extruded pieces (a chip's two end caps and its middle): its
-    # body is all of them together.
-    tall = [r for r in records if r.z_top_mm > 0 and _record_outline(r) is not None]
-    if tall:
-        outline = shapely.union_all([_record_outline(r) for r in tall])
-        # Gerber X3 gives a height but no standoff.
-        body = _box(des, outline, min(r.z_bottom_mm for r in tall),
-                    max(r.z_top_mm for r in tall), SOURCE_RECORD,
-                    gap_assumed=any(r.source == "gerber X3" for r in tall))
+    # 2. and 3. The design's own model, else its body records with heights.
+    body = _from_design(board, des, records, cx, cy, rot, bottom, design_dir, notes)
+    if body is not None:
         body.notes = notes
         return body
+
+    # 3. Or a height entered.
+    rec = max(records, key=lambda r: (bool(r.model), r.z_top_mm), default=None)
     outlines = [o for o in map(_record_outline, records) if o is not None]
     outline = shapely.union_all(outlines) if outlines else None
     if rec is not None and rec.source == "kicad footprint" and rp.body_mm is not None:
@@ -399,6 +380,55 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
                          side_area_mm2=0.0, bottom_area_mm2=a, source=SOURCE_PACKAGE,
                          height_known=False, gap_assumed=True, notes=notes)
     return None
+
+
+def _from_design(board, des: str, records: list, cx: float, cy: float, rot: float,
+                 bottom: bool, design_dir: Path, notes: list[str]) -> BodyShape | None:
+    """The body the design gives on its own: its 3D model (a record with a
+    model first, then the tallest), else its body records with heights. A
+    part may be drawn as several extruded pieces (a chip's two end caps and
+    its middle): its body is all of them together."""
+    rec = max(records, key=lambda r: (bool(r.model), r.z_top_mm), default=None)
+    if rec is not None and rec.model:
+        try:
+            body = _design_model(board, des, rec, _record_outline(rec), cx, cy, rot, bottom,
+                                 design_dir, notes)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"{des}: its 3D model {rec.model} could not be read ({e}).")
+            body = None
+        if body is not None:
+            return body
+    tall = [r for r in records if r.z_top_mm > 0 and _record_outline(r) is not None]
+    if tall:
+        outline = shapely.union_all([_record_outline(r) for r in tall])
+        # Gerber X3 gives a height but no standoff.
+        return _box(des, outline, min(r.z_bottom_mm for r in tall),
+                    max(r.z_top_mm for r in tall), SOURCE_RECORD,
+                    gap_assumed=any(r.source == "gerber X3" for r in tall))
+    return None
+
+
+def design_body(board, designator: str, *, design_dir: Path | None = None
+                ) -> tuple[BodyShape | None, list[str]]:
+    """``(body, notes)``: the body *designator* has from the design alone
+    (its 3D model or 3D body), whatever is entered for it. None when the
+    design gives none; *notes* then say why a model it names was not used.
+    With such a body, a height and standoff entered are not used."""
+    x = board.extract
+    ci = next((i for i, c in enumerate(x.pcb_components) if c.designator == designator), None)
+    if ci is None:
+        return None, []
+    records = [b for b in x.component_bodies if b.component_index == ci]
+    if not records:
+        return None, []
+    comp = x.pcb_components[ci]
+    bottom = str(comp.layer_name).upper().startswith("B")
+    notes: list[str] = []
+    body = _from_design(board, designator, records, comp.center.x, comp.center.y,
+                        comp.rotation_deg, bottom, Path(x.pcbdoc_path).parent, notes)
+    if body is not None:
+        body.bottom = bottom
+    return body, notes
 
 
 def _record_outline(rec) -> BaseGeometry | None:

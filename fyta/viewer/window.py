@@ -695,10 +695,10 @@ class FytaWindow(QMainWindow):
         side.addLayout(self._section_header(
             "Board Features",
             "What else the board carries: pads, the overlay (silkscreen), designators, "
-            "vias, plated and non-plated holes and the board outline. The left eye shows a "
+            "vias, plated and non-plated holes and the board outline. The eye shows a "
             "feature where the Physical layers show their copper (a Top or Bottom feature "
             "while that side's layer is shown; a via or hole where it reaches a shown "
-            "layer); the right eye shows it everywhere. The swatch picks its colour, the "
+            "layer; the outline and mounting holes whenever on). The swatch picks its colour, the "
             "transparency and wire / solid buttons style it, and the split button gives "
             "the Top and Bottom sides rows of their own. With more than one kind of via "
             "the Vias row lists them; a shown scenario's added vias have a row of their "
@@ -2276,7 +2276,7 @@ class FytaWindow(QMainWindow):
         if items:
             self.part_list.setCurrentItem(items[0])
         else:
-            self.part_list.setCurrentItem(None)
+            self.part_list.setCurrentRow(-1)
             self.part_list.clearSelection()
         self.part_list.blockSignals(False)
 

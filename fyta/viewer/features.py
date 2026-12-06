@@ -2,8 +2,8 @@
 # 8a00653, adapted for FYTA: no Components row (FYTA's part outlines are a result,
 # coloured by budget), vias and plated holes come from the thermal model's barrels
 # (fyta.thermal.barrels) instead, the board outline is the board view's own, and a
-# row's eye follows the Physical layers instead of selected signals. AGPL-3.0-or-later;
-# see NOTICE.
+# row has one eye, which follows the Physical layers (FYSA's two: selected signals /
+# everywhere). AGPL-3.0-or-later; see NOTICE.
 """Board features (the Board Features control): pads, silkscreen, designators,
 vias, plated and non-plated holes, board outline.
 
@@ -23,9 +23,10 @@ Geometry follows FYPA's loader (``_build_overlay_records``): silkscreen is the
 tracks and arcs on the overlay layers (Altium 33 / 34); designators are the
 designator texts.
 
-A row's visibility is ``None`` (hidden), :data:`ALL` (everywhere) or
-:data:`LAYERS` (follows the Physical layers: a Top / Bottom row while that
-side's copper layer is shown, a via or hole where it reaches a shown layer).
+A row's visibility is ``None`` (hidden) or :data:`ON` (shown, following the
+Physical layers: a Top / Bottom row while that side's copper layer is shown, a
+via or hole where it reaches a shown layer; the board outline and non-plated
+holes, on no copper layer, whenever on).
 """
 from __future__ import annotations
 
@@ -43,9 +44,10 @@ TOP = "top"
 BOTTOM = "bottom"
 BOTH = "both"
 
-#: Visibility: everywhere, or following the Physical layers.
-ALL = "all"
-LAYERS = "layers"
+#: Visibility: shown (following the Physical layers). Projects saved with the
+#: earlier two eyes hold "layers" or "all", both read as shown.
+ON = "on"
+LEGACY_ON = frozenset({"layers", "all"})
 
 #: (key, label, has Top / Bottom sides) - FYPA's Board Features rows, less
 #: Components (FYTA's part outlines carry the budget colours, in the key).
@@ -58,8 +60,6 @@ FEATURE_ROWS: list[tuple[str, str, bool]] = [
     ("npth", "Non Plated TH", False),
     ("board_outline", "Board outline", False),
 ]
-#: Rows with no copper layer to follow: no "follows the layers" eye.
-NO_LAYER_ROWS = frozenset({"board_outline", "npth"})
 #: Rows with no wire / solid choice (lines: the outline, via rings and tubes).
 NO_FILL_ROWS = frozenset({"board_outline", "vias", "pths", "designators"})
 #: Rows drawn from the thermal model's barrels (by the board view).
@@ -91,7 +91,7 @@ DEFAULT_ADDED_COLOUR: tuple[float, float, float] = (1.00, 0x8A / 255, 0xD8 / 255
 #: Rows that start in wire style (none: FYPA's was Components).
 WIRE_BY_DEFAULT: frozenset[str] = frozenset()
 #: Rows shown when a design opens: the vias, holes and outline as before.
-DEFAULT_VISIBLE: dict[str, str] = {"vias": LAYERS, "pths": LAYERS, "board_outline": ALL}
+DEFAULT_VISIBLE: dict[str, str] = {"vias": ON, "pths": ON, "board_outline": ON}
 
 TOP_OVERLAY_LAYER_ID = 33
 BOTTOM_OVERLAY_LAYER_ID = 34

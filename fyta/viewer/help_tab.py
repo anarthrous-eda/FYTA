@@ -85,15 +85,15 @@ in the project file.</p>
 <p><b>Board Features</b> (as in FYPA): what else the board carries - <i>Pads</i>, the
 <i>Overlay</i> (silkscreen), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
 holes), <i>Non Plated TH</i> (mounting holes) and the <i>Board outline</i>; a row shows only
-when the design has that feature. Each row has two eyes. The left one follows the Physical
+when the design has that feature. Each row's eye shows or hides it, following the Physical
 layers: a Top or Bottom feature shows while the copper layer on its side is shown, and a via
-or hole where it reaches a shown layer (in 2D, the active layer). The right one shows the
-feature everywhere. The swatch picks its colour, the transparency button fades it a quarter
+or plated hole where it reaches a shown layer (in 2D, the active layer); the board outline and
+the mounting holes, on no copper layer, whenever their eye is on. The swatch picks its colour, the transparency button fades it a quarter
 at a click, and the wire-mesh / solid button draws pads, overlay and holes as outlines. The
 split button gives Pads, Overlay and Designators separate <i>Top</i> and <i>Bottom</i> rows;
 merged, the bottom side keeps a darker colour of its own. With more than one kind of via the
 arrow on the Vias row lists them (through, blind, buried, micro) with their counts, each with
-its own eyes and colour; while a scenario that adds vias is shown, <i>Added by scenario</i>
+its own eye and colour (the Vias row's eye is half open while they differ); while a scenario that adds vias is shown, <i>Added by scenario</i>
 has a row of its own. In 2D the features draw over the heatmap, the side farther from the
 active layer first. In 3D they sit just off the board's outer faces, and the vias and plated
 holes are the tubes (coloured by temperature in the Temperature and Change views). The relief
@@ -188,7 +188,11 @@ thermal pad works like a QFN. Drag a placed part to move it.</li>
 <li><b>Click a part</b> (any part, placed or from the design) to open its panel on the
 right: power, package, θ values, Tj max, its body's height and standoff, and a
 <b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
-from the board; offset and rotate it there. A design part keeps the design's position;
+from the board; offset and rotate it there. When the design already has a 3D model (or
+an extruded 3D body) for the part, the panel says so and shows its height and standoff
+locked, as they come from the model; the STEP model field then reads <i>Replace
+with</i>, for a model to use instead. Offset and rotate open only with a STEP model
+chosen there, and a chosen model locks the height and standoff too. A design part keeps the design's position;
 a placed part's position, size and side can be edited, or the part deleted.</li>
 <li><b>Select several parts</b> (as in FYPA): drag a box on bare board round them; a
 part is taken only when all of it is inside the box. <kbd>Shift</kbd>+drag or

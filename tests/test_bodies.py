@@ -199,6 +199,37 @@ def test_altium_extruded_pieces_make_one_body():
     assert (b.z_bottom_mm, b.z_top_mm) == pytest.approx((0.0, 0.55))
 
 
+def test_design_body_is_the_design_alone():
+    """design_body gives what the design's model (or extruded body) makes,
+    whatever is entered for the part; a model it cannot find gives no body
+    and a note saying why, and a part without records gives neither."""
+    from types import SimpleNamespace
+
+    from fyta.bodies import SOURCE_DESIGN_MODEL, SOURCE_RECORD, design_body
+    from fyta.importers.altium.extract import Pt2D
+
+    def board(recs):
+        comp = SimpleNamespace(designator="U1", layer_name="TOP", center=Pt2D(0.0, 0.0),
+                               rotation_deg=0.0, parameters={})
+        return SimpleNamespace(extract=SimpleNamespace(
+            pcb_components=[comp], component_bodies=recs,
+            pcbdoc_path=str(STEP_DIR / "x.PcbDoc")))
+
+    model = _altium_rec(str(BOX_STEP), (0.0,) * 7)
+    b, notes = design_body(board([model]), "U1")
+    assert b is not None and b.source == SOURCE_DESIGN_MODEL and not notes
+    assert (b.z_bottom_mm, b.z_top_mm) == pytest.approx((1.0, 3.0))
+    box = _altium_rec("", (0,) * 7, outline=((0, 0), (2, 0), (2, 1), (0, 1)), z_top=1.5,
+                      z_bottom=0.2, kind="extruded")
+    b, _ = design_body(board([box]), "U1")
+    assert b.source == SOURCE_RECORD and b.height_mm == pytest.approx(1.3)
+    gone = _altium_rec(str(STEP_DIR / "missing.step"), (0.0,) * 7)
+    b, notes = design_body(board([gone]), "U1")
+    assert b is None and notes and "not found" in notes[0]
+    assert design_body(board([]), "U1") == (None, [])
+    assert design_body(board([model]), "U9") == (None, [])
+
+
 # --- placed parts and resolution ------------------------------------------------
 
 def _copper_point(board, lid: int = 1) -> tuple[float, float]:

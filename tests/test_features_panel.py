@@ -1,6 +1,7 @@
 """The sidebar's Board Features panel on a copy of the Altium sandbox, off
-screen: its rows, the two eyes (follows the layers / everywhere), what the
-board view draws for them, the via sub-rows and saving the state."""
+screen: its rows, the one eye per row (shown where the Physical layers show
+their copper), what the board view draws for them, the via sub-rows and
+saving the state."""
 from __future__ import annotations
 
 import os
@@ -53,21 +54,22 @@ def _labels(panel) -> list[str]:
     return out
 
 
-def _eyes(panel, label: str):
-    """``(follows-the-layers eye or None, everywhere eye)`` of the row *label*."""
+def _eye(panel, label: str):
+    """The eye of the row *label* (each row has one)."""
     from PySide6.QtWidgets import QLabel
 
     from fyta.viewer.fypa_copies.widgets import EyeButton
     for i in range(panel.list.count()):
         row = panel.list.itemWidget(panel.list.item(i))
         if any(lab.text() == label for lab in row.findChildren(QLabel)):
-            eyes = row.findChildren(EyeButton)
-            return (eyes[0], eyes[1]) if len(eyes) == 2 else (None, eyes[0])
+            eyes = [e for e in row.findChildren(EyeButton) if not e.isHidden()]
+            assert len(eyes) == 1
+            return eyes[0]
     raise AssertionError(f"no row {label!r}")
 
 
 def test_rows_and_defaults(window):
-    from fyta.viewer.features import ALL, LAYERS, TOP
+    from fyta.viewer.features import ON, TOP
 
     p = window.features_panel
     labels = _labels(p)
@@ -77,8 +79,8 @@ def test_rows_and_defaults(window):
     assert "Board outline" in labels and "Components" not in labels
     assert "Overlay" not in labels
     st = window.view.feature_styles
-    assert st[("vias", "through")].vis == LAYERS
-    assert st[("board_outline", "")].vis == ALL
+    assert st[("vias", "through")].vis == ON
+    assert st[("board_outline", "")].vis == ON
     assert st[("pads", TOP)].vis is None
     # The vias are no longer in the key.
     assert "vias" not in [r.key for r in window.view.legend_rows()]
@@ -91,13 +93,11 @@ def test_pads_and_designators_draw_and_follow_the_layers(window):
     p = w.features_panel
     gl = v.viewer
     before = gl._n_ovl_vertices
-    layers_eye, all_eye = _eyes(p, "Pads")
-    all_eye.setVisibleState(True)                      # pads everywhere
-    assert v.feature_styles[("pads", TOP)].vis == "all"
+    eye = _eye(p, "Pads")
+    eye.setVisibleState(True)
+    assert v.feature_styles[("pads", TOP)].vis == "on"
     assert gl._n_ovl_vertices > before                 # solid pads in the fill batch
     # Following the layers: hiding the top copper hides the top pads only.
-    layers_eye.setVisibleState(True)
-    assert v.feature_styles[("pads", TOP)].vis == "layers"
     with_both = gl._n_ovl_vertices
     w.layers_panel.eyes[0].setVisibleState(False)
     assert 0 < gl._n_ovl_vertices < with_both
@@ -108,11 +108,11 @@ def test_pads_and_designators_draw_and_follow_the_layers(window):
     p.changed.emit()
     assert gl._n_ovl_vertices == before
     p.st["pads"]["both"]["solid"] = True
-    layers_eye.setVisibleState(False)
+    eye.setVisibleState(False)
     assert gl._n_ovl_vertices == before
     # Designators: labels in the viewer, faded by the row's transparency.
-    _l, d_all = _eyes(p, "Designators")
-    d_all.setVisibleState(True)
+    d_eye = _eye(p, "Designators")
+    d_eye.setVisibleState(True)
     labels = gl._overlay_labels
     assert labels and all(lab["color"].startswith("#ff") for lab in labels)
     p.st["designators"]["both"]["alpha_step"] = 2
@@ -122,29 +122,38 @@ def test_pads_and_designators_draw_and_follow_the_layers(window):
     assert v.feature_styles[("designators", BOTTOM)].rgb != v.feature_styles[
         ("designators", TOP)].rgb
     p.st["designators"]["both"]["alpha_step"] = 0
-    d_all.setVisibleState(False)
+    d_eye.setVisibleState(False)
     assert gl._overlay_labels == []
 
 
 def test_split_and_state_saved(window):
-    from fyta.viewer.features import ALL, BOTTOM, TOP
+    from fyta.viewer.features import BOTTOM, ON, TOP
     from fyta.viewer.features_panel import FEATURES_KEY, FeaturesPanel
 
     w = window
     p = w.features_panel
     p._on_split("pads", True)
-    p.st["pads"][TOP]["vis"] = ALL
+    p.st["pads"][TOP]["vis"] = ON
     p.changed.emit()
     st = w.view.feature_styles
-    assert st[("pads", TOP)].vis == ALL and st[("pads", BOTTOM)].vis is None
+    assert st[("pads", TOP)].vis == ON and st[("pads", BOTTOM)].vis is None
     saved = w.project.viewer_settings[FEATURES_KEY]
     assert saved["rows"]["pads"]["split"] is True
-    assert saved["rows"]["pads"][TOP]["vis"] == ALL
+    assert saved["rows"]["pads"][TOP]["vis"] == ON
     # A fresh panel restores it.
     q = FeaturesPanel()
     q.set_board(w.features, has_outline=True)
     q.set_state(saved)
-    assert q.styles()[("pads", TOP)].vis == ALL
+    assert q.styles()[("pads", TOP)].vis == ON
+    # A project saved with the two eyes: either one's state is on.
+    q.reset_state()
+    q.set_barrels({"through": 1}, 0, 0)
+    q.set_state({"rows": {"pads": {"both": {"vis": "all"}},
+                          "designators": {"both": {"vis": "layers"}},
+                          "vias": {"both": {"vis": None}, "kinds": {"through": "all"}}}})
+    old = q.styles()
+    assert old[("pads", TOP)].vis == ON and old[("designators", TOP)].vis == ON
+    assert old[("vias", "through")].vis == ON
     q.deleteLater()
     p._on_split("pads", False)
     p.st["pads"]["both"]["vis"] = None
@@ -166,14 +175,13 @@ def test_via_rows_follow_the_shown_barrels(window, qapp):
     p._toggle_kinds()
     qapp.processEvents()
     assert "Through (3)" in _labels(p) and "Blind (2)" in _labels(p)
-    layers_eye, _all = _eyes(p, "Added by scenario (4)")
-    layers_eye.setVisibleState(False)
+    _eye(p, "Added by scenario (4)").setVisibleState(False)
     qapp.processEvents()
     st = p.styles()
-    assert st[("vias", ADDED)].vis is None and st[("vias", "through")].vis == "layers"
+    assert st[("vias", ADDED)].vis is None and st[("vias", "through")].vis == "on"
+    assert _eye(p, "Vias").isPartialState()               # its sub-rows differ
     # Back like the rest: the sub-row folds into the Vias row's state again.
-    layers_eye, _all = _eyes(p, "Added by scenario (4)")
-    layers_eye.setVisibleState(True)
+    _eye(p, "Added by scenario (4)").setVisibleState(True)
     qapp.processEvents()
     assert p.st["vias"]["kinds"] == {}
     p._toggle_kinds()

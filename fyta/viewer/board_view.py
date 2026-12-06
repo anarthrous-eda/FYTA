@@ -26,8 +26,8 @@ the barrel under it: its kind, drill, wall and fill.
 Board features (the sidebar's Board Features panel, :mod:`fyta.viewer.features`):
 each row's style (:attr:`BoardView.feature_styles`) says whether the pads,
 overlay, designators, vias by kind, plated and non-plated holes and the board
-outline are drawn - everywhere, or following the Physical layers - and in what
-colour, transparency and style. Solid rows go to the viewer's overlay-fill
+outline are drawn (following the Physical layers) and in what colour,
+transparency and style. Solid rows go to the viewer's overlay-fill
 batch (with the 3D bodies), wire rows to the outlines, texts to its labels.
 
 Relief view (3D only, as FYPA's): every point is raised by its value on the
@@ -55,9 +55,8 @@ from fyta import display_units as du
 from fyta.viewer.colours import THERMAL_CMAP, cmap_lut
 from fyta.viewer.features import (
     ADDED,
-    ALL,
     BOTTOM,
-    LAYERS,
+    ON,
     TOP,
     BoardFeatures,
     FeatureStyle,
@@ -78,8 +77,8 @@ log = logging.getLogger(__name__)
 #: a plated hole (index into this, :meth:`BoardView._barrel_arrays` "cls").
 BARREL_CLASSES: tuple[str, ...] = (*BOARD_VIA_KINDS, ADDED, "pth")
 _CLS_PTH = BARREL_CLASSES.index("pth")
-#: A Board Features row's visibility as a code: hidden, follows the layers, all.
-_VIS_CODE = {None: 0, LAYERS: 1, ALL: 2}
+#: A Board Features row's visibility as a code: hidden, shown.
+_VIS_CODE = {None: 0, ON: 1}
 #: How far the board features stand off the outer faces in 3D, as a share of
 #: the layer spacing (FYPA lifts them just clear of the copper).
 FEATURE_LIFT = 0.08
@@ -628,7 +627,7 @@ class BoardView(QWidget):
 
     def _barrel_vis(self, arr: dict[str, Any]) -> np.ndarray:
         """Per barrel, its Board Features row's visibility as a
-        :data:`_VIS_CODE` (0 hidden, 1 follows the layers, 2 everywhere)."""
+        :data:`_VIS_CODE` (0 hidden, 1 shown)."""
         codes = np.array([_VIS_CODE.get(s.vis, 0) for s in self._barrel_class_styles()],
                          np.int64)
         return codes[arr["cls"]] if len(arr["cls"]) else np.zeros(0, np.int64)
@@ -649,20 +648,18 @@ class BoardView(QWidget):
 
     def barrel_ring_groups(self, li: int) -> list[tuple[np.ndarray, tuple[float, ...]]]:
         """The drilled holes drawn on layer *li* as ``(GL_LINES vertex pairs,
-        RGBA)`` per Board Features row: a row that follows the layers draws
-        the barrels that reach *li*, one shown everywhere draws them all."""
+        RGBA)`` per Board Features row shown: the barrels that reach *li*."""
         arr = self._barrel_arrays()
         if not len(arr["x"]):
             return []
         on_li = (arr["top"] <= li) & (arr["bottom"] >= li)
         out = []
         for c, style in enumerate(self._barrel_class_styles()):
-            code = _VIS_CODE.get(style.vis, 0)
-            if not code:
+            if not _VIS_CODE.get(style.vis, 0):
                 continue
-            key = (li if code == 1 else -1, c, len(arr["x"]))
+            key = (li, c, len(arr["x"]))
             if key not in self._group_ring_cache:
-                sel = (arr["cls"] == c) & (on_li if code == 1 else True)
+                sel = (arr["cls"] == c) & on_li
                 self._group_ring_cache[key] = hole_rings(
                     arr["x"][sel], arr["y"][sel], arr["r"][sel], _facets(int(sel.sum())))
             segs = self._group_ring_cache[key]
@@ -685,10 +682,10 @@ class BoardView(QWidget):
 
     def barrel_tubes(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
         """``(positions (3k, 3), colours (3k, 4) RGBA)`` of the barrels in 3D:
-        a tube between each two neighbouring *shown* layers a barrel joins
-        (every layer, for a Board Features row shown everywhere; on a board
-        with more than :data:`MAX_TUBE_PIECES` of them, one tube per barrel
-        over its shown span). In the Temperature and Change views each end
+        a tube between each two neighbouring *shown* layers a barrel joins,
+        for the barrels whose Board Features row is on (on a board with more
+        than :data:`MAX_TUBE_PIECES` of them, one tube per barrel over its
+        shown span). In the Temperature and Change views each end
         takes the colour of the value at the barrel on that layer; else the
         tubes take their Board Features row's colour. The alpha is the
         row's transparency."""
@@ -713,43 +710,42 @@ class BoardView(QWidget):
         lut = cmap_lut(self.cmap).astype(np.float32)[:, :3] / 255.0
         lo, hi = self._levels_now()
         pos, col = [], []
-        every = list(range(len(self.layers)))
-        for code, layers in ((1, [k for k in every if self.layer_shown(k)]), (2, every)):
-            visible = vis == code
-            if len(layers) < 2 or not visible.any():
+        layers = [k for k in range(len(self.layers)) if self.layer_shown(k)]
+        visible = vis > 0
+        if len(layers) < 2 or not visible.any():
+            return empty
+        pairs = [(ka, kb, visible & (arr["top"] <= ka) & (arr["bottom"] >= kb))
+                 for ka, kb in zip(layers[:-1], layers[1:], strict=True)]
+        pieces = sum(int(sel.sum()) for _ka, _kb, sel in pairs)
+        if pieces > MAX_TUBE_PIECES:
+            # Too many to draw piece by piece: one tube per barrel, from its
+            # first shown layer to its last (a temperature runs straight
+            # between its ends' colours).
+            sh = np.asarray(layers, np.int64)
+            first = sh[np.minimum(np.searchsorted(sh, arr["top"]), len(sh) - 1)]
+            last = sh[np.maximum(np.searchsorted(sh, arr["bottom"], side="right") - 1, 0)]
+            ok = visible & (first >= arr["top"]) & (last <= arr["bottom"]) & (first < last)
+            spans = sorted({(int(a_), int(b_)) for a_, b_ in zip(first[ok], last[ok],
+                                                                 strict=True)})
+            pairs = [(ka, kb, ok & (first == ka) & (last == kb)) for ka, kb in spans]
+            pieces = int(ok.sum())
+        f = _facets(pieces)
+        for ka, kb, sel in pairs:
+            if not sel.any():
                 continue
-            pairs = [(ka, kb, visible & (arr["top"] <= ka) & (arr["bottom"] >= kb))
-                     for ka, kb in zip(layers[:-1], layers[1:], strict=True)]
-            pieces = sum(int(sel.sum()) for _ka, _kb, sel in pairs)
-            if pieces > MAX_TUBE_PIECES:
-                # Too many to draw piece by piece: one tube per barrel, from its
-                # first shown layer to its last (a temperature runs straight
-                # between its ends' colours).
-                sh = np.asarray(layers, np.int64)
-                first = sh[np.minimum(np.searchsorted(sh, arr["top"]), len(sh) - 1)]
-                last = sh[np.maximum(np.searchsorted(sh, arr["bottom"], side="right") - 1, 0)]
-                ok = visible & (first >= arr["top"]) & (last <= arr["bottom"]) & (first < last)
-                spans = sorted({(int(a_), int(b_)) for a_, b_ in zip(first[ok], last[ok],
-                                                                     strict=True)})
-                pairs = [(ka, kb, ok & (first == ka) & (last == kb)) for ka, kb in spans]
-                pieces = int(ok.sum())
-            f = _facets(pieces)
-            for ka, kb, sel in pairs:
-                if not sel.any():
-                    continue
-                if values is not None:
-                    ends = []
-                    for k in (ka, kb):
-                        t = np.clip((values[k][nodes[sel]] - lo) / (hi - lo), 0.0, 1.0)
-                        ends.append(lut[np.rint(t * 255).astype(np.int64)])
-                    c_top, c_bot = ends
-                else:
-                    c_top = c_bot = flat[sel]
-                p, c = tubes(arr["x"][sel], arr["y"][sel], arr["r"][sel], -ka * dz, -kb * dz,
-                             c_top, c_bot, f, shade=values is None)
-                pos.append(p)
-                # tubes() lays each barrel's vertices out together.
-                col.append(np.column_stack([c, np.repeat(alpha[sel], len(p) // int(sel.sum()))]))
+            if values is not None:
+                ends = []
+                for k in (ka, kb):
+                    t = np.clip((values[k][nodes[sel]] - lo) / (hi - lo), 0.0, 1.0)
+                    ends.append(lut[np.rint(t * 255).astype(np.int64)])
+                c_top, c_bot = ends
+            else:
+                c_top = c_bot = flat[sel]
+            p, c = tubes(arr["x"][sel], arr["y"][sel], arr["r"][sel], -ka * dz, -kb * dz,
+                         c_top, c_bot, f, shade=values is None)
+            pos.append(p)
+            # tubes() lays each barrel's vertices out together.
+            col.append(np.column_stack([c, np.repeat(alpha[sel], len(p) // int(sel.sum()))]))
         if not pos:
             return empty
         return np.concatenate(pos), np.concatenate(col).astype(np.float32)
@@ -1516,11 +1512,11 @@ class BoardView(QWidget):
 
     def _side_shown(self, style: FeatureStyle | None, side: str) -> bool:
         """Whether a Top / Bottom (or through, *side* "") feature with *style*
-        is drawn: everywhere, or following the layers - while the copper
-        layer on its side is shown."""
+        is drawn: its row is on, and a Top / Bottom one's copper layer is
+        shown."""
         if style is None or style.vis is None:
             return False
-        if style.vis == ALL or side not in (TOP, BOTTOM):
+        if side not in (TOP, BOTTOM):
             return True
         n = len(self.layers)
         return n > 0 and self.layer_shown(0 if side == TOP else n - 1)

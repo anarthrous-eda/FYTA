@@ -333,7 +333,7 @@ def test_board_view_draws_the_barrels(qapp):
     from dataclasses import replace
 
     from fyta.viewer.board_view import MODE_TEMPERATURE, BoardView
-    from fyta.viewer.features import ALL, DEFAULT_ADDED_COLOUR, default_styles
+    from fyta.viewer.features import DEFAULT_ADDED_COLOUR, default_styles
     s = ThermalSettings()
     specs = [br.make_barrel(5, 5, 0, 3, 0.3, "through", br.LABEL_VIA, s),
              br.make_barrel(8, 5, 0, 1, 0.1, "micro", br.LABEL_VIA, s, fill=mt.FILL_COPPER),
@@ -386,14 +386,14 @@ def test_board_view_draws_the_barrels(qapp):
         assert view.viewer._n_cyl_vertices == 0
         assert view.barrel_at(5.0, 5.0) is None
         assert view.barrel_ring_groups(0) == []
-        # Shown everywhere: every layer's rings and tubes, whatever is shown.
-        view.feature_styles = {k: (replace(st, vis=ALL, alpha=0.5)
-                                   if k[0] in ("vias", "pths") else st)
+        # On, faded: the rings that reach the layer, the tubes between the
+        # shown layers, at the row's transparency.
+        view.feature_styles = {k: (replace(st, alpha=0.5) if k[0] in ("vias", "pths") else st)
                                for k, st in default_styles().items()}
-        assert sum(len(g) for g, _rgba in view.barrel_ring_groups(0)) == 4 * per_hole
+        assert sum(len(g) for g, _rgba in view.barrel_ring_groups(0)) == 3 * per_hole
         view.layer_visible = [True, False, False, True]
         pos, col = view.barrel_tubes(2.0)
-        assert len(pos) == hops * 12 * 6 and np.allclose(col[:, 3], 0.5)
+        assert len(pos) == 2 * 12 * 6 and np.allclose(col[:, 3], 0.5)
         view.layer_visible = []
         view.feature_styles = default_styles()
 

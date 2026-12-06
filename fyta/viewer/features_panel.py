@@ -1,12 +1,12 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/panels.py (FeaturesPanel)
-# at commit 8a00653, adapted for FYTA: the "selected signals only" eye is "follows the
-# layers", there is no Components row, the Vias row has a sub-row for the vias a
+# at commit 8a00653, adapted for FYTA: one eye per row (FYSA's two: selected signals /
+# everywhere), which follows the Physical layers, there is no Components row, the Vias row has a sub-row for the vias a
 # scenario adds, rows the board has nothing for are left out, and the panel hands the
 # board view a style per row (styles()) instead of canvas draws. AGPL-3.0-or-later;
 # see NOTICE.
 """The sidebar's Board Features control, as FYPA's (fypa/viewer/panels/
-overlays.py) by way of FYSA: a row per board feature with two eyes (follows
-the layers / everywhere), a colour swatch, the name, a Top / Bottom split
+overlays.py) by way of FYSA: a row per board feature with an eye (shown
+where the Physical layers show their copper), a colour swatch, the name, a Top / Bottom split
 button on the side features, transparency and wire / solid. The Vias row
 folds out a sub-row per via kind when the board has more than one, and shows
 a sub-row for the vias a scenario adds while there are any.
@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
 from fyta.viewer.features import (
     ADDED,
     ADDED_LABEL,
-    ALL,
     BOTH,
     BOTTOM,
     DEFAULT_ADDED_COLOUR,
@@ -36,9 +35,9 @@ from fyta.viewer.features import (
     DEFAULT_COLOURS,
     DEFAULT_VISIBLE,
     FEATURE_ROWS,
-    LAYERS,
+    LEGACY_ON,
     NO_FILL_ROWS,
-    NO_LAYER_ROWS,
+    ON,
     TOP,
     WIRE_BY_DEFAULT,
     BoardFeatures,
@@ -157,6 +156,7 @@ class FeaturesPanel(QWidget):
                         self.st[key][k].update(v)
                     else:
                         self.st[key][k] = v
+        self._migrate_vis()
         for name, target in (("colours", self.colours), ("bottom_colours", self.bottom_colours),
                              ("kind_colours", self.kind_colours)):
             for k, v in (d.get(name) or {}).items():
@@ -165,6 +165,19 @@ class FeaturesPanel(QWidget):
                 except (TypeError, ValueError, IndexError):
                     continue
         self.rebuild()
+
+    def _migrate_vis(self) -> None:
+        """A project saved with the two eyes holds "layers" or "all": both
+        are on now."""
+        for entry in self.st.values():
+            for sub in entry.values():
+                if isinstance(sub, dict) and sub.get("vis") in LEGACY_ON:
+                    sub["vis"] = ON
+            kinds = entry.get("kinds")
+            if isinstance(kinds, dict):
+                for kind, v in list(kinds.items()):
+                    if v in LEGACY_ON:
+                        kinds[kind] = ON
 
     # --- rows --------------------------------------------------------------------
 
@@ -223,34 +236,14 @@ class FeaturesPanel(QWidget):
         self.list.setFixedHeight(total + 2 * self.list.frameWidth() + 6 if n else 0)
         self.list.setVisible(n > 0)
 
-    def _eye_pair(self, current: str | None, follows: bool, what: str,
-                  on_change: Callable[[str | None], None]) -> tuple[QWidget, EyeButton]:
-        """``(layers eye or a spacer, everywhere eye)``: at most one is on."""
-        all_eye = EyeButton(visible=current == ALL, tip_show=f"Show {what} everywhere",
-                            tip_hide=f"Hide {what} (shown everywhere)")
-        layers_eye: EyeButton | None = None
-        if follows:
-            layers_eye = EyeButton(
-                visible=current == LAYERS,
-                tip_show=f"Show {what} where the Physical layers show their copper",
-                tip_hide=f"Hide {what} (shown where the Physical layers show their copper)")
-            slot: QWidget = layers_eye
-        else:
-            slot = _spacer(EyeButton)
-
-        def flip(scope: str, on: bool) -> None:
-            other = layers_eye if scope == ALL else all_eye
-            if on:
-                if other is not None:
-                    other.setVisibleState(False, emit=False)
-                on_change(scope)
-            else:
-                on_change(None)
-
-        all_eye.toggled_visible.connect(lambda on: flip(ALL, on))
-        if layers_eye is not None:
-            layers_eye.toggled_visible.connect(lambda on: flip(LAYERS, on))
-        return slot, all_eye
+    def _eye(self, current: str | None, what: str,
+             on_change: Callable[[str | None], None]) -> EyeButton:
+        """The row's eye: on shows the feature where the Physical layers show
+        their copper (whenever on, for one on no copper layer)."""
+        eye = EyeButton(visible=current is not None, tip_show=f"Show {what}",
+                        tip_hide=f"Hide {what}")
+        eye.toggled_visible.connect(lambda on: on_change(ON if on else None))
+        return eye
 
     def _row(self, key: str, variant: str, text: str, *, splittable: bool) -> QWidget:
         sub = self.st[key][variant]
@@ -272,15 +265,10 @@ class FeaturesPanel(QWidget):
                     QTimer.singleShot(0, self.rebuild)
             self.changed.emit()
 
-        slot, all_eye = self._eye_pair(sub["vis"], key not in NO_LAYER_ROWS,
-                                       text.lower(), set_vis)
+        eye = self._eye(sub["vis"], text.lower(), set_vis)
         if mixed:
-            kv = {self._kind_vis(k) for k in subs}
-            all_eye.setVisibleState(ALL in kv, partial=ALL in kv, emit=False)
-            if isinstance(slot, EyeButton):
-                slot.setVisibleState(LAYERS in kv, partial=LAYERS in kv, emit=False)
-        h.addWidget(slot)
-        h.addWidget(all_eye)
+            eye.setVisibleState(True, partial=True, emit=False)
+        h.addWidget(eye)
         colour = OverlayColorButton(rgb=self._swatch(key, variant))
         colour.setToolTip(f"Colour of the {text.lower()}")
         colour.colorChanged.connect(lambda rgb: self._on_colour(key, variant, rgb))
@@ -340,9 +328,7 @@ class FeaturesPanel(QWidget):
             QTimer.singleShot(0, self.rebuild)
             self.changed.emit()
 
-        slot, all_eye = self._eye_pair(self._kind_vis(kind), True, what, set_vis)
-        h.addWidget(slot)
-        h.addWidget(all_eye)
+        h.addWidget(self._eye(self._kind_vis(kind), what, set_vis))
         colour = OverlayColorButton(rgb=self._kind_colour(kind))
         colour.setToolTip(f"Colour of {what}")
         colour.colorChanged.connect(lambda rgb: self._on_kind_colour(kind, rgb))

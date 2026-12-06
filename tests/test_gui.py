@@ -903,6 +903,43 @@ def test_editor_asks_before_leaving_unapplied_edits(window, monkeypatch):
     w._on_parts_changed()
 
 
+def test_editor_body_fields_lock_for_a_design_model(window):
+    """A part whose design has a 3D model: the panel says so, shows the
+    model's height and standoff locked (Apply keeps what was entered), and
+    the STEP field offers to replace it. Without one the fields are open,
+    and a STEP model typed then cleared gives back what was entered."""
+    from types import SimpleNamespace
+
+    from fyta.bodies import SOURCE_DESIGN_MODEL
+    from fyta.parts import PartSetup
+    p = window.editor.panel
+    setup = PartSetup(body_height_mm=4.0, standoff_mm=0.3)
+    db = SimpleNamespace(source=SOURCE_DESIGN_MODEL, model="embedded model", height_mm=2.35,
+                         z_bottom_mm=0.12, gap_assumed=False)
+    p.show_part("U1", None, None, setup, design_body=db)
+    assert not p.body_h.isEnabled() and not p.standoff.isEnabled()
+    assert p.body_h.si() == pytest.approx(2.35) and p.standoff.si() == pytest.approx(0.12)
+    assert "imported from the design" in p.model_info.text()
+    assert p.step_label.text() == "Replace with" and not p.off[0].isEnabled()
+    s = p.setup(setup)
+    assert (s.body_height_mm, s.standoff_mm) == (4.0, 0.3)
+    p.step.setText("x.step")
+    assert p.off[0].isEnabled() and p.body_h.si() is None
+    p.step.setText("")
+    assert p.body_h.si() == pytest.approx(2.35)
+    # No design model: open, and a typed STEP model locks them only while there.
+    p.show_part("U1", None, None, setup)
+    assert p.body_h.isEnabled() and p.body_h.si() == pytest.approx(4.0)
+    assert p.step_label.text() == "STEP model" and not p.model_info.text()
+    p.body_h.set_si(5.0)
+    p.step.setText("x.step")
+    assert not p.body_h.isEnabled() and p.setup(setup).body_height_mm == 4.0
+    p.step.setText("")
+    assert p.body_h.isEnabled() and p.body_h.si() == pytest.approx(5.0)
+    assert p.setup(setup).body_height_mm == pytest.approx(5.0)
+    p.clear()                                    # the window is shared
+
+
 def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     """Editor mode (FYPA's fashion): place a part by dragging a rectangle,
     set its values in the panel, give a design part a STEP model, run, and
@@ -970,7 +1007,13 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert ed.panel.pn.isEnabled()                       # any part's part number
     assert not ed.panel.heat_margin.isVisible()          # placed parts only
     assert not ed.panel.heat_margin_help.isVisible()
+    # Offset and rotate move only a STEP model chosen here; a chosen one
+    # locks the height and standoff (it gives them), and Apply keeps them.
+    assert not ed.panel.off[0].isEnabled() and not ed.panel.rotm[0].isEnabled()
+    assert ed.panel.step_label.text() in ("STEP model", "Replace with")
     ed.panel.step.setText(str(step))
+    assert ed.panel.off[0].isEnabled() and not ed.panel.body_h.isEnabled()
+    assert not ed.panel.standoff.isEnabled() and ed.panel.model_info.text()
     for wgt, v in zip(ed.panel.off, (-10.0, -6.0, -1.0), strict=True):
         wgt.setValue(v)
     ed.apply()
