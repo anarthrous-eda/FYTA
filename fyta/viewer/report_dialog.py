@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import logging
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -136,7 +137,7 @@ class _Worker(QObject):
         self.project = copy.deepcopy(project)
         self.settings = settings
         self.path = path
-        self.kw = {"analysis": analysis, "shapes": shapes,
+        self.kw: dict[str, Any] = {"analysis": analysis, "shapes": shapes,
                    "scenario_results": scenario_results, "with_scenarios": with_scenarios}
         self.cancel = False
 
@@ -173,21 +174,21 @@ class ReportJob(QObject):
         self.written: list[Path] = []
         self.error = ""
         self.finished = False
-        self.thread = QThread(window)
-        worker.moveToThread(self.thread)
-        self.thread.started.connect(worker.run)
+        self.worker_thread = QThread(window)
+        worker.moveToThread(self.worker_thread)
+        self.worker_thread.started.connect(worker.run)
         worker.progress.connect(self._on_progress)
         worker.done.connect(self._on_done)
         worker.failed.connect(self._on_failed)
         worker.stopped.connect(self._on_stopped)
         for sig in (worker.done, worker.failed, worker.stopped):
-            sig.connect(self.thread.quit)
-        self.thread.finished.connect(self._on_thread_finished)
+            sig.connect(self.worker_thread.quit)
+        self.worker_thread.finished.connect(self._on_thread_finished)
         self.dialog = window._progress_dialog("Generate Report", "Starting the report…",
                                               self.cancel)
 
     def start(self) -> None:
-        self.thread.start()
+        self.worker_thread.start()
 
     def cancel(self) -> None:
         self.worker.cancel = True
@@ -240,7 +241,7 @@ class ReportJob(QObject):
     def _on_thread_finished(self) -> None:
         self._close_dialog()
         self.worker.deleteLater()
-        self.thread.deleteLater()
+        self.worker_thread.deleteLater()
         if getattr(self.window, "_report_job", None) is self:
             self.window._report_job = None
         self.finished = True

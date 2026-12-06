@@ -234,9 +234,10 @@ class ImportModelDialog(QDialog):
     def _on_manual(self, *_a) -> None:
         if self._match() is not None:
             return
+        ox, oy, oz = (float(sb.value()) for sb in self.off)
         self._placement = manual_placement(
             self.proposal.model, self.board, turn_deg=float(self.turn.currentData()),
-            flipped=self.flip.isChecked(), offset=tuple(sb.value() for sb in self.off))
+            flipped=self.flip.isChecked(), offset=(ox, oy, oz))
         self._fill_pairs()
         self._redraw()
 

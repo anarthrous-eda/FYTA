@@ -63,7 +63,8 @@ def setup_for(model: ModelFile, to_assembly: np.ndarray, *, board_part: str | No
     """A setup for *model* placed by *to_assembly*: the board's plate and
     its paired parts left out (those in *keep* stay), the rest with a first
     role and material."""
-    s = ChassisSetup(file=model.path, to_assembly=np.asarray(to_assembly).tolist(),
+    m = np.asarray(to_assembly, dtype=np.float64)
+    s = ChassisSetup(file=model.path, to_assembly=[[float(x) for x in row] for row in m],
                      board_part=board_part)
     keep = keep or set()
     if paired is not None:

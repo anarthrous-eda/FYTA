@@ -449,8 +449,9 @@ def _box_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> li
             where = (f"The board's bottom face is {mm(fit.gaps_mm[1])} from the wall it "
                      f"looks at (its standoff), its top face {mm(fit.gaps_mm[0])}. ")
         else:
-            where = (f"The board's faces and the walls they look at have {mm(fit.free_mm)} "
-                     f"of air between them in all: {mm(fit.free_mm / 2)} a side at best "
+            free = fit.free_mm or 0.0     # set whenever the fit is tight without gaps
+            where = (f"The board's faces and the walls they look at have {mm(free)} "
+                     f"of air between them in all: {mm(free / 2)} a side at best "
                      "(no standoff is given). ")
         return [Gap("box-tight", LOW, "A box wall is close to the board",
                     f"{where}"

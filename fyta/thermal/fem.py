@@ -1183,7 +1183,7 @@ class ThermalModel:
             nodes = getattr(ex, "box_nodes", None)
             if nodes is not None and nodes(self, base) is not None:
                 box = nodes(self, base)
-        g_air_acc = g_rad_acc = None
+        g_air_acc = g_rad_acc = np.zeros(0)       # sized when there is a box
         box_hist: list[np.ndarray] = []
         if box is not None:
             air_u, rad_u, g_vent = box
@@ -1224,7 +1224,7 @@ class ThermalModel:
                     np.add.at(g_rad_acc, idx, gr)
                     if name not in streamed:
                         np.add.at(g_air_acc, idx, gc)
-            if edge_u is not None:
+            if edge_u is not None and edge_a is not None:
                 g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
                 extra[edge_u] += g_edge[1] * edge_rise

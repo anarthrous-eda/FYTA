@@ -1790,7 +1790,7 @@ class FytaWindow(QMainWindow):
             self._update_preview_bodies(redraw=False)     # set_parts redraws
             self.view.set_parts(
                 an.part_outlines(self.board, parts, a, every=editing),
-                power={p.designator: float(p.power_w) for p in parts if p.dissipates},
+                power={p.designator: float(p.power_w or 0.0) for p in parts if p.dissipates},
                 heatsinks={p.designator: tuple(getattr(p.heatsink, "also_on", None) or ())
                            for p in parts
                            if p.heatsink is not None and p.fitted and not p.excluded})
@@ -2237,7 +2237,7 @@ class FytaWindow(QMainWindow):
         self._flush_layers_save()
         if self._report_job is not None:
             self._report_job.worker.cancel = True
-        report_thread = self._report_job.thread if self._report_job is not None else None
+        report_thread = self._report_job.worker_thread if self._report_job is not None else None
         for th in (self._thread, self._solve_thread, report_thread):
             if th is not None:
                 th.quit()

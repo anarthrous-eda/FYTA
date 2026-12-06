@@ -8,6 +8,7 @@ asks. Saved in the project file as a plain dict.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
+from collections.abc import Mapping
 from typing import Any
 
 from fyta.thermal import materials as mt
@@ -226,7 +227,7 @@ class ThermalSettings:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any] | None) -> ThermalSettings:
+    def from_dict(cls, d: Mapping[str, Any] | None) -> ThermalSettings:
         out = cls()
         for f in fields(cls):
             if d and f.name in d:

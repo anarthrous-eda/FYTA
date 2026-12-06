@@ -62,7 +62,7 @@ def hidden_by_role(parts: list[DrawnPart]) -> set[str]:
 
 
 def _triangle_temps(part, centres: np.ndarray, temps: np.ndarray, h: float) -> np.ndarray:
-    from scipy.spatial import cKDTree
+    from scipy.spatial import KDTree
     probe = part.tris.mean(axis=1) - part.normals * (0.5 * h)
-    _d, idx = cKDTree(centres).query(probe)
+    _d, idx = KDTree(centres).query(probe)
     return np.asarray(temps)[idx]

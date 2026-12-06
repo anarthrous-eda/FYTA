@@ -1324,7 +1324,7 @@ class BoardView(QWidget):
         for k, (kind, _des) in enumerate(solids):
             if kind == "sink":
                 rgba[k] = (0.72, 0.74, 0.78, 1.0)       # bare aluminium grey
-        if lut is not None:
+        if lut is not None and a is not None:
             for k, (kind, des) in enumerate(solids):
                 sr = a.result.sinks.get(des) if kind == "sink" else None
                 t = sr.t_c if sr is not None else (

@@ -56,14 +56,14 @@ class Grid:
 
     def inside(self, ijk: np.ndarray) -> np.ndarray:
         ijk = np.atleast_2d(ijk)
-        return np.all((ijk >= 0) & (ijk < np.array(self.shape)), axis=1)
+        return np.asarray(np.all((ijk >= 0) & (ijk < np.array(self.shape)), axis=1))
 
     @classmethod
     def around(cls, lo, hi, h: float, margin: int = 2) -> Grid:
         lo = np.asarray(lo, float) - margin * h
         hi = np.asarray(hi, float) + margin * h
-        shape = tuple(int(max(1, math.ceil((hi[k] - lo[k]) / h))) for k in range(3))
-        return cls(lo, float(h), shape)  # type: ignore[arg-type]
+        nx, ny, nz = (int(max(1, math.ceil((hi[k] - lo[k]) / h))) for k in range(3))
+        return cls(lo, float(h), (nx, ny, nz))
 
 
 def fill(tris: np.ndarray, grid: Grid, out: np.ndarray | None = None) -> np.ndarray:

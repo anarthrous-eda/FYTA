@@ -24,6 +24,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import shapely
@@ -377,7 +378,7 @@ def _disk_put(key: str, mf: ModelFile) -> None:
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         meta = json.dumps({"root": mf.root, "parts": [[q.path, q.product] for q in mf.parts]})
-        arrays = {f"t{i}": q.tris for i, q in enumerate(mf.parts)}
+        arrays: dict[str, Any] = {f"t{i}": q.tris for i, q in enumerate(mf.parts)}
         tmp = p.with_suffix(f".{threading.get_ident()}.tmp")
         with open(tmp, "wb") as fh:
             np.savez(fh, meta=np.array(meta), **arrays)

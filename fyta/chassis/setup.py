@@ -213,7 +213,7 @@ class ChassisSetup:
         try:
             arr = np.asarray(m, dtype=np.float64)
             if arr.shape == (4, 4) and np.isfinite(arr).all():
-                out.to_assembly = arr.tolist()
+                out.to_assembly = [[float(x) for x in row] for row in arr]
         except (TypeError, ValueError):
             pass
         bp = d.get("board_part")
