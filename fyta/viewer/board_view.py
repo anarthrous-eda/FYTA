@@ -407,6 +407,8 @@ class BoardView(QWidget):
         #: 3D: the sidebar's Layer spacing (x), see :meth:`_z_spacing`.
         self.layer_spacing = LAYER_SPACING_DEFAULT
         self._star: tuple[float, float, float, float] | None = None   # x, y, value, z
+        #: The layer the flame (or star) is on: (index, name).
+        self._peak_layer: tuple[int, str] | None = None
         self._last_pick: tuple[float, float] | None = None
         self._interp = None
         self._fields: dict[str, np.ndarray] = {}
@@ -1017,9 +1019,22 @@ class BoardView(QWidget):
         self.apply_relief()
         title, unit = _MODE_LABEL[self.mode]
         change = self.mode == MODE_CHANGE
-        k = int(np.argmax(np.abs(values[li]) if change else values[li]))
+        def score(arr: np.ndarray) -> np.ndarray:
+            return np.abs(arr) if change else arr
+
+        k = int(np.argmax(score(values[li])))
         hx, hy = mesh.xy[k]
         peak = values[li][k]
+        # The flame: in 3D the peak of every layer shown, on its own layer
+        # (the active layer's peak read as the board's hottest point when
+        # the active layer was a cooler one); in 2D the layer on screen's.
+        pk_li = li
+        if self.three_d:
+            shown_ks = [j for j in range(len(values)) if self.layer_shown(j)]
+            if shown_ks:
+                pk_li = max(shown_ks, key=lambda j: float(score(values[j]).max()))
+        self._peak_layer = (pk_li, a.model.layers[pk_li].name
+                            if pk_li < len(a.model.layers) else name)
         txt = f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
         if self.mode == MODE_HTC:
             face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1 \
@@ -1038,6 +1053,10 @@ class BoardView(QWidget):
             txt += f"<br>largest {peak:+.3g} {unit} at {du.fmt_xy(hx, hy)}"
         elif self.mode != MODE_COPPER:
             txt += f"<br>max {peak:.4g} at {du.fmt_xy(hx, hy)}"
+        if pk_li != li and self.mode != MODE_COPPER:
+            kp = int(np.argmax(score(values[pk_li])))
+            txt += (f"<br>peak of the layers shown: {values[pk_li][kp]:.4g} on "
+                    f"{self._peak_layer[1]}")
         if self.source_label:
             txt = f"<b>{self.source_label}</b><br>" + txt
         if self.three_d:
@@ -1050,8 +1069,13 @@ class BoardView(QWidget):
         self._draw_bodies(dz)
         self._draw_barrels(dz)
         v.set_overlay_top_right_legend(self.legend_rows())
-        self._star = ((float(hx), float(hy), float(peak), z_here) if self.layer_shown(li)
-                      else None)
+        if pk_li == li:
+            self._star = ((float(hx), float(hy), float(peak), z_here)
+                          if self.layer_shown(li) else None)
+        else:
+            kp = int(np.argmax(score(values[pk_li])))
+            px, py = mesh.xy[kp]
+            self._star = (float(px), float(py), float(values[pk_li][kp]), -pk_li * dz)
         self.push_markers()
         self.push_relief_axis()
         if fit:
@@ -1338,12 +1362,19 @@ class BoardView(QWidget):
             return role_rows + via_rows
         if self.mode != MODE_COPPER:
             peak = self.peak_symbol()
+            # "Hottest point" only where it is the board's: 3D with every
+            # layer shown; otherwise the layer it is on is named.
+            n_layers = len(getattr(self.analysis.model, "layers", ()))
+            whole = self.three_d and all(self.layer_shown(j) for j in range(n_layers))
+            on = (f" on {self._peak_layer[1]}"
+                  if self._peak_layer is not None and not whole and n_layers > 1 else "")
             rows.append(LegendRow(key=LEGEND_STAR, glyph="★", color="#ffffff",
                                   symbol="" if peak == "star" else peak,
-                                  label="Largest change" if self.mode == MODE_CHANGE
-                                  else "Warmest air" if self.mode == MODE_AIR
-                                  else "Highest coefficient" if self.mode == MODE_HTC
-                                  else "Hottest point",
+                                  label=("Largest change" if self.mode == MODE_CHANGE
+                                         else "Warmest air" if self.mode == MODE_AIR
+                                         else "Highest coefficient" if self.mode == MODE_HTC
+                                         else "Hottest point" if not on
+                                         else "Hottest") + on,
                                   hidden=LEGEND_STAR in self.hidden_legend))
         rows += role_rows
         if self.flow_angle() is not None:

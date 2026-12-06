@@ -192,7 +192,9 @@ def test_enter_power_and_run(window, design):
     # Star, power, U1's status; the sandbox's two vias last.
     assert [r.key for r in rows][:2] == ["star", "power"] and len(rows) == 4
     assert rows[-1].key == "vias"
-    assert rows[0].symbol == "flame" and rows[0].label == "Hottest point"
+    # 2D: the layer on screen's hottest point, the layer named.
+    top_name = w.view.analysis.model.layers[0].name
+    assert rows[0].symbol == "flame" and rows[0].label == f"Hottest on {top_name}"
     # Power dissipation: a red up triangle on U1, its watts on hover.
     from fyta.viewer.board_view import LEGEND_POWER, MODE_HTC
     keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
@@ -238,6 +240,15 @@ def test_enter_power_and_run(window, design):
     assert span == pytest.approx(0.25 * max(x1 - x0, y1 - y0))
     star_z = float(next(g for g in gl._markers if g.symbol == "flame").zs[0])
     assert star_z == pytest.approx(span)          # top layer, hottest = scale top
+    # 3D with the cooler bottom layer active: the flame stays on the top
+    # layer's peak (it read as the board's hottest point on the bottom),
+    # and the legend calls it the hottest point, every layer being shown.
+    n_lay = len(w.view.analysis.model.layers)
+    w._on_layer(n_lay - 1)
+    assert w.view._star is not None and w.view._star[3] == 0.0
+    assert w.view._star[2] == pytest.approx(a.layer_rows[0].t_max_c)
+    assert w.view.legend_rows()[0].label == "Hottest point"
+    w._on_layer(0)
     # The board edge rides the surface all round: each end lifted by its
     # node's value, none dropped to the layer plane (sampling at the
     # node's xy missed the mesh at many boundary nodes).

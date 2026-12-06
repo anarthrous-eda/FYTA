@@ -110,8 +110,10 @@ change.</p>
 narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
 exact values). The legend at the top right names the markers and the outline colours in
 use; click a row to hide or show those marks.</p>
-<p>A <b>flame</b> marks the layer's hottest point (in the Air temperature view, the warmest
-air); a <b>star</b> marks the largest change in the change view and the highest
+<p>A <b>flame</b> marks the hottest point (in the Air temperature view, the warmest
+air): in 2D, that of the layer on screen; in 3D, that of all the layers shown, on the
+layer where it is, whichever layer is active. The legend names the layer when the flame
+is not the whole board's. A <b>star</b> marks the largest change in the change view and the highest
 coefficient in the Convection coefficient view. A red up triangle (<i>Power
 dissipation</i>) sits on each part that dissipates power, and a blue down triangle
 (<i>Heatsink</i>) on each heatsink, before a run as well as after; they show on the parts
