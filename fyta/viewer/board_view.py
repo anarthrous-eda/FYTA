@@ -23,6 +23,13 @@ design's under the current conditions; after one, the barrels of the model
 shown, a scenario's added vias in their own colour. The cursor readout names
 the barrel under it: its kind, drill, wall and fill.
 
+Board features (the sidebar's Board Features panel, :mod:`fyta.viewer.features`):
+each row's style (:attr:`BoardView.feature_styles`) says whether the pads,
+overlay, designators, vias by kind, plated and non-plated holes and the board
+outline are drawn - everywhere, or following the Physical layers - and in what
+colour, transparency and style. Solid rows go to the viewer's overlay-fill
+batch (with the 3D bodies), wire rows to the outlines, texts to its labels.
+
 Relief view (3D only, as FYPA's): every point is raised by its value on the
 colour scale, per layer (each layer from its own plane) or ignoring layers
 (every layer from one base, with an optional value ruler beside the board).
@@ -46,6 +53,16 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from fyta import display_units as du
 from fyta.viewer.colours import THERMAL_CMAP, cmap_lut
+from fyta.viewer.features import (
+    ADDED,
+    ALL,
+    BOTTOM,
+    LAYERS,
+    TOP,
+    BoardFeatures,
+    FeatureStyle,
+    default_styles,
+)
 from fyta.viewer.fypa_copies.gl_mesh_viewer import (
     CopperDraw,
     GLMeshViewer,
@@ -53,8 +70,19 @@ from fyta.viewer.fypa_copies.gl_mesh_viewer import (
     MarkerGroup,
 )
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
 
 log = logging.getLogger(__name__)
+
+#: A barrel's Board Features class: its via kind, a scenario's added via, or
+#: a plated hole (index into this, :meth:`BoardView._barrel_arrays` "cls").
+BARREL_CLASSES: tuple[str, ...] = (*BOARD_VIA_KINDS, ADDED, "pth")
+_CLS_PTH = BARREL_CLASSES.index("pth")
+#: A Board Features row's visibility as a code: hidden, follows the layers, all.
+_VIS_CODE = {None: 0, LAYERS: 1, ALL: 2}
+#: How far the board features stand off the outer faces in 3D, as a share of
+#: the layer spacing (FYPA lifts them just clear of the copper).
+FEATURE_LIFT = 0.08
 
 MODE_TEMPERATURE = "temperature"
 MODE_HEAT_FLOW = "heat_flow"
@@ -116,15 +144,6 @@ ROLE_MARKER_PX = 14
 LEGEND_FLOW = "flow"
 LEGEND_PATHS = "paths"
 LEGEND_CONTACT = "contact"
-LEGEND_VIAS = "vias"
-LEGEND_ADDED_VIAS = "added-vias"
-#: Drilled holes of the design's barrels (a light steel), a scenario's added
-#: vias (pink: on neither the thermal nor the diverging colour scale), and
-#: the tubes in 3D where they carry no temperature (the copper's colour;
-#: solder-filled component holes a tin grey).
-VIA_RGB = "#d7dbe2"
-ADDED_VIA_RGB = "#ff8ad8"
-SOLDER_RGB = "#b8bcc2"
 #: Facets of a drawn hole or tube: fewer on a board with very many.
 VIA_FACETS = ((5000, 12), (30000, 8), (10 ** 9, 5))
 #: 3D: past this many tube pieces (a barrel between two neighbouring shown
@@ -169,6 +188,18 @@ LAYER_SPACING_STEP = 0.008
 def _rgb(h: str) -> tuple[float, float, float]:
     h = h.lstrip("#")
     return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+
+
+def _rgba(c) -> tuple[float, ...]:
+    """An RGB or RGBA tuple (0..1) as RGBA."""
+    c = tuple(float(v) for v in c)
+    return c if len(c) == 4 else (*c[:3], 1.0)
+
+
+def _label_colour(rgb: tuple[float, float, float], alpha: float) -> str:
+    """Qt's ``#aarrggbb`` for a label of colour *rgb* faded to *alpha*."""
+    a, r, g, b = (max(0, min(255, round(v * 255))) for v in (alpha, *rgb))
+    return f"#{a:02x}{r:02x}{g:02x}{b:02x}"
 
 
 def face_field(analysis, per_face: dict, default: float) -> np.ndarray:
@@ -344,6 +375,9 @@ class BoardView(QWidget):
     clicked = Signal(float, float)
     #: The view was redrawn (its corner text may have changed size).
     redrawn = Signal()
+    #: The shown barrels changed (a design opened, a run, a scenario shown):
+    #: the Board Features panel's via rows follow (:meth:`barrel_counts`).
+    barrelsChanged = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -408,6 +442,10 @@ class BoardView(QWidget):
         #: Legend rows switched off by a click (as in FYPA's legend chip):
         #: LEGEND_STAR or a status ("fail", ...).
         self.hidden_legend: set[str] = set()
+        #: The design's Board Features geometry, and how each row is drawn
+        #: (the sidebar's Board Features panel's :meth:`styles`).
+        self.features: BoardFeatures | None = None
+        self.feature_styles: dict[tuple[str, str], FeatureStyle] = default_styles()
         #: Relief view (3D only): RELIEF_*, the height as a percentage of the
         #: board's larger side, and whether the ignoring-layers relief stands
         #: its value ruler beside the board.
@@ -467,6 +505,8 @@ class BoardView(QWidget):
         #: (the barrel list, its arrays), and per layer the drawn rings.
         self._barrel_cache: tuple[Any, dict[str, Any]] | None = None
         self._ring_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+        #: (layer or -1 for every layer, barrel class, count) -> drawn rings.
+        self._group_ring_cache: dict[tuple[int, int, int], np.ndarray] = {}
         #: The 3D model around the board (fyta.chassis.view.DrawnPart), and
         #: the 3D models panel's styling of every solid drawn.
         self.models: list = []
@@ -518,6 +558,7 @@ class BoardView(QWidget):
         self._net_index = {}
         self._preview_mesh = self._outline_mesh(outline)
         self.readout.setText("Hover the board to read the position, net and value.")
+        self.barrelsChanged.emit()
         self.redraw(fit=True)
 
     def set_parts(self, bodies: dict[str, tuple[int, Any, str]],
@@ -537,8 +578,10 @@ class BoardView(QWidget):
         plating, fill, or none when vias are left out): redrawn when they
         are what is shown (before a run)."""
         self.barrels = list(barrels)
-        if self.analysis is None and self.outline is not None:
-            self.redraw()
+        if self.analysis is None:
+            self.barrelsChanged.emit()
+            if self.outline is not None:
+                self.redraw()
 
     # --- vias and plated holes ---------------------------------------------------------
 
@@ -551,7 +594,8 @@ class BoardView(QWidget):
 
     def _barrel_arrays(self) -> dict[str, Any]:
         """The shown barrels as arrays (cached on the list itself): centre,
-        hole radius, span, which a scenario added and which hold solder."""
+        hole radius, span, which a scenario added, which hold solder and the
+        Board Features class (index into :data:`BARREL_CLASSES`)."""
         specs = self.shown_barrels()
         if self._barrel_cache is None or self._barrel_cache[0] is not specs:
             from fyta.thermal.barrels import KIND_PTH, SCENARIO_VIA
@@ -564,17 +608,67 @@ class BoardView(QWidget):
                 "bottom": np.array([s.bottom for s in specs], np.int64),
                 "added": np.array([s.label == SCENARIO_VIA for s in specs], bool),
                 "solder": np.array([s.kind == KIND_PTH and bool(s.fill) for s in specs], bool),
+                "cls": np.array([BARREL_CLASSES.index(
+                    ADDED if s.label == SCENARIO_VIA else "pth" if s.kind == KIND_PTH
+                    else s.kind if s.kind in BOARD_VIA_KINDS else "through")
+                    for s in specs], np.int64),
                 "tree": None,
             }
             self._barrel_cache = (specs, arr)
             self._ring_cache = {}
+            self._group_ring_cache = {}
         return self._barrel_cache[1]
 
+    def _barrel_class_styles(self) -> list[FeatureStyle]:
+        """The Board Features style of each of :data:`BARREL_CLASSES`."""
+        st = self.feature_styles
+        hidden = FeatureStyle(None, (1.0, 1.0, 1.0))
+        return [st.get(("pths", "") if c == "pth" else ("vias", c), hidden)
+                for c in BARREL_CLASSES]
+
+    def _barrel_vis(self, arr: dict[str, Any]) -> np.ndarray:
+        """Per barrel, its Board Features row's visibility as a
+        :data:`_VIS_CODE` (0 hidden, 1 follows the layers, 2 everywhere)."""
+        codes = np.array([_VIS_CODE.get(s.vis, 0) for s in self._barrel_class_styles()],
+                         np.int64)
+        return codes[arr["cls"]] if len(arr["cls"]) else np.zeros(0, np.int64)
+
     def _barrels_visible(self, arr: dict[str, Any]) -> np.ndarray:
-        """Per barrel: its legend row (the design's, or the scenario's
-        added) is not switched off."""
-        return np.where(arr["added"], LEGEND_ADDED_VIAS not in self.hidden_legend,
-                        LEGEND_VIAS not in self.hidden_legend)
+        """Per barrel: its Board Features row (via kind, added vias or
+        plated holes) shows it."""
+        return self._barrel_vis(arr) > 0
+
+    def barrel_counts(self) -> tuple[dict[str, int], int, int]:
+        """``(vias by kind, vias a scenario adds, plated holes)`` among the
+        shown barrels: the Board Features panel's rows."""
+        arr = self._barrel_arrays()
+        n = np.bincount(arr["cls"], minlength=len(BARREL_CLASSES)) if len(arr["cls"]) \
+            else np.zeros(len(BARREL_CLASSES), np.int64)
+        kinds = {k: int(n[i]) for i, k in enumerate(BOARD_VIA_KINDS) if n[i]}
+        return kinds, int(n[BARREL_CLASSES.index(ADDED)]), int(n[_CLS_PTH])
+
+    def barrel_ring_groups(self, li: int) -> list[tuple[np.ndarray, tuple[float, ...]]]:
+        """The drilled holes drawn on layer *li* as ``(GL_LINES vertex pairs,
+        RGBA)`` per Board Features row: a row that follows the layers draws
+        the barrels that reach *li*, one shown everywhere draws them all."""
+        arr = self._barrel_arrays()
+        if not len(arr["x"]):
+            return []
+        on_li = (arr["top"] <= li) & (arr["bottom"] >= li)
+        out = []
+        for c, style in enumerate(self._barrel_class_styles()):
+            code = _VIS_CODE.get(style.vis, 0)
+            if not code:
+                continue
+            key = (li if code == 1 else -1, c, len(arr["x"]))
+            if key not in self._group_ring_cache:
+                sel = (arr["cls"] == c) & (on_li if code == 1 else True)
+                self._group_ring_cache[key] = hole_rings(
+                    arr["x"][sel], arr["y"][sel], arr["r"][sel], _facets(int(sel.sum())))
+            segs = self._group_ring_cache[key]
+            if len(segs):
+                out.append((segs, (*style.rgb, style.alpha)))
+        return out
 
     def barrel_rings(self, li: int) -> tuple[np.ndarray, np.ndarray]:
         """``(the design's, a scenario's added)`` drilled holes that reach
@@ -590,19 +684,23 @@ class BoardView(QWidget):
         return self._ring_cache[key]
 
     def barrel_tubes(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
-        """``(positions (3k, 3), colours (3k, 3))`` of the barrels in 3D: a
-        tube between each two neighbouring *shown* layers a barrel joins (on
-        a board with more than :data:`MAX_TUBE_PIECES` of them, one tube per
-        barrel over its shown span). In
-        the Temperature and Change views each end takes the colour of the
-        value at the barrel on that layer; else the tubes are copper (solder
-        grey for soldered component holes, the added vias' own colour)."""
+        """``(positions (3k, 3), colours (3k, 4) RGBA)`` of the barrels in 3D:
+        a tube between each two neighbouring *shown* layers a barrel joins
+        (every layer, for a Board Features row shown everywhere; on a board
+        with more than :data:`MAX_TUBE_PIECES` of them, one tube per barrel
+        over its shown span). In the Temperature and Change views each end
+        takes the colour of the value at the barrel on that layer; else the
+        tubes take their Board Features row's colour. The alpha is the
+        row's transparency."""
+        empty = np.zeros((0, 3), np.float32), np.zeros((0, 4), np.float32)
         arr = self._barrel_arrays()
         n = len(arr["x"])
-        shown = [k for k in range(len(self.layers)) if self.layer_shown(k)]
-        if not n or len(shown) < 2:
-            return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32)
-        visible = self._barrels_visible(arr)
+        if not n:
+            return empty
+        vis = self._barrel_vis(arr)
+        styles = self._barrel_class_styles()
+        flat = np.array([s.rgb for s in styles], np.float32)[arr["cls"]]
+        alpha = np.array([s.alpha for s in styles], np.float32)[arr["cls"]]
         a = self.analysis
         values = None
         if a is not None and self.mode in (MODE_TEMPERATURE, MODE_CHANGE):
@@ -612,46 +710,49 @@ class BoardView(QWidget):
             nodes = np.array([b.node for b in a.model.barrels], np.int64)
             if len(nodes) != n:
                 values = None
-        flat = np.tile(np.asarray(_rgb(_COPPER_RGB), np.float32), (n, 1))
-        flat[arr["solder"]] = _rgb(SOLDER_RGB)
-        flat[arr["added"]] = _rgb(ADDED_VIA_RGB)
         lut = cmap_lut(self.cmap).astype(np.float32)[:, :3] / 255.0
         lo, hi = self._levels_now()
-        pairs = [(ka, kb, visible & (arr["top"] <= ka) & (arr["bottom"] >= kb))
-                 for ka, kb in zip(shown[:-1], shown[1:], strict=True)]
-        pieces = sum(int(sel.sum()) for _ka, _kb, sel in pairs)
-        if pieces > MAX_TUBE_PIECES:
-            # Too many to draw piece by piece: one tube per barrel, from its
-            # first shown layer to its last (a temperature runs straight
-            # between its ends' colours).
-            sh = np.asarray(shown, np.int64)
-            first = sh[np.minimum(np.searchsorted(sh, arr["top"]), len(sh) - 1)]
-            last = sh[np.maximum(np.searchsorted(sh, arr["bottom"], side="right") - 1, 0)]
-            ok = visible & (first >= arr["top"]) & (last <= arr["bottom"]) & (first < last)
-            spans = sorted({(int(a_), int(b_)) for a_, b_ in zip(first[ok], last[ok],
-                                                                 strict=True)})
-            pairs = [(ka, kb, ok & (first == ka) & (last == kb)) for ka, kb in spans]
-            pieces = int(ok.sum())
-        f = _facets(pieces)
         pos, col = [], []
-        for ka, kb, sel in pairs:
-            if not sel.any():
+        every = list(range(len(self.layers)))
+        for code, layers in ((1, [k for k in every if self.layer_shown(k)]), (2, every)):
+            visible = vis == code
+            if len(layers) < 2 or not visible.any():
                 continue
-            if values is not None:
-                ends = []
-                for k in (ka, kb):
-                    t = np.clip((values[k][nodes[sel]] - lo) / (hi - lo), 0.0, 1.0)
-                    ends.append(lut[np.rint(t * 255).astype(np.int64)])
-                c_top, c_bot = ends
-            else:
-                c_top = c_bot = flat[sel]
-            p, c = tubes(arr["x"][sel], arr["y"][sel], arr["r"][sel], -ka * dz, -kb * dz,
-                         c_top, c_bot, f, shade=values is None)
-            pos.append(p)
-            col.append(c)
+            pairs = [(ka, kb, visible & (arr["top"] <= ka) & (arr["bottom"] >= kb))
+                     for ka, kb in zip(layers[:-1], layers[1:], strict=True)]
+            pieces = sum(int(sel.sum()) for _ka, _kb, sel in pairs)
+            if pieces > MAX_TUBE_PIECES:
+                # Too many to draw piece by piece: one tube per barrel, from its
+                # first shown layer to its last (a temperature runs straight
+                # between its ends' colours).
+                sh = np.asarray(layers, np.int64)
+                first = sh[np.minimum(np.searchsorted(sh, arr["top"]), len(sh) - 1)]
+                last = sh[np.maximum(np.searchsorted(sh, arr["bottom"], side="right") - 1, 0)]
+                ok = visible & (first >= arr["top"]) & (last <= arr["bottom"]) & (first < last)
+                spans = sorted({(int(a_), int(b_)) for a_, b_ in zip(first[ok], last[ok],
+                                                                     strict=True)})
+                pairs = [(ka, kb, ok & (first == ka) & (last == kb)) for ka, kb in spans]
+                pieces = int(ok.sum())
+            f = _facets(pieces)
+            for ka, kb, sel in pairs:
+                if not sel.any():
+                    continue
+                if values is not None:
+                    ends = []
+                    for k in (ka, kb):
+                        t = np.clip((values[k][nodes[sel]] - lo) / (hi - lo), 0.0, 1.0)
+                        ends.append(lut[np.rint(t * 255).astype(np.int64)])
+                    c_top, c_bot = ends
+                else:
+                    c_top = c_bot = flat[sel]
+                p, c = tubes(arr["x"][sel], arr["y"][sel], arr["r"][sel], -ka * dz, -kb * dz,
+                             c_top, c_bot, f, shade=values is None)
+                pos.append(p)
+                # tubes() lays each barrel's vertices out together.
+                col.append(np.column_stack([c, np.repeat(alpha[sel], len(p) // int(sel.sum()))]))
         if not pos:
-            return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32)
-        return np.concatenate(pos), np.concatenate(col)
+            return empty
+        return np.concatenate(pos), np.concatenate(col).astype(np.float32)
 
     def _draw_barrels(self, dz: float) -> None:
         """3D: the barrels as tubes (not in the relief view, whose surfaces
@@ -746,6 +847,7 @@ class BoardView(QWidget):
         self._interp = None
         self._mesh_edge_cache = {}
         self.levels = None
+        self.barrelsChanged.emit()
         self.redraw()
         if self.animate_air:
             self.set_animate_air(True)
@@ -1042,6 +1144,8 @@ class BoardView(QWidget):
             v.set_relief_height(0.0)
             v.clear_relief_axis()
             v.clear_cylinders()
+            v.clear_overlay_fills()
+            v.clear_overlay_labels()
             return
         x0, y0, x1, y1 = self.outline.bounds
         bounds = (x0, x1, y0, y1)
@@ -1073,6 +1177,7 @@ class BoardView(QWidget):
             self._draw_outlines(-li * dz if self.three_d else 0.0, copper=True)
             self._draw_bodies(dz)
             self._draw_barrels(dz)
+            self._draw_features()
             self.push_markers()
             if fit:
                 v.fit_to_data()
@@ -1182,6 +1287,7 @@ class BoardView(QWidget):
         self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
         self._draw_bodies(dz)
         self._draw_barrels(dz)
+        self._draw_features()
         v.set_overlay_top_right_legend(self.legend_rows())
         if pk_li == li:
             self._star = ((float(hx), float(hy), float(peak), z_here)
@@ -1328,13 +1434,32 @@ class BoardView(QWidget):
         return op, oc, tp, tc
 
     def _draw_bodies(self, dz: float) -> None:
-        v = self.viewer
+        """The overlay-fill batch: the Board Features rows drawn solid, the
+        parts' bodies and heatsinks (3D) and the imported model's parts;
+        opaque ones first, so depth does not hide what is behind the
+        see-through ones."""
+        fp, fc = self._feature_fills(dz)
+        bp, bc = self._body_fills(dz)
+        solid = [i for i, c in enumerate(fc) if float(c[:, 3].min()) >= 0.999]
+        clear = [i for i in range(len(fc)) if i not in solid]
+        parts_p = [fp[i] for i in solid] + bp + [fp[i] for i in clear]
+        parts_c = [fc[i] for i in solid] + bc + [fc[i] for i in clear]
+        parts_p = [q for q in parts_p if len(q)]
+        parts_c = [q for q in parts_c if len(q)]
+        if not parts_p:
+            self.viewer.clear_overlay_fills()
+            return
+        self.viewer.set_overlay_fills(np.concatenate(parts_p).astype(np.float32),
+                                      np.concatenate(parts_c).astype(np.float32))
+
+    def _body_fills(self, dz: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """``(positions, RGBA colours)`` triangle runs of the parts' bodies,
+        heatsinks and the imported model's parts in 3D, in draw order."""
         a = self.analysis
         models = [m for m in getattr(self, "models", []) if m.key not in self.hidden_solids]
         if not (self.three_d and self.show_bodies and not self.relief_active()
                 and (self.drawn_solids() or models)):
-            v.clear_overlay_fills()
-            return
+            return [], []
         pos, owner = self.body_triangles(dz)
         solids = self.drawn_solids()
         lut = None
@@ -1343,14 +1468,8 @@ class BoardView(QWidget):
             lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
             lo, hi = self.levels if self.levels is not None else self.data_range()
         op, oc, tp, tc = self._model_fills(dz, lut, lo, hi)
-        if not len(pos) and not op and not tp:
-            v.clear_overlay_fills()
-            return
         if not len(pos):
-            allp = op + tp
-            allc = oc + tc
-            v.set_overlay_fills(np.concatenate(allp), np.concatenate(allc))
-            return
+            return op + tp, oc + tc
         rgba = np.tile(np.array([0.62, 0.64, 0.68, 1.0], np.float32), (len(solids), 1))
         for k, (kind, _des) in enumerate(solids):
             if kind == "sink":
@@ -1380,17 +1499,122 @@ class BoardView(QWidget):
         light = 0.65 + 0.35 * np.abs(n @ np.array([0.3, 0.4, 0.866]))
         col = rgba[owner].copy()
         col[:, :3] *= light[:, None]
-        if op or tp:
-            # Bodies (opaque ones first), the model's opaque parts, then
-            # everything see-through, so depth does not hide what is behind.
-            vcol = np.repeat(col, 3, axis=0).astype(np.float32)
-            solid = vcol[:, 3] >= 0.999
-            parts_p = [pos[solid], *op, pos[~solid], *tp]
-            parts_c = [vcol[solid], *oc, vcol[~solid], *tc]
-            v.set_overlay_fills(np.concatenate(parts_p).astype(np.float32),
-                                np.concatenate(parts_c).astype(np.float32))
+        # Bodies (opaque ones first), the model's opaque parts, then
+        # everything see-through, so depth does not hide what is behind.
+        vcol = np.repeat(col, 3, axis=0).astype(np.float32)
+        solid = vcol[:, 3] >= 0.999
+        return [pos[solid], *op, pos[~solid], *tp], [vcol[solid], *oc, vcol[~solid], *tc]
+
+    # --- board features (the Board Features panel) -----------------------------------
+
+    def _outline_rgba(self) -> tuple[float, float, float, float] | None:
+        """The board outline's colour, or None when its row hides it."""
+        st = self.feature_styles.get(("board_outline", ""))
+        if st is None or st.vis is None:
+            return None
+        return (*st.rgb, st.alpha)
+
+    def _side_shown(self, style: FeatureStyle | None, side: str) -> bool:
+        """Whether a Top / Bottom (or through, *side* "") feature with *style*
+        is drawn: everywhere, or following the layers - while the copper
+        layer on its side is shown."""
+        if style is None or style.vis is None:
+            return False
+        if style.vis == ALL or side not in (TOP, BOTTOM):
+            return True
+        n = len(self.layers)
+        return n > 0 and self.layer_shown(0 if side == TOP else n - 1)
+
+    def _feature_faces(self) -> list[str]:
+        """The board's two faces in draw order: in 2D the face farther from
+        the active layer first, so the nearer one reads on top."""
+        n = len(self.layers)
+        if self.three_d or n < 2 or self.layer_index <= (n - 1) / 2:
+            return [BOTTOM, TOP]
+        return [TOP, BOTTOM]
+
+    def _feature_z(self, side: str) -> float:
+        """The plane a feature on *side* is drawn on: 0 in 2D; in 3D just
+        off the outer face (FYPA's lift)."""
+        if not self.three_d:
+            return 0.0
+        dz = self._z_spacing()
+        if side == TOP:
+            return FEATURE_LIFT * dz
+        return -(max(len(self.layers), 1) - 1) * dz - FEATURE_LIFT * dz
+
+    def _features_drawn(self) -> bool:
+        return (self.features is not None and self.outline is not None
+                and not self.relief_active())
+
+    def _feature_runs(self):
+        """``(key, face, mesh, style)`` of every pad / silkscreen / hole mesh
+        drawn, in draw order (non-plated holes last, on both faces in 3D)."""
+        if not self._features_drawn():
             return
-        v.set_overlay_fills(pos, np.repeat(col, 3, axis=0).astype(np.float32))
+        assert self.features is not None
+        st = self.feature_styles
+        for side in self._feature_faces():
+            for key in ("pads", "silkscreen"):
+                mesh = self.features.meshes.get((key, side))
+                style = st.get((key, side))
+                if mesh is not None and mesh.n_items and self._side_shown(style, side):
+                    yield key, side, mesh, style
+        mesh = self.features.meshes.get(("npth", "both"))
+        style = st.get(("npth", ""))
+        if mesh is not None and mesh.n_items and self._side_shown(style, ""):
+            for side in (self._feature_faces() if self.three_d else [TOP]):
+                yield "npth", side, mesh, style
+
+    def _feature_outlines(self) -> list[tuple[np.ndarray, tuple[float, ...], float]]:
+        """The rows drawn as wire: ``(segments, RGBA, z)`` for the outlines."""
+        return [(mesh.edges, (*style.rgb, style.alpha), self._feature_z(side))
+                for _key, side, mesh, style in self._feature_runs()
+                if not style.solid and len(mesh.edges)]
+
+    def _feature_fills(self, _dz: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """The rows drawn solid: ``(positions (3k, 3), RGBA (3k, 4))`` runs."""
+        pos, col = [], []
+        for _key, side, mesh, style in self._feature_runs():
+            if not style.solid or not len(mesh.tris):
+                continue
+            p = np.empty((len(mesh.tris), 3), np.float32)
+            p[:, :2] = mesh.tris
+            p[:, 2] = self._feature_z(side)
+            pos.append(p)
+            col.append(np.tile(np.array([*style.rgb, style.alpha], np.float32), (len(p), 1)))
+        return pos, col
+
+    def feature_labels(self) -> list[dict]:
+        """The designators and silkscreen strings shown, as the viewer's
+        overlay labels."""
+        if not self._features_drawn():
+            return []
+        assert self.features is not None
+        st = self.feature_styles
+        out = []
+        for t in self.features.texts:
+            style = st.get((t.key, t.side))
+            if not self._side_shown(style, t.side):
+                continue
+            assert style is not None
+            out.append({"x": t.x, "y": t.y, "z": self._feature_z(t.side), "text": t.text,
+                        "color": _label_colour(style.rgb, style.alpha),
+                        "height_mm": t.height_mm, "rotation_deg": t.rotation_deg,
+                        "center": True})
+        return out
+
+    def _draw_features(self) -> None:
+        labels = self.feature_labels()
+        if labels:
+            self.viewer.set_overlay_labels(labels)
+        else:
+            self.viewer.clear_overlay_labels()
+
+    def set_feature_styles(self, styles: dict[tuple[str, str], FeatureStyle]) -> None:
+        """The Board Features panel changed: draw by its new styles."""
+        self.feature_styles = dict(styles)
+        self.redraw()
 
     def peak_symbol(self) -> str:
         """The peak marker's symbol: a flame where it is the hottest point or
@@ -1542,19 +1766,10 @@ class BoardView(QWidget):
 
     def legend_rows(self) -> list[LegendRow]:
         """The top-right legend: the peak (flame or star), heat load
-        and heatsinks, the air and contacts, the outline colours in use, then
-        the vias. Before a run, heat loads, heatsinks and the vias."""
+        and heatsinks, the air and contacts, the outline colours in use.
+        Before a run, heat loads and heatsinks. (The vias, plated holes and
+        the board outline are the Board Features panel's.)"""
         rows: list[LegendRow] = []
-        arr = self._barrel_arrays()
-        via_rows = []
-        if len(arr["x"]) and not bool(arr["added"].all()):
-            via_rows.append(LegendRow(key=LEGEND_VIAS, glyph="○", color=VIA_RGB,
-                                      label="Vias and plated holes",
-                                      hidden=LEGEND_VIAS in self.hidden_legend))
-        if bool(arr["added"].any()):
-            via_rows.append(LegendRow(key=LEGEND_ADDED_VIAS, glyph="○", color=ADDED_VIA_RGB,
-                                      label="Vias the scenario adds",
-                                      hidden=LEGEND_ADDED_VIAS in self.hidden_legend))
         # Only what is drawn: the role markers and part outlines are those
         # of the parts on the layer whose parts are drawn (parts_layer).
         drawn_roles = {key for key, _d, _p in self.role_markers(with_hidden=True)}
@@ -1568,7 +1783,7 @@ class BoardView(QWidget):
                                        label="Heatsink",
                                        hidden=LEGEND_HEATSINK in self.hidden_legend))
         if self.analysis is None:
-            return role_rows + via_rows
+            return role_rows
         if self.mode != MODE_COPPER:
             peak = self.peak_symbol()
             # "Hottest point" only where it is the board's: 3D with every
@@ -1602,7 +1817,7 @@ class BoardView(QWidget):
         rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
                            hidden=k in self.hidden_legend)
                  for k, label in STATUS_LEGEND if k in used]
-        return rows + via_rows
+        return rows
 
     def _on_legend_row(self, key: str) -> None:
         """A legend row was clicked: hide or show what it stands for."""
@@ -1758,7 +1973,10 @@ class BoardView(QWidget):
             z_edge = (-near * self._z_spacing()
                       if self.three_d and near is not None else z)
             flat = self._layer_outlines()
-            flat.append((ring_segments(self.outline), _rgb("#e6e6e6"), z_edge))
+            edge = self._outline_rgba()
+            if edge is not None:
+                flat.append((ring_segments(self.outline), edge, z_edge))
+            flat += self._feature_outlines()
             if self.editing:
                 flat += [(p, c, z_parts) for p, c in self._part_outline_groups(pl)]
             self._push_outlines([], flat, relief_on)
@@ -1780,17 +1998,16 @@ class BoardView(QWidget):
             board_e, copper_e = ((ring_segments(self.outline), None),
                                  (self._copper_segments(self.layer_index), None))
             step = 0.0
-        parts.append((board_e[0], _rgb("#e6e6e6"), board_e[1]))
+        edge = self._outline_rgba()
+        if edge is not None:
+            parts.append((board_e[0], edge, board_e[1]))
         if self.analysis is not None and self._layer_filled(self.layer_index):
             # (else filled in its colour, or drawn by _layer_outlines)
             parts.append((copper_e[0], _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08),
                           copper_e[1]))
-        # The drilled holes of the barrels that reach this layer.
-        for segs, key, colour in zip(self.barrel_rings(self.layer_index),
-                                     (LEGEND_VIAS, LEGEND_ADDED_VIAS),
-                                     (VIA_RGB, ADDED_VIA_RGB), strict=True):
-            if len(segs) and key not in self.hidden_legend:
-                parts.append((segs, _rgb(colour)))
+        # The drilled holes: per Board Features row, the barrels that reach
+        # this layer (or all of them, for a row shown everywhere).
+        parts += self.barrel_ring_groups(self.layer_index)
         part_groups = self._part_outline_groups(pl, step if own and relief_on else 0.0)
         if own:
             parts += part_groups
@@ -1803,6 +2020,7 @@ class BoardView(QWidget):
             segs = ring_segments(sp.outline)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb("#8fb3d9")))
         flat = self._layer_outlines()
+        flat += self._feature_outlines()
         if not own:
             flat += [(p, c, z_parts) for p, c in part_groups]
         arrows = self.flow_arrow_segments()
@@ -2010,7 +2228,7 @@ class BoardView(QWidget):
                 segs += [tip, tip + head * back]
         return np.asarray(segs, np.float32).reshape(-1, 2)
 
-    def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
+    def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, ...], float]]:
         """Copper outlines in the layers' colours, each on its own plane (not
         lifted by the relief): every shown layer set to wire, faded by its
         transparency.
@@ -2044,7 +2262,7 @@ class BoardView(QWidget):
         xy = np.concatenate([g[0] for g in groups])
         zs = np.concatenate([np.full(len(g[0]), g[2], np.float32) for g in groups])
         xyz = np.concatenate([xy, zs[:, None]], axis=1)
-        col = np.concatenate([np.tile(np.asarray(g[1], np.float32), (len(g[0]), 1))
+        col = np.concatenate([np.tile(np.asarray(_rgba(g[1]), np.float32), (len(g[0]), 1))
                               for g in groups])
         relief = None
         if relief_on:
@@ -2287,7 +2505,7 @@ class BoardView(QWidget):
         return STATUS_RGB.get(status, "#9aa0a6")
 
 
-__all__ = ["ADDED_VIA_RGB", "LEGEND_ADDED_VIAS", "LEGEND_VIAS", "VIA_RGB", "CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
+__all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
            "MODE_AIR", "MODE_HEAT_FLOW", "MODE_HTC", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "ring_segments"]

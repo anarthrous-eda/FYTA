@@ -330,13 +330,10 @@ def qapp():
 def test_board_view_draws_the_barrels(qapp):
     import shapely
 
-    from fyta.viewer.board_view import (
-        ADDED_VIA_RGB,
-        LEGEND_ADDED_VIAS,
-        LEGEND_VIAS,
-        MODE_TEMPERATURE,
-        BoardView,
-    )
+    from dataclasses import replace
+
+    from fyta.viewer.board_view import MODE_TEMPERATURE, BoardView
+    from fyta.viewer.features import ALL, DEFAULT_ADDED_COLOUR, default_styles
     s = ThermalSettings()
     specs = [br.make_barrel(5, 5, 0, 3, 0.3, "through", br.LABEL_VIA, s),
              br.make_barrel(8, 5, 0, 1, 0.1, "micro", br.LABEL_VIA, s, fill=mt.FILL_COPPER),
@@ -355,8 +352,12 @@ def test_board_view_draws_the_barrels(qapp):
         assert len(view.barrel_rings(1)[0]) == 4 * per_hole
         assert len(view.barrel_rings(2)[0]) == 3 * per_hole     # not the microvia
         assert len(view.barrel_rings(0)[1]) == 0                # none added
-        rows = view.legend_rows()
-        assert [r.key for r in rows] == [LEGEND_VIAS]
+        # The vias are the Board Features panel's now, not the key's.
+        assert view.legend_rows() == []
+        assert view.barrel_counts() == ({"through": 1, "micro": 1, "buried": 1}, 0, 1)
+        # Drawn rings: per row (each via kind, the plated holes).
+        groups = view.barrel_ring_groups(0)
+        assert sum(len(g) for g, _rgba in groups) == 3 * per_hole
         # The readout names the barrel under the cursor on the shown layer.
         view.layer_index = 0
         assert "through via" in view.barrel_at(5.05, 5.0).describe()
@@ -378,11 +379,23 @@ def test_board_view_draws_the_barrels(qapp):
         view.three_d = True
         view._draw_barrels(2.0)
         assert view.viewer._n_cyl_vertices == hops * 12 * 6
-        view.hidden_legend = {LEGEND_VIAS}
+        hidden = {k: (replace(st, vis=None) if k[0] in ("vias", "pths") else st)
+                  for k, st in default_styles().items()}
+        view.feature_styles = hidden
         view._draw_barrels(2.0)
         assert view.viewer._n_cyl_vertices == 0
         assert view.barrel_at(5.0, 5.0) is None
-        view.hidden_legend = set()
+        assert view.barrel_ring_groups(0) == []
+        # Shown everywhere: every layer's rings and tubes, whatever is shown.
+        view.feature_styles = {k: (replace(st, vis=ALL, alpha=0.5)
+                                   if k[0] in ("vias", "pths") else st)
+                               for k, st in default_styles().items()}
+        assert sum(len(g) for g, _rgba in view.barrel_ring_groups(0)) == 4 * per_hole
+        view.layer_visible = [True, False, False, True]
+        pos, col = view.barrel_tubes(2.0)
+        assert len(pos) == hops * 12 * 6 and np.allclose(col[:, 3], 0.5)
+        view.layer_visible = []
+        view.feature_styles = default_styles()
 
         # After a run: the model's barrels, coloured by the temperature at
         # their ends; a scenario's added vias in their own colour and row.
@@ -394,7 +407,7 @@ def test_board_view_draws_the_barrels(qapp):
         view.mode = MODE_TEMPERATURE
         view.levels = (20.0, 80.0)
         assert len(view.shown_barrels()) == 5
-        assert LEGEND_ADDED_VIAS in [r.key for r in view.legend_rows()]
+        assert view.barrel_counts()[1] == 1                      # the added via's row
         assert len(view.barrel_rings(0)[1]) == per_hole
         pos, col = view.barrel_tubes(2.0)
         top, bottom = col[pos[:, 2] == 0.0], col[np.isclose(pos[:, 2], -6.0)]
@@ -402,9 +415,10 @@ def test_board_view_draws_the_barrels(qapp):
         assert not np.allclose(top[0], bottom[0])                # hot end, cold end
         view.mode = "power_density"
         _pos, col = view.barrel_tubes(2.0)
-        pink = np.array([int(ADDED_VIA_RGB[i:i + 2], 16) / 255 for i in (1, 3, 5)])
+        pink = np.array(DEFAULT_ADDED_COLOUR)
         # Lit facets keep the hue: the added via's tubes are the pink ones.
-        hue = col / col.max(axis=1, keepdims=True)
+        rgb = col[:, :3]
+        hue = rgb / rgb.max(axis=1, keepdims=True)
         assert np.isclose(hue, pink / pink.max(), atol=0.02).all(axis=1).sum() == 3 * 12 * 6
     finally:
         view.analysis = None

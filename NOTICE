@@ -121,6 +121,15 @@ licensed under the GNU Affero General Public License v3.0 or later.
   (helpers; the sections are FYTA's), tests/conftest.py,
   tests/design_builder.py, packaging/, .github/workflows/
 
+Copied from FYSA at commit 8a00653 (each header names its changes):
+
+  fyta/viewer/features.py        <- fysa/viewer/features.py (adapted: no
+                                    Components row; vias and plated holes are
+                                    the thermal model's barrels)
+  fyta/viewer/features_panel.py  <- fysa/viewer/panels.py's FeaturesPanel
+                                    (adapted: the eye follows the Physical
+                                    layers; a row for a scenario's added vias)
+
 The structure of these follows FYSA's equivalents (the content is FYTA's):
 fyta/checklist.py (fysa/readiness.py), fyta/cli_json.py, fyta/report/model.py,
 fyta/viewer/window.py (the shell), fyta/viewer/logo.py (drawing a mark with
