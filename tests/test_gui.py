@@ -195,7 +195,7 @@ def test_enter_power_and_run(window, design):
     # 2D: the layer on screen's hottest point, the layer named.
     top_name = w.view.analysis.model.layers[0].name
     assert rows[0].symbol == "flame" and rows[0].label == f"Hottest on {top_name}"
-    # Power dissipation: a red up triangle on U1, its watts on hover.
+    # Heat load: a red up triangle on U1, its watts on hover.
     from fyta.viewer.board_view import LEGEND_POWER, MODE_HTC
     keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
     assert keyed[LEGEND_POWER][0] == ["U1"]
@@ -205,6 +205,13 @@ def test_enter_power_and_run(window, design):
     w.view.viewer.legendRowClicked.emit(LEGEND_POWER)
     assert not w.view.role_markers()
     w.view.viewer.legendRowClicked.emit(LEGEND_POWER)
+    # The legend lists only what is drawn: on the bottom layer, where U1
+    # is not, no heat load and no part outline colours.
+    w.view.layer_index = len(w.view.analysis.model.layers) - 1
+    keys = [r.key for r in w.view.legend_rows()]
+    assert LEGEND_POWER not in keys and not {"fail", "warn", "pass", "unchecked"} & set(keys)
+    w.view.layer_index = 0
+    assert LEGEND_POWER in [r.key for r in w.view.legend_rows()]
     # The star where the peak is not a heat: the coefficient view.
     w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_HTC))
     assert w.view.peak_symbol() == "star" and not w.view.legend_rows()[0].symbol
@@ -528,18 +535,20 @@ def test_physical_layers_panel(window):
     assert gl._n_indices > n2d
     w.view3d_act.setChecked(False)
     w.copper_only.setChecked(False)
-    # Other layers: off by default, only the active layer's copper in 2D; on,
-    # the other shown layers' copper too, the nearest drawn last (on top).
-    assert not w.other_layers.isChecked()
-    assert v._layer_outlines() == []
-    w.other_layers.setChecked(True)
-    rgbs = [c for _s, c, _z in v._layer_outlines()]
-    assert rgbs == [v._layer_rgb(1, faded=True)]
+    # The Copper view draws the exact copper triangles over the plain board,
+    # not the mesh's copper share.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
+    assert [d.key for d in gl._copper_draws] == [v.layer_index]
+    w.copper_only.setChecked(True)                       # the copper alone
+    assert gl._n_indices == 0 and gl._copper_draws
     w.view3d_act.setChecked(True)
-    assert not w.other_layers.isEnabled()
+    assert len(gl._copper_draws) == 2
     w.view3d_act.setChecked(False)
-    assert w.other_layers.isEnabled()
-    w.other_layers.setChecked(False)
+    w.copper_only.setChecked(False)
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+    assert gl._copper_draws == []
+    # Only the active layer's copper in 2D: no other layer is drawn over it.
+    assert v._layer_outlines() == []
 
 
 def test_physical_layers_saved_in_project(window, design):

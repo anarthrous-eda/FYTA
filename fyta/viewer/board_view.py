@@ -31,7 +31,7 @@ sets it and keeps the outlines, the peak marker and the hover pick on the
 surface.
 
 Markers: the peak (a flame at the hottest point or the warmest air, a star at
-the largest change or the highest coefficient); power dissipation (red up
+the largest change or the highest coefficient); heat load (red up
 triangle) at each part that dissipates; a heatsink (blue down triangle) at
 each heatsink. The readout gives their watts, and a chassis contact's.
 """
@@ -105,7 +105,7 @@ STATUS_LEGEND = (("fail", "Over the limit"), ("warn", "Over 85 % of budget"),
                  ("pass", "Within the limit"), ("unchecked", "No junction model"))
 #: The peak's legend row (the flame or the star; the key predates the flame).
 LEGEND_STAR = "star"
-#: What puts heat in and what takes it out: a part's power dissipation, a
+#: What puts heat in and what takes it out: a part's heat load, a
 #: heatsink (FYPA's red up and blue down triangles, without its words).
 LEGEND_POWER = "power"
 LEGEND_HEATSINK = "heatsink"
@@ -381,9 +381,6 @@ class BoardView(QWidget):
         self.active_layer: int | None = 0
         self.mode = MODE_TEMPERATURE
         self.copper_only = False
-        #: In 2D after a run, draw the other shown layers' copper over the
-        #: active layer's field (off: the active layer's alone).
-        self.other_layers = False
         self.three_d = False
         self.cmap = THERMAL_CMAP
         self.levels: tuple[float, float] | None = None
@@ -445,6 +442,9 @@ class BoardView(QWidget):
         self.layer_colours: list[str] = []
         #: Stackup indices whose copper triangles are on the GPU.
         self._copper_keys: set[int] = set()
+        #: The shown mesh ("mesh") and, per layer, its field cut to the
+        #: exact copper (:meth:`_clipped`).
+        self._clip_cache: dict = {}
         #: The plain board drawn before a run (set by :meth:`set_board`).
         self._preview_mesh: tuple[np.ndarray, np.ndarray] | None = None
         #: The design's barrels under the current conditions
@@ -468,6 +468,7 @@ class BoardView(QWidget):
         v.set_copper_draws([])
         v.retain_copper_geometry(())
         self._copper_keys = set()
+        self._clip_cache = {}
         for k, (lid, _name) in enumerate(layers):
             lm = (meshes or {}).get(lid)
             if lm is not None and len(lm.vertices):
@@ -893,10 +894,26 @@ class BoardView(QWidget):
         colour and transparency (FYSA's look); in 2D the active layer last,
         on top. After a run the field is drawn instead."""
         v = self.viewer
-        if self.analysis is not None or self.outline is None:
+        if self.outline is None:
             v.set_copper_draws([])
             return
         dz = self._z_spacing()
+        if self.analysis is not None:
+            # The Copper view: the exact copper over the plain board (the
+            # thermal mesh's triangles need not follow the copper's edges).
+            # In 3D lifted a hair off its layer's board, which is drawn
+            # first at the same depth.
+            if self.mode != MODE_COPPER:
+                v.set_copper_draws([])
+                return
+            ks = (range(len(self.layers) - 1, -1, -1) if self.three_d
+                  else [self.layer_index])
+            v.set_copper_draws([
+                CopperDraw(key=k, z=(-k + 0.01) * dz if self.three_d else 0.0,
+                           under=False,
+                           passes=[((*_rgb(_COPPER_RGB), self._layer_alpha(k)), None, None)])
+                for k in ks if k in self._copper_keys and self._layer_filled(k)])
+            return
         order = list(range(len(self.layers) - 1, -1, -1))     # bottom first
         if not self.three_d and self.layer_index in order:
             order.remove(self.layer_index)
@@ -910,6 +927,57 @@ class BoardView(QWidget):
                                         passes=[((r, g, b, self._copper_alpha(k)),
                                                  None, None)]))
         v.set_copper_draws(draws)
+
+    def _layer_surface(self, k: int, values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(xy, triangles, node values)`` drawn for layer *k* after a run.
+        The Copper view: the plain board, the copper drawn over it exactly
+        (:meth:`_push_copper_draws`); with Copper only, no board. Copper
+        only in the other views: the field cut to the layer's exact copper."""
+        assert self.analysis is not None
+        mesh = self.analysis.model.mesh
+        if self.mode == MODE_COPPER:
+            t = mesh.tris if not self.copper_only else mesh.tris[:0]
+            return mesh.xy, t, np.zeros(mesh.n_nodes)
+        if not self.copper_only:
+            return mesh.xy, mesh.tris, values[k]
+        cf = self._clipped(k)
+        return cf.xy, cf.tris, cf.values(values[k])
+
+    def _clipped(self, k: int):
+        """Layer *k*'s thermal mesh cut to its exact copper, kept per mesh
+        (a second or two on a dense pour; then cached)."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        from fyta.viewer.copper_clip import clip_field
+        assert self.analysis is not None
+        mesh = self.analysis.model.mesh
+        if self._clip_cache.get("mesh") is not mesh:
+            self._clip_cache = {"mesh": mesh}
+        cf = self._clip_cache.get(k)
+        if cf is None:
+            import shapely
+            lid = self.layers[k][0] if k < len(self.layers) else None
+            geoms = [g for (gl, _n), g in (self.shapes or {}).items() if gl == lid]
+            share = mesh.copper[k]
+            if not geoms:
+                # No exact copper held: the triangles mostly copper.
+                share = (share > 0.5).astype(float)
+            QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                cu = None
+                if geoms:
+                    # Nets on a layer do not overlap: their polygons as one
+                    # (a union takes seconds on a dense layer), unless they
+                    # touch.
+                    parts = shapely.get_parts(np.array(geoms, dtype=object))
+                    cu = shapely.multipolygons(parts[shapely.get_type_id(parts) == 3])
+                    if not cu.is_valid:
+                        cu = shapely.union_all(geoms)
+                cf = self._clip_cache[k] = clip_field(mesh.xy, mesh.tris, share, cu)
+            finally:
+                QGuiApplication.restoreOverrideCursor()
+        return cf
 
     def redraw(self, fit: bool = False) -> None:
         try:
@@ -973,15 +1041,16 @@ class BoardView(QWidget):
             # wire layers are left out of the draw ranges, and its
             # transparency is the per-vertex alpha.
             xs, ys, zs, tris, vals, alpha = [], [], [], [], [], []
-            firsts, counts, first = [], [], 0
+            firsts, counts, first, n0 = [], [], 0, 0
             for k in range(len(a.model.layers)):
-                t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[k] > 0.5]
-                xs.append(mesh.xy[:, 0])
-                ys.append(mesh.xy[:, 1])
-                zs.append(np.full(mesh.n_nodes, -k * dz))
-                tris.append(t + k * mesh.n_nodes)
-                vals.append(values[k])
-                alpha.append(np.full(mesh.n_nodes, self._layer_alpha(k), np.float32))
+                xy_k, t, val_k = self._layer_surface(k, values)
+                xs.append(xy_k[:, 0])
+                ys.append(xy_k[:, 1])
+                zs.append(np.full(len(xy_k), -k * dz))
+                tris.append(t + n0)
+                vals.append(val_k)
+                alpha.append(np.full(len(xy_k), self._layer_alpha(k), np.float32))
+                n0 += len(xy_k)
                 if self._layer_filled(k):
                     firsts.append(first)
                     counts.append(3 * len(t))
@@ -995,15 +1064,14 @@ class BoardView(QWidget):
             shown = np.concatenate(vals)
             z_here = -li * dz
         else:
-            t = mesh.tris if not self.copper_only else mesh.tris[mesh.copper[li] > 0.5]
-            v.set_mesh(mesh.xy[:, 0], mesh.xy[:, 1], t, data_bounds=bounds)
+            xy_k, t, shown = self._layer_surface(li, values)
+            v.set_mesh(xy_k[:, 0], xy_k[:, 1], t, data_bounds=bounds)
             # The active layer's eye, wire and transparency apply in 2D too.
             if not self._layer_filled(li):
                 v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
             a_li = self._layer_alpha(li)
-            v.set_vertex_alpha(np.full(mesh.n_nodes, a_li, np.float32) if a_li < 0.999
+            v.set_vertex_alpha(np.full(len(xy_k), a_li, np.float32) if a_li < 0.999
                                else None)
-            shown = values[li]
             z_here = 0.0
         if self._shown_values is not values[li]:
             self._interp = None
@@ -1193,23 +1261,25 @@ class BoardView(QWidget):
         be a cooling) or the highest convection coefficient."""
         return "star" if self.mode in (MODE_CHANGE, MODE_HTC) else "flame"
 
-    def role_markers(self) -> list[tuple[str, list[str], np.ndarray]]:
+    def role_markers(self, *, with_hidden: bool = False,
+                     ) -> list[tuple[str, list[str], np.ndarray]]:
         """``(legend key, designators, (n, 2) points)`` of the parts' role
         markers on the layer whose parts are drawn (:meth:`parts_layer`):
-        power dissipation at each dissipating part's body centre; a heatsink
+        a heat load at each dissipating part's body centre; a heatsink
         at its placed centre after a run, before one at the centre of the
-        parts it sits on. Rows hidden in the legend are left out."""
+        parts it sits on. Rows hidden in the legend are left out unless
+        *with_hidden* (the legend lists them, to show them again)."""
         out: list[tuple[str, list[str], np.ndarray]] = []
         if not self.layer_shown(self.layer_index) and not self.editing:
             return out
         pl = self.parts_layer()
-        if LEGEND_POWER not in self.hidden_legend:
+        if with_hidden or LEGEND_POWER not in self.hidden_legend:
             des = [d for d, (li, _b, _s) in self.part_bodies.items()
                    if li == pl and d in self.part_power]
             if des:
                 pts = [self.part_bodies[d][1].centroid for d in des]
                 out.append((LEGEND_POWER, des, np.array([(p.x, p.y) for p in pts])))
-        if LEGEND_HEATSINK not in self.hidden_legend:
+        if with_hidden or LEGEND_HEATSINK not in self.hidden_legend:
             des, pts = [], []
             places = getattr(getattr(self.analysis, "info", None), "sink_places", None)
             if self.analysis is not None:
@@ -1334,9 +1404,9 @@ class BoardView(QWidget):
             self.push_relief_axis()
 
     def legend_rows(self) -> list[LegendRow]:
-        """The top-right legend: the peak (flame or star), power dissipation
+        """The top-right legend: the peak (flame or star), heat load
         and heatsinks, the air and contacts, the outline colours in use, then
-        the vias. Before a run, power dissipation, heatsinks and the vias."""
+        the vias. Before a run, heat loads, heatsinks and the vias."""
         rows: list[LegendRow] = []
         arr = self._barrel_arrays()
         via_rows = []
@@ -1348,13 +1418,15 @@ class BoardView(QWidget):
             via_rows.append(LegendRow(key=LEGEND_ADDED_VIAS, glyph="○", color=ADDED_VIA_RGB,
                                       label="Vias the scenario adds",
                                       hidden=LEGEND_ADDED_VIAS in self.hidden_legend))
+        # Only what is drawn: the role markers and part outlines are those
+        # of the parts on the layer whose parts are drawn (parts_layer).
+        drawn_roles = {key for key, _d, _p in self.role_markers(with_hidden=True)}
         role_rows = []
-        if self.part_power:
+        if LEGEND_POWER in drawn_roles:
             role_rows.append(LegendRow(key=LEGEND_POWER, glyph="▲", color=POWER_RGB,
-                                       label="Power dissipation",
+                                       label="Heat load",
                                        hidden=LEGEND_POWER in self.hidden_legend))
-        if (getattr(getattr(self.analysis, "info", None), "sink_places", None)
-                if self.analysis is not None else self.heatsink_parts):
+        if LEGEND_HEATSINK in drawn_roles:
             role_rows.append(LegendRow(key=LEGEND_HEATSINK, glyph="▼", color=HEATSINK_RGB,
                                        label="Heatsink",
                                        hidden=LEGEND_HEATSINK in self.hidden_legend))
@@ -1387,7 +1459,9 @@ class BoardView(QWidget):
             rows.append(LegendRow(key=LEGEND_CONTACT, glyph="■", color=CONTACT_RGB,
                                   label="Chassis contact",
                                   hidden=LEGEND_CONTACT in self.hidden_legend))
-        used = {status for _li, _body, status in self.part_bodies.values()}
+        pl = self.parts_layer()
+        used = ({status for li, _body, status in self.part_bodies.values() if li == pl}
+                if self.layer_shown(self.layer_index) or self.editing else set())
         rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
                            hidden=k in self.hidden_legend)
                  for k, label in STATUS_LEGEND if k in used]
@@ -1795,24 +1869,20 @@ class BoardView(QWidget):
 
     def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, float, float], float]]:
         """Copper outlines in the layers' colours, each on its own plane (not
-        lifted by the relief): every shown layer set to wire; and in 2D
-        after a run with :attr:`other_layers` on, every other shown layer
-        too (only the active layer's field can be drawn), faded by its
+        lifted by the relief): every shown layer set to wire, faded by its
         transparency.
 
         In 2D they are painted in order, so the layers farthest from the
         active one come first and the nearest last, on top: as seen looking
         through the board from the active layer."""
         dz = self._z_spacing()
-        overlay = not self.three_d and self.analysis is not None and self.other_layers
         li = self.layer_index
         order = sorted(range(len(self.layers)), key=lambda k: -abs(k - li))
         out = []
         for k in order:
             if not self.layer_shown(k):
                 continue
-            wire = not self._layer_filled(k)
-            if wire or (overlay and k != self.layer_index):
+            if not self._layer_filled(k):
                 out.append((self._copper_segments(k), self._layer_rgb(k, faded=True),
                             -k * dz if self.three_d else 0.0))
         return out

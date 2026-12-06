@@ -114,8 +114,8 @@ use; click a row to hide or show those marks.</p>
 air): in 2D, that of the layer on screen; in 3D, that of all the layers shown, on the
 layer where it is, whichever layer is active. The legend names the layer when the flame
 is not the whole board's. A <b>star</b> marks the largest change in the change view and the highest
-coefficient in the Convection coefficient view. A red up triangle (<i>Power
-dissipation</i>) sits on each part that dissipates power, and a blue down triangle
+coefficient in the Convection coefficient view. A red up triangle (<i>Heat
+load</i>) sits on each part that dissipates power, and a blue down triangle
 (<i>Heatsink</i>) on each heatsink, before a run as well as after; they show on the parts
 of the active layer (in editor mode, of the side being edited). Hovering a part reads what
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several

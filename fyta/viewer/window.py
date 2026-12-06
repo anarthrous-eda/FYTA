@@ -690,9 +690,7 @@ class FytaWindow(QMainWindow):
             "unit width (W/m), which shows the paths heat takes; Power density, where heat "
             "enters the layer (W/m²); Air temperature and Convection coefficient, the air "
             "over the layer's nearer face; Copper, the layer's copper as meshed. Copper only "
-            "hides the board between the copper. Other layers (2D) draws the other shown "
-            "layers' copper over the colours, nearest on top. M / Shift+M step through the "
-            "modes.")
+            "hides the board between the copper. M / Shift+M step through the modes.")
         head_item = mode_head.itemAt(0)
         assert head_item is not None
         self._mode_label = head_item.widget()
@@ -706,13 +704,6 @@ class FytaWindow(QMainWindow):
         self.copper_only = QCheckBox("Copper only")
         self.copper_only.toggled.connect(self._on_copper_only)
         side.addWidget(self.copper_only)
-        self.other_layers = QCheckBox("Other layers")
-        self.other_layers.setToolTip(
-            "Draw the other shown layers' copper over the active layer's colours, nearest "
-            "layer on top. The colours are the active layer's alone; the copper under it "
-            "shows where heat is carried sideways. 2D only.")
-        self.other_layers.toggled.connect(self._on_other_layers)
-        side.addWidget(self.other_layers)
         # Layer spacing (FYPA's fypa/viewer/ui_build.py): 3D only, and not
         # in the ignoring-layers relief (one base: nothing to separate).
         # Dragging stretches the drawn stack (one uniform); the stack is
@@ -1669,10 +1660,14 @@ class FytaWindow(QMainWindow):
         dlg.setAutoReset(False)
         dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         dlg.canceled.connect(on_cancel)
+        # Size for two lines (stage + "Currently:") before fixing the size,
+        # so the second line is not clipped once it appears.
+        dlg.setLabelText(f"{text}\n{text}")
         dlg.show()
         QApplication.processEvents()
-        size = dlg.size()
+        size = dlg.sizeHint().expandedTo(dlg.size())
         dlg.setFixedSize(int(size.width() * 1.44), size.height())
+        dlg.setLabelText(text)
         return dlg
 
     def _close_solve_dialog(self) -> None:
@@ -1987,10 +1982,6 @@ class FytaWindow(QMainWindow):
         self.view.copper_only = on
         self.view.redraw()
 
-    def _on_other_layers(self, on: bool) -> None:
-        self.view.other_layers = on
-        self.view.redraw()
-
     def _on_3d(self, on: bool) -> None:
         self.view.three_d = on
         self.view.levels = None
@@ -2016,8 +2007,6 @@ class FytaWindow(QMainWindow):
         show_spacing = in_3d and mode != 2
         self.layer_spacing_label.setVisible(show_spacing)
         self.layer_spacing_slider.setVisible(show_spacing)
-        # 3D shows every layer in place; the overlay is a 2D aid.
-        self.other_layers.setEnabled(not in_3d)
         self.relief_height_label.setVisible(mode != 0)
         self.relief_height_slider.setVisible(mode != 0)
         self.relief_axis_box.setVisible(mode == 2)
