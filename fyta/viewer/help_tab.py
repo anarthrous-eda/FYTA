@@ -79,7 +79,7 @@ again to clear it, and the view follows the topmost shown layer. Before a run ev
 shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
 view colours the active layer by the Mode quantity, with the other shown layers as
 outlines in their colours; in 3D every shown layer is coloured, and the active one
-carries the outlines and the star. The <i>All layers</i> row sets every layer at once. A
+carries the outlines and the peak marker. The <i>All layers</i> row sets every layer at once. A
 hidden top or bottom layer hides the part bodies standing on it. These settings are kept
 in the project file.</p>
 <table>
@@ -108,9 +108,17 @@ and the design's temperatures are interpolated linearly onto the scenario's mesh
 change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to
 narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
-exact values). The legend at the top right names the star and the outline colours in
+exact values). The legend at the top right names the markers and the outline colours in
 use; click a row to hide or show those marks.</p>
-<p>The star marks the layer's hottest point (in the change view, the largest change). The outlines of parts with a power are
+<p>A <b>flame</b> marks the layer's hottest point (in the Air temperature view, the warmest
+air); a <b>star</b> marks the largest change in the change view and the highest
+coefficient in the Convection coefficient view. A red up triangle (<i>Power
+dissipation</i>) sits on each part that dissipates power, and a blue down triangle
+(<i>Heatsink</i>) on each heatsink, before a run as well as after; they show on the parts
+of the active layer (in editor mode, of the side being edited). Hovering a part reads what
+it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
+parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
+The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
 to find it.</p>
@@ -246,16 +254,16 @@ names are in Settings &gt; Spread power rows); a scenario can change it, and its
 multiplier scales it with the parts. A spread is a smear: the hot spots of the parts it
 stands for do not show, so the Checklist suggests entering the warmest of them when the
 spread is more than 30 % of the board's power.</p>
-<p><b>Supply sinks.</b> Untick <i>Simple</i> and a part's power is the sum over its
-supply sinks: every rail it draws from, with the rail's voltage and the worst-case current
+<p><b>Supply rails.</b> Untick <i>Simple</i> and a part's power is the sum over its
+supply rails: every rail it draws from, with the rail's voltage and the worst-case current
 from that rail (|V| × I each), so a part fed from 3.3 V and 1.8 V is added up rail by rail.
-Select the part to edit its sinks below the table; <i>Find Supply Pins</i> adds one per
-rail it has a VCC / VDD / VS-style pin on. A sink ticked <i>Output</i> is a rail the part
+Select the part to edit its rails below the table; <i>Find Supply Pins</i> adds one per
+rail it has a VCC / VDD / VS-style pin on. A rail ticked <i>Output</i> is one the part
 feeds (a regulator's output) and is subtracted: a regulator dissipates what it draws less
 what it delivers. The sum assumes everything a part draws is dissipated in it, an upper
 bound for a part that drives an outside load (a motor or LED driver), whose output should
 be entered as an Output, or its power set as one figure. Tick <i>Simple</i> to use the
-single figure again; the sinks are kept.</p>
+single figure again; the rails are kept.</p>
 <p><b>Part bodies.</b> Each part's 3D body is one temperature that loses heat from its
 top and its sides to the air, by convection (the top as a plate facing up or down, the
 sides as a vertical plate as tall as the body) and radiation. The board under it is
@@ -307,17 +315,17 @@ part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink 
 Scenarios tab's Heatsinks box).</p>
 """),
     ("Auto Setup", """
-<p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's sinks and
-thermal values; you review them and apply the ticked ones. It needs the schematic's pin
+<p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's supply
+rails and thermal values; you review them and apply the ticked ones. It needs the schematic's pin
 names (an Altium project's compiled netlist, or a KiCad board's pin functions).</p>
-<p><b>From the design:</b> each rail a part has a supply-named pin on is a sink, its
+<p><b>From the design:</b> each rail a part has a supply-named pin on is one of its supply rails, its
 voltage from the rail's name (<kbd>+3V3</kbd> 3.3 V, <kbd>-12V</kbd> -12 V). A part with
 input and output pins (VIN, VOUT) on different rails, or input and switch pins (SW, LX)
-with an inductor to the output rail, is a regulator; its load is the sum of the sinks on
-its output rail, and it dissipates (Vin − Vout) × Iout + Vin × Iq (linear) or
+with an inductor to the output rail, is a regulator; its load is the sum of what the parts
+on its output rail draw from it, and it dissipates (Vin − Vout) × Iout + Vin × Iq (linear) or
 Pout × (1/η − 1) + Vin × Iq (switching).</p>
 <p><b>From a data-sheet folder</b> (PDFs, matched by part number, file name first): each
-sink's worst-case current, the largest value in the electrical characteristics' supply
+rail's worst-case current, the largest value in the electrical characteristics' supply
 current rows that name that supply (sleep and shutdown rows are not used; a per-channel
 figure is multiplied by the channels the title gives); a switcher's efficiency (else
 85 %, assumed); θJC(top), θJB and θJC(bottom) from the thermal information table, in the
@@ -343,7 +351,7 @@ is the spread power. Several such rows are added up. The review shows them as on
 heading. A sheet may give a part's power three ways, and the layout is found for you:
 one figure on the part's row; a row for each of its rails, with the rail's voltage and
 current; or a column for each rail (<kbd>3V3 (mA)</kbd>, <kbd>1V8 (mA)</kbd>). A total
-makes the part <i>simple</i>; rails become its supply sinks. When a sheet has both, the
+makes the part <i>simple</i>; rails become its supply rails. When a sheet has both, the
 rails are used and the review flags a total that disagrees with their sum (or choose the
 total instead). A rail may give its power instead of its current: the current is worked
 out from the voltage. A negative current, or an <i>Output</i> column, marks a rail the
@@ -354,7 +362,7 @@ change. Thermal resistances and temperatures with no unit are in the units you h
 chosen in Settings.</p>
 <p><b>Rails.</b> Each rail the sheet names is matched to a net of the design
 (<kbd>3V3</kbd> is <kbd>+3V3</kbd>); correct any that is wrong. A rail's voltage comes
-from the sheet, else from the sink the part already has, else from the net's name; type
+from the sheet, else from the rail the part already has, else from the net's name; type
 it where the name carries none.</p>
 <p><b>Heading names.</b> Each value has a list of the headings its column may go by
 (<i>Heading Names…</i>, also on the Settings tab). Case, spaces and punctuation are
@@ -366,7 +374,7 @@ plain value is new, <i>a → b</i> changes a value, grey is the same as now, and
 not be read and is left out. Double-click a value to change it; a pencil marks the ones
 you changed. Untick a part to leave it alone. Rows whose designator is not in the design
 are listed under the table. A blank cell leaves the part's value alone, unless you tick
-<i>Blank cells clear my values</i>. Rails are merged into the sinks a part has, by net,
+<i>Blank cells clear my values</i>. Rails are merged into the rails a part has, by net,
 unless you tick <i>Replace</i>.</p>
 <p><b>Pasting.</b> One copied cell goes into the selected cell as if typed. A block with
 a heading row is read by its headings. A block without one goes where the selected cell
@@ -405,7 +413,24 @@ strips do not mix with each other; nothing models blockage or wakes behind tall 
 <p><b>Radiation</b> is to surroundings at ambient, as a black enclosure, or at their own
 temperature (an enclosure's walls); emissivity 0.9 suits soldermask and laminate. It is
 often as large as natural convection. <b>Altitude</b> thins the air: convection weakens
-(Re with the pressure, Ra with its square; ISA atmosphere).</p>
+(Re with the pressure, Ra with its square; ISA atmosphere). Outdoors the top sees the
+sky and the bottom the ground: tick <i>The bottom face sees surroundings of its own</i>
+and give each its temperature.</p>
+<p><b>Sun and hot objects</b>. <i>Sun</i> is a fixed heat input: the irradiance landing on
+each face (W/m²; MIL-STD-810's peak is 1120, a face tilted from the sun gets the cosine of
+the angle) times its <i>solar absorptivity</i>, which is not the emissivity (white paint
+absorbs about 0.3 of the sun but emits 0.9; polished aluminium absorbs little and emits
+almost nothing, so it runs hot). The board's open faces take it at the board's absorptivity
+and the parts' tops at a black moulding's; heatsinks, part sides and edges take none, and
+nothing shades anything. In a box the sun falls on the box (lid and one long side) and
+the board is shaded: the walls absorb it, the box's air warms even with nothing inside. It
+is held at its peak (steady state), so conservative. A <i>hot object</i> (an engine, an
+oven wall, a neighbouring card; or a cold window) fills a share of each face's view, the
+view factor; <i>Work it out</i> gives it for a square object of the side given, centred
+over the board at that distance (coaxial discs, Incropera Table 13.2). Each face then
+radiates to one temperature, the fourth-power mean of the object and the surroundings; the
+parts and heatsinks on a face see the same. In a box the object acts on the box. The
+Results' heat routes show the sun as <i>sun absorbed</i>, negative: heat coming in.</p>
 <p><b>A fan</b>: give its data-sheet curve (flow and static pressure) and the system's
 resistance as one point (its pressure drop at a flow; it rises with the flow squared). FYTA
 finds where they meet (the operating point) and the speed in the duct from it.</p>
@@ -417,7 +442,14 @@ mixing length, are assumptions to set to what you know.</p>
 <p><b>Enclosure</b>: the board in a box. All its heat leaves through the walls (natural
 convection and radiation inside and out) and any air through the box (vents, or the fan's
 flow), so the box's air, one temperature, follows from the power. The board sees that air
-and radiates to the walls; part margins are still judged against the room.</p>
+and radiates to the walls; part margins are still judged against the room. The box's
+size only sets its wall area: the board's own convection is computed as in open air. The
+Checklist says when the board (with its tallest parts) does not fit inside the walls, and
+when a wall is so close to a board face (under about 10 mm) that the air between them
+hardly circulates and the board runs warmer than computed. <b>Board standoff</b> is the
+gap between the board's bottom face and the wall it faces (the floor, for a board lying
+flat); it moves no temperature, but with it the Checklist judges each face's gap where the
+board really sits, not the best case.</p>
 <p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
 or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
 standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
@@ -425,8 +457,18 @@ gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The
 loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
 editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
 shown.</p>
-<p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
-assumed unless you set it). The <b>mesh</b> follows every copper edge and is fine near
+<p><b>Vias</b> are copper barrels joining the layers they span. Each kind has its own
+plating, assumed unless you set it: through vias and component holes 25 µm, blind 25,
+buried 15, microvias 12 (FYPA's defaults, given as IPC-6012 Class 3's minimum
+averages; ask the fabricator). What fills a via's bore adds to its wall: by default as
+the design says (its IPC-4761 type, and in Altium the fill material), or every via, or
+none; a fill the design does not name is the <i>Via fill material</i> chosen. For a
+0.3 mm via, copper plated shut about triples the barrel's conduction, solder adds a
+third, a conductive paste a few percent, an epoxy plug almost nothing. The holes of
+fitted through-hole parts are taken as full of solder (their leads soldered in) unless
+you switch it off. On the board each barrel's drilled hole is a ring on the layers it
+reaches, and in 3D a tube between them, coloured by its ends' temperature after a run;
+hover one to read its kind, drill, wall and fill. The <b>mesh</b> follows every copper edge and is fine near
 the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
@@ -471,7 +513,8 @@ the summary gives the change per via. <b>Show on Board</b> colours the board by 
 scenario's change from the design (see <i>Board</i>). Scenarios are saved in the project
 file; the design
 is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
-there already).</p>
+there already); they are empty unless you give them a fill, and are drawn pink on the
+board.</p>
 """),
     ("Units", """
 <p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
@@ -521,10 +564,14 @@ model, with their sources</td></tr>
 <tr><td><kbd>FYTA.py scenarios &lt;design&gt; [--name N] [--json]</kbd></td><td>Solve
 the saved scenarios and compare each with the design as it is</td></tr>
 <tr><td><kbd>FYTA.py autosetup &lt;design&gt; [--datasheets DIR] [--apply]
-[--overwrite] [--json]</kbd></td><td>Auto Setup: each part's sinks and thermal values;
+[--overwrite] [--json]</kbd></td><td>Auto Setup: each part's supply rails and thermal values;
 --apply writes them to the project file</td></tr>
-<tr><td><kbd>FYTA.py report &lt;design&gt; -o report.html|.pdf [--scenarios]</kbd></td>
-<td>The report (with the scenarios solved, if asked)</td></tr>
+<tr><td><kbd>FYTA.py report &lt;design&gt; [-o file|folder] [--format html|pdf|both]
+[--author A] [--revision B] [--scenarios] [--json]</kbd></td>
+<td>The report (with the scenarios solved, if asked). Without <kbd>-o</kbd> it goes in
+the design's report folder (<kbd>Reports</kbd> beside the design unless Generate Report
+chose another) as <kbd>&lt;board&gt;_FYTA_Rev&lt;revision&gt;_&lt;date&gt;</kbd>, never
+over an older one</td></tr>
 <tr><td><kbd>FYTA.py import-gerber FILES… -o board.fyta</kbd></td><td>A design from
 Gerber, drill and job files</td></tr>
 <tr><td><kbd>FYTA.py import-placement &lt;design&gt; pnp.csv [--bom bom.csv]</kbd></td>

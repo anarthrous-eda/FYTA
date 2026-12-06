@@ -48,7 +48,14 @@ from fyta.parts import (
     parse_quantity,
     sinks_power,
 )
-from fyta.settings import SPREAD_KEYS, ThermalSettings
+from fyta.settings import (
+    FILL_AUTO,
+    FILL_MODE_LABELS,
+    FILL_MODES,
+    FILL_NONE,
+    SPREAD_KEYS,
+    ThermalSettings,
+)
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
@@ -111,7 +118,7 @@ class _ComboDelegate(QStyledItemDelegate):
 # --- Parts ------------------------------------------------------------------------
 
 class PartsTab(QWidget):
-    """Each part's power and package model, and the supply sinks of the
+    """Each part's power and package model, and the supply rails of the
     selected part."""
 
     #: The user changed a part's setup (the window saves and re-resolves).
@@ -152,7 +159,7 @@ class PartsTab(QWidget):
         lay = QVBoxLayout(self)
         info = QLabel(
             "Enter what each part dissipates, either as one figure (Simple ticked) or as "
-            "its supply sinks: every rail it draws from with the rail's voltage and the "
+            "its supply rails: every rail it draws from with the rail's voltage and the "
             "worst-case current, summed (select the part to edit them below). Give its "
             "package so FYTA can model its junction (θJC to its top, θJB to the board, "
             "θJC bot to an exposed pad). Values in grey italics come from the design's "
@@ -165,7 +172,7 @@ class PartsTab(QWidget):
         lay.addWidget(info)
         bar = QHBoxLayout()
         self.auto_btn = QPushButton("Auto Setup…")
-        self.auto_btn.setToolTip("Find each part's supply sinks, their voltages and worst-case "
+        self.auto_btn.setToolTip("Find each part's supply rails, their voltages and worst-case "
                                  "currents, and its thermal values, from the design and a "
                                  "folder of data sheets. You review the suggestions first.")
         self.auto_btn.clicked.connect(self.autoSetupRequested)
@@ -215,7 +222,7 @@ class PartsTab(QWidget):
             "Heatsink…) to add, change or remove one.")
         _header_tip(self.table, self.C_SIMPLE,
             "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
-            "sum over its supply sinks, edited below.")
+            "sum over its supply rails, edited below.")
         self.filter = TableColumnFilter(self.table, numeric_cols=self._NUMERIC,
                                         skip_cols=(self.C_EX, self.C_SIMPLE))
         self.filter.changed.connect(self._apply_filter)
@@ -252,9 +259,9 @@ class PartsTab(QWidget):
         tl.addWidget(self.table, 1)
         split.addWidget(top)
 
-        self.sink_box = QGroupBox("Supply sinks")
+        self.sink_box = QGroupBox("Supply rails")
         sl = QVBoxLayout(self.sink_box)
-        self.sink_info = QLabel("Select a part above to see or edit its supply sinks.")
+        self.sink_info = QLabel("Select a part above to see or edit its supply rails.")
         self.sink_info.setWordWrap(True)
         sl.addWidget(self.sink_info)
         self.sinks = QTableWidget(0, len(self.SINK_COLS))
@@ -270,12 +277,12 @@ class PartsTab(QWidget):
         self.sinks.itemChanged.connect(self._on_sink_edit)
         sl.addWidget(self.sinks, 1)
         sb = QHBoxLayout()
-        self.add_sink = QPushButton("Add Sink")
+        self.add_sink = QPushButton("Add Rail")
         self.add_sink.clicked.connect(self._on_add_sink)
-        self.del_sink = QPushButton("Remove Sink")
+        self.del_sink = QPushButton("Remove Rail")
         self.del_sink.clicked.connect(self._on_del_sink)
         self.find_sinks = QPushButton("Find Supply Pins")
-        self.find_sinks.setToolTip("Add a sink for each rail the part has a supply pin on "
+        self.find_sinks.setToolTip("Add each rail the part has a supply pin on "
                                    "(VCC, VDD, VS ...), with the rail's voltage from its name.")
         self.find_sinks.clicked.connect(self._on_find_sinks)
         for b in (self.add_sink, self.del_sink, self.find_sinks):
@@ -309,7 +316,7 @@ class PartsTab(QWidget):
             simple.setCheckState(Qt.CheckState.Checked if p.power_mode == POWER_SIMPLE
                                  else Qt.CheckState.Unchecked)
             simple.setToolTip("Ticked: one power figure. Unticked: the sum over its supply "
-                              "sinks (below).")
+                              "rails (below).")
             t.setItem(r, self.C_SIMPLE, simple)
             for c, value, origin, spec in (
                     (self.C_P, p.power_w, p.power_from, ".4g"),
@@ -329,7 +336,7 @@ class PartsTab(QWidget):
                 if it is not None:
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     n = len(p.sinks)
-                    it.setToolTip(f"The sum over its {n} supply sink(s) (below). Tick Simple "
+                    it.setToolTip(f"The sum over its {n} supply rail(s) (below). Tick Simple "
                                   "to enter one figure instead."
                                   + ("\n\nNot known: " + "; ".join(p.sink_problems)
                                      if p.sink_problems else ""))
@@ -632,14 +639,14 @@ class PartsTab(QWidget):
         for w in (self.sinks, self.add_sink, self.del_sink, self.find_sinks):
             w.setEnabled(on)
         if not on or p is None:
-            self.sink_box.setTitle("Supply sinks")
+            self.sink_box.setTitle("Supply rails")
             self.sinks.setRowCount(0)
             self.sink_total.setText("")
-            self.sink_info.setText("Select a part above to see or edit its supply sinks.")
+            self.sink_info.setText("Select a part above to see or edit its supply rails.")
             self._filling_sinks = False
             return
         s = self._setup(p.designator)
-        self.sink_box.setTitle(f"Supply sinks of {p.designator}")
+        self.sink_box.setTitle(f"Supply rails of {p.designator}")
         mode = ("its power is the sum of these" if s.mode == POWER_SINKS else
                 "Simple is ticked, so its single power figure is used; untick it to use "
                 "these")
@@ -669,7 +676,7 @@ class PartsTab(QWidget):
         t.horizontalHeader().setSectionResizeMode(self.S_NOTE, QHeaderView.ResizeMode.Stretch)
         total, problems = sinks_power(s.sinks)
         if not s.sinks:
-            self.sink_total.setText("No sinks")
+            self.sink_total.setText("No rails")
         elif total is None:
             self.sink_total.setText("Total: not known (" + "; ".join(problems) + ")")
         else:
@@ -965,9 +972,94 @@ class ConditionsTab(QWidget):
         self.surround = spin(-60, 300, 1, 1, du.TEMP, "Temperature of what the board radiates "
                              "to (an enclosure's walls), when not the air's")
         f.addRow("Surroundings", self.surround)
+        self.surround_split = QCheckBox("The bottom face sees surroundings of its own")
+        self.surround_split.setToolTip("Outdoors the top sees the sky (colder than the air on "
+                                       "a clear day or night) and the bottom the ground (warmer "
+                                       "in the sun): Surroundings is then the top's")
+        self.surround_split.toggled.connect(self._on_change)
+        f.addRow(self.surround_split)
+        self.surround_bottom = spin(-60, 300, 1, 1, du.TEMP, "What the bottom face radiates "
+                                    "to (the ground under the board)")
+        f.addRow("Surroundings, bottom", self.surround_bottom)
         self.altitude = spin(-400, 11000, 250, 0, " m", "Height above sea level: thinner air "
                              "convects less (ISA atmosphere)")
         f.addRow("Altitude", self.altitude)
+        lay.addWidget(g)
+
+        g = QGroupBox("Sun and hot objects")
+        f = QFormLayout(g)
+        self.sun = QCheckBox("Sun (or a lamp) on the board; on the box when it is in one")
+        self.sun.setToolTip("A fixed heat input: the irradiance landing on each face times "
+                            "its solar absorptivity. Held at its peak (steady state), so "
+                            "conservative")
+        self.sun.toggled.connect(self._on_change)
+        f.addRow(self.sun)
+        w_m2 = " W/m²"
+        self.sun_top = spin(0, 5000, 50, 0, w_m2, "Irradiance landing on the top face: "
+                            f"{mt.SUN_PEAK_W_M2:g} W/m² is the peak sun of MIL-STD-810 "
+                            "Method 505; a face tilted from the sun gets the cosine of the "
+                            "angle of it")
+        self.sun_bottom = spin(0, 5000, 50, 0, w_m2, "Irradiance landing on the bottom face "
+                               "(light reflected up from the ground)")
+        row = QHBoxLayout()
+        for wdg in (QLabel("top"), self.sun_top, QLabel("bottom"), self.sun_bottom):
+            row.addWidget(wdg)
+        f.addRow("On the board", row)
+        self.solar_abs = spin(0.0, 1.0, 0.05, 2, "", "Share of the sun the board's faces "
+                              "absorb (not the emissivity: white paint absorbs 0.3 of the "
+                              "sun but emits 0.9). The parts' tops take a black moulding's")
+        self.solar_pick = self._solar_combo(self.solar_abs)
+        row = QHBoxLayout()
+        row.addWidget(self.solar_abs)
+        row.addWidget(self.solar_pick, 1)
+        f.addRow("Board absorptivity", row)
+        self.box_sun_lid = spin(0, 5000, 50, 0, w_m2, "Irradiance landing on the box's lid")
+        self.box_sun_side = spin(0, 5000, 50, 0, w_m2, "Irradiance landing on one long side "
+                                 "of the box (a low sun)")
+        row = QHBoxLayout()
+        for wdg in (QLabel("lid"), self.box_sun_lid, QLabel("side"), self.box_sun_side):
+            row.addWidget(wdg)
+        f.addRow("On the box", row)
+        self.box_abs = spin(0.0, 1.0, 0.05, 2, "", "Share of the sun the box's walls absorb; "
+                            "dust and weathering raise it")
+        self.box_abs_pick = self._solar_combo(self.box_abs)
+        row = QHBoxLayout()
+        row.addWidget(self.box_abs)
+        row.addWidget(self.box_abs_pick, 1)
+        f.addRow("Box absorptivity", row)
+        self.hot_object = QCheckBox("A hot (or cold) object in view")
+        self.hot_object.setToolTip("An engine, an oven wall, a neighbouring card, a cold "
+                                   "window: black, at its temperature, filling a share of each "
+                                   "face's view (the view factor). In a box it acts on the box")
+        self.hot_object.toggled.connect(self._on_change)
+        f.addRow(self.hot_object)
+        self.hot_c = spin(-60, 1500, 5, 1, du.TEMP, "The object's surface temperature")
+        f.addRow("Its temperature", self.hot_c)
+        self.hot_top = spin(0.0, 1.0, 0.05, 3, "", "Share of the top face's view it fills "
+                            "(0 - 1)")
+        self.hot_bottom = spin(0.0, 1.0, 0.05, 3, "", "Share of the bottom face's view it "
+                               "fills (0 - 1)")
+        row = QHBoxLayout()
+        for wdg in (QLabel("top"), self.hot_top, QLabel("bottom"), self.hot_bottom):
+            row.addWidget(wdg)
+        f.addRow("View factor", row)
+        self.hot_area = UnitSpinBox(du.LENGTH_BIG, 1, 1e5, 10, 1)
+        self.hot_area.setToolTip("The object's side facing the board (taken square, its "
+                                 "area as this side squared)")
+        self.hot_dist = UnitSpinBox(du.LENGTH_BIG, 0, 1e5, 5, 1)
+        self.hot_dist.setToolTip("How far it is from the board's face")
+        self.hot_area.setValue(100.0)
+        self.hot_dist.setValue(50.0)
+        to_top = QPushButton("Set Top")
+        to_top.clicked.connect(lambda: self._work_out_view(self.hot_top))
+        to_bot = QPushButton("Set Bottom")
+        to_bot.clicked.connect(lambda: self._work_out_view(self.hot_bottom))
+        row = QHBoxLayout()
+        for wdg in (QLabel("side"), self.hot_area, QLabel("at"), self.hot_dist, to_top,
+                    to_bot):
+            row.addWidget(wdg)
+        self.hot_calc = [self.hot_area, self.hot_dist, to_top, to_bot]
+        f.addRow("Work it out", row)
         lay.addWidget(g)
 
         g = QGroupBox("Convection")
@@ -1112,6 +1204,14 @@ class ConditionsTab(QWidget):
                              "fan); 0: sealed. A fan set under Moving air also counts")
         self.box_vent.setSpecialValueText("sealed")
         f.addRow("Air through it", self.box_vent)
+        self.box_standoff = spin(0.0, 5000, 1, 1, du.LENGTH_BIG, "The gap between the "
+                                 "board's bottom face and the wall it faces (the floor, for "
+                                 "a board lying flat): its standoffs' height. It moves no "
+                                 "temperature: the Checklist uses it to say whether the "
+                                 "board fits and whether a wall is close to a face. 0: not "
+                                 "given (the Checklist then takes the best case)")
+        self.box_standoff.setSpecialValueText("not given")
+        f.addRow("Board standoff", self.box_standoff)
         lay.addWidget(g)
 
         g = QGroupBox("Chassis contacts")
@@ -1169,10 +1269,45 @@ class ConditionsTab(QWidget):
         self.include_vias = QCheckBox("Model vias and plated holes as copper barrels")
         self.include_vias.toggled.connect(self._on_change)
         f.addRow(self.include_vias)
-        self.plating = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall thickness of via and "
-                            "plated-hole barrels. 25 um is assumed unless you set it: ask "
-                            "the fabricator")
-        f.addRow("Via plating", self.plating)
+        self.plating = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall thickness of "
+                            "through-via and plated component-hole barrels. 25 um is assumed "
+                            "unless you set it: ask the fabricator (IPC-6012 Class 2 asks for "
+                            "20 um on average, Class 3 for 25)")
+        f.addRow("Plating, through and component holes", self.plating)
+        self.plating_blind = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall of blind vias "
+                                  "(one end on an outer layer), plated with the outer layers")
+        f.addRow("Plating, blind vias", self.plating_blind)
+        self.plating_buried = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall of buried "
+                                   "vias (both ends inside), plated with their core: "
+                                   "thinner, 15 um assumed")
+        f.addRow("Plating, buried vias", self.plating_buried)
+        self.plating_micro = spin(0.001, 0.2, 0.005, 3, du.LENGTH, "Copper wall of microvias "
+                                  "(one dielectric, drill 0.15 mm or less): 12 um assumed. "
+                                  "Plating thicker than half the drill closes the hole")
+        f.addRow("Plating, microvias", self.plating_micro)
+        self.fill_mode = combo([(FILL_MODE_LABELS[m], m) for m in FILL_MODES],
+                               "Which vias have their bore filled. As the design says: the "
+                               "vias its IPC-4761 type marks as filled (V, VI, VII), with the "
+                               "fill material it names (Altium) or the one below. A fill "
+                               "adds to the plated wall: copper plated shut about triples a "
+                               "0.3 mm via's conduction, solder adds a third, a paste a few "
+                               "percent, an epoxy plug almost nothing")
+        f.addRow("Vias filled", self.fill_mode)
+        self.via_fill = combo([(n if v.k is None else f"{n} ({v.k:g} W/m·K)", n)
+                           for n, v in mt.via_fills().items()],
+                          "The fill of every via when all are filled; else of a via the "
+                          "design marks as filled without naming a material FYTA knows")
+        f.addRow("Via fill material", self.via_fill)
+        self.pth_solder = QCheckBox("Through-hole parts' holes are solder-filled (leads "
+                                    "soldered in)")
+        self.pth_solder.setToolTip(
+            "The plated holes of fitted through-hole parts are taken as full of solder, "
+            "which carries heat between the layers beside the barrel's wall. Parts with one "
+            "pad (mounting holes, test points) and pads of no part stay empty. Off: every "
+            "component hole is an empty tube, as on a bare board (also right for press-fit "
+            "pins)")
+        self.pth_solder.toggled.connect(self._on_change)
+        f.addRow(self.pth_solder)
         self.part_bodies = QCheckBox("Model part bodies (top and sides to the air, the board "
                                      "under them joined across the gap)")
         self.part_bodies.setToolTip("Off: a two-resistor part's case loses heat from its top "
@@ -1230,6 +1365,17 @@ class ConditionsTab(QWidget):
         self.ambient.setValue(s.ambient_c)
         self.surround_same.setChecked(s.surround_same)
         self.surround.setValue(s.surround_c)
+        self.surround_split.setChecked(s.surround_split)
+        self.surround_bottom.setValue(s.surround_bottom_c)
+        self.sun.setChecked(s.sun)
+        self.hot_object.setChecked(s.hot_object)
+        for wdg, v in ((self.sun_top, s.sun_top_w_m2), (self.sun_bottom, s.sun_bottom_w_m2),
+                       (self.solar_abs, s.solar_absorptivity),
+                       (self.box_sun_lid, s.box_sun_lid_w_m2),
+                       (self.box_sun_side, s.box_sun_side_w_m2),
+                       (self.box_abs, s.box_absorptivity), (self.hot_c, s.hot_object_c),
+                       (self.hot_top, s.hot_view_top), (self.hot_bottom, s.hot_view_bottom)):
+            wdg.setValue(v)
         self.altitude.setValue(s.altitude_m)
         self.flow_angle.setValue(s.flow_angle_deg)
         self.air_input.setCurrentIndex(max(self.air_input.findData(s.air_input), 0))
@@ -1259,7 +1405,8 @@ class ConditionsTab(QWidget):
         for wdg, v in ((self.box_l, s.box_l_mm), (self.box_w, s.box_w_mm),
                        (self.box_h, s.box_h_mm), (self.box_wall, s.box_wall_mm),
                        (self.box_k, s.box_wall_k), (self.box_eps, s.box_emissivity),
-                       (self.box_vent, s.box_vent_m3_h)):
+                       (self.box_vent, s.box_vent_m3_h),
+                       (self.box_standoff, s.box_standoff_mm)):
             wdg.setValue(v)
         self._fill_contacts(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
@@ -1273,6 +1420,12 @@ class ConditionsTab(QWidget):
         self.conductor.setCurrentIndex(max(self.conductor.findData(s.conductor), 0))
         self.include_vias.setChecked(s.include_vias)
         self.plating.setValue(s.via_plating_mm)
+        self.plating_blind.setValue(s.plating_blind_mm)
+        self.plating_buried.setValue(s.plating_buried_mm)
+        self.plating_micro.setValue(s.plating_micro_mm)
+        self.fill_mode.setCurrentIndex(max(self.fill_mode.findData(s.via_fill_mode), 0))
+        self.via_fill.setCurrentIndex(max(self.via_fill.findData(s.via_fill), 0))
+        self.pth_solder.setChecked(s.pth_solder)
         self.part_bodies.setChecked(s.part_bodies)
         self.board_edges.setChecked(s.board_edges)
         self.laminate_sheets.setChecked(s.laminate_sheets)
@@ -1301,7 +1454,7 @@ class ConditionsTab(QWidget):
         self.wake_factor.setEnabled(forced and self.wakes.isChecked())
         self.wake_peak.setEnabled(forced and self.wakes.isChecked())
         for wdg in (self.box_l, self.box_w, self.box_h, self.box_wall, self.box_k,
-                    self.box_eps, self.box_vent):
+                    self.box_eps, self.box_vent, self.box_standoff):
             wdg.setEnabled(self.enclosure.isChecked())
         for wdg in (self.flow_angle, self.air_input, self.bottom_same, self.local_h,
                     self.air_heating):
@@ -1312,7 +1465,17 @@ class ConditionsTab(QWidget):
         self.bottom_speed.setEnabled(forced and not self.bottom_same.isChecked())
         self.ch_top.setEnabled(forced and self.air_heating.isChecked())
         self.ch_bot.setEnabled(forced and self.air_heating.isChecked())
-        self.surround.setEnabled(not self.surround_same.isChecked())
+        own = not self.surround_same.isChecked()
+        self.surround.setEnabled(own)
+        self.surround_split.setEnabled(own)
+        self.surround_bottom.setEnabled(own and self.surround_split.isChecked())
+        sun, boxed = self.sun.isChecked(), self.enclosure.isChecked()
+        for wdg in (self.sun_top, self.sun_bottom, self.solar_abs, self.solar_pick):
+            wdg.setEnabled(sun and not boxed)
+        for wdg in (self.box_sun_lid, self.box_sun_side, self.box_abs, self.box_abs_pick):
+            wdg.setEnabled(sun and boxed)
+        for wdg in (self.hot_c, self.hot_top, self.hot_bottom, *self.hot_calc):
+            wdg.setEnabled(self.hot_object.isChecked())
         if forced and volume:
             area = self.duct_w.value() * self.duct_h.value() * 1e-6
             q = self.air_volume.value()
@@ -1334,7 +1497,11 @@ class ConditionsTab(QWidget):
         self.h_bottom.setEnabled(mode == "fixed")
         self.emissivity.setEnabled(self.radiation.isChecked())
         self.emis_pick.setEnabled(self.radiation.isChecked())
-        self.plating.setEnabled(self.include_vias.isChecked())
+        vias = self.include_vias.isChecked()
+        for wdg in (self.plating, self.plating_blind, self.plating_buried, self.plating_micro,
+                    self.fill_mode, self.pth_solder):
+            wdg.setEnabled(vias)
+        self.via_fill.setEnabled(vias and self.fill_mode.currentData() != FILL_NONE)
 
     def settings(self) -> ThermalSettings:
         w = self.main
@@ -1342,6 +1509,17 @@ class ConditionsTab(QWidget):
         s.ambient_c = self.ambient.value()
         s.surround_same = self.surround_same.isChecked()
         s.surround_c = self.surround.value()
+        s.surround_split = self.surround_split.isChecked()
+        s.surround_bottom_c = self.surround_bottom.value()
+        s.sun = self.sun.isChecked()
+        s.sun_top_w_m2, s.sun_bottom_w_m2 = self.sun_top.value(), self.sun_bottom.value()
+        s.solar_absorptivity = self.solar_abs.value()
+        s.box_sun_lid_w_m2 = self.box_sun_lid.value()
+        s.box_sun_side_w_m2 = self.box_sun_side.value()
+        s.box_absorptivity = self.box_abs.value()
+        s.hot_object = self.hot_object.isChecked()
+        s.hot_object_c = self.hot_c.value()
+        s.hot_view_top, s.hot_view_bottom = self.hot_top.value(), self.hot_bottom.value()
         s.altitude_m = self.altitude.value()
         s.flow_angle_deg = self.flow_angle.value()
         s.air_input = str(self.air_input.currentData())
@@ -1367,6 +1545,7 @@ class ConditionsTab(QWidget):
                                               self.box_h.value())
         s.box_wall_mm, s.box_wall_k = self.box_wall.value(), self.box_k.value()
         s.box_emissivity, s.box_vent_m3_h = self.box_eps.value(), self.box_vent.value()
+        s.box_standoff_mm = self.box_standoff.value()
         s.orientation = str(self.orientation.currentData())
         s.h_mode = str(self.h_mode.currentData())
         s.air_speed_m_s = self.air_speed.value()
@@ -1378,6 +1557,12 @@ class ConditionsTab(QWidget):
         s.conductor = str(self.conductor.currentData())
         s.include_vias = self.include_vias.isChecked()
         s.via_plating_mm = self.plating.value()
+        s.plating_blind_mm = self.plating_blind.value()
+        s.plating_buried_mm = self.plating_buried.value()
+        s.plating_micro_mm = self.plating_micro.value()
+        s.via_fill_mode = str(self.fill_mode.currentData() or FILL_AUTO)
+        s.via_fill = str(self.via_fill.currentData() or mt.DEFAULT_VIA_FILL)
+        s.pth_solder = self.pth_solder.isChecked()
         s.part_bodies = self.part_bodies.isChecked()
         s.board_edges = self.board_edges.isChecked()
         s.laminate_sheets = self.laminate_sheets.isChecked()
@@ -1485,6 +1670,40 @@ class ConditionsTab(QWidget):
         if r >= 0:
             self.contacts.removeRow(r)
             self._on_change()
+
+    def _solar_combo(self, target: QDoubleSpinBox) -> QComboBox:
+        """A "pick a surface" list setting *target* to a sourced solar
+        absorptivity."""
+        c = QComboBox()
+        c.addItem("Pick a surface…", None)
+        for name, e in mt.solar_absorptivities().items():
+            c.addItem(f"{name} ({e.value:g})", e.value)
+            c.setItemData(c.count() - 1, f"{e.source}\n{e.assumption}", Qt.ItemDataRole.ToolTipRole)
+
+        def picked(index: int) -> None:
+            v = c.itemData(index)
+            if v is not None:
+                target.setValue(float(v))
+            c.setCurrentIndex(0)
+        c.activated.connect(picked)
+        return c
+
+    def _work_out_view(self, target: QDoubleSpinBox) -> None:
+        """Set *target* to the view factor of a square object of the side
+        and distance given, centred over the board (as discs:
+        :func:`fyta.thermal.view_factor.facing`)."""
+        from fyta.thermal.build import board_outline
+        from fyta.thermal.view_factor import facing
+        board = self.main.board
+        try:
+            area = float(board_outline(board).area) if board is not None else 0.0
+        except Exception:  # noqa: BLE001 - no outline: say so below
+            area = 0.0
+        if area <= 0:
+            self.main.notify("Open a design first: the view factor needs the board's size.")
+            return
+        side = self.hot_area.value()
+        target.setValue(facing(area, side * side, self.hot_dist.value()))
 
     def _on_emis_pick(self, index: int) -> None:
         v = self.emis_pick.itemData(index)

@@ -6,7 +6,8 @@
     python FYTA.py gaps    DESIGN [--json]  what the design still needs (the Checklist)
     python FYTA.py run     DESIGN [--json] [--fail-exit]   solve: temperatures and margins
     python FYTA.py scenarios DESIGN [--json] [--name N]    solve the saved scenarios
-    python FYTA.py report  DESIGN -o FILE.html|.pdf        the design report
+    python FYTA.py report  DESIGN [-o FILE.html|.pdf|FOLDER] [--format html|pdf|both]
+                                                    the design report
     python FYTA.py gui     [DESIGN]         the board viewer (no arguments: the launcher)
 
 The project file beside the design (``<design>.fyta``) supplies the variant,
@@ -38,6 +39,7 @@ from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.project_file import ProjectFile, load_beside
 from fyta.settings import SPREAD_REGIONS, SPREAD_SIDES
+from fyta.thermal import materials as mt
 
 _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
 
@@ -58,6 +60,19 @@ def _quantity(text: str | None, kind: str, option: str) -> float | None:
     if text is None:
         return None
     return _given(text, kind, option)
+
+
+def _sun_figure(text: str, option: str) -> float:
+    """An irradiance (W/m^2) given to *option*; "peak" for MIL-STD-810's."""
+    if text.strip().lower() == "peak":
+        return mt.SUN_PEAK_W_M2
+    try:
+        g = float(text.lower().replace("w/m^2", "").replace("w/m2", "").strip())
+    except ValueError:
+        g = -1.0
+    if not 0 <= g < 1e5:
+        raise SystemExit(f"FYTA: {option} wants W/m^2, e.g. 1000 or peak, got {text!r}")
+    return g
 
 
 def _given(text: str, kind: str, option: str) -> float:
@@ -135,7 +150,7 @@ def cmd_parts(board: Board, project: ProjectFile) -> str:
                      f"{'' if r.fitted else '  (not fitted)'}")
         if r.power_mode == "sinks":
             for k in r.sinks:
-                lines.append(f"         {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+                lines.append(f"         {'output' if k.delivers else 'rail':<6} {k.net:<12} "
                              f"{_fmt(k.voltage_v, '.4g'):>7} V x "
                              f"{_fmt(k.current_a, '.4g'):>9} A")
         for n in r.notes + r.sink_problems:
@@ -214,6 +229,34 @@ def _apply_overrides(args, project: ProjectFile):
     if args.surround is not None:
         settings.surround_same = False
         settings.surround_c = _given(args.surround, du.TEMP, "--surround")
+    if args.ground is not None:
+        settings.surround_same = False
+        settings.surround_split = True
+        settings.surround_bottom_c = _given(args.ground, du.TEMP, "--ground")
+        if args.surround is None:
+            settings.surround_c = settings.ambient_c
+    if args.sun is not None:
+        g = _sun_figure(args.sun, "--sun")
+        settings.sun = True
+        settings.sun_top_w_m2 = settings.box_sun_lid_w_m2 = g
+    if args.sun_bottom is not None:
+        settings.sun = True
+        settings.sun_bottom_w_m2 = _sun_figure(args.sun_bottom, "--sun-bottom")
+    if args.solar_absorptivity is not None:
+        settings.solar_absorptivity = settings.box_absorptivity = args.solar_absorptivity
+    if args.hot_object is not None:
+        temp, _, views = args.hot_object.partition(":")
+        top, _, bottom = views.partition(":")
+        try:
+            settings.hot_object_c = du.parse(temp, du.TEMP)
+            settings.hot_view_top = float(top) if top else 0.2
+            settings.hot_view_bottom = float(bottom) if bottom else 0.0
+        except ValueError:
+            raise SystemExit("FYTA: --hot-object wants TEMP:VIEW_TOP[:VIEW_BOTTOM], e.g. "
+                             f"150:0.3, got {args.hot_object!r}") from None
+        if not (0 <= settings.hot_view_top <= 1 and 0 <= settings.hot_view_bottom <= 1):
+            raise SystemExit("FYTA: --hot-object: view factors run from 0 to 1")
+        settings.hot_object = True
     for spec in args.heatsink or ():
         des, _, val = spec.partition("=")
         theta, _, tim = val.partition(":")
@@ -394,7 +437,7 @@ def cmd_autosetup(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         lines.append(f"{s.designator:<6} {s.mpn or '-':<18} {s.role:<20} {p:>10}  {th}")
         for k in s.sinks:
             kp = k.power_w
-            lines.append(f"    {'output' if k.delivers else 'sink':<6} {k.net:<12} "
+            lines.append(f"    {'output' if k.delivers else 'rail':<6} {k.net:<12} "
                          f"{_fmt(k.voltage_v, '.4g'):>7} V x {_fmt(k.current_a, '.4g'):>9} A"
                          f" = {_fmt(None if kp is None else (-kp if k.delivers else kp), '.4g')}"
                          f" W  ({k.note})")
@@ -498,6 +541,18 @@ def build_parser() -> argparse.ArgumentParser:
                          "with --units imperial; or with its unit, 10mm, 0.4in)")
     sp.add_argument("--surround", help="Radiation surroundings, in the --temp units or with "
                     "its own")
+    sp.add_argument("--ground", help="The bottom face's own surroundings (the ground "
+                    "outdoors), in the --temp units or with its own; --surround is then the "
+                    "top's (the sky)")
+    sp.add_argument("--sun", help="Sun on the top face (on the box's lid with --enclosure), "
+                    f"W/m^2, or 'peak' for {mt.SUN_PEAK_W_M2:g} (MIL-STD-810 Method 505)")
+    sp.add_argument("--sun-bottom", help="Sun on the bottom face (reflected from the ground), "
+                    "W/m^2")
+    sp.add_argument("--solar-absorptivity", type=float,
+                    help="Solar absorptivity of the board's faces (and the box's walls)")
+    sp.add_argument("--hot-object", metavar="TEMP:VIEW_TOP[:VIEW_BOTTOM]",
+                    help="A hot object in view at TEMP filling these shares (0-1) of each "
+                         "face's view, e.g. 150:0.3")
     sp.add_argument("--altitude", type=float, help="Altitude, m")
     sp.add_argument("--enclosure", metavar="LxWxH",
                     help="The board in a closed box this size (mm; in with --units "
@@ -529,7 +584,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
-    sp = design_cmd("autosetup", "Find each part's supply sinks and thermal values from the "
+    sp = design_cmd("autosetup", "Find each part's supply rails and thermal values from the "
                     "design and a data-sheet folder")
     sp.add_argument("--datasheets", type=Path, help="Folder of PDF data sheets")
     sp.add_argument("--apply", action="store_true",
@@ -538,8 +593,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="With --apply: also replace values entered by hand")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp = design_cmd("report", "Write the design report")
-    sp.add_argument("-o", "--output", type=Path, required=True,
-                    help="Report file: .html or .pdf")
+    sp.add_argument("-o", "--output", type=Path,
+                    help="Report file (.html or .pdf), or a folder to put it in under its "
+                         "standard name. Default: <board>_FYTA_Rev<revision>_<date> in the "
+                         "project's report folder (Reports beside the design), never over "
+                         "an older report")
+    sp.add_argument("--format", choices=("html", "pdf", "both"),
+                    help="HTML, PDF or both under one name. Default: the output file's "
+                         "type, else the project's choice (html)")
+    sp.add_argument("--author", help="Prepared by (default: the project's)")
+    sp.add_argument("--revision", help="The design's revision, shown in the header and the "
+                    "file name (default: the project's)")
+    sp.add_argument("--no-figures", action="store_true",
+                    help="Leave the temperature maps out")
     sp.add_argument("--json", action="store_true", help="Also write a .json beside it")
     sp.add_argument("--scenarios", action="store_true",
                     help="Also solve the saved scenarios and include them")
@@ -557,6 +623,45 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("gui", help="Open the board viewer")
     sp.add_argument("design", type=Path, nargs="?", default=None, help=_DESIGN_HELP)
     return p
+
+
+def report_output(design: Path, settings, output: Path | None, fmt: str | None
+                  ) -> tuple[Path, str]:
+    """``(file, format)`` of ``FYTA report``: *output* as given when it names
+    a file; the report's standard name in *output* when that is a folder, or
+    in the project's report folder when there is none (a name not yet
+    taken). The format is *fmt*, else the file's type, else the project's."""
+    from fyta.report import files as rf
+    is_file = output is not None and output.suffix.lower() in (".html", ".htm", ".pdf")
+    if fmt is None:
+        fmt = settings.fmt if not is_file else \
+            "pdf" if output.suffix.lower() == ".pdf" else "html"
+    if is_file:
+        return output, fmt
+    exts = rf.format_exts(fmt)
+    if output is None:
+        return rf.default_report_path(design, settings.revision, fmt, settings.folder), fmt
+    name = rf.report_file_name(Path(design).stem, settings.revision, exts[0])
+    return rf.unused_path(output / name, exts), fmt
+
+
+def cmd_report(board, project, args) -> tuple[str, int]:
+    from fyta.report import ReportSettings, build_report, write_report
+    settings = ReportSettings.from_dict(project.report_settings)
+    if args.author is not None:
+        settings.author = args.author
+    if args.revision is not None:
+        settings.revision = args.revision
+    if args.no_figures:
+        settings.figures = False
+    path, fmt = report_output(args.design, settings, args.output, args.format)
+    report = build_report(board, project, settings=settings,
+                          progress=lambda m: print(m, file=sys.stderr),
+                          with_scenarios=args.scenarios)
+    written = write_report(report, path, fmt, json_sidecar=args.json or settings.json)
+    sev, head, _why = report.verdict()
+    out = f"{sev}: {head}\n" + "\n".join(f"wrote {p}" for p in written)
+    return out, 1 if (args.fail_exit and sev == "FAIL") else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -617,13 +722,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if code == 2:
             return 2
     elif args.command == "report":
-        from fyta.report import build_report, write_report
-        report = build_report(board, project, progress=lambda m: print(m, file=sys.stderr),
-                              with_scenarios=args.scenarios)
-        written = write_report(report, args.output, json_sidecar=args.json)
-        sev, head, _why = report.verdict()
-        out = f"{sev}: {head}\n" + "\n".join(f"wrote {p}" for p in written)
-        code = 1 if (args.fail_exit and sev == "FAIL") else 0
+        out, code = cmd_report(board, project, args)
     else:  # pragma: no cover - argparse rejects it
         return 2
     print(out)

@@ -215,10 +215,13 @@ class Analysis:
             "enclosure": (None if self.box is None else
                           {"t_air_c": self.box.t_air_c, "t_wall_in_c": self.box.t_wall_in_c,
                            "t_wall_out_c": self.box.t_wall_out_c,
-                           "walls_w": self.box.walls_w, "vents_w": self.box.vents_w}),
+                           "walls_w": self.box.walls_w, "vents_w": self.box.vents_w,
+                           "sun_w": self.box.sun_w}),
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
             "spread_power_w": dict(self.info.spread_w),
+            "sun_absorbed_w": r.sun_w,
+            "surroundings_c": dict(r.surround_faces_c),
             "counts": self.counts,
             "parts": [p.to_dict() for p in self.part_rows],
             "layers": [la.to_dict() for la in self.layer_rows],
@@ -408,8 +411,12 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         if settings.h_mode == "forced" and settings.flow_m3_h is not None:
             vent += settings.flow_m3_h       # a fan's flow goes through the box
         box = box_air(settings, power, vent)
+        # Inside, the board sees only the walls: the sky, the ground, the
+        # hot object and the sun act on the box (enclosure stays on, so the
+        # board's own sun is off).
         solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
-                                 surround_c=box.t_wall_in_c)
+                                 surround_c=box.t_wall_in_c, surround_split=False,
+                                 hot_object=False)
         if detail is not None:
             detail(box.describe())
     model, info = build_model(board, shapes, parts, solve_settings, ply_materials,

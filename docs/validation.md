@@ -463,6 +463,34 @@ the junction the way they should.
   3 mm base (to a 60th of the height), and a 3 × 2 grid of posts as a pin-fin
   sink.
 
+## Sun, sky, ground and hot objects
+
+`tests/test_sun.py`:
+
+* **Sun on a plate**: a thin copper plate with no power, sun absorbed at
+  850 W/m² on its top, fixed h of 7 and 4 W/(m² K), rises by
+  850 / 11 = 77.27 K exactly (to 1e-9). The sun shows as a negative "sun
+  absorbed" route and the routes still add up to the power dissipated.
+* **Each face to its own surroundings**: a near-isothermal plate, top to a
+  sky at −10 °C, bottom to ground at 45 °C, settles where
+  Σ h (T − T∞) + εσ(T⁴ − T_sur⁴) = 0 over its faces (to 1e-4 W/m²).
+* **Hot object**: the effective surroundings are the fourth-power mean
+  F T_obj⁴ + (1 − F) T_sur⁴, exact for a small grey face in black
+  surroundings. The view factor helper gives (3 − √5)/2 = 0.382 for equal
+  coaxial discs a radius apart (Incropera Table 13.2).
+* **Sun on a box**: a sealed 200 × 150 × 60 mm box with 27 W of sun on its
+  lid and nothing inside settles with its air at its walls' temperature,
+  some 15 - 40 K above the room (the 5 W hand estimate above, scaled). Warm
+  surroundings now heat the box and a cold sky cools it below the room; the
+  earlier model drove the walls' radiation by the room's temperature.
+* **End to end**: on the KiCad sandbox, sun on the board raises the hottest
+  point and the routes balance; in a box the board takes no sun and the box's
+  air warms.
+
+Not validated against a measurement. Solar absorptivities are handbook values
+(Engineering ToolBox, a Penn State course table); no measured value was found
+for soldermask, so green mask is an assumption (0.85).
+
 ## Not yet validated
 
 * **Against a measured board.** No comparison with thermocouple or IR

@@ -69,7 +69,7 @@ _CARDS = (
     (ROUTE_AUTO, "Auto setup",
      "",
      "FYTA reads pin names, nets, part numbers and, optionally, a folder of "
-     "data sheets, and proposes each part's supply sinks, regulator losses "
+     "data sheets, and proposes each part's supply rails, regulator losses "
      "and θ values. Nothing is applied until you review it.",
      _STORE_NOTE,
      "Run auto setup…"),

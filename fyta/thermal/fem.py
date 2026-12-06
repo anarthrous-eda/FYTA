@@ -16,7 +16,9 @@ node ``i`` of layer ``l`` couples to node ``i`` of layer ``l + 1`` with
 ``A_i / R''`` where ``A_i`` is the node's lumped area and
 ``R'' = sum t / k_z`` over the plies between them, plus half of each copper
 layer's thickness over k_Cu. Plated barrels (vias, through-hole pads) add
-``k_Cu A_wall / dz`` between the layers they join, at their node.
+``k_Cu A / dz`` between the layers they join, over their drilled hole, with
+``A`` the wall's copper plus the bore's fill as the copper that conducts the
+same (:mod:`fyta.thermal.barrels`).
 
 The outer faces lose heat to the air by convection and radiation, a Robin
 term ``(h_c + h_r,i) A_i`` on the diagonal (lumped). ``h_c`` comes from a
@@ -63,7 +65,13 @@ The air: convection goes to the *local* air temperature, ambient unless an
 :class:`AirStream` warms it along the flow (each node's air carries the
 heat the face, bodies and sinks upstream of it in the same streamline gave
 it: ``T_air = T_in + Q_upstream / (m_dot c_p)``, lagging one iteration).
-Radiation goes to the surroundings, which may be at their own temperature.
+Radiation goes to the surroundings, which may be at their own temperature,
+and each face's own (``Face.t_surround_c``: the sky over the top, the
+ground under the bottom, a hot object in part of the view, folded into one
+black temperature); the parts, heatsinks on a face see that face's. Sun
+absorbed on a face's open board and on the tops of the bodies on it
+(``Face.sun_w_m2``, ``body_sun_w_m2``) is a fixed heat input, reported as
+the "sun absorbed" route (negative: heat coming in).
 A face may carry a local coefficient along the flow (``local_x_mm``).
 
 The board's edges (``edge_height_mm``) lose heat by convection and
@@ -156,6 +164,13 @@ class Face:
     #: Forced air: a factor on each node's coefficient (the wakes behind
     #: tall parts), or None.
     h_factor: np.ndarray | None = None
+    #: What this face (and the parts, heatsinks on it) radiates to, deg C;
+    #: None: the solve's surroundings.
+    t_surround_c: float | None = None
+    #: Sun absorbed (W/m^2) by the face's open board, and by the tops of
+    #: the part bodies on it (already times each one's absorptivity).
+    sun_w_m2: float = 0.0
+    body_sun_w_m2: float = 0.0
 
     def h_conv(self, t_surface_c: float, t_ambient_c: float,
                length_m: float | None = None) -> FaceCoefficient:
@@ -351,7 +366,10 @@ class SinkResult:
 @dataclass
 class Barrel:
     """A plated barrel at mesh node ``node`` joining stack layers
-    ``top`` .. ``bottom`` (inclusive), with copper wall area ``area_mm2``.
+    ``top`` .. ``bottom`` (inclusive). ``area_mm2`` is the copper
+    cross-section that conducts as it does: its plated wall, plus whatever
+    fills its bore scaled by that fill's conductivity over copper's
+    (:mod:`fyta.thermal.barrels`).
 
     ``nodes`` / ``weights`` (summing to 1), when given, spread its joint
     with each layer over its drilled hole, where its wall meets the copper,
@@ -525,9 +543,16 @@ class ThermalResult:
     air_c: dict[str, np.ndarray] = field(default_factory=dict)
     #: The radiation surroundings' temperature (deg C).
     surround_c: float | None = None
+    #: What each face radiated to (deg C), by "top" / "bottom".
+    surround_faces_c: dict[str, float] = field(default_factory=dict)
+    #: The sun absorbed by the board, its parts' tops (W).
+    sun_w: float = 0.0
     #: The hidden laminate sheets' temperatures (deg C): for each gap
     #: between layer l and l + 1, its sheets top to bottom (often none).
     t_hidden: list[list[np.ndarray]] = field(default_factory=list)
+    #: The heat each chassis contact takes out (W), by its name; the
+    #: ``routes_w`` entries "chassis contacts" and "fixed regions" split up.
+    contacts_w: dict[str, float] = field(default_factory=dict)
 
     @property
     def t_max_c(self) -> float:
@@ -1004,9 +1029,25 @@ class ThermalModel:
         bodies = self.body_nodes()
         sinks = self.sink_nodes()
         t_sur = ambient_c if t_surround_c is None else float(t_surround_c)
-        sur_rise = t_sur - ambient_c
         faces = (("top", self.top, top_layer, a_top), ("bottom", self.bottom, bot_layer, a_bot))
         face_of = {top_layer: "top", bot_layer: "bottom"}
+        # Each face's surroundings (its own, or the solve's), as rises; the
+        # edges see the mean of the two.
+        sur_of = {name: (t_sur if face.t_surround_c is None else float(face.t_surround_c))
+                  for name, face, _l, _a in faces}
+        rise_of = {k: v - ambient_c for k, v in sur_of.items()}
+        t_sur_edge = 0.5 * (sur_of["top"] + sur_of["bottom"])
+        edge_rise = t_sur_edge - ambient_c
+        # The sun absorbed: a fixed heat input on the open faces and the
+        # tops of the bodies on them.
+        sun = np.zeros(n)
+        for _name, face, layer, area in faces:
+            if face.sun_w_m2 > 0:
+                np.add.at(sun, self.uid(layer, np.arange(nn)), face.sun_w_m2 * area * 1e-6)
+        for b, u in bodies:
+            face = self.top if face_of.get(b.layer, "top") == "top" else self.bottom
+            if face.body_sun_w_m2 > 0:
+                sun[u] += face.body_sun_w_m2 * max(b.top_area_mm2, 0.0) * 1e-6
 
         fixed_u = np.zeros(0, dtype=np.int64)
         fixed_t = np.zeros(0)
@@ -1014,8 +1055,11 @@ class ThermalModel:
             fixed_u = np.concatenate([self.uid(f.layer, f.nodes) for f in self.fixed])
             fixed_t = np.concatenate([np.full(len(f.nodes), f.t_c - ambient_c)
                                       for f in self.fixed])
+            fixed_owner = np.concatenate([np.full(len(f.nodes), k)
+                                          for k, f in enumerate(self.fixed)])
             fixed_u, first = np.unique(fixed_u, return_index=True)
             fixed_t = fixed_t[first]
+            fixed_owner = fixed_owner[first]       # a shared node: the first region's
         free = np.ones(n, dtype=bool)
         free[fixed_u] = False
 
@@ -1077,30 +1121,31 @@ class ThermalModel:
                 t_mean = float((t_face * area).sum() / tot) if tot > 0 else ambient_c
                 hc, h_n = face.h_nodes(t_mean, ambient_c, area)
                 face_h[name] = hc
-                hr = (radiation_h(face.emissivity, t_face, t_sur)
+                hr = (radiation_h(face.emissivity, t_face, sur_of[name])
                       if face.radiation else np.zeros(nn))
                 h_rad_mean[name] = float((hr * area).sum() / tot) if tot > 0 else 0.0
                 gc = np.broadcast_to(np.asarray(h_n, dtype=np.float64), (nn,)) * area * 1e-6
                 gr = hr * area * 1e-6
                 g_face[name] = (gc, gr)
                 np.add.at(diag, idx, gr)
-                np.add.at(extra, idx, gr * sur_rise)
+                np.add.at(extra, idx, gr * rise_of[name])
                 if name not in streamed:
                     np.add.at(diag, idx, gc)
             if edge_u is not None:
-                g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur)
+                g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
-                extra[edge_u] += g_edge[1] * sur_rise
+                extra[edge_u] += g_edge[1] * edge_rise
             # Things exchanging with a warming stream at a node: (face, node,
             # unknown, g); the face's own nodes are added below.
             on_air: list[tuple[str, int, int, float]] = []
             for b, u in bodies:
                 ar = air_at_node(b.layer, b.air_node, b)
-                g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c + ar, t_sur)
+                fn = face_of.get(b.layer, "top")
+                g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c + ar,
+                                               sur_of[fn])
                 body_g[u] = (g_conv, g_rad, ar)
                 diag[u] += g_rad
-                extra[u] += g_rad * sur_rise
-                fn = face_of.get(b.layer, "top")
+                extra[u] += g_rad * rise_of[fn]
                 if fn in streamed and b.air_node >= 0:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
@@ -1108,12 +1153,13 @@ class ThermalModel:
             links = []
             for s, u, tos in sinks:
                 ar = air_at_node(s.layer, s.air_node, s)
-                g_conv, g_rad, r_series, how = s.air(ambient_c + rise[u], ambient_c + ar, t_sur)
+                fn = face_of.get(s.layer, "top")
+                g_conv, g_rad, r_series, how = s.air(ambient_c + rise[u], ambient_c + ar,
+                                                     sur_of[fn])
                 g_air = g_conv + g_rad
                 sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
-                extra[u] += g_rad * sur_rise
-                fn = face_of.get(s.layer, "top")
+                extra[u] += g_rad * rise_of[fn]
                 if fn in streamed:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
@@ -1138,7 +1184,7 @@ class ThermalModel:
             if smat is not None:
                 a_full = (a_full + smat).tocsr()
             a_ff = a_full[free][:, free]
-            rhs_full = q + extra
+            rhs_full = q + sun + extra
             rhs = rhs_full[free]
             if len(fixed_u):
                 rhs = rhs - a_full[free][:, fixed_u] @ fixed_t
@@ -1211,11 +1257,11 @@ class ThermalModel:
             r = rise[self.uid(layer, np.arange(nn))]
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
-            routes[f"{name} radiation"] = float((gr * (r - sur_rise)).sum())
+            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum())
         if edge_u is not None:
             r = rise[edge_u]
             routes["board edge convection"] = float((g_edge[0] * r).sum())
-            routes["board edge radiation"] = float((g_edge[1] * (r - sur_rise)).sum())
+            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum())
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
         bodies_c: dict[str, float] = {}
@@ -1226,7 +1272,7 @@ class ThermalModel:
             tb = ambient_c + float(rise[u])
             g_conv, g_rad, ar = body_g.get(u, (0.0, 0.0, 0.0))
             case_conv += g_conv * (rise[u] - ar)
-            case_rad += g_rad * (rise[u] - sur_rise)
+            case_rad += g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
             bodies_c[b.designator] = tb
             # Heat into the body across the gap: minus the body row's flow.
             gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
@@ -1246,7 +1292,7 @@ class ThermalModel:
             g_conv, g_rad, ar, _g, how = sink_state[u]
             ts = float(rise[u])
             heat_c = g_conv * (ts - ar)
-            heat_r = g_rad * (ts - sur_rise)
+            heat_r = g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
             sink_conv += heat_c
             sink_rad += heat_r
             heat = heat_c + heat_r
@@ -1295,19 +1341,33 @@ class ThermalModel:
         if sinks:
             routes["heatsink convection"] = float(sink_conv)
             routes["heatsink radiation"] = float(sink_rad)
+        # The heat each chassis contact takes out (W), by name (contacts of
+        # one name together), whether through a resistance or held.
+        contacts_w: dict[str, float] = {}
         if self.contacts:
             cw = 0.0
             for c in self.contacts:
                 r = rise[self.uid(c.layer, c.nodes)]
                 tc = (c.t_c if c.t_c is not None else ambient_c) - ambient_c
-                cw += float((c.h * c.area_mm2 * 1e-6 * (r - tc)).sum())
+                w = float((c.h * c.area_mm2 * 1e-6 * (r - tc)).sum())
+                contacts_w[c.name] = contacts_w.get(c.name, 0.0) + w
+                cw += w
             routes["chassis contacts"] = cw
         if len(fixed_u):
             # A fixed node's equation is A theta = q + R, R the heat the
             # region puts in; what it takes out is -R. Its own convection is
             # already in the face routes (A includes it).
-            residual = a_full @ rise - (q + extra)
-            routes["fixed regions"] = float(-residual[fixed_u].sum())
+            residual = a_full @ rise - (q + sun + extra)
+            taken = -residual[fixed_u]
+            routes["fixed regions"] = float(taken.sum())
+            per = np.bincount(fixed_owner, weights=taken, minlength=len(self.fixed))
+            for f, w in zip(self.fixed, per, strict=True):
+                contacts_w[f.name] = contacts_w.get(f.name, 0.0) + float(w)
+        sun_w = float(sun.sum())
+        if sun_w > 0:
+            # Heat coming in, so negative: the routes still add up to the
+            # power dissipated.
+            routes["sun absorbed"] = -sun_w
         power_in = float(q.sum())
         balance = power_in - sum(routes.values())
         t_nodes = ambient_c + rise[:self.n_board].reshape(self.n_layers, nn)
@@ -1328,7 +1388,8 @@ class ThermalModel:
             info={"unknowns": n, "nodes": nn, "layers": self.n_layers,
                   "triangles": m.n_tris}, bodies_c=bodies_c, sinks=sinks_out,
             sink_parts=sink_parts, h_nodes=h_nodes_out,
-            air_c=air_c, surround_c=t_sur)
+            air_c=air_c, surround_c=t_sur, contacts_w=contacts_w,
+            surround_faces_c=dict(sur_of), sun_w=sun_w)
 
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,

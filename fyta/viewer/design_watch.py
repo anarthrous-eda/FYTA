@@ -18,7 +18,6 @@ NOTICE); the record of files is FYTA's own, for the design kinds it opens.
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from pathlib import Path
 
@@ -26,40 +25,13 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
 
+from fyta.importers.design_source import design_source_files
 from fyta.viewer.fypa_copies.theme import _T
 
 _log = logging.getLogger(__name__)
 
 #: How many file names the chip's tooltip lists before "and N more".
 _MAX_NAMES = 6
-
-
-def design_source_files(path: str | Path) -> list[Path]:
-    """The files a design is read from: an Altium project and every
-    document it lists (or a lone board), or a KiCad board with its project
-    and schematic sheets beside it."""
-    p = Path(path)
-    suffix = p.suffix.lower()
-    if suffix in (".fyta", ".heta"):
-        # An imported Gerber design: its Gerber files, not the .fyta (which
-        # every setup change rewrites).
-        from fyta.importers.gerber.design import gerber_source_files
-        return sorted(gerber_source_files(p), key=lambda q: str(q).lower())
-    files = {p}
-    if suffix == ".prjpcb":
-        for ext in (".PrjPcbStructure", ".Annotation", ".PrjPcbVariants"):
-            files.add(p.with_suffix(ext))
-        try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            text = ""
-        for m in re.finditer(r"^\s*DocumentPath\s*=\s*(.+?)\s*$", text, re.MULTILINE):
-            files.add((p.parent / m.group(1)).resolve())
-    elif suffix in (".kicad_pcb", ".kicad_pro"):
-        board = p.with_suffix(".kicad_pcb")
-        files |= {board, p.with_suffix(".kicad_pro")}
-        files |= set(p.parent.glob("*.kicad_sch"))
-    return sorted(files, key=lambda q: str(q).lower())
 
 
 def _stat(p: Path) -> tuple[float, int] | None:

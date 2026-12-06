@@ -19,7 +19,9 @@ A :class:`Scenario` holds only what it changes:
   replaces one; ``{"kind": "none"}`` takes the design's away;
 * **airflow and chassis contacts**: the air's direction, speed or volume,
   its warming, the surroundings, the altitude and the contacts are
-  conditions like any other.
+  conditions like any other;
+* **heat coming in**: the sun (on the board or its box), the bottom's own
+  surroundings (the ground) and a hot object in view, conditions too.
 
 :func:`run_scenario` solves the design as it is (unless given that
 analysis) and with the scenario, through the same compute core
@@ -54,8 +56,14 @@ CONDITION_LABELS: dict[str, str] = {
     "h_bottom": "h bottom (W/m²K)",
     "radiation": "radiation",
     "emissivity": "emissivity",
-    "via_plating_mm": "via plating (mm)",
+    "via_plating_mm": "via plating, through and component holes (mm)",
+    "plating_blind_mm": "blind via plating (mm)",
+    "plating_buried_mm": "buried via plating (mm)",
+    "plating_micro_mm": "microvia plating (mm)",
     "include_vias": "vias modelled",
+    "via_fill_mode": "vias filled",
+    "via_fill": "via fill",
+    "pth_solder": "through-hole parts' holes soldered",
     "dielectric": "default dielectric",
     "exposed_pad_path": "exposed-pad path",
     "flow_angle_deg": "flow direction (deg)",
@@ -69,6 +77,19 @@ CONDITION_LABELS: dict[str, str] = {
     "channel_bottom_mm": "channel under bottom (mm)",
     "surround_same": "surroundings at ambient",
     "surround_c": "surroundings (°C)",
+    "surround_split": "bottom's own surroundings",
+    "surround_bottom_c": "surroundings, bottom (°C)",
+    "sun": "sun",
+    "sun_top_w_m2": "sun on the top face (W/m²)",
+    "sun_bottom_w_m2": "sun on the bottom face (W/m²)",
+    "solar_absorptivity": "board solar absorptivity",
+    "box_sun_lid_w_m2": "sun on the box's lid (W/m²)",
+    "box_sun_side_w_m2": "sun on the box's side (W/m²)",
+    "box_absorptivity": "box solar absorptivity",
+    "hot_object": "hot object",
+    "hot_object_c": "hot object (°C)",
+    "hot_view_top": "hot object's view factor, top",
+    "hot_view_bottom": "hot object's view factor, bottom",
     "altitude_m": "altitude (m)",
     "contacts": "chassis contacts",
     "air_mixing_mm": "sideways mixing (mm)",
@@ -83,8 +104,10 @@ CONDITION_LABELS: dict[str, str] = {
 #: Conditions shown in the chosen units (fyta.display_units): their label's
 #: "(unit)" gives way to the shown one.
 CONDITION_KINDS: dict[str, str] = {
-    "ambient_c": du.TEMP, "surround_c": du.TEMP, "air_speed_m_s": du.SPEED,
+    "ambient_c": du.TEMP, "surround_c": du.TEMP, "surround_bottom_c": du.TEMP,
+    "hot_object_c": du.TEMP, "air_speed_m_s": du.SPEED,
     "air_speed_bottom_m_s": du.SPEED, "via_plating_mm": du.THIN, "air_volume_m3_h": du.FLOW,
+    "plating_blind_mm": du.THIN, "plating_buried_mm": du.THIN, "plating_micro_mm": du.THIN,
     "box_vent_m3_h": du.FLOW, "channel_top_mm": du.LENGTH_BIG,
     "channel_bottom_mm": du.LENGTH_BIG, "air_mixing_mm": du.LENGTH_BIG,
 }
@@ -98,12 +121,15 @@ _PART_KINDS: dict[str, str] = {
 class ViaArray:
     """``rows`` x ``cols`` plated vias at ``pitch_mm`` with ``drill_mm``
     holes, through the whole board, centred on part ``designator``'s largest
-    pad (its exposed pad or tab, if it has one)."""
+    pad (its exposed pad or tab, if it has one). ``fill``: what fills them (a
+    :func:`fyta.thermal.materials.via_fills` name), "" for empty barrels
+    (filled as the conditions say when those fill every via)."""
     designator: str
     rows: int = 3
     cols: int = 3
     pitch_mm: float = 1.0
     drill_mm: float = 0.3
+    fill: str = ""
 
     @property
     def count(self) -> int:
@@ -112,16 +138,25 @@ class ViaArray:
     def describe(self) -> str:
         return (f"{self.count} vias under {self.designator} ({self.rows}x{self.cols}, "
                 f"{du.fmt_g(self.pitch_mm, du.LENGTH)} pitch, "
-                f"{du.fmt_g(self.drill_mm, du.LENGTH)} drill)")
+                f"{du.fmt_g(self.drill_mm, du.LENGTH)} drill"
+                + (f", filled with {self.fill}" if self.fill else "") + ")")
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        d = dataclasses.asdict(self)
+        if not self.fill:
+            del d["fill"]
+        return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> ViaArray:
         return cls(designator=str(d.get("designator", "")), rows=int(d.get("rows", 3)),
                    cols=int(d.get("cols", 3)), pitch_mm=float(d.get("pitch_mm", 1.0)),
-                   drill_mm=float(d.get("drill_mm", 0.3)))
+                   drill_mm=float(d.get("drill_mm", 0.3)), fill=_known_fill(d.get("fill")))
+
+
+def _known_fill(name: Any) -> str:
+    from fyta.thermal import materials as mt
+    return str(name) if name and str(name) in mt.via_fills() else ""
 
 
 @dataclass
@@ -190,6 +225,9 @@ class Scenario:
                 out.append(f"{label.split(' (')[0]} {du.fmt_g(float(v), kind)}")
             elif k == "spread_power_w" and isinstance(v, (int, float)):
                 out.append(f"spread power {float(v):g} W")
+            elif k == "via_fill_mode":
+                from fyta.settings import FILL_MODE_LABELS
+                out.append(f"{label}: {FILL_MODE_LABELS.get(v, v).lower()}")
             elif k in ("spread_region", "spread_sides"):
                 from fyta.settings import SPREAD_REGION_LABELS, SPREAD_SIDE_LABELS
                 names = SPREAD_REGION_LABELS if k == "spread_region" else SPREAD_SIDE_LABELS
@@ -240,7 +278,10 @@ def _fmt(v: Any) -> str:
 # --- applying a scenario --------------------------------------------------------------
 
 def scenario_settings(base: Mapping[str, Any] | None, scenario: Scenario) -> ThermalSettings:
-    return ThermalSettings.from_dict({**dict(base or {}), **scenario.conditions})
+    # The project's settings read in full first, so a scenario's through-hole
+    # plating is not taken as an old project's one plating for every kind.
+    full = ThermalSettings.from_dict(base).to_dict()
+    return ThermalSettings.from_dict({**full, **scenario.conditions})
 
 
 def scenario_part_setups(base: Mapping[str, Mapping[str, Any]] | None, scenario: Scenario
@@ -294,7 +335,7 @@ def via_positions(board, array: ViaArray, side: str | None = None
 
 def scenario_edits(board, scenario: Scenario) -> ModelEdits:
     names = {c.name: c.layer_id for c in board.stackup.copper}
-    vias = [v for arr in scenario.via_arrays for v in via_positions(board, arr)]
+    vias = [(*v, arr.fill) for arr in scenario.via_arrays for v in via_positions(board, arr)]
     return ModelEdits(vias=vias,
                       filled_layer_ids={names[n] for n in scenario.filled_layers if n in names})
 

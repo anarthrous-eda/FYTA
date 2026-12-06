@@ -51,7 +51,7 @@ FROM_DESIGN = "design parameter"
 FROM_LIBRARY = "package library"
 FROM_GUESS = "guessed from footprint"
 FROM_DATASHEET = "data sheet"
-FROM_SINKS = "supply sinks"
+FROM_SINKS = "supply rails"
 
 POWER_SIMPLE = "simple"
 POWER_SINKS = "sinks"
@@ -136,7 +136,7 @@ def sinks_power(sinks: list[Sink]) -> tuple[float | None, list[str]]:
         if pw is None:
             what = " and ".join(w for w, v in (("voltage", k.voltage_v),
                                                ("current", k.current_a)) if v is None)
-            problems.append(f"{k.net or 'a sink'} has no {what}")
+            problems.append(f"{k.net or 'a rail'} has no {what}")
             continue
         if k.current_a is not None and k.current_a < 0:
             problems.append(f"{k.net}: a negative current")
@@ -397,7 +397,7 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
     if setup.mode == POWER_SINKS:
         p, problems = sinks_power(setup.sinks)
         if not setup.sinks:
-            r.sink_problems.append("set to supply sinks but none are entered")
+            r.sink_problems.append("set to supply rails but none are entered")
         elif p is None:
             r.sink_problems.extend(problems)
         else:

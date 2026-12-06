@@ -23,7 +23,7 @@ much margin each part's junction has, in still or moving air.
   FYTA estimates its junction temperature and the share of its thermal budget
   it uses, and flags parts over their limit or over 85 % of it. A part with an
   exposed pad or tab and a θJC(bottom) is joined to that pad instead.
-- **Supply sinks and Auto Setup**: a part's power can be one figure or the sum
+- **Supply rails and Auto Setup**: a part's power can be one figure or the sum
   over the rails it draws from (|V| × worst-case I for each), with a
   regulator's output subtracted. Auto Setup finds each part's supply rails and
   regulators from the schematic's pin names, and with a folder of data sheets
@@ -81,9 +81,13 @@ much margin each part's junction has, in still or moving air.
   laminates, copper and emissivities with their sources.
 - **A Checklist** of what the design still leaves to defaults: parts without
   a power or a package model, assumed laminates, conditions not set.
-- **A design report** (HTML or PDF) with temperature maps, margins, inputs and
-  their sources, and every assumption, and a **command line** with JSON output
-  and exit codes for CI.
+- **A design report** (HTML, PDF or both) with temperature maps, margins,
+  inputs and their sources, and every assumption: a record to file and share.
+  It is saved in a `Reports` folder beside the design (or a folder you choose,
+  remembered per design) as `<board>_FYTA_Rev<revision>_<date>`, never over
+  an older one, and carries the design's and the setup's fingerprints
+  (SHA-256) so anyone can tell which board it was made from. A **command
+  line** with JSON output and exit codes for CI.
 
 Every number says which model produced it: *FEM* (the board model) or
 *FEM + 2R* (with the part's package model).
@@ -226,7 +230,7 @@ python FYTA.py gaps    YourBoard.PrjPcb     # the Checklist
 python FYTA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
 python FYTA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
 python FYTA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
-python FYTA.py report  YourBoard.PrjPcb -o report.html   # or .pdf; --scenarios adds them
+python FYTA.py report  YourBoard.PrjPcb --format pdf --revision B   # into Reports/; -o FILE|FOLDER, --scenarios
 python FYTA.py import-gerber *.gbr *.drl board.gbrjob -o Board.fyta   # a design from Gerbers
 python FYTA.py import-placement Board.fyta pnp.csv --bom bom.csv      # add parts from a PnP file
 python FYTA.py gui     [YourBoard.PrjPcb]   # the viewer

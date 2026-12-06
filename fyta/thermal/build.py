@@ -13,8 +13,11 @@ settings (:class:`fyta.settings.ThermalSettings`).
 * **Materials:** each ply's material is the one chosen for it
   (``ply_materials``), else the settings' default dielectric (soldermask
   plies: :data:`~fyta.thermal.materials.DEFAULT_SOLDERMASK`).
-* **Barrels:** every via and plated through-hole, a tube of the settings'
-  plating thickness inside the drilled hole, between the layers it spans.
+* **Barrels** (:mod:`fyta.thermal.barrels`): every via and plated
+  through-hole between the layers it spans, a copper tube of the settings'
+  plating for its kind (through, blind, buried, microvia, component hole)
+  with whatever fills its bore: the fill the design gives a via, solder in a
+  fitted through-hole part's holes.
 * **Parts:** a dissipating part's power goes to the board under its pads on
   its mounting side; with theta_JC and theta_JB it is a two-resistor model
   whose case top covers the board under its body (from the package's body
@@ -25,7 +28,8 @@ settings (:class:`fyta.settings.ThermalSettings`).
   instead of to all its pads through theta_JB
   (:attr:`~fyta.settings.ThermalSettings.exposed_pad_path`).
 * **Edits** (:class:`ModelEdits`, from a scenario): extra plated vias through
-  the whole board, and copper layers made solid copper over the board.
+  the whole board (empty or filled), and copper layers made solid copper
+  over the board.
 * **Faces:** horizontal boards have a hot-face-up top and hot-face-down
   bottom with L = area / perimeter; vertical boards use Churchill-Chu with
   the outline's height (y extent) as L. Forced air uses the board's length
@@ -69,7 +73,9 @@ from fyta.settings import (
     SPREAD_UNPOWERED,
     ThermalSettings,
 )
+from fyta.thermal import barrels as br
 from fyta.thermal import materials as mt
+from fyta.thermal.barrels import BarrelSpec
 from fyta.thermal.convection import FACE_DOWN, FACE_UP, FACE_VERTICAL
 from fyta.thermal.fem import (
     BOARD_PATH_EP,
@@ -96,8 +102,6 @@ MULTI_LAYER_ID = 74
 #: every other pad's. (A heuristic: an exposed pad or tab is several times a lead's
 #: pad, a QFN's thermal pad ten times or more.)
 EP_AREA_RATIO = 2.5
-#: Label of a barrel a scenario added.
-SCENARIO_VIA = "scenario via"
 #: Strips across the flow the warming air is followed in (each takes the
 #: heat of the board under it; mixing between them only when asked).
 N_TUBES = 48
@@ -125,9 +129,11 @@ class ModelEdits:
 
     ``vias``: ``(x_mm, y_mm, drill_mm)`` of extra plated vias through every
     layer (their pads' copper is not added: on a pad or a pour it is there
-    already). ``filled_layer_ids``: copper layers made solid copper over the
-    whole board."""
-    vias: list[tuple[float, float, float]] = field(default_factory=list)
+    already), each optionally with a fourth item, what fills it (a
+    :func:`fyta.thermal.materials.via_fills` name; "" or none: empty unless
+    the settings fill every via). ``filled_layer_ids``: copper layers made
+    solid copper over the whole board."""
+    vias: list[tuple] = field(default_factory=list)
     filled_layer_ids: set[int] = field(default_factory=set)
 
 
@@ -137,6 +143,10 @@ class BuildInfo:
     materials: dict[str, str] = field(default_factory=dict)      # ply -> material
     assumed_plies: list[str] = field(default_factory=list)
     n_barrels: int = 0
+    #: The barrels on the mesh, one per ``ThermalModel.barrels`` entry and in
+    #: its order: where each is, its kind, wall and fill (for the board view
+    #: and the report).
+    barrels: list[BarrelSpec] = field(default_factory=list)
     parts_modelled: list[str] = field(default_factory=list)
     parts_two_resistor: list[str] = field(default_factory=list)
     parts_unplaced: list[str] = field(default_factory=list)
@@ -333,37 +343,6 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
         r_between[k] += 0.5 * (a.thickness_mm + b.thickness_mm) * 1e-3 / cu.k
         pitch.append((b.z_top_mm + 0.5 * b.thickness_mm) - (a.z_top_mm + 0.5 * a.thickness_mm))
     return _Stack(layers, r_between, pitch, inner, inner_kt, edge, float(sum(edge)))
-
-
-def _barrel_area(hole_mm: float, plating_mm: float) -> float:
-    r = 0.5 * hole_mm
-    ri = max(r - plating_mm, 0.0)
-    return math.pi * (r * r - ri * ri)
-
-
-def _barrels(board, layer_ids: list[int], settings: ThermalSettings
-             ) -> list[tuple[float, float, int, int, float, str, float]]:
-    """``(x, y, top index, bottom index, wall area mm^2, label, hole
-    diameter mm)`` of each plated barrel."""
-    if not settings.include_vias:
-        return []
-    index = {lid: i for i, lid in enumerate(layer_ids)}
-    out = []
-    for v in board.extract.vias:
-        a, b = index.get(v.layer_start), index.get(v.layer_end)
-        if a is None or b is None or v.hole_diameter_mm <= 0:
-            continue
-        a, b = min(a, b), max(a, b)
-        if b > a:
-            out.append((v.center.x, v.center.y, a, b,
-                        _barrel_area(v.hole_diameter_mm, settings.via_plating_mm), "via",
-                        v.hole_diameter_mm))
-    for p in board.extract.pads:
-        if p.is_through_hole and getattr(p, "is_plated", True) and p.hole_mm > 0:
-            out.append((p.center.x, p.center.y, 0, len(layer_ids) - 1,
-                        _barrel_area(p.hole_mm, settings.via_plating_mm), "pad",
-                        p.hole_mm))
-    return out
 
 
 def _mount_index(side: str, n_layers: int) -> int:
@@ -888,16 +867,16 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     n_l = len(layers)
     outline = board_outline(board)
     copper = layer_copper(shapes, layer_ids)
-    barrels = _barrels(board, layer_ids, settings)
+    barrels = br.board_barrels(board, layer_ids, settings)
     if edits is not None:
         for li, lid in enumerate(layer_ids):
             if lid in edits.filled_layer_ids:
                 copper[li] = outline
                 info.notes.append(f"{layers[li].name}: solid copper over the whole board "
                                   "(scenario).")
-        for x, y, drill in edits.vias:
-            barrels.append((x, y, 0, n_l - 1, _barrel_area(drill, settings.via_plating_mm),
-                            SCENARIO_VIA, drill))
+        for x, y, drill, *rest in edits.vias:
+            barrels.append(br.scenario_barrel(x, y, drill, n_l, settings,
+                                              fill=str(rest[0]) if rest else ""))
         info.n_scenario_vias = len(edits.vias)
     info.n_barrels = len(barrels)
 
@@ -931,7 +910,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         near_area = max(NEAR_HEAT_AREA_MM2, near.area / NEAR_HEAT_TRIANGLES)
     say(f"Meshing the board ({n_l} layers, {len(barrels)} barrels)…")
     t_mesh = time.perf_counter()
-    mesh = build_mesh(outline, copper, layer_ids, [(b[0], b[1]) for b in barrels],
+    mesh = build_mesh(outline, copper, layer_ids, [(b.x_mm, b.y_mm) for b in barrels],
                       max_area_mm2=settings.mesh_max_area_mm2 or None,
                       simplify_mm=settings.mesh_simplify_mm, keep=keep,
                       refine=near, refine_area_mm2=near_area,
@@ -948,11 +927,15 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             f"(~{math.sqrt(2 * mi['max_area_mm2']):.2g} mm) is spread over it"
             + (f" ({mi['why']})." if mi["why"] else "."))
     say("Placing the parts, heatsinks and air on the mesh…")
-    hole_spread = disc_weights(mesh, [(b[0], b[1], 0.5 * b[6]) for b in barrels])
-    model_barrels = [Barrel(node=int(mesh.points[i]), top=b[2], bottom=b[3],
-                            area_mm2=b[4], label=b[5], nodes=hole_spread[i][0],
+    hole_spread = disc_weights(mesh, [(b.x_mm, b.y_mm, 0.5 * b.hole_mm) for b in barrels])
+    info.barrels = [b for i, b in enumerate(barrels) if mesh.points[i] >= 0]
+    on_mesh = [i for i in range(len(barrels)) if mesh.points[i] >= 0]
+    model_barrels = [Barrel(node=int(mesh.points[i]), top=barrels[i].top,
+                            bottom=barrels[i].bottom, area_mm2=barrels[i].area_mm2,
+                            label=barrels[i].label, nodes=hole_spread[i][0],
                             weights=hole_spread[i][1])
-                     for i, b in enumerate(barrels) if mesh.points[i] >= 0]
+                     for i in on_mesh]
+    info.notes.extend(br.summary(info.barrels))
 
     top_open = np.ones(mesh.n_tris)
     bottom_open = np.ones(mesh.n_tris)
@@ -1065,10 +1048,16 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             (top_kind, settings.h_top, settings.top_speed_m_s, settings.channel_top_mm),
             (bottom_kind, settings.h_bottom, settings.bottom_speed_m_s,
              settings.channel_bottom_mm)):
+        side = "bottom" if faces else "top"
         f = Face(kind=kind, h_mode=settings.h_mode, h_fixed=h_fixed, air_speed=speed,
                  length_m=flow_len * 1e-3 if forced else length,
                  emissivity=settings.emissivity, radiation=settings.radiation,
-                 p_ratio=p_ratio)
+                 p_ratio=p_ratio, t_surround_c=settings.face_surround_c(side))
+        g_sun = settings.sun_w_m2(side)
+        if g_sun > 0:
+            f.sun_w_m2 = settings.solar_absorptivity * g_sun
+            f.body_sun_w_m2 = (mt.solar_absorptivities()[mt.DEFAULT_SOLAR_PACKAGE].value
+                               * g_sun)
         if forced and settings.local_h:
             f.local_x_mm = s_mm
         if forced and settings.air_heating and speed > 0 and channel > 0:

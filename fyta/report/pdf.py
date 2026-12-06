@@ -90,11 +90,13 @@ def _render_pdf(r: Report) -> bytes:
                             title=f"{r.project_name} - FYTA report", author=r.settings.author)
     story: list = [Paragraph("FYTA · THERMAL ASSESSMENT", st["kicker"]),
                    Paragraph(esc(r.project_name), st["h1"])]
-    meta = [["Design", r.design_path], ["Tool / variant", f"{r.tool} / {r.variant}"],
-            ["Generated", r.generated], ["FYTA", r.fyta_version], ["Units", du.describe()],
-            ["Prepared by", r.settings.author or "-"]]
-    if r.settings.revision:
-        meta.append(["Revision", r.settings.revision])
+    # The same block, in the same order, as the HTML report's header.
+    meta = [["Design", r.design_file], ["Tool / variant", f"{r.tool} / {r.variant}"],
+            ["Revision", r.settings.revision or "-"],
+            ["Prepared by", r.settings.author or "-"], ["Generated", r.generated],
+            ["FYTA", r.fyta_version], ["Units", du.describe()]]
+    if r.fingerprint():
+        meta.append(["Fingerprint", r.fingerprint()])
     mt = Table([[Paragraph(esc(a), st["muted"]), Paragraph(esc(b), st["body"])]
                 for a, b in meta], colWidths=[35 * mm, 200 * mm])
     story += [mt, Spacer(1, 4 * mm), Paragraph("1 · Summary", st["h2"])]
@@ -231,6 +233,20 @@ def _render_pdf(r: Report) -> bytes:
                           p.material + (" (default)" if p.assumed else ""), f"{p.k_xy:g}",
                           f"{p.k_z:g}", p.source] for p in r.stackup],
                         widths=[30 * mm, 22 * mm, 16 * mm, 40 * mm, 18 * mm, 18 * mm, None]))
+    if r.design_files:
+        story.append(Paragraph("Design files", st["h3"]))
+        story.append(Paragraph(
+            "The files this report was made from. The design fingerprint is a SHA-256 over "
+            "their names and contents, the setup fingerprint one over the conditions, part "
+            "powers and models, stackup and materials in the project file: a report matches "
+            "a design when both do.", st["muted"]))
+        story.append(_table(["File", "Modified", "Size (bytes)", "SHA-256"],
+                            [[f["name"], f["modified"], f"{f['size']:,}", f["sha256"]]
+                             for f in r.design_files],
+                            widths=[80 * mm, 30 * mm, 24 * mm, None]))
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph(f"Design fingerprint {esc(r.design_hash)}<br/>"
+                               f"Setup fingerprint {esc(r.setup_hash)}", st["muted"]))
 
     story.append(Paragraph(f"{n + 1} · Checklist", st["h2"]))
     if r.gaps:
@@ -251,6 +267,16 @@ def _render_pdf(r: Report) -> bytes:
     story.append(Spacer(1, 3 * mm))
     story.append(Paragraph("FYTA is a design-aid tool. Treat its results as guidance and "
                            "validate against measurement.", st["muted"]))
+    # The sign-off lines, as the HTML report ends with.
+    third = (page_w - 28 * mm) / 3
+    sign = Table([["", "", ""], [Paragraph(t, st["muted"])
+                                for t in ("Prepared", "Reviewed", "Approved")]],
+                 colWidths=[third] * 3, rowHeights=[12 * mm, None])
+    sign.setStyle(TableStyle([("LINEBELOW", (i, 0), (i, 0), 0.8, colors.black)
+                              for i in range(3)]
+                             + [("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 12)]))
+    story.append(KeepTogether([Spacer(1, 6 * mm), sign]))
 
     def footer(canvas, doc_) -> None:
         canvas.saveState()

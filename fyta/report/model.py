@@ -23,10 +23,21 @@ def severity_of(status: str) -> str:
 
 @dataclass
 class ReportSettings:
+    """What the user chose for a design's reports; kept in its project file."""
     author: str = ""
     revision: str = ""
     #: Draw a temperature map of every copper layer (one figure each).
     figures: bool = True
+    #: ``"html"``, ``"pdf"`` or ``"both"`` (fyta.report.files.FORMATS).
+    fmt: str = "html"
+    #: Also write the numbers beside the report, as ``<name>.json``.
+    json: bool = False
+    #: The folder reports are saved in, as fyta.report.files.folder_setting
+    #: keeps it; empty is ``Reports`` beside the design.
+    folder: str = ""
+    #: The viewer's choices: include the scenarios, open the report when done.
+    scenarios: bool = True
+    open_after: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -34,8 +45,13 @@ class ReportSettings:
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> ReportSettings:
         d = d or {}
+        fmt = str(d.get("fmt", "html")).lower()
         return cls(author=str(d.get("author", "")), revision=str(d.get("revision", "")),
-                   figures=bool(d.get("figures", True)))
+                   figures=bool(d.get("figures", True)),
+                   fmt=fmt if fmt in ("html", "pdf", "both") else "html",
+                   json=bool(d.get("json", False)), folder=str(d.get("folder") or ""),
+                   scenarios=bool(d.get("scenarios", True)),
+                   open_after=bool(d.get("open_after", True)))
 
 
 @dataclass
@@ -66,7 +82,9 @@ class Figure:
 @dataclass
 class Report:
     project_name: str
-    design_path: str
+    #: The design's file name. Not its path: a report is passed round, and
+    #: the folder it had on one machine means nothing on another.
+    design_file: str
     tool: str
     variant: str
     generated: str
@@ -102,6 +120,19 @@ class Report:
     #: ``(distance, temperature)`` it is shown in (fyta.display_units): the
     #: units in use when it was built. Its numbers stay SI.
     units: tuple[str, str] = ("metric", "C")
+    #: SHA-256 of the design's files and of the setup (fyta.report.files):
+    #: what this report is of, wherever the design is kept.
+    design_hash: str = ""
+    setup_hash: str = ""
+    #: Each design file: ``{"name", "sha256", "modified", "size"}``.
+    design_files: list[dict] = field(default_factory=list)
+
+    def fingerprint(self) -> str:
+        """``design 3fa9c2d1e07b · setup 91ab04c7d2e5``, as the header shows it."""
+        from fyta.report.files import SHORT
+        if not self.design_hash:
+            return ""
+        return (f"design {self.design_hash[:SHORT]} · setup {self.setup_hash[:SHORT]}")
 
     def count(self, severity: str) -> int:
         return sum(1 for f in self.findings if f.severity == severity)

@@ -189,7 +189,24 @@ def test_enter_power_and_run(window, design):
     assert bar.parent() is w.view.viewer and bar.isVisible()
     assert bar.y() + bar.height() <= w.view.viewer.height()
     rows = w.view.legend_rows()
-    assert [r.key for r in rows][:1] == ["star"] and len(rows) == 2
+    # Star, power, U1's status; the sandbox's two vias last.
+    assert [r.key for r in rows][:2] == ["star", "power"] and len(rows) == 4
+    assert rows[-1].key == "vias"
+    assert rows[0].symbol == "flame" and rows[0].label == "Hottest point"
+    # Power dissipation: a red up triangle on U1, its watts on hover.
+    from fyta.viewer.board_view import LEGEND_POWER, MODE_HTC
+    keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
+    assert keyed[LEGEND_POWER][0] == ["U1"]
+    u1 = w.view.part_bodies["U1"][1].centroid
+    assert "dissipates 0.75 W" in w.view.heat_at(u1.x, u1.y, "U1")
+    assert any(g.symbol == "tri_up" for g in w.view.viewer._markers)
+    w.view.viewer.legendRowClicked.emit(LEGEND_POWER)
+    assert not w.view.role_markers()
+    w.view.viewer.legendRowClicked.emit(LEGEND_POWER)
+    # The star where the peak is not a heat: the coefficient view.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_HTC))
+    assert w.view.peak_symbol() == "star" and not w.view.legend_rows()[0].symbol
+    w.mode_combo.setCurrentIndex(0)
     w.view.viewer.legendRowClicked.emit("star")
     assert "star" in w.view.hidden_legend and w.view.legend_rows()[0].hidden
     w.view.viewer.legendRowClicked.emit("star")
@@ -207,7 +224,7 @@ def test_enter_power_and_run(window, design):
     w._cycle_mode(+1)
     assert w.mode_combo.currentIndex() == 0
     assert {sc.key().toString() for sc in w._shortcuts} >= {"M", "Shift+M"}
-    # Relief (FYPA's): Z from 2D goes to 3D with per-layer relief; the star
+    # Relief (FYPA's): Z from 2D goes to 3D with per-layer relief; the flame
     # sits on the surface at the top of the colour scale.
     gl = w.view.viewer
     assert not w.relief_row.isVisible()
@@ -219,7 +236,7 @@ def test_enter_power_and_run(window, design):
     assert span > 0.0 and w.view.relief_active()
     x0, y0, x1, y1 = w.view.outline.bounds
     assert span == pytest.approx(0.25 * max(x1 - x0, y1 - y0))
-    star_z = float(gl._markers[0].zs[0])
+    star_z = float(next(g for g in gl._markers if g.symbol == "flame").zs[0])
     assert star_z == pytest.approx(span)          # top layer, hottest = scale top
     # The board edge rides the surface all round: each end lifted by its
     # node's value, none dropped to the layer plane (sampling at the
@@ -581,6 +598,48 @@ def test_report_from_window(window, tmp_path):
     assert "U1" in html and "Temperature maps" in html
     pdf = write_report(rep, tmp_path / "r.pdf")[0]
     assert pdf.read_bytes()[:4] == b"%PDF"
+
+
+def test_report_dialog_and_background_build(window, tmp_path):
+    """Reports > Generate Report…: the dialog's choices, the standard name it
+    offers, the build off the GUI thread, both formats, and the choices (the
+    folder among them) kept in the project file for the next report."""
+    from fyta.report import ReportSettings
+    from fyta.report import files as rf
+    from fyta.viewer.report_dialog import ReportDialog, generate_report
+    w = window
+    dlg = ReportDialog(ReportSettings(), w.design, w)
+    dlg.author.setText(" A. N. Other ")
+    dlg.revision.setText("B")
+    dlg.fmt.setCurrentIndex(dlg.fmt.findData("both"))
+    dlg.open_after.setChecked(False)
+    s = dlg.chosen()
+    assert (s.author, s.revision, s.fmt, s.open_after) == ("A. N. Other", "B", "both", False)
+    # It says where the report will go: Reports beside the design, named for
+    # the board, the tool, the revision and the day.
+    assert f"{w.design.stem}_FYTA_RevB_" in dlg.where.text()
+    assert str(w.design.parent / "Reports") in dlg.where.text()
+    dlg.deleteLater()
+
+    out = tmp_path / "kept" / rf.report_file_name(w.design.stem, "B", "html")
+    job = generate_report(w, out, s)
+    assert job is not None and w._report_job is job
+    assert generate_report(w, out, s) is None           # one at a time
+    assert job.wait(120000) and not job.error
+    assert w._report_job is None
+    assert [p.suffix for p in job.written] == [".html", ".pdf"]
+    assert all(p.is_file() and p.parent == out.parent for p in job.written)
+    assert w.last_report == out
+    html = out.read_text(encoding="utf-8")
+    assert "A. N. Other" in html and "Fingerprint" in html
+    assert str(w.design.parent) not in html
+    # Remembered, on disk too: the next report starts in the same folder.
+    from fyta.project_file import load_beside
+    kept = ReportSettings.from_dict(load_beside(w.design).report_settings)
+    assert (kept.author, kept.revision, kept.fmt) == ("A. N. Other", "B", "both")
+    assert rf.report_dir(w.design, kept.folder) == out.parent
+    assert rf.default_report_path(w.design, "B", "both", kept.folder).name == \
+        out.with_name(out.stem + "_2.html").name
 
 
 def test_units_setting(window):
@@ -1056,6 +1115,7 @@ def test_heatsink_and_air_conditions(window):
     w._on_parts_changed()
     r = _row(w.parts_tab.table, "U1")
     assert "rated θSA 8" in w.parts_tab.table.item(r, w.parts_tab.C_HS).text()
+    assert w.view.heatsink_parts == {"U1": ()}
 
     c = w.conditions_tab
     c.h_mode.setCurrentIndex(c.h_mode.findData("forced"))
@@ -1082,6 +1142,15 @@ def test_heatsink_and_air_conditions(window):
     pos, owner = w.view.body_triangles(1.0)
     assert len(pos) and owner.max() == len(w.view.drawn_solids()) - 1
     w.view.three_d = False
+    # The heatsink's marker at its placed centre, and its heat on hover.
+    from fyta.viewer.board_view import LEGEND_HEATSINK
+    keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
+    sp = a.info.sink_places["U1"]
+    assert keyed[LEGEND_HEATSINK][0] == ["U1"]
+    assert tuple(keyed[LEGEND_HEATSINK][1][0]) == pytest.approx((sp.cx, sp.cy))
+    assert LEGEND_HEATSINK in [r.key for r in w.view.legend_rows()]
+    u1 = w.view.part_bodies["U1"][1].centroid
+    assert any(s.startswith("to heatsink ") for s in w.view.heat_at(u1.x, u1.y, "U1"))
 
     # The air temperature view and the flow arrows.
     import numpy as np
@@ -1089,6 +1158,7 @@ def test_heatsink_and_air_conditions(window):
     from fyta.viewer.board_view import LEGEND_FLOW, MODE_AIR
     w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_AIR))
     assert w.view.mode == MODE_AIR
+    assert w.view.peak_symbol() == "flame"           # the warmest air
     air = w.view.field(MODE_AIR)
     assert np.allclose(air[0], a.result.air_c["top"])
     assert air[0].max() > a.result.ambient_c
@@ -1126,9 +1196,12 @@ def test_coefficient_view_contacts_particles_and_box(window):
     w.project.parts.setdefault("U1", {})["power_w"] = 0.75
     w.project.thermal_settings = {**saved, "mesh_max_area_mm2": 4.0, "h_mode": "forced",
                                   "air_speed_m_s": 1.0, "air_heating": True,
-                                  "air_mixing_mm": 1.0, "wakes": True, "enclosure": True}
+                                  "air_mixing_mm": 1.0, "wakes": True, "enclosure": True,
+                                  "box_standoff_mm": 6.0}
     w.conditions_tab.fill()
     assert w.conditions_tab.enclosure.isChecked() and w.conditions_tab.wakes.isChecked()
+    assert w.conditions_tab.box_standoff.isEnabled()
+    assert w.conditions_tab.settings().box_standoff_mm == pytest.approx(6.0)
     # A contact dragged out in editor mode lands in the settings.
     ed = w.editor
     ed.set_active(True)
@@ -1157,6 +1230,13 @@ def test_coefficient_view_contacts_particles_and_box(window):
     assert np.allclose(h[0], a.result.h_nodes["top"]) and h[0].max() > 0
     rows = [r.key for r in w.view.legend_rows()]
     assert LEGEND_CONTACT in rows
+    # Each contact's heat, adding up to the routes' totals; read on hover.
+    taken = a.result.contacts_w
+    assert taken and sum(taken.values()) == pytest.approx(
+        a.result.routes_w.get("chassis contacts", 0.0)
+        + a.result.routes_w.get("fixed regions", 0.0))
+    words = w.view.heat_at(x0 + 3.5, y0 + 3.5, None)
+    assert any(s.startswith(f"chassis contact {contacts[-1]['name']} takes ") for s in words)
     # The air view's paths.
     w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_AIR))
     assert len(w.view.air_path_segments()) > 0

@@ -1,6 +1,7 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
-# e37b443; the navlib_camera import path differs, and FYTA can draw the top-left chip
-# in the bottom-right corner (set_overlay_text_right). AGPL-3.0-or-later;
+# e37b443; the navlib_camera import path differs, FYTA can draw the top-left chip
+# in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
+# marker symbol and LegendRow.symbol (both to go back to FYPA). AGPL-3.0-or-later;
 # see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -531,6 +532,10 @@ class LegendRow:
     glyph: str
     color: str
     hidden: bool = False
+    #: FYTA: a marker symbol (:meth:`GLMeshViewer._draw_symbol`) drawn in
+    #: ``color`` instead of the ``glyph`` text, for a shape with no
+    #: one-colour character (the flame).
+    symbol: str = ""
 
 
 @dataclass
@@ -607,11 +612,22 @@ _MARKER_ATTRIBS = (
 )
 _MARKER_SHAPES = {
     "o": 0, "s": 1, "d": 2, "star": 3, "tri_up": 4, "tri_down": 5,
-    "_rect": 6, "_capsule": 7, "bolt": 8, "target": 9,
+    "_rect": 6, "_capsule": 7, "bolt": 8, "target": 9, "flame": 10,
 }
 # Farthest the glyph reaches from its centre, in units of r (square
 # corners; the bolt's top corners sit at (+/-0.5, -1)).
-_MARKER_SHAPE_REACH = {1: 1.415, 8: 1.12}
+_MARKER_SHAPE_REACH = {1: 1.415, 8: 1.12, 10: 1.01}
+# FYTA: a flame (the hottest point), normalised to +/-1 from the marker
+# centre, y down: a rounded base, the main tongue up and a smaller one to
+# its left. One list for the shader and the QPainter path.
+_FLAME_PTS = (
+    (0.12, -1.00), (0.40, -0.56), (0.63, -0.16), (0.72, 0.22),
+    (0.66, 0.56), (0.46, 0.85), (0.20, 0.99), (0.00, 1.00),
+    (-0.22, 0.98), (-0.50, 0.82), (-0.68, 0.52), (-0.72, 0.14),
+    (-0.64, -0.26), (-0.50, -0.74), (-0.26, -0.20), (-0.08, -0.60),
+)
+_FLAME_GLSL = (f"const vec2 FLAME[{len(_FLAME_PTS)}] = vec2[{len(_FLAME_PTS)}]("
+               + ", ".join(f"vec2({x:.2f}, {y:.2f})" for x, y in _FLAME_PTS) + ");")
 
 _MARKER_VERTEX_SHADER_SRC = """
 #version 330 core
@@ -688,12 +704,14 @@ const vec2 BOLT[7] = vec2[7](vec2(-0.5, -1.0), vec2(-0.2, -0.2),
                              vec2(0.1, -0.2), vec2(0.5, -1.0),
                              vec2(0.2, 0.1), vec2(0.5, 0.1),
                              vec2(-0.2, 1.0));
+__FLAME__
 
 vec2 vtx(int shape, int i) {
     if (shape == 2) return DIAMOND[i];
     if (shape == 4) return TRI_UP[i];
     if (shape == 5) return TRI_DOWN[i];
     if (shape == 8) return BOLT[i];
+    if (shape == 10) return FLAME[i];
     // 3: 5-pointed star, outer radius 1, inner 0.4, first point up.
     float a = -1.5707963 + float(i) * 0.6283185;
     float rad = (i % 2 == 0) ? 1.0 : 0.4;
@@ -704,6 +722,7 @@ int vcount(int shape) {
     if (shape == 2) return 4;
     if (shape == 3) return 10;
     if (shape == 8) return 7;
+    if (shape == 10) return __FLAME_N__;
     return 3;
 }
 
@@ -802,7 +821,7 @@ void main() {
     if (col.a < 0.002) discard;
     frag_color = col;
 }
-"""
+""".replace("__FLAME__", _FLAME_GLSL).replace("__FLAME_N__", str(len(_FLAME_PTS)))
 
 
 def _install_default_surface_format() -> None:
@@ -5864,6 +5883,10 @@ class GLMeshViewer(QOpenGLWidget):
             painter.drawPolygon(QPolygonF([
                 QPointF(px + dx * r, py + dy * r) for dx, dy in pts
             ]))
+        elif symbol == "flame":
+            painter.drawPolygon(QPolygonF([
+                QPointF(px + dx * r, py + dy * r) for dx, dy in _FLAME_PTS
+            ]))
         elif symbol == "target":
             # Bullseye - outer filled circle in the marker's brush
             # colour, with a small contrasting centre dot stamped on
@@ -5995,10 +6018,19 @@ class GLMeshViewer(QOpenGLWidget):
 
             glyph_rect = QRectF(x + self._LEGEND_PAD_X, row_y,
                                 self._LEGEND_SWATCH_W, row_h)
-            painter.setFont(glyph_font)
-            painter.setPen(QColor(r.color))
-            painter.drawText(glyph_rect,
-                             Qt.AlignVCenter | Qt.AlignHCenter, r.glyph)
+            if r.symbol:
+                painter.save()
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(QColor(r.color)))
+                c = glyph_rect.center()
+                self._draw_symbol(painter, c.x(), c.y(), r.symbol,
+                                  min(glyph_fm.height() * 0.8, row_h - 2.0))
+                painter.restore()
+            else:
+                painter.setFont(glyph_font)
+                painter.setPen(QColor(r.color))
+                painter.drawText(glyph_rect,
+                                 Qt.AlignVCenter | Qt.AlignHCenter, r.glyph)
 
             label_rect = QRectF(
                 x + self._LEGEND_PAD_X + self._LEGEND_SWATCH_W

@@ -340,7 +340,12 @@ class TemperaturesTab(QWidget):
         for name, fh in r.face_h.items():
             lines.append(f"<b>{name} face</b>: convection {fh.h:.2f} W/m²K "
                          f"({fh.correlation}{', outside its range' if fh.extrapolated else ''}"
-                         f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K")
+                         f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K"
+                         + (f" to {du.fmt(r.surround_faces_c[name], du.TEMP)}"
+                            if name in r.surround_faces_c else ""))
+        if r.sun_w > 0:
+            lines.append(f"<b>Sun</b>: {r.sun_w:.3g} W absorbed by the board and the parts' "
+                         "tops, on top of the power dissipated.")
         for s in a.sink_rows:
             th = f", θSA {du.fmt(s.theta_sa, du.TRES, '.3g')}" if s.theta_sa is not None else ""
             lines.append(f"<b>Heatsink on {s.designator}</b>: {du.fmt(s.t_sink_c, du.TEMP)} in "

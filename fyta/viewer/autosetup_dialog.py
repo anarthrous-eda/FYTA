@@ -74,13 +74,13 @@ class AutoSetupDialog(QDialog):
         self._worker: _Worker | None = None
         lay = QVBoxLayout(self)
         intro = QLabel(
-            "FYTA reads the design's pin names to find each part's supply sinks (every rail "
+            "FYTA reads the design's pin names to find each part's supply rails (every rail "
             "it has a VCC / VDD / VS-style pin on, the voltage from the rail's name) and its "
             "regulators (input, output, switch pins). With a folder of data sheets (PDFs, "
-            "matched by part number) it takes each sink's worst-case current from the "
+            "matched by part number) it takes each rail's worst-case current from the "
             "electrical characteristics, a regulator's quiescent current and efficiency, and "
             "θJC, θJB, θJC(bottom) and Tj max from the thermal tables. A regulator's load is "
-            "the sum of the sinks on its output. Nothing changes until you Apply; values you "
+            "the sum of what its output rail supplies. Nothing changes until you Apply; values you "
             "entered by hand are kept unless you tick Replace. Values not found are left for "
             "you to enter.")
         intro.setWordWrap(True)
@@ -228,7 +228,7 @@ class AutoSetupDialog(QDialog):
             top.setToolTip(self.C_NOTE, note)
             for k in s.sinks:
                 ch = QTreeWidgetItem(top)
-                sign = "output" if k.delivers else "sink"
+                sign = "output" if k.delivers else "rail"
                 pw = k.power_w
                 ch.setText(self.C_MPN, f"{sign} {k.net}" + (f" ({k.pins})" if k.pins else ""))
                 ch.setText(self.C_ROLE, f"{_w(k.voltage_v, '.4g') or '?'} V × "

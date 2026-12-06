@@ -17,6 +17,7 @@ it. A gap the user accepts can be dismissed (kept in the project file).
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -86,7 +87,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     unsunk = [f"{p.designator}: {'; '.join(p.sink_problems)}" for p in parts
               if p.fitted and not p.excluded and p.sink_problems]
     if unsunk:
-        out.append(Gap("sinks-incomplete", HIGH, "Parts whose supply sinks are incomplete",
+        out.append(Gap("sinks-incomplete", HIGH, "Parts whose supply rails are incomplete",
                        "Their power is the sum over their supply rails, and a rail without "
                        "a voltage or a current leaves it unknown: these parts are left out "
                        "of the model until it is entered.", (BOARD, JUNCTIONS), TAB_PARTS,
@@ -165,9 +166,24 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     if settings.include_vias and (board.extract.vias or any(
             p.is_through_hole for p in board.extract.pads)):
         out.append(Gap("plating-assumed", LOW, "Via plating thickness assumed",
-                       f"Barrels are modelled with {settings.via_plating_mm * 1000:g} um "
-                       "copper walls; the design does not say.", (BOARD, JUNCTIONS),
-                       TAB_CONDITIONS, "Set the fabrication's plating on the Conditions tab."))
+                       f"Barrels are modelled with copper walls of "
+                       f"{settings.describe_plating()}; the design does not say.",
+                       (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Set the fabrication's plating on the Conditions tab."))
+        from fyta.settings import FILL_AUTO
+        from fyta.thermal.barrels import IPC4761_FILL_TYPES, fill_material
+        unnamed = sum(1 for v in board.extract.vias
+                      if int(getattr(v, "ipc4761_via_type", 0) or 0) in IPC4761_FILL_TYPES
+                      and fill_material(str(getattr(v, "fill_material", "") or "")) is None)
+        if unnamed and settings.via_fill_mode == FILL_AUTO:
+            out.append(Gap("via-fill-assumed", LOW, "Via fill material assumed",
+                           f"The design marks {unnamed} via(s) as filled without naming a "
+                           f"material FYTA knows; they are taken as {settings.via_fill}. "
+                           "Copper plated shut conducts about three times as well as an "
+                           "empty barrel, an epoxy plug hardly better.",
+                           (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                           "Choose the fill on the Conditions tab (Materials and vias), or "
+                           "name it in the design's via fill material."))
     dismissed = set(project.dismissed_gaps) if project else set()
     out = [replace(g, dismissed=g.id in dismissed) for g in out]
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}
@@ -194,6 +210,38 @@ def _spread_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[Gap
                 "hot spots it stands for do not show.", (BOARD, JUNCTIONS), TAB_PARTS,
                 "Enter the power of the warmest of those parts on the Parts tab and take "
                 "it off the spread.")]
+
+
+#: A solar absorptivity this low is a clean, light surface: dust, weathering
+#: and age raise it (Engineering ToolBox gives galvanised steel 0.65 new,
+#: 0.8 weathered), so the Checklist asks.
+LOW_SOLAR_ABSORPTIVITY = 0.3
+
+
+def _sun_gaps(settings: ThermalSettings) -> list[Gap]:
+    """The sun held at its peak, and a kind absorptivity."""
+    out: list[Gap] = []
+    if not settings.sun:
+        return out
+    boxed = settings.enclosure
+    alpha = settings.box_absorptivity if boxed else settings.solar_absorptivity
+    out.append(Gap("sun-steady", LOW, "The sun is held at its peak",
+                   "FYTA solves the steady state, so the sun given is taken as shining for "
+                   "ever: conservative for a box or board whose mass would ride through a "
+                   "peak, right for one in the sun for hours. "
+                   + ("The box's walls take it as one temperature (fair for metal, "
+                      "optimistic for the sunlit wall of a plastic box)."
+                      if boxed else "Heatsinks, part sides and edges take none of it, and "
+                      "nothing shades anything."), (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                   "Use the irradiance and absorptivity the product will really see."))
+    if alpha < LOW_SOLAR_ABSORPTIVITY:
+        out.append(Gap("sun-light-finish", LOW, "A light finish in the sun",
+                       f"The {'box' if boxed else 'board'}'s solar absorptivity is "
+                       f"{alpha:g}: a clean, light surface. Dust and weathering raise it, and "
+                       "the temperature with it.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Check the answer at a higher absorptivity (a scenario) if the "
+                       "product lives outdoors."))
+    return out
 
 
 def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> list[Gap]:
@@ -273,6 +321,8 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                        "takes it as well mixed, and leaves out heat through mounts and "
                        "cables.", (BOARD, JUNCTIONS), TAB_CONDITIONS,
                        "Check against a measurement of the box's inside air if it matters."))
+        out.extend(_box_gaps(board, parts, settings))
+    out.extend(_sun_gaps(settings))
     if forced and settings.air_heating is False and sum(1 for p in parts if p.dissipates) > 1:
         out.append(Gap("air-not-warming", LOW, "Moving air does not warm along the board",
                        "Every part sees air at the ambient temperature; in a box or a card "
@@ -280,6 +330,89 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                        (BOARD, JUNCTIONS), TAB_CONDITIONS,
                        "Tick 'Air warms along the board' and give the channel height."))
     return out
+
+
+def _part_heights(board, parts: list[ResolvedPart]) -> tuple[float, float]:
+    """The tallest part on the top and on the bottom, mm above its face, with
+    a heatsink of entered shape on it. Only heights the design or the Parts
+    tab give: no 3D model is read, so a part known by its model alone counts
+    as flat."""
+    from fyta.heatsinks import KIND_RATED, MOUNT_BOARD
+    index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
+    drawn: dict[int, float] = {}
+    for b in board.extract.component_bodies:
+        if b.z_top_mm > 0:
+            drawn[b.component_index] = max(drawn.get(b.component_index, 0.0), b.z_top_mm)
+    top = bottom = 0.0
+    for p in parts:
+        if not p.fitted:
+            continue
+        h = drawn.get(index.get(p.designator, -1), 0.0)
+        if not h and p.body_height_mm:
+            h = (p.standoff_mm or 0.0) + p.body_height_mm
+        hs = p.heatsink
+        if hs is not None and hs.kind != KIND_RATED and not hs.problems():
+            h = max(h, hs.height_mm) if hs.mount == MOUNT_BOARD else h + hs.height_mm
+        if str(p.side).upper().startswith("B"):
+            bottom = max(bottom, h)
+        else:
+            top = max(top, h)
+    return top, bottom
+
+
+def _box_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> list[Gap]:
+    """The box against the board: too small for it, or a wall close to it."""
+    import shapely
+
+    from fyta import display_units as du
+    from fyta.enclosure import TIGHT_GAP_MM, box_fit
+    pts = [(p.x, p.y) for p in board.extract.board_outline]
+    if len(pts) < 3:
+        return []
+    # The board's own length and width, however it is turned in the design.
+    rect = shapely.MultiPoint(pts).minimum_rotated_rectangle
+    if rect.geom_type != "Polygon":
+        return []
+    (x0, y0), (x1, y1), (x2, y2) = list(rect.exterior.coords)[:3]
+    sides = (math.hypot(x1 - x0, y1 - y0), math.hypot(x2 - x1, y2 - y1))
+    top, bottom = _part_heights(board, parts)
+    fit = box_fit(settings, sides, board.stackup.total_thickness_mm, top, bottom)
+
+    def mm(v: float) -> str:
+        return du.fmt_g(round(v, 2), du.LENGTH_BIG)
+
+    standoff = settings.box_standoff_mm
+    if not fit.fits:
+        standing = settings.orientation == "vertical"
+        on = f" on its {mm(standoff)} standoff" if standoff > 0 else ""
+        under = (f" The parts under the board are {mm(bottom)} tall, more than the standoff."
+                 if 0 < standoff < bottom else "")
+        return [Gap("box-too-small", HIGH, "The board does not fit in the box",
+                    f"Inside its walls the box is {du.fmt_dims(fit.inside_mm)}; the board, "
+                    f"{'standing up' if standing else 'lying flat'}, is "
+                    f"{du.fmt_dims(fit.needs_mm[:2])} and {mm(fit.needs_mm[2])} through "
+                    f"with its tallest parts{on}.{under} The box's air is worked out from "
+                    "walls the real box cannot have, so every temperature is off.",
+                    (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                    "Enter the box's own outside size, wall and standoff, and check the "
+                    "board's orientation.")]
+    if fit.tight and settings.h_mode == "natural":
+        if fit.gaps_mm is not None:
+            where = (f"The board's bottom face is {mm(fit.gaps_mm[1])} from the wall it "
+                     f"looks at (its standoff), its top face {mm(fit.gaps_mm[0])}. ")
+        else:
+            where = (f"The board's faces and the walls they look at have {mm(fit.free_mm)} "
+                     f"of air between them in all: {mm(fit.free_mm / 2)} a side at best "
+                     "(no standoff is given). ")
+        return [Gap("box-tight", LOW, "A box wall is close to the board",
+                    f"{where}"
+                    "FYTA takes the board's convection as in open air; in a gap under about "
+                    f"{mm(TIGHT_GAP_MM)} the air hardly circulates, so that face loses less "
+                    "heat and the board runs warmer than computed.",
+                    (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                    "Treat the temperatures as optimistic, or set the faces' coefficients "
+                    "yourself (Fixed coefficients).")]
+    return []
 
 
 def open_gaps(gaps: Iterable[Gap]) -> list[Gap]:

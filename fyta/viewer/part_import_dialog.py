@@ -201,7 +201,7 @@ class PartImportDialog(QDialog):
         self.power_from.addItem("Its rails (the total is checked against them)", pd.POWER_AUTO)
         self.power_from.addItem("The total power column", pd.POWER_TOTAL)
         self.power_from.setToolTip(
-            "The sheet has a total and rails. Its rails: the part gets supply sinks and "
+            "The sheet has a total and rails. Its rails: the part gets supply rails and "
             "the review flags a total that disagrees with their sum. The total: the part "
             "gets the one figure and the rails are not imported.")
         self.power_from.activated.connect(self._on_power_from)
@@ -626,11 +626,11 @@ class PartImportDialog(QDialog):
             "design's or the library's applies again.")
         self.blank_clears.toggled.connect(lambda _on: self._replan())
         opts.addWidget(self.blank_clears)
-        self.replace_sinks = QCheckBox("Replace each part's sinks with the sheet's rails")
+        self.replace_sinks = QCheckBox("Replace each part's rails with the sheet's")
         self.replace_sinks.setToolTip(
-            "Off: the sheet's rails are merged into the part's supply sinks by net (a "
-            "sink the sheet does not name is kept). On: the part's sinks become exactly "
-            "the sheet's rails.")
+            "Off: the sheet's rails are merged into the part's supply rails by net (a "
+            "rail the sheet does not name is kept). On: the part's rails become exactly "
+            "the sheet's.")
         opts.addWidget(self.replace_sinks)
         opts.addStretch(1)
         lay.addLayout(opts)

@@ -81,11 +81,14 @@ def _findings(a: an.Analysis, gaps) -> list[Finding]:
 
 def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=None,
                  settings: ReportSettings | None = None, progress=None,
-                 with_scenarios: bool = False, scenario_results=None) -> Report:
+                 with_scenarios: bool = False, scenario_results=None,
+                 cancelled=None) -> Report:
     """The report of *board* with *project*'s setup. Solves the board unless
     a current *analysis* is given. *scenario_results*
     (:class:`fyta.scenarios.ScenarioResult`) are included as given;
-    *with_scenarios* solves the project's saved scenarios instead."""
+    *with_scenarios* solves the project's saved scenarios instead.
+    *cancelled* is asked between the solver's steps
+    (:class:`fyta.analysis.Cancelled` is raised when it says yes)."""
     from fyta import __version__
     from fyta.checklist import find_gaps
     from fyta.importers.altium.extract import STACK_PLY_COPPER
@@ -103,11 +106,12 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                                       progress=progress).shapes
     if analysis is None:
         assert shapes is not None
-        analysis = an.run_analysis(board, shapes, project, progress=progress)
+        analysis = an.run_analysis(board, shapes, project, progress=progress,
+                                   cancelled=cancelled)
     if scenario_results is None and with_scenarios:
         from fyta.scenarios import load_scenarios, run_scenario
         scenario_results = [run_scenario(board, shapes, project, s, base=analysis,
-                                         progress=progress)
+                                         progress=progress, cancelled=cancelled)
                             for s in load_scenarios(project)]
     a = analysis
     ts: ThermalSettings = a.settings
@@ -160,9 +164,31 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
         ("Radiation", (f"emissivity {ts.emissivity:g}, surroundings "
                        f"{du.fmt_g(ts.t_surround_c, du.TEMP)}"
                        if ts.radiation else "off")),
-        ("Via plating", du.fmt_g(ts.via_plating_mm, du.THIN) if ts.include_vias
+        ("Via plating", ts.describe_plating() if ts.include_vias
          else "vias not modelled"),
     ]
+    if ts.include_vias:
+        from fyta.settings import FILL_ALL, FILL_AUTO
+        conditions.append(("Via fill", "as the design says" if ts.via_fill_mode == FILL_AUTO
+                           else f"every via: {ts.via_fill}" if ts.via_fill_mode == FILL_ALL
+                           else "none"))
+        conditions.append(("Through-hole parts' holes",
+                           "solder-filled (leads soldered in)" if ts.pth_solder
+                           else "empty barrels"))
+    top_c, bot_c = ts.face_surround_c("top"), ts.face_surround_c("bottom")
+    if ts.radiation and abs(top_c - bot_c) > 1e-9:
+        conditions.append(("Radiates to", f"top {du.fmt(top_c, du.TEMP)}, bottom "
+                           f"{du.fmt(bot_c, du.TEMP)}"
+                           + (" (with the hot object)" if ts.hot_object else "")))
+    if ts.hot_object:
+        conditions.append(("Hot object", f"{du.fmt_g(ts.hot_object_c, du.TEMP)}, view factor "
+                           f"top {ts.hot_view_top:g}, bottom {ts.hot_view_bottom:g}"))
+    if ts.sun:
+        conditions.append(("Sun", f"on the box: lid {ts.box_sun_lid_w_m2:g}, side "
+                           f"{ts.box_sun_side_w_m2:g} W/m², absorptivity {ts.box_absorptivity:g}"
+                           if ts.enclosure else
+                           f"top {ts.sun_top_w_m2:g}, bottom {ts.sun_bottom_w_m2:g} W/m², "
+                           f"absorptivity {ts.solar_absorptivity:g}"))
     if ts.altitude_m:
         conditions.append(("Altitude", f"{ts.altitude_m:g} m"))
     if ts.h_mode == "forced" and ts.air_input == "fan":
@@ -199,8 +225,12 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
     variant = board.variant.label if board.variant is not None and board.variant.label else \
         "[No Variations]"
     path = Path(board.path)
+    from fyta.report.files import design_fingerprint, setup_fingerprint
+    if progress is not None:
+        progress("Fingerprinting the design files…")
+    design_hash, design_files = design_fingerprint(path)
     return Report(
-        project_name=path.stem, design_path=str(path), tool=board.kind.capitalize(),
+        project_name=path.stem, design_file=path.name, tool=board.kind.capitalize(),
         variant=variant, generated=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         fyta_version=__version__, settings=settings,
         board_size_mm=(x1 - x0, y1 - y0), board_area_cm2=outline.area / 100,
@@ -223,4 +253,6 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
         accuracy=list(_ACCURACY) + ([_SINK_ACCURACY] if a.sink_rows else []), figures=figures,
         scenarios=[sr.to_dict() for sr in scenario_results or ()],
         heatsinks=[s.to_dict() for s in a.sink_rows],
-        units=(du.current().distance, du.current().temperature))
+        units=(du.current().distance, du.current().temperature),
+        design_hash=design_hash, setup_hash=setup_fingerprint(project, path),
+        design_files=design_files)

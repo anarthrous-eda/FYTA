@@ -15,6 +15,7 @@ not a design.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from fyta.importers.kicad import is_kicad_path
@@ -75,3 +76,31 @@ def kicad_schematic_path(board: str | Path) -> Path:
     """The root schematic read for a KiCad board: ``<board>.kicad_sch``
     beside it (KiCad names the root sheet after the project)."""
     return Path(board).with_suffix(".kicad_sch")
+
+
+def design_source_files(path: str | Path) -> list[Path]:
+    """The files a design is read from: an Altium project and every
+    document it lists (or a lone board), or a KiCad board with its project
+    and schematic sheets beside it."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix in (".fyta", ".heta"):
+        # An imported Gerber design: its Gerber files, not the .fyta (which
+        # every setup change rewrites).
+        from fyta.importers.gerber.design import gerber_source_files
+        return sorted(gerber_source_files(p), key=lambda q: str(q).lower())
+    files = {p}
+    if suffix == ".prjpcb":
+        for ext in (".PrjPcbStructure", ".Annotation", ".PrjPcbVariants"):
+            files.add(p.with_suffix(ext))
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        for m in re.finditer(r"^\s*DocumentPath\s*=\s*(.+?)\s*$", text, re.MULTILINE):
+            files.add((p.parent / m.group(1)).resolve())
+    elif suffix in (".kicad_pcb", ".kicad_pro"):
+        board = p.with_suffix(".kicad_pcb")
+        files |= {board, p.with_suffix(".kicad_pro")}
+        files |= set(p.parent.glob("*.kicad_sch"))
+    return sorted(files, key=lambda q: str(q).lower())

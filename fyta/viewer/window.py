@@ -202,6 +202,8 @@ class FytaWindow(QMainWindow):
         self._solver: _SolveWorker | None = None
         self._stale = False
         self.last_report: Path | None = None
+        #: The report being written, if any (fyta.viewer.report_dialog.ReportJob).
+        self._report_job = None
         #: fyta.bodies.preview_bodies' cache: the parts' bodies drawn before a run.
         self._preview_body_cache: dict = {}
 
@@ -424,7 +426,7 @@ class FytaWindow(QMainWindow):
         a.addAction(self.stop_act)
         a.addSeparator()
         self.auto_act = QAction("&Auto Setup…", self)
-        self.auto_act.setToolTip("Each part's supply sinks and thermal values from the design "
+        self.auto_act.setToolTip("Each part's supply rails and thermal values from the design "
                                  "and a folder of data sheets")
         self.auto_act.triggered.connect(self.open_autosetup)
         self.auto_act.setEnabled(False)
@@ -432,7 +434,8 @@ class FytaWindow(QMainWindow):
 
         r = mb.addMenu("&Reports")
         self.report_act = QAction("&Generate Report…", self)
-        self.report_act.setToolTip("Write an HTML or PDF design report")
+        self.report_act.setToolTip("Write the design report (HTML, PDF or both) to keep "
+                                   "and share")
         self.report_act.triggered.connect(self._on_report)
         self.report_act.setEnabled(False)
         r.addAction(self.report_act)
@@ -1317,7 +1320,7 @@ class FytaWindow(QMainWindow):
         self.view.layer_index = self.layers_panel.active
         self._push_layer_style()
         self.view.set_board(board, copper.shapes, self.outline, layers,
-                            meshes=copper.layers)
+                            meshes=copper.layers, barrels=self._design_barrels())
         self.temps_tab.clear()
         self._update_scale(reset=True)
         self._resolve_parts()
@@ -1550,7 +1553,25 @@ class FytaWindow(QMainWindow):
     def _on_conditions_changed(self) -> None:
         self._save_project()
         self.stackup_tab.fill()     # the default dielectric and copper show there
+        self.view.set_barrels(self._design_barrels())   # their plating and fill
         self._mark_stale()
+
+    def _design_barrels(self) -> list:
+        """The design's vias and plated holes as the conditions now make
+        them (:func:`fyta.thermal.barrels.board_barrels`), for the board view
+        before a run."""
+        if self.board is None:
+            return []
+        from fyta.settings import ThermalSettings
+        from fyta.thermal.barrels import board_barrels
+        try:
+            settings = ThermalSettings.from_dict(
+                self.project.thermal_settings if self.project is not None else None)
+            return board_barrels(self.board, [c.layer_id for c in self.board.stackup.copper],
+                                 settings)
+        except Exception:  # noqa: BLE001 - a picture, not a result
+            log.exception("Vias for the board view")
+            return []
 
     def _on_dismissed(self) -> None:
         if self.project is not None:
@@ -1750,7 +1771,12 @@ class FytaWindow(QMainWindow):
             a, parts = self._shown_analysis()
             editing = getattr(self, "editor", None) is not None and self.editor.active
             self._update_preview_bodies(redraw=False)     # set_parts redraws
-            self.view.set_parts(an.part_outlines(self.board, parts, a, every=editing))
+            self.view.set_parts(
+                an.part_outlines(self.board, parts, a, every=editing),
+                power={p.designator: float(p.power_w) for p in parts if p.dissipates},
+                heatsinks={p.designator: tuple(getattr(p.heatsink, "also_on", None) or ())
+                           for p in parts
+                           if p.heatsink is not None and p.fitted and not p.excluded})
         else:
             self._update_preview_bodies()
 
@@ -2153,31 +2179,10 @@ class FytaWindow(QMainWindow):
     # ======================================================================
 
     def _on_report(self) -> None:
-        if self.board is None or self.project is None:
-            return
-        start = str(self.design.with_suffix(".html")) if self.design else ""
-        path, _ = QFileDialog.getSaveFileName(self, "Generate Report", start,
-                                              "HTML report (*.html);;PDF report (*.pdf)")
-        if not path:
-            return
-        from fyta.report import build_report, write_report
-        try:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            fresh = self.analysis if not self._stale else None
-            report = build_report(self.board, self.project, analysis=fresh,
-                                  shapes=self.copper.shapes if self.copper else None,
-                                  scenario_results=self.scenarios_tab.current_results())
-            written = write_report(report, Path(path))
-        except Exception as e:  # noqa: BLE001 - reported to the user
-            log.exception("Report failed")
-            QMessageBox.warning(self, "Generate Report", f"The report failed: {e}")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.last_report = written[0] if written else None
-        extra = "" if fresh is not None else (" (solved afresh: the results on screen were "
-                                              "missing or out of date)")
-        self.notify("Wrote " + ", ".join(p.name for p in written) + extra, 10000)
+        """Reports > Generate Report…: the settings, where to save, then the
+        build in the background (fyta.viewer.report_dialog)."""
+        from fyta.viewer.report_dialog import generate_report
+        generate_report(self)
 
     def _on_about(self) -> None:
         QMessageBox.about(
@@ -2219,7 +2224,10 @@ class FytaWindow(QMainWindow):
             self.spacemouse.shutdown()
         self.stop()
         self._flush_layers_save()
-        for th in (self._thread, self._solve_thread):
+        if self._report_job is not None:
+            self._report_job.worker.cancel = True
+        report_thread = self._report_job.thread if self._report_job is not None else None
+        for th in (self._thread, self._solve_thread, report_thread):
             if th is not None:
                 th.quit()
                 th.wait(5000)

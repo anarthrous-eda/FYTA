@@ -18,6 +18,23 @@ DEFAULT_DIELECTRIC = "FR-4 (generic)"
 DEFAULT_SOLDERMASK = "Soldermask (LPI)"
 DEFAULT_EMISSIVITY = "Soldermask / laminate"
 DEFAULT_PACKAGE_EMISSIVITY = "Package (moulded plastic)"
+#: What fills a plated barrel's bore (``via_fills`` in materials.json).
+FILL_EPOXY = "Non-conductive epoxy"
+FILL_PASTE = "Conductive paste (silver-coated copper epoxy)"
+FILL_SOLDER = "Solder (SAC305)"
+FILL_COPPER = "Copper (plated shut)"
+#: The fill taken for a via the design says is filled without naming a
+#: material FYTA knows: the usual one, and the one that changes least.
+DEFAULT_VIA_FILL = FILL_EPOXY
+#: Solar (short-wave) absorptivity (``solar_absorptivity`` in materials.json).
+DEFAULT_SOLAR_BOARD = "Soldermask, green"
+DEFAULT_SOLAR_PACKAGE = "Package (black moulding)"
+DEFAULT_SOLAR_BOX = "Aluminium, anodised"
+#: Peak sun used for outdoor equipment tests: MIL-STD-810 Method 505's
+#: 1120 W/m^2 ("the requirement for peak radiation intensity at 1120 W/m2
+#: has changed little over the history of the Solar Radiation test",
+#: https://nts.com/?p=4313, search snippet read 6 Dec 2026).
+SUN_PEAK_W_M2 = 1120.0
 
 
 def _data_dir() -> Path:
@@ -59,6 +76,16 @@ class Emissivity:
 
 
 @dataclass(frozen=True, slots=True)
+class ViaFill:
+    """What fills a barrel's bore. ``k`` (W/(m K)) is None for copper plated
+    shut: the board's own conductor is used."""
+    name: str
+    k: float | None
+    source: str
+    assumption: str
+
+
+@dataclass(frozen=True, slots=True)
 class Package:
     """A library package's JEDEC metrics (C/W); ``None`` where the data
     sheet gives none."""
@@ -94,6 +121,19 @@ def conductors() -> dict[str, Conductor]:
 def emissivities() -> dict[str, Emissivity]:
     return {k: Emissivity(k, float(v["value"]), v["source"], v["assumption"])
             for k, v in _load("materials.json")["emissivity"].items()}
+
+
+def solar_absorptivities() -> dict[str, Emissivity]:
+    """Solar absorptivities, as :class:`Emissivity` records (a value with
+    its source and assumption)."""
+    return {k: Emissivity(k, float(v["value"]), v["source"], v["assumption"])
+            for k, v in _load("materials.json")["solar_absorptivity"].items()}
+
+
+def via_fills() -> dict[str, ViaFill]:
+    return {k: ViaFill(k, None if v["k"] is None else float(v["k"]), v["source"],
+                       v["assumption"])
+            for k, v in _load("materials.json")["via_fills"].items()}
 
 
 def packages() -> dict[str, Package]:

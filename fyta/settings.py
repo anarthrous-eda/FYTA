@@ -35,10 +35,33 @@ SPREAD_SIDE_LABELS = {SPREAD_BY_AREA: "By part area on each side", SPREAD_HALF: 
 #: them: they are entered with the parts' power).
 SPREAD_KEYS = ("spread_power_w", "spread_region", "spread_sides")
 
-#: Plated barrel wall thickness assumed when the design gives none (mm).
-#: Assumption: 25 um is a common fabrication-drawing value; IPC-6012 class
-#: minimums were not checked.
+#: Plated barrel wall thickness assumed when the design gives none (mm), by
+#: the kind of hole: through vias and plated component holes, blind vias,
+#: buried vias, microvias. These are FYPA's defaults (fypa/altium/loader.py),
+#: which it gives as IPC-6012 Class 3's minimum average copper. Checked only
+#: against summaries of the standard, not its tables: 25 um for through
+#: holes and vias in Class 3, 20 um in Class 2
+#: (https://jlcpcb.com/blog/pcb-plating-thickness); 15 um average for buried
+#: via cores and 12 um for microvias
+#: (https://pcbi.azurewebsites.net/tech/ipcrequirementdifferences; search
+#: snippets read 6 Dec 2026). A fabricator's own figure is better.
 DEFAULT_PLATING_MM = 0.025
+DEFAULT_PLATING_BLIND_MM = 0.025
+DEFAULT_PLATING_BURIED_MM = 0.015
+DEFAULT_PLATING_MICRO_MM = 0.012
+#: The settings holding each kind's plating (the kinds are
+#: :data:`fyta.thermal.barrels.KINDS`).
+PLATING_KEYS = {"through": "via_plating_mm", "pth": "via_plating_mm",
+                "blind": "plating_blind_mm", "buried": "plating_buried_mm",
+                "micro": "plating_micro_mm"}
+#: Which vias have their bore filled: as the design says (its IPC-4761
+#: type and fill material), every via, or none.
+FILL_AUTO = "auto"
+FILL_ALL = "all"
+FILL_NONE = "none"
+FILL_MODES = (FILL_AUTO, FILL_ALL, FILL_NONE)
+FILL_MODE_LABELS = {FILL_AUTO: "As the design says", FILL_ALL: "Every via filled",
+                    FILL_NONE: "No via filled"}
 
 
 @dataclass
@@ -97,9 +120,40 @@ class ThermalSettings:
     box_wall_k: float = 167.0
     box_emissivity: float = 0.77
     box_vent_m3_h: float = 0.0
+    #: The gap between the board's bottom face and the wall it faces (the
+    #: floor, for a board lying flat): its standoffs' height. 0: not given.
+    #: It moves no temperature; the Checklist judges the box's fit with it.
+    box_standoff_mm: float = 0.0
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
+    #: The bottom face sees surroundings of its own (outdoors: the ground
+    #: under a board whose top sees the sky); ``surround_c`` is then the
+    #: top's. Only with ``surround_same`` off.
+    surround_split: bool = False
+    surround_bottom_c: float = 25.0
+    #: A hot (or cold) object in view: an engine, an oven wall, a
+    #: neighbouring card. It fills ``hot_view_top`` / ``hot_view_bottom`` of
+    #: each face's view (the view factor, 0 - 1), black, at ``hot_object_c``;
+    #: the surroundings fill the rest.
+    hot_object: bool = False
+    hot_object_c: float = 100.0
+    hot_view_top: float = 0.2
+    hot_view_bottom: float = 0.0
+    #: Sun (or a lamp) on the board: the irradiance landing on each face
+    #: (W/m^2), absorbed at ``solar_absorptivity`` (the parts' tops at the
+    #: package's). In a box the sun falls on the box instead
+    #: (``box_sun_lid_w_m2``, ``box_sun_side_w_m2``).
+    sun: bool = False
+    sun_top_w_m2: float = mt.SUN_PEAK_W_M2
+    sun_bottom_w_m2: float = 0.0
+    solar_absorptivity: float = field(
+        default_factory=lambda: mt.solar_absorptivities()[mt.DEFAULT_SOLAR_BOARD].value)
+    box_sun_lid_w_m2: float = mt.SUN_PEAK_W_M2
+    #: On one of the box's long sides (length x height).
+    box_sun_side_w_m2: float = 0.0
+    box_absorptivity: float = field(
+        default_factory=lambda: mt.solar_absorptivities()[mt.DEFAULT_SOLAR_BOX].value)
     #: Height above sea level (m): thinner air convects less.
     altitude_m: float = 0.0
     #: Chassis contacts: regions of a board face held at a temperature or
@@ -112,8 +166,23 @@ class ThermalSettings:
     #: Dielectric used for plies with no material chosen.
     dielectric: str = mt.DEFAULT_DIELECTRIC
     conductor: str = mt.DEFAULT_CONDUCTOR
+    #: Barrel wall of through vias and plated component holes (mm).
     via_plating_mm: float = DEFAULT_PLATING_MM
+    #: Barrel wall of blind vias, buried vias and microvias (mm). A project
+    #: saved before these existed takes ``via_plating_mm`` for all three.
+    plating_blind_mm: float = DEFAULT_PLATING_BLIND_MM
+    plating_buried_mm: float = DEFAULT_PLATING_BURIED_MM
+    plating_micro_mm: float = DEFAULT_PLATING_MICRO_MM
     include_vias: bool = True
+    #: One of :data:`FILL_MODES`: which vias have their bore filled.
+    via_fill_mode: str = FILL_AUTO
+    #: The fill (a :func:`fyta.thermal.materials.via_fills` name) of every
+    #: via when ``via_fill_mode`` is "all", and of a via the design says is
+    #: filled without naming a material FYTA knows.
+    via_fill: str = mt.DEFAULT_VIA_FILL
+    #: A fitted through-hole part's plated holes hold its soldered leads:
+    #: their bores are solder (off: empty tubes, as a bare board).
+    pth_solder: bool = True
     #: Join an exposed-pad package's junction to its exposed pad through
     #: theta_JC(bottom), instead of to all its pads through theta_JB.
     exposed_pad_path: bool = True
@@ -164,12 +233,31 @@ class ThermalSettings:
                             else bool(v))
                 except (TypeError, ValueError):
                     pass
+        if d and "via_plating_mm" in d:
+            # Saved when one plating served every barrel: it still does.
+            for key in ("plating_blind_mm", "plating_buried_mm", "plating_micro_mm"):
+                if key not in d:
+                    setattr(out, key, out.via_plating_mm)
+        if out.via_fill_mode not in FILL_MODES:
+            out.via_fill_mode = FILL_AUTO
+        if out.via_fill not in mt.via_fills():
+            out.via_fill = mt.DEFAULT_VIA_FILL
         if out.air_input not in AIR_INPUTS:
             out.air_input = "speed"
         if out.mesh_mode not in ("auto", "conforming", "coverage"):
             out.mesh_mode = "auto"
         if not 0 < out.spread_power_w < 1e6:    # negative, NaN or inf: none
             out.spread_power_w = 0.0
+        if not 0 < out.box_standoff_mm < 1e6:   # negative, NaN or inf: not given
+            out.box_standoff_mm = 0.0
+        for key in ("hot_view_top", "hot_view_bottom", "solar_absorptivity",
+                    "box_absorptivity"):
+            v = getattr(out, key)
+            setattr(out, key, min(max(v, 0.0), 1.0) if v == v else 0.0)
+        for key in ("sun_top_w_m2", "sun_bottom_w_m2", "box_sun_lid_w_m2",
+                    "box_sun_side_w_m2"):
+            v = getattr(out, key)
+            setattr(out, key, v if 0 <= v < 1e6 else 0.0)
         if out.spread_region not in SPREAD_REGIONS:
             out.spread_region = SPREAD_BOARD
         if out.spread_sides not in SPREAD_SIDES:
@@ -221,6 +309,23 @@ class ThermalSettings:
     def bottom_speed_m_s(self) -> float:
         return self.top_speed_m_s if self.bottom_air_same else self.air_speed_bottom_m_s
 
+    def plating_mm(self, kind: str) -> float:
+        """The barrel wall (mm) of a hole of *kind*
+        (:data:`fyta.thermal.barrels.KINDS`)."""
+        return float(getattr(self, PLATING_KEYS.get(kind, "via_plating_mm")))
+
+    def describe_plating(self) -> str:
+        """The platings in words, in the units shown: one figure when every
+        kind has the same."""
+        from fyta import display_units as du
+        t, bl, bu, mi = (self.via_plating_mm, self.plating_blind_mm, self.plating_buried_mm,
+                         self.plating_micro_mm)
+        if t == bl == bu == mi:
+            return du.fmt_g(t, du.THIN)
+        return (f"through and component holes {du.fmt_g(t, du.THIN)}, blind "
+                f"{du.fmt_g(bl, du.THIN)}, buried {du.fmt_g(bu, du.THIN)}, microvias "
+                f"{du.fmt_g(mi, du.THIN)}")
+
     def describe_spread(self) -> str:
         """The spread power in words ("" when there is none)."""
         if self.spread_power_w <= 0:
@@ -235,7 +340,76 @@ class ThermalSettings:
 
     @property
     def t_surround_c(self) -> float:
+        """The surroundings (deg C): both faces', or the top's when the
+        bottom has its own."""
         return self.ambient_c if self.surround_same else self.surround_c
+
+    @property
+    def t_surround_bottom_c(self) -> float:
+        if self.surround_same:
+            return self.ambient_c
+        return self.surround_bottom_c if self.surround_split else self.surround_c
+
+    def face_surround_c(self, face: str) -> float:
+        """What *face* ("top" / "bottom") radiates to, as one black
+        surroundings temperature (deg C): the surroundings, and the hot
+        object over its share of the view, ``T^4 = F T_obj^4 + (1 - F)
+        T_sur^4`` (exact for a small grey face in black surroundings)."""
+        from fyta.thermal.convection import KELVIN
+        t_sur = self.t_surround_c if face == "top" else self.t_surround_bottom_c
+        f = (self.hot_view_top if face == "top" else self.hot_view_bottom) \
+            if self.hot_object else 0.0
+        if f <= 0:
+            return t_sur
+        t4 = f * (self.hot_object_c + KELVIN) ** 4 + (1 - f) * (t_sur + KELVIN) ** 4
+        return t4 ** 0.25 - KELVIN
+
+    def sun_w_m2(self, face: str) -> float:
+        """The irradiance landing on board face *face* (W/m^2): none in a
+        box (the box shades it) or with the sun off."""
+        if not self.sun or self.enclosure:
+            return 0.0
+        return self.sun_top_w_m2 if face == "top" else self.sun_bottom_w_m2
+
+    def box_sun_w(self) -> float:
+        """The sun the box's walls absorb (W): on its lid and one long side."""
+        if not (self.sun and self.enclosure):
+            return 0.0
+        lid = self.box_l_mm * self.box_w_mm * 1e-6
+        side = self.box_l_mm * self.box_h_mm * 1e-6
+        return self.box_absorptivity * (self.box_sun_lid_w_m2 * lid
+                                        + self.box_sun_side_w_m2 * side)
+
+    def describe_outdoors(self) -> list[str]:
+        """The sun, split surroundings and hot object in words (for the
+        assumptions), in the units shown."""
+        from fyta import display_units as du
+        out = []
+        if not self.surround_same and self.surround_split:
+            out.append(f"The bottom face radiates to surroundings at "
+                       f"{du.fmt_g(self.surround_bottom_c, du.TEMP)} (the ground, say), the "
+                       f"top to {du.fmt_g(self.surround_c, du.TEMP)} (the sky), both black.")
+        if self.hot_object and (self.hot_view_top > 0 or self.hot_view_bottom > 0):
+            out.append(f"An object at {du.fmt_g(self.hot_object_c, du.TEMP)}, black, fills "
+                       f"{self.hot_view_top:.0%} of the top face's view and "
+                       f"{self.hot_view_bottom:.0%} of the bottom's: each face radiates to "
+                       f"{du.fmt(self.face_surround_c('top'), du.TEMP)} (top) and "
+                       f"{du.fmt(self.face_surround_c('bottom'), du.TEMP)} (bottom), the "
+                       "fourth-power mean. The parts, edges and heatsinks see their face's.")
+        if self.sun and self.enclosure:
+            out.append(f"Sun on the box: {self.box_sun_lid_w_m2:g} W/m² on its lid, "
+                       f"{self.box_sun_side_w_m2:g} W/m² on one long side, absorbed at "
+                       f"{self.box_absorptivity:g}: {self.box_sun_w():.3g} W into its walls, "
+                       "spread over them all (one wall temperature). Steady state at that sun: "
+                       "conservative, since a real box's mass and the moving sun lower the peak.")
+        elif self.sun:
+            out.append(f"Sun on the board: {self.sun_top_w_m2:g} W/m² on the top face, "
+                       f"{self.sun_bottom_w_m2:g} W/m² on the bottom, absorbed at "
+                       f"{self.solar_absorptivity:g} by the board and "
+                       f"{mt.solar_absorptivities()[mt.DEFAULT_SOLAR_PACKAGE].value:g} by the "
+                       "parts' tops; heatsinks, the parts' sides and the edges take none, and "
+                       "nothing shades anything. Steady state at that sun: conservative.")
+        return out
 
     def assumptions(self) -> list[str]:
         """What these settings take as given, in words for the report, in the
@@ -247,6 +421,7 @@ class ThermalSettings:
         else:
             out = [f"Ambient air {du.fmt_g(self.ambient_c, du.TEMP)}; surroundings for "
                    f"radiation at {du.fmt_g(self.surround_c, du.TEMP)}, black."]
+        out.extend(self.describe_outdoors())
         if self.altitude_m:
             from fyta.thermal.convection import pressure_ratio
             out.append(f"Altitude {self.altitude_m:g} m: air at {pressure_ratio(self.altitude_m):.3f}"
@@ -303,8 +478,29 @@ class ThermalSettings:
         if c is not None:
             out.append(f"Copper k {c.k:g} W/(m K) ({c.name}). {c.assumption}".strip())
         if self.include_vias:
-            out.append(f"Plated barrels {du.fmt_g(self.via_plating_mm, du.THIN)} wall (assumed); "
-                       "via fill not modelled.")
+            out.append(f"Plated barrels: {self.describe_plating()} copper wall (assumed: "
+                       "the design does not say).")
+            fill = mt.via_fills().get(self.via_fill)
+            k = ("the board's copper" if fill is None or fill.k is None
+                 else f"{fill.k:g} W/(m K)")
+            if self.via_fill_mode == FILL_ALL:
+                out.append(f"Every via's bore filled with {self.via_fill} ({k}), whatever "
+                           "the design says.")
+            elif self.via_fill_mode == FILL_NONE:
+                out.append("No via's bore filled, whatever the design says: the plated wall "
+                           "alone carries the heat.")
+            else:
+                out.append("Via fill as the design says (its IPC-4761 type and fill "
+                           "material): copper, solder and conductive paste by name; a fill "
+                           f"with no material FYTA knows is taken as {self.via_fill} ({k}). "
+                           "Tenting, plugging and capping change nothing.")
+            out.append("Plated holes of fitted through-hole parts hold soldered leads: their "
+                       "bores are taken as solder throughout (the lead itself usually "
+                       "conducts better); parts with a single pad (mounting holes, test "
+                       "points) and press-fit pins are not told apart, the first left empty."
+                       if self.pth_solder else
+                       "Plated component holes are empty tubes: the leads and solder in "
+                       "them are left out.")
         else:
             out.append("Vias left out of the model.")
         if self.exposed_pad_path:
@@ -332,6 +528,9 @@ class ThermalSettings:
         if self.enclosure:
             vent = (f", {du.fmt_g(self.box_vent_m3_h, du.FLOW)} of room air through it"
                     if self.box_vent_m3_h > 0 else ", sealed")
+            if self.box_standoff_mm > 0:
+                vent += (", the board's bottom face "
+                         f"{du.fmt_g(self.box_standoff_mm, du.LENGTH_BIG)} off its wall")
             out.append(f"In a {du.fmt_dims((self.box_l_mm, self.box_w_mm, self.box_h_mm))} box"
                        f"{vent}: its air is one temperature, its walls "
                        f"({du.fmt_g(self.box_wall_mm, du.LENGTH_BIG)}, "

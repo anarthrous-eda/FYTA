@@ -156,13 +156,16 @@ fyta/
     mesh.py             one Triangle mesh: conforming to every layer's copper, or by
                         copper share on a dense board; refined near the heat
     fem.py              the layered P1 model, faces, barrels, 2R parts, solver
+    barrels.py          vias and plated holes: kind, plating, fill -> BarrelSpec
     build.py            board + parts + settings -> ThermalModel
     convection.py, air.py  correlations and air properties (Incropera)
     materials.py        the material and package libraries (fyta/data/*.json)
     closed_form.py      reference solutions for the tests
     fypa_grid.py        FYPA's grid solver, for the cross-check test only
-  report/               HTML / PDF report (collect -> model -> html / pdf)
+  report/               HTML / PDF report (collect -> model -> html / pdf); files.py:
+                        its name, folder and the design / setup fingerprints
   viewer/               the Qt application (window, board view, tabs, launcher);
+                        report_dialog.py (Generate Report and its background build),
                         part_editor.py (editor mode), gerber_import.py (the import window),
                         layers_panel.py (FYSA's Physical layers rows)
     fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
@@ -170,6 +173,17 @@ fyta/
 
 **One compute core.** The window, `FYTA run` and the report all call
 `fyta.analysis.run_analysis`, so their numbers cannot differ.
+
+**Reports are records.** They are kept and passed round a team, so
+`report/files.py` names them `<board>_FYTA_Rev<revision>_<date>` (suffixed
+`_2`, `_3` … rather than overwrite), puts them in `Reports/` beside the design
+unless the user chose a folder (kept in the project file's `report_settings`,
+relative to the design when under it), and fingerprints what they are of: a
+SHA-256 over the design files' names and contents, and one over the project
+file's setup sections (not the viewer's, report's or scenarios' settings).
+The header shows the design's file name, never its path. The header block
+(design, tool, variant, revision, prepared by, generated, version, units,
+fingerprint) and the file naming are meant to be the same in FYPA and FYSA.
 
 **The model.** `thermal/mesh.py` meshes the board outline once, with every
 copper edge of every layer as a constraint (so a triangle is either copper
@@ -181,7 +195,14 @@ the mesh follows the outline, the vias and the hot parts' pads and bodies,
 and each triangle carries the exact share of its area that is copper on each
 layer (`mesh.coverage`, threaded per layer). Each barrel joins the layers over
 the nodes inside its drilled hole (`build.disc_weights`): a barrel at one node
-is a point contact, whose resistance grows as the mesh is refined. `thermal/fem.py` assembles
+is a point contact, whose resistance grows as the mesh is refined. A barrel's
+conductance is `k_Cu A / dz` with `A` from `thermal/barrels.py`: the plated
+wall (plating per kind: through, blind, buried, micro, component hole) plus
+the bore's fill as the copper that conducts the same (`A_bore k_fill / k_Cu`;
+fills in `fyta/data/materials.json`, `via_fills`). The fill comes from the
+via's IPC-4761 type and fill material, or a setting; a fitted through-hole
+part's holes are solder-filled. `BuildInfo.barrels` keeps the specs, in the
+model's order, for the board view (rings and 3D tubes) and the notes. `thermal/fem.py` assembles
 one sheet per copper layer (copper plus half of each neighbouring ply in the
 plane), couples neighbouring layers node by node through the plies, adds
 barrels and the two-resistor part nodes, and solves for the rise over
@@ -238,7 +259,13 @@ explicit in stable sub-steps). `Face.h_factor` carries the wakes
 With an enclosure, `analysis.run_analysis` solves the box first
 (`enclosure.box_air`: all the power through its walls and vents), then the
 board with the box's air as its ambient and the walls as its surroundings;
-margins stay against the room (`Analysis.room_c`).
+margins stay against the room (`Analysis.room_c`). The box's size only sets
+its wall area, so the Checklist compares it with the board
+(`enclosure.box_fit`): `box-too-small` when the board with its tallest parts
+does not go inside the walls, `box-tight` when a wall is within
+`TIGHT_GAP_MM` of a board face in still air. `box_standoff_mm` (the bottom
+face's gap to its wall; 0: not given) places the board for both; without it
+they take the best case.
 
 **Part bodies.** `fyta/bodies.py` resolves each part's body (`BodyShape`:
 plan outline, standoff, height, top / side / bottom areas, and the model's
@@ -270,8 +297,9 @@ mode (`viewer/part_editor.py`) uses the GL viewer's FYPA editor hooks: the
 editor look, the marquee (`editorMarqueeSelected`) to draw a part, and the
 drag signals with a hit test to move one.
 
-**Supply sinks and Auto Setup.** `PartSetup.sinks` (`fyta/parts.py`) holds a
-part's rails; `power_mode` switches between them and the single `power_w`,
+**Supply rails and Auto Setup.** `PartSetup.sinks` (`fyta/parts.py`) holds a
+part's supply rails (the class is still `Sink` and the saved key `sinks`; the
+screen says "supply rails", as "sink" there would read as a heatsink); `power_mode` switches between them and the single `power_w`,
 and `sinks_power` sums |V| × I with outputs subtracted. `PartSetup.auto` marks
 the fields Auto Setup filled (field -> the data-sheet evidence), which
 `resolve_part` reports as `FROM_DATASHEET`; editing a field removes its mark.

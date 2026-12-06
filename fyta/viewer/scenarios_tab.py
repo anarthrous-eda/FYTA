@@ -44,6 +44,8 @@ from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.parts import parse_quantity
 from fyta.scenarios import Scenario, ScenarioResult, ViaArray, run_scenario
 from fyta.settings import (
+    FILL_MODE_LABELS,
+    FILL_MODES,
     SPREAD_REGION_LABELS,
     SPREAD_REGIONS,
     SPREAD_SIDE_LABELS,
@@ -238,12 +240,32 @@ class ScenariosTab(QWidget):
             ("h_bottom", "h bottom (fixed)", spin(0, 1000, 1, 1, " W/m²K")),
             ("radiation", "Radiation", combo([("on", True), ("off", False)])),
             ("emissivity", "Emissivity", spin(0.01, 1.0, 0.05, 2, "")),
-            ("via_plating_mm", "Via plating", spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
+            ("via_plating_mm", "Plating, through and component holes",
+             spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
+            ("plating_blind_mm", "Plating, blind vias", spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
+            ("plating_buried_mm", "Plating, buried vias",
+             spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
+            ("plating_micro_mm", "Plating, microvias", spin(0.005, 0.1, 0.005, 3, du.LENGTH)),
+            ("via_fill_mode", "Vias filled", combo([(FILL_MODE_LABELS[m], m)
+                                                    for m in FILL_MODES])),
+            ("via_fill", "Via fill material", combo([(n, n) for n in mt.via_fills()])),
+            ("pth_solder", "Through-hole parts' holes soldered",
+             combo([("on", True), ("off", False)])),
             ("exposed_pad_path", "Exposed-pad path", combo([("on", True), ("off", False)])),
             ("flow_angle_deg", "Flow direction", spin(-360, 360, 45, 0, " °")),
             ("air_heating", "Air warms along the board", combo([("on", True), ("off", False)])),
             ("altitude_m", "Altitude", spin(-400, 11000, 500, 0, " m")),
             ("surround_c", "Surroundings", spin(-55, 300, 5, 1, du.TEMP)),
+            ("surround_bottom_c", "Surroundings, bottom (ground)",
+             spin(-55, 300, 5, 1, du.TEMP)),
+            ("sun", "Sun", combo([("on", True), ("off", False)])),
+            ("sun_top_w_m2", "Sun on the top face", spin(0, 5000, 100, 0, " W/m²")),
+            ("box_sun_lid_w_m2", "Sun on the box's lid", spin(0, 5000, 100, 0, " W/m²")),
+            ("solar_absorptivity", "Board solar absorptivity", spin(0.0, 1.0, 0.05, 2, "")),
+            ("box_absorptivity", "Box solar absorptivity", spin(0.0, 1.0, 0.05, 2, "")),
+            ("hot_object", "Hot object", combo([("on", True), ("off", False)])),
+            ("hot_object_c", "Hot object's temperature", spin(-55, 1500, 10, 1, du.TEMP)),
+            ("hot_view_top", "Hot object's view factor, top", spin(0.0, 1.0, 0.05, 3, "")),
         ]
         for key, label, w in editors:
             self._add_condition(f, key, label, w)
@@ -342,11 +364,18 @@ class ScenariosTab(QWidget):
         self.via_pitch.setValue(1.0)
         self.via_drill = UnitSpinBox(du.LENGTH, 0.1, 2.0, 0.05, 2)
         self.via_drill.setValue(0.3)
+        self.via_fill = QComboBox()
+        self.via_fill.addItem("empty", "")
+        for name in mt.via_fills():
+            self.via_fill.addItem(name, name)
+        self.via_fill.setToolTip("What fills the added vias' bores: nothing (the plated wall "
+                                 "alone), or a fill. Copper plated shut about triples a "
+                                 "0.3 mm via's conduction")
         add = QPushButton("Add")
         add.clicked.connect(self._add_vias)
         for w in (QLabel("part"), self.via_part, QLabel("rows"), self.via_rows,
                   QLabel("cols"), self.via_cols, QLabel("pitch"), self.via_pitch,
-                  QLabel("drill"), self.via_drill, add):
+                  QLabel("drill"), self.via_drill, QLabel("fill"), self.via_fill, add):
             row.addWidget(w)
         row.addStretch(1)
         v.addLayout(row)
@@ -610,11 +639,25 @@ class ScenariosTab(QWidget):
             else:  # pragma: no cover
                 continue
             s.conditions[key] = value
-        # Surroundings of their own need the switch that says so.
-        if "surround_c" in s.conditions:
+        # Surroundings of their own need the switches that say so.
+        if "surround_c" in s.conditions or "surround_bottom_c" in s.conditions:
             s.conditions["surround_same"] = False
         else:
             s.conditions.pop("surround_same", None)
+        if "surround_bottom_c" in s.conditions:
+            s.conditions["surround_split"] = True
+        else:
+            s.conditions.pop("surround_split", None)
+        # So does a figure for the sun or the hot object, unless the
+        # scenario says on or off itself.
+        for switch, keys in (("sun", ("sun_top_w_m2", "box_sun_lid_w_m2")),
+                             ("hot_object", ("hot_object_c", "hot_view_top"))):
+            if switch not in self.cond or self.cond[switch][0].isChecked():
+                continue
+            if any(k in s.conditions for k in keys):
+                s.conditions[switch] = True
+            else:
+                s.conditions.pop(switch, None)
         self._save(s)
 
     def _on_scale(self, v: float) -> None:
@@ -706,7 +749,8 @@ class ScenariosTab(QWidget):
             self.notify("Give a part a power first: vias go under a part.")
             return
         self.add_vias(ViaArray(des, self.via_rows.value(), self.via_cols.value(),
-                               self.via_pitch.value(), self.via_drill.value()))
+                               self.via_pitch.value(), self.via_drill.value(),
+                               str(self.via_fill.currentData() or "")))
 
     def _remove_vias(self) -> None:
         s = self.current()

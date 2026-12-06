@@ -125,6 +125,70 @@
       "assumption": "Band value used as total hemispherical."
     }
   },
+  "via_fills": {
+    "Non-conductive epoxy": {
+      "k": 0.6,
+      "source": "San-Ei Kagaku PHP-900 IR-10FE hole-plugging resin, 0.642 W/(m K) by laser flash, the maker's figure as listed in Umicore's material data base, https://mds.umicore.com/en/api/fw/file/44e53a2fa210f6899d1d3cd30c7add58c437e807; Taiyo THP-100DX1 0.58 in Table 6 of https://pmc.ncbi.nlm.nih.gov/articles/PMC7340094/table/T6 (search snippets read 6 Dec 2026; the makers' own data sheets were not read)",
+      "assumption": "Rounded to 0.6. Trade articles give 0.25 for unnamed non-conductive fills. Next to the plated wall it hardly matters: it adds well under 1 % to a via's conductance."
+    },
+    "Conductive paste (silver-coated copper epoxy)": {
+      "k": 3.5,
+      "source": "DuPont CB100 via plug paste, 3.5 W/(m K), in Table 6 of https://pmc.ncbi.nlm.nih.gov/articles/PMC7340094/table/T6 (a modelling paper's material table; search snippet read 6 Dec 2026; DuPont's data sheet was not read)",
+      "assumption": "The low end of the 3.5 - 15 W/(m K) that https://www.pcbdirectory.com/community/what-is-via-filling gives for conductive epoxy fills. Use the paste's own data sheet where known."
+    },
+    "Solder (SAC305)": {
+      "k": 58.7,
+      "source": "MG Chemicals 4900 series (SAC305) technical data sheet, 'typical literature values for SAC305 alloys': 58.7 W/(m K), https://assets.tequipment.net/assets/1/26/MG_Chemicals_4925-4926_Data_Sheet.pdf (search snippet read 6 Dec 2026)",
+      "assumption": "Indium gives 61 W/(m K) for its Sn-3Ag-0.5Cu preforms. Tin-lead (Sn63) solder is about 50."
+    },
+    "Copper (plated shut)": {
+      "k": null,
+      "source": "The conductor chosen for the board's copper (Conditions tab): the same electroplated copper as the barrel's wall.",
+      "assumption": "A solid copper plug with no voids or dimple; copper-filled microvias and plated-shut small vias."
+    }
+  },
+  "solar_absorptivity": {
+    "Soldermask, green": {
+      "value": 0.85,
+      "source": "No measured solar absorptance of LPI soldermask was found (searched 6 Dec 2026). Engineering ToolBox, 'Absorbed solar radiation', gives 0.80 - 0.90 for dark blue to black surfaces, https://engineeringtoolbox.com/solar-radiation-absorbed-materials-d_1568.html (search snippet read 6 Dec 2026).",
+      "assumption": "Assumed: the usual dark green mask taken near the dark-surface band. Black mask is higher (about 0.95), white mask much lower."
+    },
+    "Package (black moulding)": {
+      "value": 0.95,
+      "source": "Engineering ToolBox, 'Surface radiation absorptivity', black matte 0.95, https://www.engineeringtoolbox.com/radiation-surface-absorptivity-d_1805.html (search snippet read 6 Dec 2026).",
+      "assumption": "Carbon-black epoxy moulding compound taken as a black matte surface."
+    },
+    "Black paint, matte": {
+      "value": 0.95,
+      "source": "Engineering ToolBox, 'Surface radiation absorptivity', black matte 0.95, https://www.engineeringtoolbox.com/radiation-surface-absorptivity-d_1805.html (search snippet read 6 Dec 2026).",
+      "assumption": "A Penn State course table gives 0.94 for carbon black in acrylic binder."
+    },
+    "White paint": {
+      "value": 0.3,
+      "source": "Engineering ToolBox, 'Surface radiation absorptivity', white paint 0.25 - 0.4, https://www.engineeringtoolbox.com/radiation-surface-absorptivity-d_1805.html (search snippet read 6 Dec 2026).",
+      "assumption": "Mid value for ordinary white paint, clean. Thermal-control zinc-oxide whites reach 0.12 - 0.18 (Penn State EME 811, 'Radiation characteristics of opaque materials', https://courses.ems.psu.edu/eme811/book/export/html/7); dirt and age raise it."
+    },
+    "Aluminium, anodised": {
+      "value": 0.14,
+      "source": "Engineering ToolBox, 'Surface radiation absorptivity', anodized aluminum 0.14, https://www.engineeringtoolbox.com/radiation-surface-absorptivity-d_1805.html; Penn State EME 811 gives 0.12 - 0.16, https://courses.ems.psu.edu/eme811/book/export/html/7 (search snippets read 6 Dec 2026).",
+      "assumption": "Clear anodising, clean. Coloured anodising absorbs more; dust and weathering raise it."
+    },
+    "Aluminium, black anodised": {
+      "value": 0.9,
+      "source": "No measured value found. Engineering ToolBox, 'Absorbed solar radiation', 0.80 - 0.90 for dark blue to black surfaces, https://engineeringtoolbox.com/solar-radiation-absorbed-materials-d_1568.html (search snippet read 6 Dec 2026).",
+      "assumption": "Assumed: the top of the dark-surface band."
+    },
+    "Aluminium, polished": {
+      "value": 0.3,
+      "source": "Engineering ToolBox, 'Absorbed solar radiation', polished aluminium 0.30, https://engineeringtoolbox.com/solar-radiation-absorbed-materials-d_1568.html; its 'Surface radiation absorptivity' page gives 0.1 - 0.4 (search snippets read 6 Dec 2026).",
+      "assumption": "Polished metal absorbs little sun but also emits little (emissivity about 0.05), so it can run hot in the sun."
+    },
+    "Galvanised steel, new": {
+      "value": 0.65,
+      "source": "Engineering ToolBox, 'Surface radiation absorptivity', galvanized steel new 0.65, weathered 0.8, https://www.engineeringtoolbox.com/radiation-surface-absorptivity-d_1805.html (search snippet read 6 Dec 2026).",
+      "assumption": "New zinc surface; take 0.8 for a weathered one."
+    }
+  },
   "interfaces": {
     "Honeywell PTM7950 (phase change)": {
       "r_k_cm2_w": 0.04,

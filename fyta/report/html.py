@@ -118,11 +118,14 @@ def _th(name: str, kind: str | None = None, num: bool = True) -> str:
 
 
 def _header(r: Report) -> str:
-    rows = [("Design", r.design_path), ("Tool", r.tool), ("Variant", r.variant),
-            ("Generated", r.generated), ("FYTA", r.fyta_version), ("Units", du.describe())]
-    if r.settings.revision:
-        rows.append(("Revision", r.settings.revision))
-    rows.append(("Prepared by", r.settings.author or "-"))
+    # The same block, in the same order, in every report (and in the PDF):
+    # what it is of, who made it and when, with what.
+    rows = [("Design", r.design_file), ("Tool", r.tool), ("Variant", r.variant),
+            ("Revision", r.settings.revision or "-"),
+            ("Prepared by", r.settings.author or "-"), ("Generated", r.generated),
+            ("FYTA", r.fyta_version), ("Units", du.describe())]
+    if r.fingerprint():
+        rows.append(("Fingerprint", r.fingerprint()))
     meta = "".join(f"<dt>{esc(k)}</dt><dd>{esc(str(v))}</dd>" for k, v in rows)
     rev = f"Rev {esc(r.settings.revision)} · " if r.settings.revision else ""
     return (f'<div class="hdr"><div><div class="kicker">FYTA · Thermal Assessment</div>'
@@ -351,7 +354,29 @@ def _setup(r: Report, n: int) -> str:
             "<thead><tr><th>Ply</th><th>Kind</th>" + _th("t", du.THIN) +
             "<th>Material</th><th class=\"num\">k in-plane (W/m·K)</th>"
             "<th class=\"num\">k through (W/m·K)</th><th>Source</th></tr></thead><tbody>"
-            + "".join(rows) + "</tbody></table></div>")
+            + "".join(rows) + "</tbody></table></div>" + _design_files(r))
+
+
+def _design_files(r: Report) -> str:
+    """What the report is of: each design file with its SHA-256, and the
+    two fingerprints the header shows the start of."""
+    if not r.design_files:
+        return ""
+    rows = "".join(
+        f'<tr><td>{esc(f["name"])}</td><td>{esc(f["modified"])}</td>'
+        f'<td class="num">{f["size"]:,}</td>'
+        f'<td class="muted" style="overflow-wrap:anywhere">{esc(f["sha256"])}</td></tr>'
+        for f in r.design_files)
+    return ("<h3>Design files</h3><p class='muted'>The files this report was made from. "
+            "The design fingerprint is a SHA-256 over their names and contents, the setup "
+            "fingerprint one over the conditions, part powers and models, stackup and "
+            "materials in the project file: a report matches a design when both do.</p>"
+            '<div class="scroll"><table><thead><tr><th>File</th><th>Modified</th>'
+            '<th class="num">Size (bytes)</th><th>SHA-256</th></tr></thead><tbody>'
+            + rows + "</tbody></table></div>"
+            f'<dl class="meta" style="margin-top:8px"><dt>Design fingerprint</dt>'
+            f'<dd>{esc(r.design_hash)}</dd><dt>Setup fingerprint</dt>'
+            f'<dd>{esc(r.setup_hash)}</dd></dl>')
 
 
 def _checklist(r: Report, n: int) -> str:
