@@ -172,6 +172,13 @@ right: power, package, θ values, Tj max, its body's height and standoff, and a
 <b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
 from the board; offset and rotate it there. A design part keeps the design's position;
 a placed part's position, size and side can be edited, or the part deleted.</li>
+<li><b>Select several parts</b> (as in FYPA): drag a box on bare board round them; a
+part is taken only when all of it is inside the box. <kbd>Shift</kbd>+drag or
+<kbd>Shift</kbd>+click adds parts, <kbd>Ctrl</kbd>+drag or <kbd>Ctrl</kbd>+click adds or
+takes them away. The panel shows the values they share (power, package, θ values, Tj max,
+body height and standoff), with <b>*</b> in a field where they differ. <i>Apply to N</i>
+writes only the fields you edit to every selected part, so typing one power gives each of
+them that power; fields left on <b>*</b> are not touched.</li>
 </ul>
 <p>Placed parts and every value are kept in the project file, never in the design.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
@@ -370,7 +377,10 @@ it where the name carries none.</p>
 (<i>Heading Names…</i>, also on the Settings tab). Case, spaces and punctuation are
 ignored. A heading can belong to one value only. A column you point at a value by hand
 has its heading added to that value's list on Apply, unless you untick <i>Remember</i>,
-so the same sheet is read by itself next time.</p>
+so the same sheet is read by itself next time. The <i>Part number</i> list is also the
+component parameters a part's number is read from in the design, top to bottom, the first
+match winning (as FYPA reads a capacitor's part number); the number shows in the Parts
+tab and the board editor's panel, where you can type your own over it.</p>
 <p><b>Review.</b> The second step shows every value against what the part has now: a
 plain value is new, <i>a → b</i> changes a value, grey is the same as now, and red could
 not be read and is left out. Double-click a value to change it; a pencil marks the ones

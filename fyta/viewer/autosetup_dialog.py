@@ -35,16 +35,17 @@ class _Worker(QObject):
     progress = Signal(float, str)
     finished = Signal(object, str)      # result, error
 
-    def __init__(self, board, folder: str) -> None:
+    def __init__(self, board, folder: str, setups=None) -> None:
         super().__init__()
         self.board, self.folder = board, folder
+        self.setups = {k: dict(v) for k, v in (setups or {}).items()}
         self.cancel = False
 
     def run(self) -> None:
         try:
             res = run_autosetup(self.board, datasheet_dir=self.folder or None,
                                 progress=lambda f, m: self.progress.emit(f, m),
-                                cancelled=lambda: self.cancel)
+                                cancelled=lambda: self.cancel, setups=self.setups)
             self.finished.emit(res, "")
         except InterruptedError:
             self.finished.emit(None, "Stopped.")
@@ -158,7 +159,8 @@ class AutoSetupDialog(QDialog):
         self.tree.clear()
         self.notes.setText("")
         thread = QThread(self)
-        worker = _Worker(self.main.board, folder)
+        worker = _Worker(self.main.board, folder,
+                         self.main.project.parts if self.main.project is not None else None)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._on_progress)

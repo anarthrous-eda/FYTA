@@ -12,13 +12,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from fyta.autosetup.pins import designator_prefix
+from fyta.parts import part_number_of, part_numbers_of
 
-# Parameter names tried, in order, for the manufacturer part number.
-_MPN_KEYS = (
-    "manufacturer part number", "manufacturer part number 1", "mpn",
-    "mfr part number", "mfr. part number", "part number", "manufacturer_pn",
-    "comment", "part name", "value",
-)
+# Tried after the part-number parameters (fyta.parts.part_number_keys) when
+# matching a data sheet only: often the part number, but a resistor's
+# "10k" too, so never shown as one.
+_MPN_FALLBACK_KEYS = ("Comment", "Value")
 _DESC_KEYS = ("description", "ds", "part description", "category", "comment")
 
 
@@ -36,6 +35,9 @@ class DesignPart:
     fitted: bool
     params: dict[str, str]
     pins: list[DesignPin] = field(default_factory=list)
+    #: The part number the user gave it (Parts tab, Import Part Data), over
+    #: its parameters'.
+    entered_part_number: str = ""
 
     @property
     def prefix(self) -> str:
@@ -51,14 +53,13 @@ class DesignPart:
 
     @property
     def mpn(self) -> str:
-        return self.param(*_MPN_KEYS)
+        return self.entered_part_number or part_number_of(self.params)
 
     @property
     def part_numbers(self) -> list[str]:
         """Every value that may be a part number, best first."""
-        out = []
-        for k in _MPN_KEYS:
-            v = self.param(k)
+        out = [self.entered_part_number] if self.entered_part_number else []
+        for v in part_numbers_of(self.params) + [self.param(k) for k in _MPN_FALLBACK_KEYS]:
             if v and v not in out:
                 out.append(v)
         return out
@@ -88,8 +89,10 @@ def _netlist_pin_names(netlist) -> dict[tuple[str, str], str]:
     return out
 
 
-def design_parts(board) -> list[DesignPart]:
-    """Every component of *board* with named pins."""
+def design_parts(board, setups=None) -> list[DesignPart]:
+    """Every component of *board* with named pins. *setups* (the project's
+    part setups) give the part numbers the user entered."""
+    setups = setups or {}
     x = board.extract
     names = _netlist_pin_names(getattr(x, "compiled_netlist", None))
     pad_names: dict[tuple[int, str], str] = {}
@@ -101,6 +104,8 @@ def design_parts(board) -> list[DesignPart]:
     out = []
     for i, c in enumerate(board.components):
         part = DesignPart(c.designator, c.footprint, c.fitted, dict(c.parameters))
+        entered = (setups.get(c.designator) or {}).get("part_number")
+        part.entered_part_number = str(entered or "").strip()
         for p in c.pins:
             key = p.designator.upper()
             name = (names.get((c.designator.upper(), key))

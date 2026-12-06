@@ -257,6 +257,26 @@ def test_an_exported_table_read_back_changes_nothing():
     assert pd.apply(setups, plan) == (setups, 0)
 
 
+def test_part_number_column_is_imported():
+    setups = {"U2": {"part_number": "OLD-1"}, "U3": {"part_number": "SAME-1"}}
+    m, plan = _plan("Ref,MPN,Power\nU1,TPS62840DLCR,0.5\nU2,NEW-2,\nU3,SAME-1,\n", setups)
+    assert m.first(pd.PART_NUMBER) is not None and m.first(pd.PART_NUMBER).known
+    by = {p.designator: p.fields[pd.PART_NUMBER] for p in plan.parts}
+    assert by["U1"].status == pd.NEW and by["U1"].new == "TPS62840DLCR"
+    assert by["U2"].status == pd.CHANGED and by["U2"].old == "OLD-1" and by["U2"].old_user
+    assert by["U3"].status == pd.SAME
+    pd.edit_field(by["U1"], "  LM358DR ")
+    assert by["U1"].new == "LM358DR" and by["U1"].status == pd.NEW
+    out, _n = pd.apply(setups, plan)
+    assert out["U1"]["part_number"] == "LM358DR" and out["U2"] == {"part_number": "NEW-2"}
+    # The design's own part number is what a sheet's is compared with.
+    part = resolve_part("U1", "X", "top", True, {"MPN": "TPS62840DLCR"}, None)
+    data = pd.extract(parse_text("Ref,MPN\nU1,TPS62840DLCR\n"),
+                      pd.detect(parse_text("Ref,MPN\nU1,TPS62840DLCR\n")))
+    c = pd.plan(data, [part]).parts[0].fields[pd.PART_NUMBER]
+    assert c.status == pd.SAME and not c.old_user
+
+
 def test_unticked_parts_are_left():
     _m, plan = _plan("Ref,Power\nU1,0.5\nU2,0.3\n")
     plan.parts[1].ticked = False

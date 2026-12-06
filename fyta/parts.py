@@ -29,6 +29,12 @@ user would not see.
 Every resolved value carries its origin (:data:`FROM_USER` ...), so the
 Checklist and the report can say which numbers are the user's, which are
 the design's and which were guessed.
+
+A part's **part number** is the user's (typed, or from Import Part Data),
+else the first of its parameters named by :func:`part_number_keys` (as
+FYPA reads a capacitor's part number). The names are the Part number list
+of Settings > Import heading names: the same list a spreadsheet's part
+number column is found by.
 """
 from __future__ import annotations
 
@@ -190,6 +196,8 @@ class PartSetup:
     #: A heatsink on the part (:meth:`fyta.heatsinks.Heatsink.to_dict`), or
     #: ``{"kind": "none"}`` in a scenario to take the design's away.
     heatsink: dict[str, Any] | None = None
+    #: The part number, over the one its parameters give.
+    part_number: str | None = None
 
     @property
     def mode(self) -> str:
@@ -220,6 +228,7 @@ class PartSetup:
         auto = d.get("auto") or {}
         ds = d.get("datasheet")
         step = d.get("step_model")
+        pn = str(d.get("part_number") or "").strip()
 
         def vec(key: str) -> list[float]:
             try:
@@ -240,7 +249,8 @@ class PartSetup:
                    body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"),
                    heat_margin_mm=num("heat_margin_mm"),
                    heatsink=dict(d["heatsink"]) if isinstance(d.get("heatsink"), Mapping)
-                   else None)
+                   else None,
+                   part_number=pn or None)
 
     def is_empty(self) -> bool:
         return not self.to_dict()
@@ -283,6 +293,9 @@ class ResolvedPart:
     heat_margin_from: str = FROM_NONE
     #: Its heatsink (:class:`fyta.heatsinks.Heatsink`), or None.
     heatsink: Any = None
+    #: Its part number ("" = none found) and where it came from.
+    part_number: str = ""
+    part_number_from: str = FROM_NONE
 
     @property
     def two_resistor(self) -> bool:
@@ -361,6 +374,59 @@ def _param(params: Mapping[str, str], key: str) -> str | None:
     return None
 
 
+#: Parameter names a manufacturer part number is stored under, best first:
+#: FYPA's (Settings > Capacitor part number), less the spellings that read
+#: the same here (case, spaces and punctuation are ignored).
+DEFAULT_PART_NUMBER_KEYS: tuple[str, ...] = (
+    "Manufacturer Part Number", "Manufacturer Part Number 1", "Mfr Part Number", "MPN",
+    "Manufacturer_PN", "Part Number", "MFR_PN", "PN",
+    # Some Altium libraries keep the MPN here.
+    "Part Name",
+)
+_part_number_keys: tuple[str, ...] = DEFAULT_PART_NUMBER_KEYS
+#: Values that are not a part number: a library's placeholders, and an
+#: Altium ``=Parameter`` reference left unresolved.
+_NOT_A_PART_NUMBER = frozenset({"", "*", "-", "~", "?"})
+
+
+def part_number_keys() -> tuple[str, ...]:
+    """The parameter names a part number is read from, best first."""
+    return _part_number_keys
+
+
+def set_part_number_keys(keys) -> None:
+    """Use *keys* (the user's list; ``None``: the built-in one) from now on.
+    An empty list is honoured: no parameter is read as a part number."""
+    global _part_number_keys
+    _part_number_keys = (DEFAULT_PART_NUMBER_KEYS if keys is None
+                         else tuple(str(k) for k in keys if str(k).strip()))
+
+
+def _name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def part_numbers_of(params: Mapping[str, str], keys=None) -> list[str]:
+    """Every part number *params* hold under *keys* (default
+    :func:`part_number_keys`), in the keys' order, without repeats. Names
+    compare ignoring case, spaces and punctuation."""
+    by: dict[str, str] = {}
+    for k, v in params.items():
+        by.setdefault(_name_key(k), str(v).strip())
+    out: list[str] = []
+    for k in (part_number_keys() if keys is None else keys):
+        v = by.get(_name_key(k), "")
+        if v not in _NOT_A_PART_NUMBER and not v.startswith("=") and v not in out:
+            out.append(v)
+    return out
+
+
+def part_number_of(params: Mapping[str, str], keys=None) -> str:
+    """The part number *params* give ("" for none): the first match wins."""
+    found = part_numbers_of(params, keys)
+    return found[0] if found else ""
+
+
 def _triple(v) -> tuple[float, float, float]:
     return (float(v[0]), float(v[1]), float(v[2])) if v and len(v) == 3 else (0.0, 0.0, 0.0)
 
@@ -375,6 +441,10 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                      step_offset=_triple(setup.step_offset),
                      step_rotate=_triple(setup.step_rotate),
                      body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm)
+    if setup.part_number:
+        r.part_number, r.part_number_from = setup.part_number, FROM_USER
+    elif pn := part_number_of(parameters):
+        r.part_number, r.part_number_from = pn, FROM_DESIGN
     if setup.heatsink:
         from fyta.heatsinks import Heatsink
         r.heatsink = Heatsink.from_dict(setup.heatsink)

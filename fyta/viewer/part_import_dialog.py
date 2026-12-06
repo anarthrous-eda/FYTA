@@ -111,7 +111,8 @@ class PartImportDialog(QDialog):
     #: The rails table.
     R_RAIL, R_NET, R_VOLTS, R_NOTE = range(4)
     #: The review tree: ``(key, heading)``; a heading with a kind gets its unit.
-    REVIEW = (("part", "Part"), ("row", "Row"), (pd.POWER_W, "Power (W)"),
+    REVIEW = (("part", "Part"), ("row", "Row"), (pd.PART_NUMBER, "Part number"),
+              (pd.POWER_W, "Power (W)"),
               ("voltage", "Voltage (V)"), ("current", "Current (A)"), (pd.PKG, "Package"),
               ("theta_jc", ("θJC", du.TRES)), ("theta_jb", ("θJB", du.TRES)),
               ("theta_jc_bot", ("θJC bot", du.TRES)), ("tj_max_c", ("Tj max", du.TEMP)),

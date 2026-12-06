@@ -166,7 +166,9 @@ class HeadingNamesEditor(QWidget):
 
 HELP_TEXT = ("The headings each value's column may go by in a spreadsheet you import. Case, "
              "spaces and punctuation are ignored, and a unit in brackets is read as the "
-             "column's unit (Power (mW)). A heading can belong to one parameter only.")
+             "column's unit (Power (mW)). A heading can belong to one parameter only. "
+             "The Part number list is also the component parameters a part's number is "
+             "read from in the design, top to bottom, first match wins.")
 
 
 class HeadingNamesDialog(QDialog):

@@ -526,6 +526,10 @@ def test_physical_layers_panel(window):
     p._on_item_clicked(p.items[0])
     w.view3d_act.setChecked(False)
     assert v.layer_index == 0
+    # After a run each part is still hatched: an outline and a hatch apiece.
+    shown = [d for d, (li, _b, s) in v.part_bodies.items()
+             if li == 0 and s not in v.hidden_legend]
+    assert shown and len(v._part_outline_groups(0)) == 2 * len(shown)
     # Copper only (the mesh's copper share is 0.0 / 1.0 per triangle) draws
     # the copper triangles, in 2D and 3D.
     w.copper_only.setChecked(True)
@@ -961,7 +965,9 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     ed.select("U1")
     power_before = dict(w.project.parts.get("U1") or {}).get("power_w")
-    assert not ed.panel.placement.isEnabled() and not ed.panel.delete_btn.isVisible()
+    assert not ed.panel.des.isEnabled() and not ed.panel.pos_x.isEnabled()
+    assert not ed.panel.delete_btn.isVisible()
+    assert ed.panel.pn.isEnabled()                       # any part's part number
     assert not ed.panel.heat_margin.isVisible()          # placed parts only
     assert not ed.panel.heat_margin_help.isVisible()
     ed.panel.step.setText(str(step))
@@ -1022,6 +1028,97 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert not ed.active and not ed.place_btn.isVisible() and not gl._editor_mode
 
 
+def test_editor_marquee_selects_parts_and_sets_them_together(window, monkeypatch):
+    """FYPA's marquee in editor mode: a box round parts selects those wholly
+    inside it (Shift adds, Ctrl toggles); a field they differ on shows *, and
+    Apply writes only the fields edited, to every selected part."""
+    w = window
+    ed, v, gl, p = w.editor, w.view, w.view.viewer, w.editor.panel
+    saved = {d: dict(s) for d, s in w.project.parts.items()}
+    w.editor_act.setChecked(True)
+    top = sorted((body.area, d) for d, (li, body, _s) in v.part_bodies.items()
+                 if li == v.parts_layer())
+    a, b = top[0][1], top[1][1]
+    ba, bb = v.part_bodies[a][1].bounds, v.part_bodies[b][1].bounds
+    box = (min(ba[0], bb[0]) - 0.01, min(ba[1], bb[1]) - 0.01,
+           max(ba[2], bb[2]) + 0.01, max(ba[3], bb[3]) + 0.01)
+    inside = v.parts_in(*box)
+    assert a in inside and b in inside
+    # Different powers, one shared θJB.
+    w.project.parts.setdefault(a, {})["power_w"] = 0.1
+    w.project.parts.setdefault(b, {})["power_w"] = 0.2
+    for d in inside:
+        w.project.parts.setdefault(d, {})["theta_jb"] = 12.0
+    w._on_parts_changed()
+    gl.editorMarqueeSelected.emit(*box, False, False)
+    assert ed.multi == inside and ed.selected is None
+    assert len(gl._editor_selection_bboxes) == len(inside)
+    assert p.multi_host.isVisibleTo(p) and not p.form_host.isVisibleTo(p)
+    assert p.m_power.text() == "*" and p.m_theta_jb.si() == pytest.approx(12.0)
+    assert p.m_apply_btn.text() == f"Apply to {len(inside)}"
+    # Apply untouched: nothing written.
+    ed.apply()
+    assert w.project.parts[a]["power_w"] == pytest.approx(0.1)
+    # One power for all of them; θJB (not edited) kept.
+    p.m_power.setText("250mW")
+    p.m_power.textEdited.emit("250mW")
+    assert ed.dirty()
+    ed.apply()
+    for d in inside:
+        assert w.project.parts[d]["power_w"] == pytest.approx(0.25)
+        assert w.project.parts[d]["theta_jb"] == pytest.approx(12.0)
+    assert p.m_power.text() == "0.25" and not ed.dirty() and "Power" in p.m_status.text()
+    # A bad value is refused, and nothing written.
+    p.m_power.setText("lots")
+    p.m_power.textEdited.emit("lots")
+    ed.apply()
+    assert "Power must be" in p.m_status.text()
+    assert w.project.parts[a]["power_w"] == pytest.approx(0.25)
+    # Leaving with edits not applied asks; Discard drops them.
+    asked = _answer_unsaved(monkeypatch, "Discard")
+    ed.select(None)
+    assert asked and "selected parts" in asked[0] and not ed.multi
+    assert not p.multi_host.isVisibleTo(p) and not gl._editor_selection_bboxes
+    # One part boxed: its own form. Shift+drag adds; Ctrl+drag takes away.
+    ed.select(a)
+    assert ed.selected == a and not ed.multi
+    gl.editorMarqueeSelected.emit(bb[0] - 0.01, bb[1] - 0.01, bb[2] + 0.01, bb[3] + 0.01,
+                                  True, False)
+    assert a in ed.multi and b in ed.multi
+    gl.editorMarqueeSelected.emit(bb[0] - 0.01, bb[1] - 0.01, bb[2] + 0.01, bb[3] + 0.01,
+                                  False, True)
+    assert b not in ed.multi and (a in ed.multi or ed.selected == a)
+    # Ctrl+click toggles the part under the cursor; Shift+click adds it.
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    pt = v.part_bodies[b][1].representative_point()
+    assert v.part_at(pt.x, pt.y) == b
+    monkeypatch.setattr(QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.KeyboardModifier.ShiftModifier))
+    ed.click(pt.x, pt.y)
+    assert a in ed.multi and b in ed.multi
+    monkeypatch.setattr(QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.KeyboardModifier.ControlModifier))
+    ed.click(pt.x, pt.y)
+    assert b not in ed.multi
+    monkeypatch.setattr(QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.KeyboardModifier.NoModifier))
+    # A box round nothing clears the selection; Esc clears a multi-selection.
+    gl.editorMarqueeSelected.emit(*box, False, False)
+    assert ed.multi
+    w._on_escape()
+    assert not ed.multi and ed.selected is None
+    gl.editorMarqueeSelected.emit(*box, False, False)
+    far = v.outline.bounds
+    gl.editorMarqueeSelected.emit(far[2] + 50, far[3] + 50, far[2] + 60, far[3] + 60,
+                                  False, False)
+    assert not ed.multi and ed.selected is None
+    w.editor_act.setChecked(False)
+    w.project.parts.clear()
+    w.project.parts.update(saved)
+    w._on_parts_changed()
+
+
 def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatch):
     """Editor mode draws and picks the parts of the side being edited while
     the active layer is hidden (a project saved with only another layer
@@ -1043,6 +1140,13 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     assert drawn[-1] > without
     pt = next(iter(top.values())).representative_point()
     assert v.part_at(pt.x, pt.y) in top
+    # Show Component Outline off: no outlines (but for the highlighted
+    # part), and a part is still picked.
+    v.highlight = None
+    w.show_outlines.setChecked(False)
+    assert v._part_outline_groups(0) == []
+    assert v.part_at(pt.x, pt.y) in top
+    w.show_outlines.setChecked(True)
     # An inner active layer: the top's parts; the bottom layer: its own.
     monkeypatch.setattr(v, "layers", [(k, f"L{k}") for k in range(1, 5)])
     for active, side in ((0, 0), (1, 0), (2, 0), (3, 3)):
@@ -1052,6 +1156,28 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     w.editor_act.setChecked(False)
     assert not v.editing and v.parts_layer() == v.layer_index == 0
     p.eyes[0].setVisibleState(True)
+    # Out of editor mode every part is still outlined and hatched, a part
+    # with a power or not.
+    assert v.part_bodies.keys() >= top.keys()
+    assert len(v._part_outline_groups(0)) == 2 * len(
+        [d for d in top if v.part_bodies[d][2] not in v.hidden_legend])
+    # A click on a part highlights it where it is (no zoom); a click off
+    # every part clears the highlight.
+    zoomed: list = []
+    monkeypatch.setattr(v, "zoom_to", lambda *a, **k: zoomed.append(a))
+    w._on_board_click(pt.x, pt.y)
+    assert v.highlight in top and not zoomed
+    bx0, by0, _bx1, _by1 = v.outline.bounds
+    assert v.part_at(bx0 - 50.0, by0 - 50.0) is None
+    w._on_board_click(bx0 - 50.0, by0 - 50.0)
+    assert v.highlight is None and not w.part_list.selectedItems()
+    # Entering editor mode lets go of a highlighted part.
+    w._on_board_click(pt.x, pt.y)
+    assert v.highlight in top
+    w.editor_act.setChecked(True)
+    assert v.editing and v.highlight is None
+    w.editor_act.setChecked(False)
+    monkeypatch.undo()
     w._flush_layers_save()
 
 
@@ -1517,6 +1643,55 @@ def test_import_part_data_rails_from_a_workbook(window, tmp_path):
     assert w.project.parts == {"U1": {"power_w": 1.0}, "U2": {"power_w": 0.9}}
 
 
+def test_part_number_column_and_panel(window):
+    """The part number: the design's by the Part number heading names, typed
+    over in the Parts tab, shown in the board editor's panel; a change to the
+    heading names reads the design's again."""
+    from fyta.importers import part_data as pd
+    from fyta.parts import FROM_USER, set_part_number_keys
+    from fyta.viewer.prefs import load_import_headings, save_import_headings
+    w = window
+    _clean_parts(w)
+    tab = w.parts_tab
+    t = tab.table
+    assert t.horizontalHeaderItem(tab.C_PN).text() == "Part number"
+    assert tab.C_PN == tab.C_DES + 1
+    u1 = next(c for c in w.board.components if c.designator == "U1")
+    u1.parameters["Fyta Test PN"] = "DESIGN-PN-1"
+    heads = load_import_headings()
+    try:
+        save_import_headings({**heads, pd.PART_NUMBER: ["Fyta Test PN"]})
+        assert t.item(_row(t, "U1"), tab.C_PN).text() == "DESIGN-PN-1"
+        w.editor.select("U1")
+        panel = w.editor.panel
+        assert panel.pn.text() == "DESIGN-PN-1"                  # the design's, shown
+        assert panel.entered_part_number() is None
+        assert panel.pn.toolTip().startswith("From the design")
+        it = t.item(_row(t, "U1"), tab.C_PN)
+        assert not it.font().italic() and it.toolTip().startswith("From the design")
+        assert not w.editor.dirty()
+        w.editor.apply()                                          # kept as the design's
+        assert "part_number" not in (w.project.parts.get("U1") or {})
+        w.editor.select(None)
+        t.item(_row(t, "U1"), tab.C_PN).setText("MY-PN")         # typed over
+        assert w.project.parts["U1"]["part_number"] == "MY-PN"
+        p = next(p for p in w.parts if p.designator == "U1")
+        assert (p.part_number, p.part_number_from) == ("MY-PN", FROM_USER)
+        w.editor.select("U1")
+        assert panel.pn.text() == "MY-PN" and panel.entered_part_number() == "MY-PN"
+        assert not panel.pn.toolTip().startswith("From the design")
+        panel.pn.setText("")                                      # back to the design's
+        w.editor.apply()
+        assert "part_number" not in (w.project.parts.get("U1") or {})
+        assert t.item(_row(t, "U1"), tab.C_PN).text() == "DESIGN-PN-1"
+        assert panel.pn.text() == "DESIGN-PN-1"
+        w.editor.select(None)
+    finally:
+        save_import_headings(None)
+        set_part_number_keys(None)
+        u1.parameters.pop("Fyta Test PN", None)
+
+
 def test_paste_into_the_parts_table(window, tmp_path):
     """Ctrl+V on the Parts table: one cell as typed; a block without headings
     where the selected cell is; a block with headings, or starting in the
@@ -1556,10 +1731,12 @@ def test_paste_into_the_parts_table(window, tmp_path):
     assert w.project.parts["U2"]["tj_max_c"] == 110.0
     # Starting in the Part column: the block's own designators.
     t.setCurrentCell(0, tab.C_DES)
-    dlg = tab.paste_text("U2\t-\t-\t-\t1.5\nU1\t-\t-\t-\t1.25\n")
+    dlg = tab.paste_text("U2\tPN-2\t-\t-\t-\t1.5\nU1\t-\t-\t-\t-\t1.25\n")
     assert dlg is not None
     assert {p.designator: p.fields[pd.POWER_W].new for p in dlg.plan.parts} == {
         "U2": 1.5, "U1": 1.25}
+    assert {p.designator: p.fields[pd.PART_NUMBER].new for p in dlg.plan.parts} == {
+        "U2": "PN-2", "U1": None}
     dlg.reject()
     assert w.project.parts["U2"]["power_w"] != 1.5                  # cancelled: nothing written
     # Nowhere a value can go.

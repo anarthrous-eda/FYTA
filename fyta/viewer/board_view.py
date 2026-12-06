@@ -217,10 +217,10 @@ def ring_segments(geom) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros((0, 2), np.float32)
 
 
-#: Before a run each part body is hatched at 45 degrees so it stands out from
-#: the copper under it; the hatch pitch is this share of the board's larger
-#: side, closer on a part too small for three lines. After a run the bodies
-#: are outlines only, so the heatmap under them reads true.
+#: Each part body is hatched at 45 degrees so it stands out from the copper
+#: (or the heatmap) under it; the hatch pitch is this share of the board's
+#: larger side, closer on a part too small for three lines. The sidebar's
+#: Show Component Outline turns the bodies off.
 HATCH_PITCH_FRAC = 0.01
 #: How far the hatch's colour is mixed from the outline's toward the board's.
 HATCH_DIM = 0.45
@@ -388,11 +388,17 @@ class BoardView(QWidget):
         self.active_layer: int | None = 0
         self.mode = MODE_TEMPERATURE
         self.copper_only = False
+        #: Draw the parts' hatched outlines (the sidebar's Show Component
+        #: Outline). Off, only the highlighted part is drawn.
+        self.show_part_outlines = True
         self.three_d = False
         self.cmap = THERMAL_CMAP
         self.levels: tuple[float, float] | None = None
         #: designator -> (mount layer index, body polygon, status)
         self.part_bodies: dict[str, tuple[int, Any, str]] = {}
+        #: designator -> (body, pitch, hatch segments): each part's hatch,
+        #: cut once (emptied with :attr:`part_bodies`).
+        self._hatch_cache: dict[str, tuple[Any, float, np.ndarray]] = {}
         #: The shown parts' power (W) by designator, those that dissipate;
         #: and the parts with a heatsink, each with the other parts a shared
         #: sink also sits on (:meth:`set_parts`).
@@ -500,6 +506,7 @@ class BoardView(QWidget):
         if self.active_layer is not None:
             self.active_layer = min(self.active_layer, max(len(layers) - 1, 0))
         self.part_bodies = {}
+        self._hatch_cache = {}
         self.preview_bodies = {}
         self.highlight = None
         self._fields = {}
@@ -520,6 +527,7 @@ class BoardView(QWidget):
         *heatsinks*: what the role markers show (:attr:`part_power`,
         :attr:`heatsink_parts`)."""
         self.part_bodies = bodies
+        self._hatch_cache = {}
         self.part_power = dict(power or {})
         self.heatsink_parts = dict(heatsinks or {})
         self.redraw()
@@ -701,6 +709,29 @@ class BoardView(QWidget):
         body = self.part_bodies.get(designator) if designator else None
         self.viewer.set_editor_selection_bbox(
             None if body is None else tuple(body[1].bounds))
+
+    def set_selected_many(self, designators: list[str]) -> None:
+        """Editor mode's multi-selection: a yellow box round each part."""
+        self.selected = None
+        self.viewer.set_editor_selection_bboxes(
+            [tuple(self.part_bodies[d][1].bounds) for d in designators
+             if d in self.part_bodies])
+
+    def parts_in(self, x0: float, y0: float, x1: float, y1: float) -> list[str]:
+        """The parts on the picked layer (:meth:`parts_layer`) lying wholly
+        inside the rectangle, as FYPA's marquee: clipping a corner of a
+        big part does not take it."""
+        from fyta.viewer.fypa_copies.editor_multiselect import normalise_rect, points_enclosed
+        rect = normalise_rect(x0, y0, x1, y1)
+        pl = self.parts_layer()
+        out = []
+        for des, (li, body, _s) in self.part_bodies.items():
+            if li != pl or body.is_empty:
+                continue
+            bx0, by0, bx1, by1 = body.bounds
+            if points_enclosed([(bx0, by0), (bx1, by1)], rect):
+                out.append(des)
+        return out
 
     def set_analysis(self, analysis, base=None, label: str = "") -> None:
         """Show *analysis*: the design's, or a scenario's with the design's
@@ -1678,11 +1709,11 @@ class BoardView(QWidget):
     def _part_outline_groups(self, li: int, step: float = 0.0,
                              ) -> list[tuple[np.ndarray, tuple[float, float, float]]]:
         """``(segments, colour)`` of the parts mounted on layer *li*: each
-        body's outline in its status colour and, before a run, its hatch.
-        *step* > 0 cuts the outlines into pieces that long (mm), to ride
-        the relief."""
+        body's outline in its status colour and its hatch. *step* > 0 cuts
+        the lines into pieces that long (mm), to ride the relief. With
+        Show Component Outline off, only the highlighted part."""
         out: list[tuple[np.ndarray, tuple[float, float, float]]] = []
-        hatch = self.analysis is None and self.outline is not None
+        hatch = self.outline is not None
         if hatch:
             bx0, by0, bx1, by1 = self.outline.bounds
             board_pitch = HATCH_PITCH_FRAC * max(bx1 - bx0, by1 - by0)
@@ -1690,15 +1721,21 @@ class BoardView(QWidget):
         for des, (pli, body, status) in self.part_bodies.items():
             if pli != li:
                 continue
-            if status in self.hidden_legend and des != self.highlight:
+            if des != self.highlight and (status in self.hidden_legend
+                                          or not self.show_part_outlines):
                 continue
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
             if hatch:
-                # (before a run there is no relief, so the lines stay flat)
                 bb = body.bounds
                 pitch = min(board_pitch, min(bb[2] - bb[0], bb[3] - bb[1]) / 3.0)
                 dim = (1.0 - HATCH_DIM) * np.asarray(_rgb(colour)) + HATCH_DIM * board_rgb
-                out.append((hatch_segments(body, pitch), tuple(dim)))
+                hit = self._hatch_cache.get(des)
+                if hit is not None and hit[0] is body and hit[1] == pitch:
+                    h = hit[2]
+                else:
+                    h = hatch_segments(body, pitch)
+                    self._hatch_cache[des] = (body, pitch, h)
+                out.append((self._densify(h, step) if step > 0.0 else h, tuple(dim)))
             segs = ring_segments(body)
             out.append((self._densify(segs, step) if step > 0.0 else segs, _rgb(colour)))
         return out

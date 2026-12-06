@@ -44,12 +44,14 @@ __all__ = [
 def run_autosetup(board, *, datasheet_dir: Path | str | None = None,
                   progress: Callable[[float, str], None] | None = None,
                   cancelled: Callable[[], bool] | None = None,
-                  text_reader: Callable[[Path], str] | None = None) -> AutoSetupResult:
-    """Suggestions for every part of *board*. Raises ``InterruptedError``
-    when ``cancelled()`` turns true."""
+                  text_reader: Callable[[Path], str] | None = None,
+                  setups: Mapping[str, Mapping[str, Any]] | None = None) -> AutoSetupResult:
+    """Suggestions for every part of *board*. *setups* (the project's part
+    setups) give the part numbers the user entered. Raises
+    ``InterruptedError`` when ``cancelled()`` turns true."""
     if progress is not None:
         progress(0.02, "Reading the design")
-    parts = design_parts(board)
+    parts = design_parts(board, setups)
     library = None
     if datasheet_dir:
         if progress is not None:

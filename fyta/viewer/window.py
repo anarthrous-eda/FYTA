@@ -235,6 +235,24 @@ class FytaWindow(QMainWindow):
         self._units_hook = units_hook
         du.add_listener(units_hook)
 
+        # Part numbers are read by the Part number heading names: a change to
+        # those lists reads them again.
+        from fyta.viewer.prefs import (
+            add_import_headings_listener,
+            remove_import_headings_listener,
+            sync_part_number_keys,
+        )
+        sync_part_number_keys()
+
+        def headings_hook() -> None:
+            w = ref()
+            if w is None:
+                remove_import_headings_listener(headings_hook)
+                return
+            w._on_part_number_keys_changed()
+        self._headings_hook = headings_hook
+        add_import_headings_listener(headings_hook)
+
     # ======================================================================
     # Construction
     # ======================================================================
@@ -725,6 +743,12 @@ class FytaWindow(QMainWindow):
         self.copper_only = QCheckBox("Copper only")
         self.copper_only.toggled.connect(self._on_copper_only)
         side.addWidget(self.copper_only)
+        self.show_outlines = QCheckBox("Show Component Outline")
+        self.show_outlines.setToolTip(
+            "Draw each part's outline, hatched, in its status colour; in editor mode too")
+        self.show_outlines.setChecked(self.view.show_part_outlines)
+        self.show_outlines.toggled.connect(self._on_show_outlines)
+        side.addWidget(self.show_outlines)
         # Layer spacing (FYPA's fypa/viewer/ui_build.py): 3D only, and not
         # in the ignoring-layers relief (one base: nothing to separate).
         # Dragging stretches the drawn stack (one uniform); the stack is
@@ -1513,6 +1537,15 @@ class FytaWindow(QMainWindow):
         dlg.show()
         return dlg
 
+    def _on_part_number_keys_changed(self) -> None:
+        """The Part number heading names changed: show each part's number as
+        they now read it."""
+        if self.board is None or self.project is None:
+            return
+        self._resolve_parts()
+        if getattr(self, "editor", None) is not None:
+            self.editor.reselect()
+
     def _resolve_parts(self) -> None:
         if self.board is None or self.project is None:
             self.parts = []
@@ -1786,10 +1819,11 @@ class FytaWindow(QMainWindow):
     def _update_part_bodies(self) -> None:
         if self.board is not None:
             a, parts = self._shown_analysis()
-            editing = getattr(self, "editor", None) is not None and self.editor.active
             self._update_preview_bodies(redraw=False)     # set_parts redraws
+            # Every part, in editor mode or not: the board draws each one's
+            # outline (Show Component Outline), a part without a power in grey.
             self.view.set_parts(
-                an.part_outlines(self.board, parts, a, every=editing),
+                an.part_outlines(self.board, parts, a, every=True),
                 power={p.designator: float(p.power_w or 0.0) for p in parts if p.dissipates},
                 heatsinks={p.designator: tuple(getattr(p.heatsink, "also_on", None) or ())
                            for p in parts
@@ -1922,8 +1956,10 @@ class FytaWindow(QMainWindow):
         if cur is not None:
             self.show_part(str(cur.data(Qt.ItemDataRole.UserRole)), switch=False)
 
-    def show_part(self, designator: str | None, switch: bool = True) -> None:
-        """Highlight a part on the board (None clears) and frame it."""
+    def show_part(self, designator: str | None, switch: bool = True,
+                  frame: bool = True) -> None:
+        """Highlight a part on the board (None clears) and, with *frame*,
+        zoom to it."""
         self.view.highlight = designator
         body = self.view.part_bodies.get(designator) if designator else None
         if body is not None:
@@ -1931,7 +1967,7 @@ class FytaWindow(QMainWindow):
             if li != self.view.active_layer:
                 self._set_layer(li)
             self.view.redraw()
-            if not self.view3d_act.isChecked():
+            if frame and not self.view3d_act.isChecked():
                 self.view.zoom_to(geom, margin=max(5.0, 2 * max(
                     geom.bounds[2] - geom.bounds[0], geom.bounds[3] - geom.bounds[1])))
             if switch:
@@ -2002,6 +2038,10 @@ class FytaWindow(QMainWindow):
 
     def _on_copper_only(self, on: bool) -> None:
         self.view.copper_only = on
+        self.view.redraw()
+
+    def _on_show_outlines(self, on: bool) -> None:
+        self.view.show_part_outlines = on
         self.view.redraw()
 
     def _on_3d(self, on: bool) -> None:
@@ -2158,7 +2198,8 @@ class FytaWindow(QMainWindow):
 
     def _on_escape(self) -> None:
         ed = self.editor
-        if ed.active and (ed.selected or ed.place_btn.isChecked() or ed.contact_btn.isChecked()):
+        if ed.active and (ed.selected or ed.multi or ed.place_btn.isChecked()
+                          or ed.contact_btn.isChecked()):
             ed.place_btn.setChecked(False)
             ed.contact_btn.setChecked(False)
             self.editor.select(None)
@@ -2168,14 +2209,23 @@ class FytaWindow(QMainWindow):
     def _on_board_click(self, x: float, y: float) -> None:
         if self.editor.click(x, y):
             return
+        # A part clicked is highlighted where it is (no zoom); a click off
+        # every part clears the highlight.
         des = self.view.part_at(x, y)
-        if des is not None:
-            self.show_part(des, switch=False)
-            items = self.part_list.findItems(des, Qt.MatchFlag.MatchContains)
-            if items:
-                self.part_list.blockSignals(True)
-                self.part_list.setCurrentItem(items[0])
-                self.part_list.blockSignals(False)
+        self.show_part(des, switch=False, frame=False)
+        self.select_in_part_list(des)
+
+    def select_in_part_list(self, des: str | None) -> None:
+        """Make *des* the Hot parts list's current row (None, or a part not
+        listed: no row), without its signal."""
+        items = self.part_list.findItems(des, Qt.MatchFlag.MatchContains) if des else []
+        self.part_list.blockSignals(True)
+        if items:
+            self.part_list.setCurrentItem(items[0])
+        else:
+            self.part_list.setCurrentItem(None)
+            self.part_list.clearSelection()
+        self.part_list.blockSignals(False)
 
     def _on_hover_tip(self, _x: float, _y: float, inside: bool) -> None:
         if not self.tooltip_act.isChecked() or not inside:

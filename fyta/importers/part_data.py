@@ -50,6 +50,7 @@ from fyta.importers.bom import expand_designators
 from fyta.importers.tables import Table
 from fyta.netclass import looks_like_rail, rail_voltage
 from fyta.parts import (
+    DEFAULT_PART_NUMBER_KEYS,
     POWER_SIMPLE,
     POWER_SINKS,
     PartSetup,
@@ -85,6 +86,7 @@ class Param:
 
 
 DESIGNATOR = "designator"
+PART_NUMBER = "part_number"
 POWER_W = "power_w"
 PKG = "package"
 EXCLUDED = "excluded"
@@ -99,6 +101,9 @@ PARAMS: tuple[Param, ...] = (
           ("Designator", "Designators", "Part", "Ref", "RefDes", "Reference",
            "Reference designator", "Component"),
           tip="Which part the row is for. A cell may list several: U1, U3-U5."),
+    Param(PART_NUMBER, "Part number", TEXT, DEFAULT_PART_NUMBER_KEYS,
+          tip="The manufacturer part number. These are also the component parameters "
+              "a part's number is read from in the design, first match wins."),
     Param(POWER_W, "Power", POWER,
           ("Power", "Total power", "Total", "Power dissipation", "Dissipation", "Pd",
            "Ptot", "P", "Watts"),
@@ -138,7 +143,7 @@ PARAMS: tuple[Param, ...] = (
 )
 PARAM: dict[str, Param] = {p.key: p for p in PARAMS}
 #: The fields of a part (not of a rail), in the Parts tab's column order.
-PART_FIELDS = (POWER_W, PKG, "theta_jc", "theta_jb", "theta_jc_bot", "tj_max_c", EXCLUDED)
+PART_FIELDS = (PART_NUMBER, POWER_W, PKG, "theta_jc", "theta_jb", "theta_jc_bot", "tj_max_c", EXCLUDED)
 
 # --- units -------------------------------------------------------------------------
 
@@ -989,7 +994,7 @@ def _status(c: Change) -> str:
         return ERROR
     if c.new is None:
         return BLANK
-    if c.old is None or (c.kind == PACKAGE and not c.old):
+    if c.old is None or (c.kind in (PACKAGE, TEXT) and not c.old):
         return NEW
     return SAME if same_value(c.new, c.old, c.kind) else CHANGED
 
@@ -1188,6 +1193,8 @@ def edit_field(c: Change, text: str) -> None:
         try:
             if c.kind == FLAG:
                 c.new = parse_flag(c.raw)
+            elif c.kind == TEXT:
+                c.new = c.raw
             elif c.kind == PACKAGE:
                 c.new = match_package(c.raw)
                 if c.new is None:

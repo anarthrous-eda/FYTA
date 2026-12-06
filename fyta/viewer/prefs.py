@@ -355,6 +355,7 @@ def save_import_headings(headings) -> None:
             qs.remove(_IMPORT_HEADINGS_QS_KEY)
     except Exception as e:  # noqa: BLE001
         log.debug("Could not persist the import headings (%s); ignoring.", e)
+    sync_part_number_keys()
     for cb in list(_HEADING_LISTENERS):
         try:
             cb()
@@ -362,6 +363,14 @@ def save_import_headings(headings) -> None:
             remove_import_headings_listener(cb)
         except Exception as e:  # noqa: BLE001
             log.debug("Import-headings listener failed (%s); ignoring.", e)
+
+
+def sync_part_number_keys() -> None:
+    """Read part numbers from the parameters the Part number headings name
+    (one list for a sheet's column and a component's parameter)."""
+    from fyta.importers.part_data import PART_NUMBER
+    from fyta.parts import set_part_number_keys
+    set_part_number_keys(load_import_headings().get(PART_NUMBER))
 
 
 def add_import_headings_listener(callback) -> None:

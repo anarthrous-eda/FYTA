@@ -407,7 +407,7 @@ def cmd_autosetup(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         return "", 2
     res = run_autosetup(board, datasheet_dir=folder,
                         progress=lambda _f, m: print(m, file=sys.stderr) if args.verbose
-                        else None)
+                        else None, setups=project.parts)
     applied = False
     if args.apply:
         project.parts = apply_suggestions(project.parts, res.suggestions,

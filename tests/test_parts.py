@@ -67,6 +67,62 @@ def test_bad_parameter_is_noted():
     assert r.power_w is None and r.notes
 
 
+def test_part_number_first_listed_parameter_wins_and_user_beats_design():
+    params = {"Part Number": "INTERNAL-1", "mfr. part number": "TPS62840DLCR",
+              "Comment": "=Value", "Value": "10k"}
+    r = resolve_part("U1", "X", "TOP", True, params, None)
+    # "Mfr Part Number" comes before "Part Number"; case and punctuation ignored.
+    assert (r.part_number, r.part_number_from) == ("TPS62840DLCR", FROM_DESIGN)
+    r = resolve_part("U1", "X", "TOP", True, params, PartSetup(part_number="LM358DR"))
+    assert (r.part_number, r.part_number_from) == ("LM358DR", FROM_USER)
+    # Comment and Value are never read as one; placeholders are skipped.
+    r = resolve_part("R1", "X", "TOP", True, {"Value": "10k", "MPN": "*"}, None)
+    assert r.part_number == "" and r.part_number_from == ""
+
+
+def test_part_number_keys_follow_the_users_list():
+    from fyta.parts import DEFAULT_PART_NUMBER_KEYS, part_number_of, set_part_number_keys
+    params = {"MPN": "AAA", "My PN": "BBB"}
+    try:
+        set_part_number_keys(["my_pn", "MPN"])
+        assert part_number_of(params) == "BBB"
+        set_part_number_keys([])
+        assert part_number_of(params) == ""
+    finally:
+        set_part_number_keys(None)
+    assert part_number_of(params) == "AAA" and "Part Name" in DEFAULT_PART_NUMBER_KEYS
+    assert PartSetup.from_dict(PartSetup(part_number="X1").to_dict()).part_number == "X1"
+
+
+def test_altium_comment_text_is_the_comment_parameter():
+    """A PcbDoc keeps a component's Comment as its comment text, not a
+    parameter: it is read as one, unless a parameter already has it."""
+    import dataclasses
+    from pathlib import Path
+
+    from fyta.board import Board
+    from fyta.importers.altium.extract import Pt2D, RawText
+    from fyta.parts import part_number_of
+    from tests.design_builder import DesignBuilder
+
+    def text(s, ci, comment=True):
+        return RawText(text=s, center=Pt2D(0, 0), height_mm=1.0, rotation_deg=0.0,
+                       layer_id=33, component_index=ci, is_designator=not comment,
+                       is_comment=comment, is_mirrored=False)
+    d = (DesignBuilder().part("R1", "", {"1": "A"}).part("R2", "", {"1": "A"},
+                                                          params={"Comment": "OWN"})
+         .part("R3", "", {"1": "A"}))
+    x = dataclasses.replace(d.project(), texts=(
+        text("CRCW12100000ZSTA", 0), text("R1", 0, comment=False), text("NOT-USED", 1),
+        text(".Comment", 2)))
+    by = {c.designator: c for c in Board(path=Path("synthetic.PcbDoc"), kind="altium",
+                                         extract=x).components}
+    assert by["R1"].parameters["Comment"] == "CRCW12100000ZSTA"
+    assert by["R2"].parameters["Comment"] == "OWN"
+    assert "Comment" not in by["R3"].parameters          # a special string, not text
+    assert part_number_of(by["R1"].parameters, ["MPN", "Comment"]) == "CRCW12100000ZSTA"
+
+
 def test_setup_round_trip():
     s = PartSetup(power_w=1.5, package="SOT-223", excluded=True)
     assert PartSetup.from_dict(s.to_dict()) == s

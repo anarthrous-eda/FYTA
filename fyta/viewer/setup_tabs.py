@@ -131,18 +131,18 @@ class PartsTab(QWidget):
     importRequested = Signal()
 
     #: A ``(name, kind)`` heading carries the shown unit (unit_widgets.headers).
-    COLS = ["Part", "Footprint", "Side", "Simple", "Power (W)", "Package", ("θJC", du.TRES),
-            ("θJB", du.TRES), ("θJC bot", du.TRES), ("Tj max", du.TEMP), "Heatsink",
-            "Exclude", "Sources", "Notes"]
-    (C_DES, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HS, C_EX,
-     C_SRC, C_NOTE) = range(14)
+    COLS = ["Part", "Part number", "Footprint", "Side", "Simple", "Power (W)", "Package",
+            ("θJC", du.TRES), ("θJB", du.TRES), ("θJC bot", du.TRES), ("Tj max", du.TEMP),
+            "Heatsink", "Exclude", "Sources", "Notes"]
+    (C_DES, C_PN, C_FP, C_SIDE, C_SIMPLE, C_P, C_PKG, C_JC, C_JB, C_JCB, C_TJ, C_HS, C_EX,
+     C_SRC, C_NOTE) = range(15)
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
               C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
     _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
     #: The columns shown in the chosen units, and their kind.
     _KIND = {C_JC: du.TRES, C_JB: du.TRES, C_JCB: du.TRES, C_TJ: du.TEMP}
     #: What a block pasted without headings puts in each column it lands on.
-    _PASTE = {C_DES: pd.DESIGNATOR, C_P: pd.POWER_W, C_PKG: pd.PKG, C_JC: "theta_jc",
+    _PASTE = {C_DES: pd.DESIGNATOR, C_PN: pd.PART_NUMBER, C_P: pd.POWER_W, C_PKG: pd.PKG, C_JC: "theta_jc",
               C_JB: "theta_jb", C_JCB: "theta_jc_bot", C_TJ: "tj_max_c", C_EX: pd.EXCLUDED}
     #: Files that can be dropped on the tab.
     _DROP_SUFFIXES = (".csv", ".tsv", ".txt", *WORKBOOK_SUFFIXES)
@@ -220,6 +220,10 @@ class PartsTab(QWidget):
         _header_tip(self.table, self.C_HS,
             "The part's heatsink, if it has one. Double-click (or select the part and press "
             "Heatsink…) to add, change or remove one.")
+        _header_tip(self.table, self.C_PN,
+            "The manufacturer part number: from the design's parameters named in Settings > "
+            "Import heading names > Part number (first match wins), or typed or imported "
+            "here.")
         _header_tip(self.table, self.C_SIMPLE,
             "Ticked: the part's power is one figure (the Power column). Unticked: it is the "
             "sum over its supply rails, edited below.")
@@ -308,6 +312,13 @@ class PartsTab(QWidget):
         dim = QBrush(QColor(_T()["fg_dim"]))
         for r, p in enumerate(parts):
             t.setItem(r, self.C_DES, _ro(p.designator))
+            # Plain whatever its source (like the footprint): the design's
+            # part number is normally simply right, not a stand-in to check.
+            pn = SortItem(p.part_number)
+            pn.setToolTip(_USER_TIP if p.part_number_from == FROM_USER else
+                          f"From the {p.part_number_from}. Type another to use it instead."
+                          if p.part_number_from else "None found in the design: type one.")
+            t.setItem(r, self.C_PN, pn)
             t.setItem(r, self.C_FP, _ro(p.footprint))
             t.setItem(r, self.C_SIDE, _ro(p.side + ("" if p.fitted else " (not fitted)")))
             simple = SortItem("")
@@ -502,6 +513,8 @@ class PartsTab(QWidget):
             s.auto.pop(name, None)          # the user's now
         elif c == self.C_PKG:
             s.package = text or None
+        elif c == self.C_PN:
+            s.part_number = text or None
         elif c == self.C_EX:
             s.excluded = item.checkState() == Qt.CheckState.Checked
         elif c == self.C_SIMPLE:
@@ -560,7 +573,8 @@ class PartsTab(QWidget):
             return None
         params = [self._PASTE.get(col + j) for j in range(block.n_cols)]
         if not any(p not in (None, pd.DESIGNATOR) for p in params):
-            self._say("Nothing to paste there: power, package, θ and Tj max can be pasted. "
+            self._say("Nothing to paste there: part number, power, package, θ and Tj max can "
+                      "be pasted. "
                       "Select the cell in one of those columns to paste at.")
             return None
 
@@ -593,8 +607,9 @@ class PartsTab(QWidget):
     def _paste_cell(self, text: str) -> None:
         it = self.table.currentItem()
         if it is None or not (it.flags() & Qt.ItemFlag.ItemIsEditable) \
-                or it.column() not in (*self._FIELD, self.C_PKG):
-            self._say("Select a power, package, θ or Tj max cell to paste a value into.")
+                or it.column() not in (*self._FIELD, self.C_PKG, self.C_PN):
+            self._say("Select a part number, power, package, θ or Tj max cell to paste a "
+                      "value into.")
             return
         if it.column() == self.C_PKG:
             text = pd.match_package(text) or text

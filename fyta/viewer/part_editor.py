@@ -10,6 +10,10 @@ floating on the view's right edge.
   height and standoff, and a STEP model for its body (offset and rotation in
   the part's own frame). A design part's position is the design's; a placed
   part's position and size can be edited too, or the part deleted.
+* **Select several parts** (drag a box on bare board, as FYPA's marquee:
+  parts wholly inside are taken; Shift adds, Ctrl toggles, with a drag or a
+  click): the values they share, ``*`` where they differ, and one Apply
+  writing only the fields edited to all of them.
 * **No part selected** (click the bare board): the board's own values, the
   spread power (:mod:`fyta.viewer.spread_widgets`), written as they are
   entered.
@@ -32,6 +36,7 @@ from typing import cast
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -49,7 +54,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
-from fyta.parts import PartSetup, parse_quantity
+from fyta.parts import POWER_SINKS, PartSetup, parse_quantity, part_number_of
 from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T
@@ -67,7 +72,7 @@ _PANEL_W = 300
 _PANEL_MIN_W = 200
 _VIEW_RESERVE = 120
 _DEFAULT_HINT = ("Click a part on the board to set its power, thermal values and 3D body, "
-                 "or use Place Part (P, the rectangle button at the top left) to draw one. "
+                 "drag a box round several to set them together, or use Place Part (P, the rectangle button at the top left) to draw one. "
                  "The board's own values are below.")
 _BTN = 34
 #: The Heat margin field's ⓘ text (placed parts only).
@@ -81,6 +86,18 @@ HEAT_MARGIN_HELP = (
     "copper.<br><br>"
     "Not used when the part has a package model (θJC and θJB): its heat then goes "
     "through its pads, as θJB is measured.")
+
+#: What a field shows when the selected parts differ on it (FYPA's).
+MULTI_MIXED = "*"
+#: The package combo's data for its ``*`` item.
+MIXED_DATA = "\x00mixed"
+#: The PartSetup fields a multi-selection edits, and their names. Not the
+#: part number, STEP model or heatsink: one of those for several different
+#: parts is rarely what is meant (FYPA leaves out per-part pad lists alike).
+MULTI_FIELDS: dict[str, str] = {
+    "power_w": "Power", "package": "Package", "theta_jc": "θJC", "theta_jb": "θJB",
+    "theta_jc_bot": "θJC bottom", "tj_max_c": "Tj max", "body_height_mm": "Body height",
+    "standoff_mm": "Standoff"}
 
 _BTN_QSS = (
     "QToolButton { border: 1px solid %(border)s; border-radius: 6px;"
@@ -252,6 +269,8 @@ class PartPanel(_ClickAbsorbingPanel):
         self.form_host.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.form_host.hide()
         lay.addWidget(self.form_host, 1)
+        self._build_multi_form()
+        lay.addWidget(self.multi_host, 1)
         # Takes the slack while there is no form, so the title and hint sit
         # at the top (FYPA's trailing stretch).
         self._idle_fill = QWidget()
@@ -267,6 +286,12 @@ class PartPanel(_ClickAbsorbingPanel):
         pl.addWidget(QLabel("<b>Placement</b>"))
         f = _form()
         self.des = QLineEdit()
+        # Any part's, placed or from the design. Holds the design's (the Part
+        # number heading names' first match) until another is typed; only
+        # one that differs is kept as the user's.
+        self.pn = QLineEdit()
+        self._design_pn = ""
+        self.pn.textChanged.connect(self._style_pn)
         self.side = QComboBox()
         self.side.addItems(["Top", "Bottom"])
         self.pos_x = _spin(-10000, 10000, 0.1, kind=du.LENGTH)
@@ -274,10 +299,14 @@ class PartPanel(_ClickAbsorbingPanel):
         self.size_w = _spin(0.01, 1000, 0.1, kind=du.LENGTH)
         self.size_h = _spin(0.01, 1000, 0.1, kind=du.LENGTH)
         self.rot = _spin(-360, 360, 15, 1)
-        for label, w in (("Designator", self.des), ("Side", self.side), ("X", self.pos_x),
+        for label, w in (("Designator", self.des), ("Part number", self.pn),
+                         ("Side", self.side), ("X", self.pos_x),
                          ("Y", self.pos_y), ("Width", self.size_w),
                          ("Height", self.size_h), ("Rotation (deg)", self.rot)):
             f.addRow(label, w)
+        #: Placed parts only (a design part's are the design's).
+        self._placement_fields = (self.des, self.side, self.pos_x, self.pos_y, self.size_w,
+                                  self.size_h, self.rot)
         pl.addLayout(f)
         form_lay.addWidget(self.placement)
 
@@ -367,6 +396,165 @@ class PartPanel(_ClickAbsorbingPanel):
         self.start_dir = ""
         self.apply_theme()
 
+    def _build_multi_form(self) -> None:
+        """The form for a marquee multi-selection (FYPA's fypa/viewer/editor/
+        marquee.py ``_populate_multi_editor_form``): the values every part
+        has, a ``*`` in each field they differ on, and one Apply writing the
+        fields edited to all of them."""
+        self.multi_host = QScrollArea()
+        self.multi_host.setWidgetResizable(True)
+        self.multi_host.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.multi_host.setObjectName("EditorFormScroll")
+        self.multi_host.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("EditorFormBody")
+        ml = QVBoxLayout(body)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(6)
+        self.multi_host.setWidget(body)
+        self.multi_host.hide()
+        self.m_title = QLabel("")
+        ml.addWidget(self.m_title)
+        self.m_roll = QLabel("")
+        self.m_roll.setWordWrap(True)
+        ml.addWidget(self.m_roll)
+        self.m_note = QLabel(
+            f"A field showing <b>{MULTI_MIXED}</b> differs between the selected parts. Apply "
+            "writes only the fields you edit; the rest are left as they are on every part.")
+        self.m_note.setWordWrap(True)
+        ml.addWidget(self.m_note)
+        self.m_warn = QLabel("")
+        self.m_warn.setWordWrap(True)
+        ml.addWidget(self.m_warn)
+        ml.addWidget(QLabel("<b>Thermal</b>"))
+        f = _form()
+        self.m_power = _num_edit("e.g. 0.8 or 800mW")
+        self.m_power.setToolTip("Each selected part's own power (not shared between them): "
+                                "0.5 W on four parts adds 2 W.")
+        self.m_package = QComboBox()
+        self.m_theta_jc = UnitLineEdit(du.TRES, "{unit}")
+        self.m_theta_jb = UnitLineEdit(du.TRES, "{unit}")
+        self.m_theta_jc_bot = UnitLineEdit(du.TRES, "{unit} (exposed pad)")
+        self.m_tj_max = UnitLineEdit(du.TEMP, "{unit}")
+        for label, w in (("Power", self.m_power), ("Package", self.m_package),
+                         ("θJC", self.m_theta_jc), ("θJB", self.m_theta_jb),
+                         ("θJC bottom", self.m_theta_jc_bot), ("Tj max", self.m_tj_max)):
+            f.addRow(label, w)
+        ml.addLayout(f)
+        ml.addWidget(QLabel("<b>Body</b>"))
+        f = _form()
+        self.m_body_h = UnitLineEdit(du.LENGTH, "{unit} (no 3D model)")
+        self.m_standoff = UnitLineEdit(du.LENGTH, "{unit}")
+        f.addRow("Body height", self.m_body_h)
+        f.addRow("Standoff", self.m_standoff)
+        ml.addLayout(f)
+        #: Field (a PartSetup attribute) -> its line edit.
+        self._m_edits: dict[str, QLineEdit] = {
+            "power_w": self.m_power, "theta_jc": self.m_theta_jc,
+            "theta_jb": self.m_theta_jb, "theta_jc_bot": self.m_theta_jc_bot,
+            "tj_max_c": self.m_tj_max, "body_height_mm": self.m_body_h,
+            "standoff_mm": self.m_standoff}
+        #: The fields edited since the parts were shown.
+        self._m_dirty: set[str] = set()
+        for k, w in self._m_edits.items():
+            w.textEdited.connect(lambda *_a, k=k: self._m_dirty.add(k))
+        self.m_package.activated.connect(lambda *_a: self._m_dirty.add("package"))
+        self.m_apply_btn = QPushButton("Apply")
+        self.m_apply_btn.clicked.connect(self.applied.emit)
+        ml.addWidget(self.m_apply_btn)
+        self.m_status = QLabel("")
+        self.m_status.setWordWrap(True)
+        ml.addWidget(self.m_status)
+        ml.addStretch(1)
+
+    def show_multi(self, designators: list[str], setups: list[PartSetup],
+                   n_sinks_mode: int = 0) -> None:
+        """Several parts: the fields they share, ``*`` where they differ."""
+        from fyta.viewer.fypa_copies.editor_multiselect import MIXED, merge_values
+        n = len(designators)
+        self.m_title.setText(f"<b>{n} parts selected</b>")
+        self.m_roll.setText(html.escape(", ".join(designators)))
+        self.hint.setText("Drag a box round parts to select them (Shift adds, Ctrl toggles); "
+                          "click one part to edit it alone.")
+        self.m_warn.setVisible(n_sinks_mode > 0)
+        if n_sinks_mode:
+            self.m_warn.setText(
+                f"<span style='color:{_T()['warn']};'>{n_sinks_mode} of these take their "
+                "power from their supply rails (the Parts tab's sinks): Power is not used for "
+                "them.</span>")
+        vals = {k: merge_values([getattr(s, k) for s in setups]) for k in MULTI_FIELDS}
+        for k, w in self._m_edits.items():
+            v = vals[k]
+            if isinstance(w, UnitLineEdit):
+                w.set_si(None if v is MIXED else v)
+                if v is MIXED:
+                    w.setText(MULTI_MIXED)
+            else:
+                w.setText(MULTI_MIXED if v is MIXED else _fmt(v))
+        pk = vals["package"]
+        self.m_package.clear()
+        if pk is MIXED:
+            self.m_package.addItem(MULTI_MIXED, MIXED_DATA)
+        self.m_package.addItem("(none)", "")
+        for name in sorted(mt.packages()):
+            self.m_package.addItem(name, name)
+        self.m_package.setCurrentIndex(
+            0 if pk is MIXED else max(self.m_package.findData(pk or ""), 0))
+        self.m_apply_btn.setText(f"Apply to {n}")
+        self.m_status.setText("")
+        self._m_dirty = set()
+        self._idle_fill.hide()
+        self.board_box.hide()
+        self.form_host.hide()
+        self.multi_host.show()
+
+    def hide_multi(self) -> None:
+        self.multi_host.hide()
+        self._m_dirty = set()
+
+    def _m_edited(self) -> set[str]:
+        """The fields edited and not left on ``*``."""
+        out = set()
+        for k in self._m_dirty:
+            if k == "package":
+                if self.m_package.currentData() != MIXED_DATA:
+                    out.add(k)
+            elif self._m_edits[k].text().strip() != MULTI_MIXED:
+                out.add(k)
+        return out
+
+    def multi_dirty(self) -> bool:
+        return self.multi_host.isVisibleTo(self) and bool(self._m_edited())
+
+    def discard_multi_edits(self) -> None:
+        self._m_dirty = set()
+
+    def multi_edits(self) -> dict[str, object] | None:
+        """The fields edited, field -> value (None: cleared on every part);
+        None when one is not a value, said in the status line."""
+        out: dict[str, object] = {}
+        for k in sorted(self._m_edited()):
+            if k == "package":
+                out[k] = self.m_package.currentData() or None
+                continue
+            w = self._m_edits[k]
+            if k == "power_w":
+                text = w.text().strip()
+                v = _opt(text, "W")
+                if text and v is None:
+                    self.m_status.setText("Power must be a value, e.g. 0.8 or 800mW, or blank "
+                                          "to clear it on every part.")
+                    return None
+                out[k] = v
+                continue
+            try:
+                out[k] = cast(UnitLineEdit, w).si()
+            except ValueError:
+                self.m_status.setText(f"{MULTI_FIELDS[k]} must be a value, or blank to clear "
+                                      "it on every part.")
+                return None
+        return out
+
     def apply_theme(self) -> None:
         """FYPA's ``_apply_editor_panel_theme``: the panel's background, its
         inputs themed (else they take the platform's white boxes), and the
@@ -392,10 +580,13 @@ class PartPanel(_ClickAbsorbingPanel):
         self.board_spread.status.setStyleSheet(f"{muted} font-size: 8pt;")
         self.note.setStyleSheet(f"{muted} font-size: 8pt;")
         self.status.setStyleSheet(f"{muted} font-size: 8pt;")
+        for lbl in (self.m_roll, self.m_note, self.m_status):
+            lbl.setStyleSheet(f"{muted} font-size: 8pt;")
 
     def clear(self) -> None:
         """No selection: the title and the hint only (FYPA's idle panel)."""
         self.hint.setText(_DEFAULT_HINT)
+        self.hide_multi()
         self.form_host.hide()
         self.board_box.show()
         self._idle_fill.show()
@@ -408,7 +599,7 @@ class PartPanel(_ClickAbsorbingPanel):
             self.step.setText(path)
 
     def show_part(self, designator: str, placed: PlacedPart | None, comp,
-                  setup: PartSetup) -> None:
+                  setup: PartSetup, design_part_number: str = "") -> None:
         kind = "Placed part" if placed is not None else "Component"
         self.title.setText(f"{kind} <b>{html.escape(designator)}</b>")
         self.hint.setText("Placed by hand: its pads are the copper under it. Drag it to "
@@ -416,8 +607,14 @@ class PartPanel(_ClickAbsorbingPanel):
                           "From the design: its position is the design's.")
         self._idle_fill.hide()
         self.board_box.hide()
+        self.hide_multi()
         self.form_host.show()
-        self.placement.setEnabled(placed is not None)
+        for w in self._placement_fields:
+            w.setEnabled(placed is not None)
+        self._design_pn = design_part_number
+        self.pn.setPlaceholderText("none found in the design")
+        self.pn.setText(setup.part_number or design_part_number)
+        self._style_pn()
         self.delete_btn.setVisible(placed is not None)
         self._thermal_form.setRowVisible(self.heat_margin, placed is not None)
         if placed is not None:
@@ -450,8 +647,24 @@ class PartPanel(_ClickAbsorbingPanel):
             for w, v in zip(ws, list(vals or ()) + [0.0] * (3 - len(vals or ())), strict=True):
                 w.setValue(v)
 
+    def entered_part_number(self) -> str | None:
+        """The part number typed over the design's (None: the design's,
+        when the field holds it or is blank)."""
+        text = self.pn.text().strip()
+        return None if not text or text == self._design_pn.strip() else text
+
+    def _style_pn(self) -> None:
+        """Say in the tooltip whether the part number is the design's or
+        typed (shown plain either way, as on the Parts tab)."""
+        from_design = bool(self._design_pn) and self.entered_part_number() is None
+        self.pn.setToolTip(
+            ("From the design" if from_design else "The manufacturer part number")
+            + ": the design's comes from the parameters named in Settings > Import heading "
+              "names > Part number (first match wins). Type another to use it instead; "
+              "clear the field to go back to the design's.")
+
     def _fields(self) -> dict[str, QWidget]:
-        return {"des": self.des, "side": self.side, "x": self.pos_x, "y": self.pos_y,
+        return {"des": self.des, "pn": self.pn, "side": self.side, "x": self.pos_x, "y": self.pos_y,
                 "w": self.size_w, "h": self.size_h, "rot": self.rot, "power": self.power,
                 "package": self.package, "theta_jc": self.theta_jc, "theta_jb": self.theta_jb,
                 "theta_jc_bot": self.theta_jc_bot, "tj_max": self.tj_max,
@@ -518,6 +731,7 @@ class PartPanel(_ClickAbsorbingPanel):
             "body_height_mm": self.body_h.si_or_none(),
             "standoff_mm": self.standoff.si_or_none(),
             "step_model": self.step.text().strip() or None,
+            "part_number": self.entered_part_number(),
         }
         for k, v in new.items():
             if getattr(s, k) != v:
@@ -543,6 +757,9 @@ class PartEditor(QObject):
         self.viewer = v
         self.active = False
         self.selected: str | None = None
+        #: A marquee multi-selection (two or more parts; else empty and
+        #: :attr:`selected` holds the one part).
+        self.multi: list[str] = []
         # The form's values as last shown for the selection: edits not yet
         # applied are what differs from them.
         self._baseline: dict[str, object] | None = None
@@ -677,6 +894,11 @@ class PartEditor(QObject):
         # Editor mode outlines every part of the side being edited, whatever
         # the active layer, so there is something to click.
         self.win.view.editing = on
+        if on:
+            # A part highlighted (white) out of editor mode is let go: the
+            # editor's own selection is its yellow box.
+            self.win.view.highlight = None
+            self.win.select_in_part_list(None)
         self.win._update_part_bodies()
         if not on:
             self.place_btn.setChecked(False)
@@ -764,6 +986,8 @@ class PartEditor(QObject):
 
     def dirty(self) -> bool:
         """The form holds edits not yet applied."""
+        if self.multi:
+            return self.panel.multi_dirty()
         return self._baseline is not None and self.panel.values() != self._baseline
 
     def confirm_leave(self) -> bool:
@@ -774,8 +998,13 @@ class PartEditor(QObject):
         box = QMessageBox(self.win)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Unsaved Changes")
-        box.setText(f"{self.selected} has changes that were not applied.")
-        box.setInformativeText("Apply them before leaving the part?")
+        if self.multi:
+            box.setText(f"The {len(self.multi)} selected parts have changes that were not "
+                        "applied.")
+            box.setInformativeText("Apply them before leaving the parts?")
+        else:
+            box.setText(f"{self.selected} has changes that were not applied.")
+            box.setInformativeText("Apply them before leaving the part?")
         apply_b = box.addButton("Apply", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
         cancel_b = box.addButton(QMessageBox.StandardButton.Cancel)
@@ -788,6 +1017,7 @@ class PartEditor(QObject):
         if clicked is apply_b:
             self.apply()
         self._baseline = None
+        self.panel.discard_multi_edits()
         return True
 
     def units_changed(self) -> None:
@@ -796,10 +1026,27 @@ class PartEditor(QObject):
         if self.selected is not None:
             self.select(self.selected)
 
-    def select(self, designator: str | None) -> None:
-        if designator != self.selected and not self.confirm_leave():
+    def reselect(self) -> None:
+        """Show the selection again (its values changed elsewhere)."""
+        if self.multi:
+            if not self.panel.multi_dirty():
+                self._show_multi()
+        elif self.selected is not None:
+            self.select(self.selected)
+
+    def _restore_view_selection(self) -> None:
+        if self.multi:
+            self.win.view.set_selected_many(self.multi)
+        else:
             self.win.view.set_selected(self.selected)
+
+    def select(self, designator: str | None) -> None:
+        if (designator != self.selected or self.multi) and not self.confirm_leave():
+            self._restore_view_selection()
             return
+        if self.multi:
+            self.multi = []
+            self.panel.hide_multi()
         # The same part shown again (after a drag or a heatsink edit): edits
         # not yet applied are kept, unless the field itself changed under them.
         kept: dict[str, object] = {}
@@ -818,7 +1065,9 @@ class PartEditor(QObject):
         setup = PartSetup.from_dict(self.win.project.parts.get(designator))
         if self.win.design is not None:
             self.panel.start_dir = str(self.win.design.parent)
-        self.panel.show_part(designator, self._placed_by_name(designator), comp, setup)
+        bc = next((c for c in self.win.board.components if c.designator == designator), None)
+        self.panel.show_part(designator, self._placed_by_name(designator), comp, setup,
+                             part_number_of(bc.parameters) if bc is not None else "")
         fresh = self.panel.values()
         self._baseline = fresh
         if kept and old is not None:
@@ -826,11 +1075,97 @@ class PartEditor(QObject):
         self.position()
 
     def click(self, x: float, y: float) -> bool:
-        """A click in editor mode: select the part under it (True: handled)."""
+        """A click in editor mode: select the part under it (True: handled).
+        Shift+click adds the part to the selection, Ctrl+click adds or takes
+        it away (FYPA's)."""
         if not self.active:
             return False
-        self.select(self.win.view.part_at(x, y))
+        des = self.win.view.part_at(x, y)
+        mods = QApplication.keyboardModifiers()
+        additive = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        toggle = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        if additive or toggle:
+            if des is not None:
+                self._extend([des], toggle=toggle)
+            return True
+        self.select(des)
         return True
+
+    # --- multi-selection ------------------------------------------------------------
+
+    def _current(self) -> list[str]:
+        return list(self.multi) if self.multi else ([self.selected] if self.selected else [])
+
+    def _extend(self, hits: list[str], *, toggle: bool) -> None:
+        """Add *hits* to the selection; with *toggle*, a part already in it
+        is taken away instead."""
+        out = self._current()
+        for des in hits:
+            if toggle and des in out:
+                out.remove(des)
+            elif des not in out:
+                out.append(des)
+        self.set_multi(out)
+
+    def set_multi(self, designators: list[str]) -> None:
+        """Select *designators*: two or more, the multi-part form; one, the
+        part's own form; none, the board's."""
+        bodies = self.win.view.part_bodies
+        des = list(dict.fromkeys(d for d in designators if d in bodies))
+        if len(des) < 2:
+            self.select(des[0] if des else None)
+            return
+        if des == self.multi:                  # the same parts: keep edits not applied
+            self._restore_view_selection()
+            return
+        if not self.confirm_leave():
+            self._restore_view_selection()
+            return
+        self.selected = None
+        self._baseline = None
+        self.multi = des
+        self._show_multi()
+
+    def _show_multi(self) -> None:
+        proj = self.win.project
+        if proj is None or self.win.board is None:
+            return
+        setups =[PartSetup.from_dict(proj.parts.get(d)) for d in self.multi]
+        self.panel.show_multi(self.multi, setups,
+                              sum(1 for s in setups if s.mode == POWER_SINKS))
+        self.win.view.set_selected_many(self.multi)
+        self.position()
+
+    def _apply_multi(self) -> None:
+        """Write the fields edited to every selected part, leaving the rest;
+        a changed field loses its data-sheet mark (as on the Parts tab)."""
+        proj = self.win.project
+        if proj is None or not self.multi:
+            return
+        edits = self.panel.multi_edits()
+        if edits is None:
+            return
+        if not edits:
+            self.panel.m_status.setText("Nothing to apply: edit a field first. Fields showing "
+                                        f"{MULTI_MIXED} are left as they are.")
+            return
+        for des in self.multi:
+            s = PartSetup.from_dict(proj.parts.get(des))
+            for k, v in edits.items():
+                if getattr(s, k) != v:
+                    setattr(s, k, v)
+                    s.auto.pop(k, None)
+            if s.is_empty():
+                proj.parts.pop(des, None)
+            else:
+                proj.parts[des] = s.to_dict()
+        n = len(self.multi)
+        self.panel.discard_multi_edits()
+        self.edited.emit()
+        self._show_multi()
+        names = ", ".join(MULTI_FIELDS[k] for k in MULTI_FIELDS if k in edits)
+        self.panel.m_status.setText(f"Applied {names} to {n} parts. Run (F5) to see the "
+                                    "change.")
 
     # --- placing and moving -----------------------------------------------------------
 
@@ -860,7 +1195,10 @@ class PartEditor(QObject):
         return des
 
     def _on_marquee(self, x0: float, y0: float, x1: float, y1: float,
-                    _additive: bool, _toggle: bool) -> None:
+                    additive: bool, toggle: bool) -> None:
+        """A rectangle dragged in editor mode: a contact or part placed when
+        armed; else the parts wholly inside it selected (FYPA's marquee: a
+        plain drag replaces the selection, Shift adds, Ctrl toggles)."""
         if not self.active:
             return
         if self.contact_btn.isChecked():
@@ -868,7 +1206,14 @@ class PartEditor(QObject):
         elif self.place_btn.isChecked():
             self.place(x0, y0, x1, y1)
         else:
-            self.select(self.win.view.part_at(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
+            hits = self.win.view.parts_in(x0, y0, x1, y1)
+            if additive or toggle:
+                self._extend(hits, toggle=toggle)
+                return
+            if not hits:
+                self.win.notify("Nothing wholly inside the box: a part is selected only when "
+                                "all of it is in.", 4000)
+            self.set_multi(hits)
 
     def _hit_placed(self, x: float, y: float) -> bool:
         if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked():
@@ -904,6 +1249,9 @@ class PartEditor(QObject):
     # --- apply / delete -------------------------------------------------------------
 
     def apply(self) -> None:
+        if self.multi:
+            self._apply_multi()
+            return
         des = self.selected
         proj = self.win.project
         if des is None or proj is None:
