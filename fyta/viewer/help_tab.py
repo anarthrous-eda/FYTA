@@ -425,6 +425,30 @@ gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The
 loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
 editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
 shown.</p>
+<p><b>3D models</b> (<i>File &gt; Import 3D Model…</i>, or the 3D models panel): a STEP model
+of what is around the board, an enclosure, brackets, a lid, a heat spreader. FYTA reads it
+part by part and looks for the design's board in it: a plate as thick as the stackup whose
+outline matches the board's, turned or upside down (a second board, a mezzanine card, is not
+mistaken for it). The board found and the parts on it that pair with the design's (by
+position and size, by name when the names are designators) are left out: the design is used
+in their place; untick a pair to keep the model's part. With no board in the file, place it
+by hand: a quarter turn at a time, upside down, and where its centre goes.</p>
+<p>Each other part has a <b>role</b> (3D Model tab, or right-click it in the panel):
+<i>one temperature</i> (one node, like a heatsink, right for a thick metal part),
+<i>conducting</i> (heat spreads through it on a voxel grid, half its wall thick by default:
+for steel or plastic walls and big parts; FYTA says when one temperature flatters a part),
+<i>shown only</i> or <i>left out</i>; and a <b>material</b> (conductivity and emissivity, from
+FYTA's list, or your own). <b>Contacts</b> are found from the geometry on each run: faces that
+touch or come within 2 mm, the board's faces and the parts' tops included, nothing between
+them. Touching faces join through a dry metal joint (3 K·cm²/W) unless you give the
+interface's area resistance; a gap through still air and radiation. A thin part between two
+others (a gap pad) adds its own thickness over its conductivity.</p>
+<p>When the model <b>is the enclosure</b>, FYTA finds the air it closes in (a flood fill of
+the air around it; an opening wider than the grid lets it out, and the model is then taken
+as open). The inside air is one temperature found from its own balance: everything inside
+convects into it, the vents (Conditions) carry heat out. Everything inside radiates to one
+mean radiant node, so the board's radiation lands on the walls; the walls' outsides lose heat
+to the room. Without the stratification of a real box, view factors or air paths inside.</p>
 <p><b>Vias</b> are copper barrels joining the layers they span (the plating thickness is
 assumed unless you set it). The <b>mesh</b> follows every copper edge and is fine near
 the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine

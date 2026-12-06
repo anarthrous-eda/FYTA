@@ -56,6 +56,12 @@ much margin each part's junction has, in still or moving air.
 - **Chassis contacts**: regions of a board face held at a temperature or joined to a
   chassis through a contact resistance (a cold plate, a gap pad, a mounting hole), drawn
   out on the board in editor mode.
+- **3D models around the board**: import a STEP enclosure, bracket or lid; FYTA finds the
+  design's board in it (turned or upside down) and the parts the design replaces, or you
+  place it by hand. Each other part is solved at one temperature or conducting on a voxel
+  grid, with its material, joined to the board, the parts and each other through contacts
+  found from the geometry; as the enclosure, its inside air and radiation come from their own
+  balance. Listed, shown, hidden and faded in the sidebar's 3D models panel.
 - **Enclosures and fans**: the board in a box (its air from the power and the walls), a
   fan's curve against the system's resistance, sideways mixing of the warming air and
   wakes behind tall parts.

@@ -264,7 +264,7 @@ def thickness_at(part: ModelPart, axis: int, point_uv: tuple[float, float],
     with np.errstate(divide="ignore", invalid="ignore"):
         a = (d[:, 0] * e2[:, 1] - d[:, 1] * e2[:, 0]) / det
         b = (e1[:, 0] * d[:, 1] - e1[:, 1] * d[:, 0]) / det
-    hit = ok & (a >= -1e-9) & (b >= -1e-9) & (a + b <= 1 + 1e-9)
+        hit = ok & (a >= -1e-9) & (b >= -1e-9) & (a + b <= 1 + 1e-9)
     if not hit.any():
         lo, hi = part.bounds
         return float(hi[axis] - lo[axis])

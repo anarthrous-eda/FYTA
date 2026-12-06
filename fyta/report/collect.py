@@ -187,6 +187,22 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
     from fyta.contacts import load_contacts
     for c in load_contacts(ts):
         conditions.append(("Chassis contact", c.describe(ts.ambient_c)))
+    ch = getattr(a, "chassis", None)
+    cres = r.extras.get("chassis") if hasattr(r, "extras") else None
+    if ch is not None and cres is not None:
+        from pathlib import Path as _P
+        conditions.append(("3D model", f"{_P(ch.setup.file).name}: {len(cres.solids)} solid(s), "
+                           f"{len(cres.contacts)} contact(s)"
+                           + ("; " + ch.enclosure.describe() if ch.enclosure else "")))
+        for s in cres.solids.values():
+            t = (du.fmt(s.t_c, du.TEMP) if s.t_voxels is None else
+                 f"{du.fmt(s.t_min_c, du.TEMP)} – {du.fmt(s.t_max_c, du.TEMP)}")
+            conditions.append(("Solid", f"{s.path} ({s.material}, {s.role}): {t}, "
+                               f"{s.conv_w + s.rad_w:.3g} W to the air"))
+        for c in cres.contacts:
+            conditions.append(("Contact", f"{c.lower} – {c.upper}: {c.area_mm2:.0f} mm², "
+                               f"{'touching' if c.gap_mm < 0.01 else f'{c.gap_mm:.2f} mm gap'}"
+                               f", {c.r_k_cm2_w:.3g} K·cm²/W, {c.heat_w:.3g} W"))
     convection = [f"{name} face: convection {fh.h:.2f} W/m²K ({fh.correlation}"
                   f"{', outside its range' if fh.extrapolated else ''}), radiation "
                   f"{r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K"

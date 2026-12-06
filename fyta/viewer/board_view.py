@@ -98,6 +98,13 @@ FLOW_RGB = "#7fd8ff"
 #: The air's paths (faint), and chassis contacts (green).
 PATHS_RGB = "#a9c9de"
 CONTACT_RGB = "#6fdc8c"
+#: A 3D model's parts before a run, by role: solved ones a light metal
+#: blue-grey, shown ones paler, replaced ones (ghosted) a warm grey.
+_MODEL_RGB = {"one temperature": (0.66, 0.70, 0.76), "conducting": (0.62, 0.68, 0.78),
+              "shown only": (0.80, 0.80, 0.80), "replaced by the design": (0.85, 0.78, 0.66),
+              "other": (0.75, 0.75, 0.75)}
+#: The 3D models panel's selected solid is tinted towards this.
+_SELECTED_RGB = (1.0, 0.75, 0.2)
 #: Every this many strips of the warming air, a path line is drawn.
 PATH_EVERY = 4
 #: Animated air: particles, frames per second, and the drawn speed (the
@@ -354,6 +361,14 @@ class BoardView(QWidget):
         self.layer_colours: list[str] = []
         #: Stackup indices whose copper triangles are on the GPU.
         self._copper_keys: set[int] = set()
+        #: The 3D model around the board (fyta.chassis.view.DrawnPart), and
+        #: the 3D models panel's styling of every solid drawn.
+        self.models: list = []
+        self.hidden_solids: set[str] = set()
+        self.solid_alpha: dict[str, float] = {}
+        self.selected_solid: str | None = None
+        #: Parts the design replaces, drawn anyway (ghosted) when asked.
+        self.shown_replaced: set[str] = set()
 
     # --- inputs ---------------------------------------------------------------------
 
@@ -863,25 +878,97 @@ class BoardView(QWidget):
             return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
         return np.concatenate(pos).astype(np.float32), np.concatenate(owner)
 
+    # --- the 3D model around the board (fyta.chassis) ---------------------------------
+
+    def set_models(self, parts: list) -> None:
+        """The model's parts to draw (:class:`fyta.chassis.view.DrawnPart`)."""
+        self.models = list(parts)
+        self.redraw()
+
+    def set_solid_style(self, hidden: set[str], alpha: dict[str, float],
+                        selected: str | None) -> None:
+        """The 3D models panel's styling: hidden keys (``body:U1``,
+        ``sink:U1``, ``model:<path>``), each key's opacity, the selected
+        one (tinted)."""
+        self.hidden_solids = set(hidden)
+        self.solid_alpha = dict(alpha)
+        self.selected_solid = selected
+        if self.three_d:
+            self._draw_bodies(self._z_spacing())
+
+    def _model_z(self, z: np.ndarray, dz: float) -> np.ndarray:
+        """The board's frame (true z, the board from -t to 0) to the drawn
+        one, where the stack is pulled apart: above the top face as is,
+        through the board stretched to the drawn stack, below the bottom
+        face moved down with it."""
+        n_l = len(self.layers or ())
+        drawn = max(n_l - 1, 0) * dz
+        t = float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
+        t = max(t, 1e-3)
+        return np.where(z >= 0, z, np.where(z >= -t, z * drawn / t, z + t - drawn))
+
+    def _model_fills(self, dz: float, lut, lo: float, hi: float
+                     ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray],
+                                list[np.ndarray]]:
+        """``(opaque positions, colours, see-through positions, colours)``."""
+        op, oc, tp, tc = [], [], [], []
+        for m in getattr(self, "models", []):
+            if m.key in self.hidden_solids or (m.replaced and m.key not in self.shown_replaced):
+                continue
+            tri = np.array(m.tris, dtype=np.float64)
+            tri[:, :, 2] = self._model_z(tri[:, :, 2], dz)
+            k = len(tri)
+            base = np.array(_MODEL_RGB.get(m.role, _MODEL_RGB["other"]), np.float32)
+            col = np.tile(np.append(base, 1.0).astype(np.float32), (k, 1))
+            if m.temps is not None and lut is not None:
+                t = np.broadcast_to(np.asarray(m.temps, dtype=np.float64), (k,))
+                # The shown unit is a linear map of deg C.
+                d0 = du.to_display(0.0, du.TEMP)
+                t = d0 + (du.to_display(1.0, du.TEMP) - d0) * t
+                f = np.clip((t - lo) / (hi - lo), 0.0, 1.0) if hi > lo else np.zeros(k)
+                col[:, :3] = lut[np.round(f * 255).astype(int)][:, :3]
+            n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+            col[:, :3] *= (0.65 + 0.35 * np.abs(n @ np.array([0.3, 0.4, 0.866])))[:, None]
+            if m.key == self.selected_solid:
+                col[:, :3] = 0.55 * col[:, :3] + 0.45 * np.array(_SELECTED_RGB)
+            alpha = self.solid_alpha.get(m.key, 0.35 if m.replaced else 1.0)
+            col[:, 3] = alpha
+            pos = tri.reshape(-1, 3).astype(np.float32)
+            vcol = np.repeat(col, 3, axis=0)
+            (op if alpha >= 0.999 else tp).append(pos)
+            (oc if alpha >= 0.999 else tc).append(vcol)
+        return op, oc, tp, tc
+
     def _draw_bodies(self, dz: float) -> None:
         v = self.viewer
         a = self.analysis
+        models = [m for m in getattr(self, "models", []) if m.key not in self.hidden_solids]
         if not (self.three_d and self.show_bodies and not self.relief_active()
-                and self.drawn_solids()):
+                and (self.drawn_solids() or models)):
             v.clear_overlay_fills()
             return
         pos, owner = self.body_triangles(dz)
-        if not len(pos):
+        solids = self.drawn_solids()
+        lut = None
+        lo = hi = 0.0
+        if self.mode == MODE_TEMPERATURE and a is not None:
+            lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
+            lo, hi = self.levels if self.levels is not None else self.data_range()
+        op, oc, tp, tc = self._model_fills(dz, lut, lo, hi)
+        if not len(pos) and not op and not tp:
             v.clear_overlay_fills()
             return
-        solids = self.drawn_solids()
+        if not len(pos):
+            allp = op + tp
+            allc = oc + tc
+            v.set_overlay_fills(np.concatenate(allp), np.concatenate(allc))
+            return
         rgba = np.tile(np.array([0.62, 0.64, 0.68, 1.0], np.float32), (len(solids), 1))
         for k, (kind, _des) in enumerate(solids):
             if kind == "sink":
                 rgba[k] = (0.72, 0.74, 0.78, 1.0)       # bare aluminium grey
-        if self.mode == MODE_TEMPERATURE and a is not None:
-            lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
-            lo, hi = self.levels if self.levels is not None else self.data_range()
+        if lut is not None:
             for k, (kind, des) in enumerate(solids):
                 sr = a.result.sinks.get(des) if kind == "sink" else None
                 t = sr.t_c if sr is not None else (
@@ -890,6 +977,15 @@ class BoardView(QWidget):
                     t = du.to_display(t, du.TEMP)
                     f = 0.0 if hi <= lo else min(max((t - lo) / (hi - lo), 0.0), 1.0)
                     rgba[k] = lut[int(round(f * 255))]
+        keys = [f"{kind}:{des}" for kind, des in solids]
+        for k, key in enumerate(keys):
+            if key == self.selected_solid:
+                rgba[k, :3] = 0.55 * rgba[k, :3] + 0.45 * np.array(_SELECTED_RGB)
+            rgba[k, 3] = self.solid_alpha.get(key, 1.0)
+        shown = np.array([key not in self.hidden_solids for key in keys], dtype=bool)
+        keep = shown[owner]
+        pos = pos.reshape(-1, 3, 3)[keep].reshape(-1, 3)
+        owner = owner[keep]
         # Shade by facing, so a box reads as a box.
         tri = pos.reshape(-1, 3, 3).astype(np.float64)
         n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -897,6 +993,16 @@ class BoardView(QWidget):
         light = 0.65 + 0.35 * np.abs(n @ np.array([0.3, 0.4, 0.866]))
         col = rgba[owner].copy()
         col[:, :3] *= light[:, None]
+        if op or tp:
+            # Bodies (opaque ones first), the model's opaque parts, then
+            # everything see-through, so depth does not hide what is behind.
+            vcol = np.repeat(col, 3, axis=0).astype(np.float32)
+            solid = vcol[:, 3] >= 0.999
+            parts_p = [pos[solid], *op, pos[~solid], *tp]
+            parts_c = [vcol[solid], *oc, vcol[~solid], *tc]
+            v.set_overlay_fills(np.concatenate(parts_p).astype(np.float32),
+                                np.concatenate(parts_c).astype(np.float32))
+            return
         v.set_overlay_fills(pos, np.repeat(col, 3, axis=0).astype(np.float32))
 
     def push_markers(self) -> None:
