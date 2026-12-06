@@ -35,10 +35,12 @@ jobs:
           version: "0.11.x"
           enable-cache: true
 
-      - name: Sync dependencies (runtime + dev + build + spacemouse)
-        # Mirrors packaging/build_dist.bat: the `build` group pulls in
-        # PyInstaller, the spacemouse extra ships pynavlib in the bundle.
-        run: uv sync --group build --extra spacemouse
+      - name: Sync dependencies (runtime + dev)
+        # The same environment as ci.yml, so the gate below tests exactly what
+        # CI tests. With pynavlib installed, every GUI test window starts a
+        # native NavLib client, and on the runner pytest then exited 1 after
+        # all tests had passed.
+        run: uv sync
 
       # Tag pushes don't trigger ci.yml (it filters on branches), so run the
       # same lint + type + test gate here rather than shipping an untested build.
@@ -50,6 +52,11 @@ jobs:
 
       - name: Test (pytest)
         run: uv run pytest
+
+      - name: Add build + spacemouse for packaging
+        # Mirrors packaging/build_dist.bat: the `build` group pulls in
+        # PyInstaller, the spacemouse extra ships pynavlib in the bundle.
+        run: uv sync --group build --extra spacemouse
 
       - name: Stamp version from tag
         # The built exe reports the release version instead of the source-tree
