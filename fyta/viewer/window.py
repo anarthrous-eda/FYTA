@@ -283,6 +283,11 @@ class FytaWindow(QMainWindow):
         self.part_data_act.triggered.connect(self._on_import_part_data)
         self.part_data_act.setEnabled(False)
         m.addAction(self.part_data_act)
+        act = QAction("Import 3D &Model…", self)
+        act.setToolTip("Read a STEP model of what is around the board (an enclosure, "
+                       "brackets, a lid); FYTA finds the board in it or you place it")
+        act.triggered.connect(lambda: self.chassis.import_model())
+        m.addAction(act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
         self.reload_act.setToolTip("Read the design again, ignoring the caches")
@@ -554,6 +559,7 @@ class FytaWindow(QMainWindow):
         self.conditions_tab = ConditionsTab(self)
         self.conditions_tab.changed.connect(self._on_conditions_changed)
         self._tab_conditions = self.tabs.addTab(self.conditions_tab, "Conditions")
+        self._tab_chassis = self.tabs.addTab(self.chassis.tab, "3D Model")
         self.temps_tab = TemperaturesTab(self, lambda m: notify(m, 6000))
         self.temps_tab.partPicked.connect(self.show_part)
         self.temps_tab.layerPicked.connect(self._on_layer_picked)
@@ -576,7 +582,8 @@ class FytaWindow(QMainWindow):
             TabGroup([self._tab_board], caption="VIEWS", key="views", tone="accent",
                      tone_end="dim"),
             TabGroup([self._tab_checklist, self._tab_parts, self._tab_stackup,
-                      self._tab_conditions], caption="SETUP", key="setup", tone="accent"),
+                      self._tab_conditions, self._tab_chassis], caption="SETUP", key="setup",
+                     tone="accent"),
             TabGroup([self._tab_temps, self._tab_scenarios], caption="RESULTS",
                      key="results", tone="dim"),
             TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
@@ -657,6 +664,20 @@ class FytaWindow(QMainWindow):
         self.layers_panel.activeChanged.connect(self._on_layer)
         self.layers_panel.changed.connect(self._on_layers_changed)
         side.addWidget(self.layers_panel)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "3D models",
+            "Every solid drawn in 3D: an imported model's parts (Import 3D Model…), the "
+            "parts' bodies and the heatsinks. The eye shows or hides one (Shift+click: only "
+            "this one; again: the rest); the transparency button fades it; a group's buttons "
+            "act on every row under it. Click a row to pick the solid out on the board; "
+            "double-click to zoom to it. Right-click a model part for its role, material and "
+            "properties. After a run each row shows its temperature."))
+        from fyta.viewer.chassis_ui import ChassisController
+        self.chassis = ChassisController(self)
+        side.addWidget(self.chassis.panel)
+        self.view3d_act.toggled.connect(lambda _on: QTimer.singleShot(0, self.chassis.refresh))
 
         # Design or scenario: hidden until the Scenarios tab has a solved
         # scenario to offer (_refresh_sources shows it).
@@ -1138,7 +1159,8 @@ class FytaWindow(QMainWindow):
     def _go_to_tab(self, name: str) -> None:
         pages = {"Board": self.board_page, "Parts": self.parts_tab,
                  "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
-                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab}
+                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab,
+                 "3D Model": self.chassis.tab}
         page = pages.get(name)
         if page is not None:
             self.tabs.setCurrentWidget(page)

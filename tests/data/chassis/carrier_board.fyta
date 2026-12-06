@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "design_path": "carrier_board.kicad_pcb",
+  "source_kind": "kicad",
+  "variant": null,
+  "thermal_settings": {},
+  "parts": {
+    "L1": {
+      "power_w": 0.4
+    },
+    "Q1": {
+      "power_w": 1.0,
+      "theta_jc": 2.0,
+      "theta_jb": 10.0,
+      "tj_max_c": 150.0
+    },
+    "U1": {
+      "power_w": 8.0,
+      "theta_jc": 0.2,
+      "theta_jb": 3.0,
+      "tj_max_c": 100.0
+    },
+    "U2": {
+      "power_w": 1.5,
+      "theta_jc": 15.0,
+      "theta_jb": 4.0,
+      "tj_max_c": 125.0
+    },
+    "U3": {
+      "power_w": 0.6,
+      "theta_jc": 12.0,
+      "theta_jb": 15.0,
+      "tj_max_c": 95.0
+    }
+  },
+  "stackup_overrides": {},
+  "ply_materials": {},
+  "viewer_settings": {},
+  "what_ifs": [],
+  "report_settings": {},
+  "dismissed_gaps": [],
+  "placed_parts": [],
+  "placement_file": null,
+  "bom_file": null,
+  "gerber": {}
+}

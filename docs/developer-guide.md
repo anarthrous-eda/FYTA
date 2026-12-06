@@ -137,6 +137,14 @@ fyta/
                         sink-to-air conductance, placement and drawing
   contacts.py           chassis contacts: board-face regions held at a temperature
                         or joined through a contact resistance
+  chassis/              3D models around the board: model.py (STEP read part by
+                        part), detect.py (the board and its parts in it),
+                        contacts.py (facing faces), voxel.py (fill, inside / outside
+                        air, conducting voxels), thermal.py (the solids as a
+                        fem.Extra), enclosure.py (the box's air and radiation
+                        nodes), run.py (hooked into analysis.run_analysis),
+                        setup.py (roles, materials, contact choices), importer.py,
+                        view.py (what the viewer draws)
   enclosure.py          the board in a box: the box's air from the power and walls
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
@@ -256,6 +264,22 @@ sinks exchange over the nodes under them (`air_nodes` / `air_weights`).
 explicit in stable sub-steps). `Face.h_factor` carries the wakes
 (`build.wake_factors`). A shared sink is one `SinkNode` with `extra_links`
 (`SinkLink`s); `ThermalResult.sink_parts` gives each part's heat into it.
+
+**3D models (chassis).** `ThermalModel.extras` holds add-ons with unknowns of
+their own after the hidden sheets' (`fem.Extra`: `size`, `conduction`,
+`add_heat`, `iterate`, `report`); `chassis.thermal.ChassisSolids` is the
+one there is. Its solids are one unknown each, or one per voxel; contacts
+become constant couplings (to board nodes by area, to a body's node, to
+another solid's unknowns, nearest-neighbour when both sides are many);
+convection and radiation go on the diagonal each iteration, so the solver's
+factorise-then-CG reuse still applies. As the enclosure it adds two
+unknowns, the inside air and a mean radiant node (`box_nodes`): every
+inside conductance (board faces and edges, bodies, sinks, the walls'
+inward faces) is gathered in `solve` and referenced to them; they are not
+in the matrix (a dense row with a fine voxel wall broke the direct solve)
+but take their own balance after each linear solve, with Aitken steps, so
+the routes still add up to the power. `chassis.run.prepare` builds it after
+`build_model`; `chassis.run.solve` replaces `model.solve`.
 With an enclosure, `analysis.run_analysis` solves the box first
 (`enclosure.box_air`: all the power through its walls and vents), then the
 board with the box's air as its ambient and the walls as its surroundings;

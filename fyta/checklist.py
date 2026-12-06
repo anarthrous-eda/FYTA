@@ -37,6 +37,7 @@ ANALYSIS_LABEL = {BOARD: "Board temperatures", JUNCTIONS: "Part margins"}
 TAB_PARTS = "Parts"
 TAB_STACKUP = "Stackup"
 TAB_CONDITIONS = "Conditions"
+TAB_CHASSIS = "3D Model"
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            "Give the part a STEP model or its body height on the Parts "
                            "tab, or add a 3D body to its footprint.", _few(flat)))
     out.extend(_sink_gaps(board, parts, settings))
+    out.extend(_chassis_gaps(settings, project))
     notes = [f"{p.designator}: {n}" for p in parts for n in p.notes]
     if notes:
         out.append(Gap("bad-parameters", MEDIUM, "Part parameters FYTA could not read",
@@ -194,6 +196,52 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
 #: The spread power is more than this share of the board's power: it is
 #: worth entering the biggest of the parts it stands for one by one.
 SPREAD_LARGE_SHARE = 0.3
+
+
+def _chassis_gaps(settings: ThermalSettings, project) -> list[Gap]:
+    """The 3D model around the board: not readable or not placed, and parts
+    one temperature flatters."""
+    if not settings.chassis:
+        return []
+    from pathlib import Path
+
+    from fyta.chassis.setup import ROLE_SOLID, ChassisSetup
+    design_dir = (Path(project.design_path).parent
+                  if project is not None and project.design_path else None)
+    s = ChassisSetup.from_dict(settings.chassis, design_dir)
+    if not s.file or not s.active:
+        return []
+    out: list[Gap] = []
+    if not Path(s.file).is_file():
+        return [Gap("chassis-missing", HIGH, "3D model file not found",
+                    f"{s.file} is not there: the board solves without it.",
+                    (BOARD, JUNCTIONS), TAB_CHASSIS, "Import the model again.")]
+    if s.to_assembly is None:
+        return [Gap("chassis-unplaced", HIGH, "3D model not placed",
+                    "The board's place in the model is not set: it is left out.",
+                    (BOARD, JUNCTIONS), TAB_CHASSIS, "Import it again and choose the board "
+                    "or place it by hand.")]
+    try:
+        from fyta.chassis.model import read_model
+        from fyta.chassis.thermal import one_temperature_check
+        mf = read_model(s.file)
+    except Exception:  # noqa: BLE001 - the run says why
+        return out
+    left = s.left_out()
+    flat = []
+    for p in mf.parts:
+        ss = s.solids.get(p.path)
+        if p.path not in left and ss is not None and ss.role == ROLE_SOLID \
+                and one_temperature_check(p, ss):
+            flat.append(p.path)
+    if flat:
+        out.append(Gap("chassis-one-temperature", MEDIUM,
+                       "3D model parts too big for one temperature",
+                       "Heat spreads only so far through these parts' walls before the air "
+                       "takes it; as one temperature they spread it everywhere, which "
+                       "flatters the board.", (BOARD, JUNCTIONS), TAB_CHASSIS,
+                       "Make them conducting on the 3D Model tab.", _few(flat)))
+    return out
 
 
 def _spread_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[Gap]:

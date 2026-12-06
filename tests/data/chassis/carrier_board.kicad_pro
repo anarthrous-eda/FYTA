@@ -1,0 +1,17 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {}
+    }
+  },
+  "meta": {
+    "filename": "carrier_board.kicad_pro",
+    "version": 1
+  },
+  "sheets": [
+    [
+      "root",
+      "carrier_board"
+    ]
+  ]
+}

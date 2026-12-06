@@ -91,6 +91,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 import numpy as np
 import scipy.sparse as sp
@@ -553,6 +554,9 @@ class ThermalResult:
     #: The heat each chassis contact takes out (W), by its name; the
     #: ``routes_w`` entries "chassis contacts" and "fixed regions" split up.
     contacts_w: dict[str, float] = field(default_factory=dict)
+    #: What each add-on with unknowns of its own reported (:class:`Extra`),
+    #: by its ``name`` (the chassis solids: :mod:`fyta.chassis.thermal`).
+    extras: dict[str, Any] = field(default_factory=dict)
 
     @property
     def t_max_c(self) -> float:
@@ -560,6 +564,45 @@ class ThermalResult:
         temps += [p.t_junction_c for p in self.parts.values()]
         temps += [s.t_c for s in self.sinks.values()]
         return max(temps) if temps else self.ambient_c
+
+
+class Extra(Protocol):
+    """An add-on with unknowns of its own after the board's, the parts',
+    the heatsinks' and the hidden sheets' (the chassis solids). The model
+    gives it its first unknown (``base``) on every call.
+
+    * :meth:`size`: how many unknowns;
+    * :meth:`conduction`: its temperature-independent couplings, among its
+      own unknowns and to the model's (``rows, cols, vals`` of a symmetric
+      matrix, each coupling given both ways);
+    * :meth:`add_heat`: its heat input into ``q``;
+    * :meth:`iterate`: each iteration, its exchange with the air and the
+      surroundings at the current rises: conductances onto ``diag`` and
+      conductance x reference rise onto ``extra`` (the right-hand side);
+      with a box (``box``: the convection and radiation accumulators), what
+      faces the box's inside goes onto ``diag`` with no right-hand side and
+      onto the accumulators, which join it to the box's nodes;
+    * ``box_nodes`` (optional): ``(air unknown, radiation unknown, vent
+      conductance W/K)`` when the add-on is the board's box, else None;
+    * :meth:`report`: after the solve, ``(heat routes W, what to keep)``:
+      the routes join the board's (they must add up to its heat to the air
+      so the balance holds), the rest goes to ``ThermalResult.extras``."""
+
+    name: str
+
+    def size(self, model: ThermalModel) -> int: ...
+
+    def conduction(self, model: ThermalModel, base: int
+                   ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]: ...
+
+    def add_heat(self, model: ThermalModel, base: int, q: np.ndarray) -> None: ...
+
+    def iterate(self, model: ThermalModel, base: int, rise: np.ndarray, ambient_c: float,
+                t_sur: float, diag: np.ndarray, extra: np.ndarray,
+                box: tuple[np.ndarray, np.ndarray] | None = None) -> None: ...
+
+    def report(self, model: ThermalModel, base: int, rise: np.ndarray, ambient_c: float,
+               t_sur: float) -> tuple[dict[str, float], Any]: ...
 
 
 #: The coefficient iteration factorises its matrix on this many first
@@ -655,6 +698,9 @@ class ThermalModel:
     #: after the heatsinks', not layers: nothing outside the solve sees them.
     inner_sheets: list[int] = field(default_factory=list)
     inner_kt: list[float] = field(default_factory=list)
+    #: Add-ons with unknowns of their own, after the hidden sheets'
+    #: (:class:`Extra`: the chassis solids).
+    extras: list[Any] = field(default_factory=list)
     _k: sp.csr_matrix | None = None
 
     # --- sizes -------------------------------------------------------------
@@ -700,7 +746,16 @@ class ThermalModel:
 
     @property
     def n_unknowns(self) -> int:
-        return self._inner_base() + sum(self.inner_sheets) * self.mesh.n_nodes
+        return self.extra_bases()[-1]
+
+    def extra_bases(self) -> list[int]:
+        """Each add-on's first unknown, and after them the total."""
+        at = self._inner_base() + sum(self.inner_sheets) * self.mesh.n_nodes
+        out = [at]
+        for ex in self.extras:
+            at += ex.size(self)
+            out.append(at)
+        return out
 
     def _inner_base(self) -> int:
         """The first hidden sheet's first unknown (after the heatsinks)."""
@@ -895,6 +950,11 @@ class ThermalModel:
             couple(np.full(len(part.nodes), j), self.uid(part.layer, part.nodes),
                    g_jb * part.weights)
             couple(j, cnode, 1.0 / max(part.theta_jc, 1e-9))
+        for ex, base in zip(self.extras, self.extra_bases(), strict=False):
+            r_, c_, v_ = ex.conduction(self, base)
+            rows.extend(r_)
+            cols.extend(c_)
+            vals.extend(v_)
         k_mat = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows),
                                                        np.concatenate(cols))),
                               shape=(n, n)).tocsr()
@@ -922,6 +982,8 @@ class ThermalModel:
                 k += 1
             else:
                 np.add.at(q, self.uid(part.layer, part.nodes), part.power_w * part.weights)
+        for ex, base in zip(self.extras, self.extra_bases(), strict=False):
+            ex.add_heat(self, base, q)
         return q
 
     def face_areas(self) -> tuple[np.ndarray, np.ndarray]:
@@ -1110,10 +1172,37 @@ class ThermalModel:
         if streamed:
             max_iter = max(max_iter, 300)
         history: list[dict[str, np.ndarray]] = []
+        # A box around the board (an add-on's ``box_nodes``): the air inside
+        # and the radiation inside are two unknowns of their own. Everything
+        # inside convects to the first and radiates to the second (no heat
+        # stays in it: it passes the board's radiation on to the walls); the
+        # air node vents to the ambient. Off: both are the fixed ambient and
+        # surroundings, as before.
+        box = None
+        for ex, base in zip(self.extras, self.extra_bases(), strict=False):
+            nodes = getattr(ex, "box_nodes", None)
+            if nodes is not None and nodes(self, base) is not None:
+                box = nodes(self, base)
+        g_air_acc = g_rad_acc = None
+        box_hist: list[np.ndarray] = []
+        if box is not None:
+            air_u, rad_u, g_vent = box
+            g_air_acc, g_rad_acc = np.zeros(n), np.zeros(n)
+            max_iter = max(max_iter, 300)
 
         for iterations in range(1, max_iter + 1):  # noqa: B007 - read after the loop
             diag[:] = 0.0
             extra[:] = 0.0
+            if box is not None:
+                g_air_acc[:] = 0.0
+                g_rad_acc[:] = 0.0
+                # Every face radiates to the box's radiation node: at its
+                # last value for the coefficients, joined through the
+                # accumulators (no right-hand side).
+                t_sur = ambient_c + float(rise[rad_u])
+                sur_of = dict.fromkeys(sur_of, t_sur)
+                rise_of = dict.fromkeys(rise_of, 0.0)
+                t_sur_edge, edge_rise = t_sur, 0.0
             for name, face, layer, area in faces:
                 idx = self.uid(layer, np.arange(nn))
                 t_face = ambient_c + rise[idx]
@@ -1131,10 +1220,17 @@ class ThermalModel:
                 np.add.at(extra, idx, gr * rise_of[name])
                 if name not in streamed:
                     np.add.at(diag, idx, gc)
+                if box is not None:
+                    np.add.at(g_rad_acc, idx, gr)
+                    if name not in streamed:
+                        np.add.at(g_air_acc, idx, gc)
             if edge_u is not None:
                 g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
                 extra[edge_u] += g_edge[1] * edge_rise
+                if box is not None:
+                    np.add.at(g_air_acc, edge_u, g_edge[0])
+                    np.add.at(g_rad_acc, edge_u, g_edge[1])
             # Things exchanging with a warming stream at a node: (face, node,
             # unknown, g); the face's own nodes are added below.
             on_air: list[tuple[str, int, int, float]] = []
@@ -1150,6 +1246,10 @@ class ThermalModel:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
                     diag[u] += g_conv
+                    if box is not None:
+                        g_air_acc[u] += g_conv
+                if box is not None:
+                    g_rad_acc[u] += g_rad
             links = []
             for s, u, tos in sinks:
                 ar = air_at_node(s.layer, s.air_node, s)
@@ -1164,6 +1264,10 @@ class ThermalModel:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
                     diag[u] += g_conv
+                    if box is not None:
+                        g_air_acc[u] += g_conv
+                if box is not None:
+                    g_rad_acc[u] += g_rad
                 for lk, to in zip(s.all_links(), tos, strict=True):
                     g_link = 1.0 / max(lk.link(g_air) + r_series, 1e-9)
                     links.append((u, to, s, lk, g_link))
@@ -1173,10 +1277,23 @@ class ThermalModel:
                 np.add.at(diag, idx, g)
                 tc = (c.t_c if c.t_c is not None else ambient_c) - ambient_c
                 np.add.at(extra, idx, g * tc)
+            for ex, base in zip(self.extras, self.extra_bases(), strict=False):
+                ex.iterate(self, base, rise, ambient_c, t_sur, diag, extra,
+                           box=(g_air_acc, g_rad_acc) if box is not None else None)
             air_mat = self._air_terms(faces, streamed, g_face, on_air, air_in, diag, extra)
             a_full = (k_mat + sp.diags(diag)).tocsr()
             if air_mat is not None:
                 a_full = (a_full + air_mat).tocsr()
+            if box is not None:
+                # The box's nodes at their last values as each surface's
+                # reference (the conductances are already on the diagonal);
+                # the nodes themselves are held in this solve and updated
+                # from their own balance after it (no dense rows).
+                extra += g_air_acc * rise[air_u] + g_rad_acc * rise[rad_u]
+                extra[air_u] = rise[air_u]
+                extra[rad_u] = rise[rad_u]
+                a_full = (a_full + sp.coo_matrix(
+                    ([1.0, 1.0], ([air_u, rad_u], [air_u, rad_u])), shape=(n, n))).tocsr()
             gap = self._gap_matrix(rise, ambient_c, bodies)
             if gap is not None:
                 a_full = (a_full + gap).tocsr()
@@ -1197,6 +1314,23 @@ class ThermalModel:
             new[free] = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol)
             method = factor["method"]
             new[fixed_u] = fixed_t
+            if box is not None:
+                # Each node's own balance at the new temperatures: the air
+                # takes what everything convects into it less what the vent
+                # carries out; the radiation node keeps nothing.
+                new[air_u] = float(g_air_acc @ new) / max(float(g_air_acc.sum()) + g_vent,
+                                                         1e-30)
+                new[rad_u] = float(g_rad_acc @ new) / max(float(g_rad_acc.sum()), 1e-30)
+                box_hist.append(np.array([new[air_u], new[rad_u]]))
+                if len(box_hist) == 3:
+                    x0, x1, x2 = box_hist
+                    d1, d2 = x1 - x0, x2 - x1
+                    dd = d2 - d1
+                    den = float(dd @ dd)
+                    if den > 1e-300:
+                        x = x2 - float(d2 @ dd) / den * d2
+                        new[air_u], new[rad_u] = float(x[0]), float(x[1])
+                    box_hist.clear()
             change = float(np.max(np.abs(new - rise))) if n else 0.0
             rise = new
             # The air for the next iteration, marched down the flow over the
@@ -1246,6 +1380,19 @@ class ThermalModel:
 
         if factor.get("release") is not None:
             factor["release"]()
+        edge_air = 0.0
+        if box is not None:
+            # Inside, heat goes to the box's air and radiation nodes: the
+            # routes below are measured against them.
+            rise_of = dict.fromkeys(rise_of, float(rise[rad_u]))
+            edge_rise = float(rise[rad_u])
+            edge_air = float(rise[air_u])
+            for name, face, _l, _a in faces:
+                if face.stream is None:
+                    air[name] = np.full(nn, edge_air)
+            body_g = {u: (g1, g2, edge_air) for u, (g1, g2, _ar) in body_g.items()}
+            sink_state = {u: (g1, g2, edge_air, x, how)
+                          for u, (g1, g2, _ar, x, how) in sink_state.items()}
         # Heat routes, with the coefficients the last solve used (consistent
         # with its temperatures to within the tolerance).
         routes: dict[str, float] = {}
@@ -1260,7 +1407,7 @@ class ThermalModel:
             routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum())
         if edge_u is not None:
             r = rise[edge_u]
-            routes["board edge convection"] = float((g_edge[0] * r).sum())
+            routes["board edge convection"] = float((g_edge[0] * (r - edge_air)).sum())
             routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum())
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
@@ -1353,6 +1500,10 @@ class ThermalModel:
                 contacts_w[c.name] = contacts_w.get(c.name, 0.0) + w
                 cw += w
             routes["chassis contacts"] = cw
+        extras_out: dict[str, Any] = {}
+        for ex, base in zip(self.extras, self.extra_bases(), strict=False):
+            ex_routes, extras_out[ex.name] = ex.report(self, base, rise, ambient_c, t_sur)
+            routes.update(ex_routes)
         if len(fixed_u):
             # A fixed node's equation is A theta = q + R, R the heat the
             # region puts in; what it takes out is -R. Its own convection is
@@ -1389,7 +1540,7 @@ class ThermalModel:
                   "triangles": m.n_tris}, bodies_c=bodies_c, sinks=sinks_out,
             sink_parts=sink_parts, h_nodes=h_nodes_out,
             air_c=air_c, surround_c=t_sur, contacts_w=contacts_w,
-            surround_faces_c=dict(sur_of), sun_w=sun_w)
+            surround_faces_c=dict(sur_of), sun_w=sun_w, extras=extras_out)
 
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,

@@ -217,6 +217,10 @@ class ThermalSettings:
     spread_region: str = SPREAD_BOARD
     #: One of :data:`SPREAD_SIDES`.
     spread_sides: str = SPREAD_BY_AREA
+    #: A 3D model around the board (an enclosure, brackets): its file, where
+    #: the board is in it, each part's role and material, the contacts
+    #: (:class:`fyta.chassis.setup.ChassisSetup` as a dict; empty: none).
+    chassis: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -272,6 +276,8 @@ class ThermalSettings:
                 curve.append([q, p])
         out.fan_curve = sorted(curve)
         out.contacts = [dict(c) for c in out.contacts if isinstance(c, dict)]
+        if not isinstance(out.chassis, dict):
+            out.chassis = {}
         if out.orientation not in ORIENTATIONS:
             out.orientation = "horizontal"
         if out.h_mode not in H_MODES:

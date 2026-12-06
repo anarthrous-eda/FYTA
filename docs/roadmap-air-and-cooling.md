@@ -13,6 +13,7 @@ For the numbers behind what exists, see [validation.md](validation.md).*
 | Warming air | Strips along the flow carry the heat of the board, bodies and sinks under them, mixing sideways if asked | Mixing length assumed; channel walls take no heat |
 | Heatsinks | Rated, plate fin, pin fin; a library of rated sinks; interface library; exact base spreading; shared by several parts; heat-pipe bases; read from STEP; drawn in 3D | Pin fins and orientation not validated |
 | Chassis contacts | Rectangle or footprint, fixed temperature or area resistance; drawn out in editor mode and shown on the board | |
+| 3D models (chassis) | STEP assemblies read part by part; the board found in them and replaced by the design; solids of one temperature or conducting (voxels); contacts from the geometry; the model as the enclosure (inside air and mean radiant nodes) | One inside air temperature; no view factors; joint resistance assumed until set; voxels staircase sloped walls; not validated against a measured box |
 | Seeing it | Air temperature and convection coefficient views; flow arrows, air paths, duct walls, animated particles | |
 
 ## Done (sections 1 - 5 of the first version)
