@@ -82,6 +82,23 @@ outlines in their colours; in 3D every shown layer is coloured, and the active o
 carries the outlines and the peak marker. The <i>All layers</i> row sets every layer at once. A
 hidden top or bottom layer hides the part bodies standing on it. These settings are kept
 in the project file.</p>
+<p><b>Board Features</b> (as in FYPA): what else the board carries - <i>Pads</i>, the
+<i>Overlay</i> (silkscreen), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
+holes), <i>Non Plated TH</i> (mounting holes) and the <i>Board outline</i>; a row shows only
+when the design has that feature. Each row has two eyes. The left one follows the Physical
+layers: a Top or Bottom feature shows while the copper layer on its side is shown, and a via
+or hole where it reaches a shown layer (in 2D, the active layer). The right one shows the
+feature everywhere. The swatch picks its colour, the transparency button fades it a quarter
+at a click, and the wire-mesh / solid button draws pads, overlay and holes as outlines. The
+split button gives Pads, Overlay and Designators separate <i>Top</i> and <i>Bottom</i> rows;
+merged, the bottom side keeps a darker colour of its own. With more than one kind of via the
+arrow on the Vias row lists them (through, blind, buried, micro) with their counts, each with
+its own eyes and colour; while a scenario that adds vias is shown, <i>Added by scenario</i>
+has a row of its own. In 2D the features draw over the heatmap, the side farther from the
+active layer first. In 3D they sit just off the board's outer faces, and the vias and plated
+holes are the tubes (coloured by temperature in the Temperature and Change views). The relief
+view keeps only the vias, holes and board outline. These settings are kept in the project
+file.</p>
 <table>
 <tr><th>Mode</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
@@ -109,7 +126,8 @@ change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to
 narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
 exact values). The legend at the top right names the markers and the outline colours in
-use; click a row to hide or show those marks.</p>
+use; click a row to hide or show those marks. The vias, holes and board outline are not in
+the legend: <i>Board Features</i> shows and colours them.</p>
 <p>A <b>flame</b> marks the hottest point (in the Air temperature view, the warmest
 air): in 2D, that of the layer on screen; in 3D, that of all the layers shown, on the
 layer where it is, whichever layer is active. The legend names the layer when the flame

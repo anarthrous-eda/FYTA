@@ -23,6 +23,13 @@ design's under the current conditions; after one, the barrels of the model
 shown, a scenario's added vias in their own colour. The cursor readout names
 the barrel under it: its kind, drill, wall and fill.
 
+Board features (the sidebar's Board Features panel, :mod:`fyta.viewer.features`):
+each row's style (:attr:`BoardView.feature_styles`) says whether the pads,
+overlay, designators, vias by kind, plated and non-plated holes and the board
+outline are drawn - everywhere, or following the Physical layers - and in what
+colour, transparency and style. Solid rows go to the viewer's overlay-fill
+batch (with the 3D bodies), wire rows to the outlines, texts to its labels.
+
 Relief view (3D only, as FYPA's): every point is raised by its value on the
 colour scale, per layer (each layer from its own plane) or ignoring layers
 (every layer from one base, with an optional value ruler beside the board).
