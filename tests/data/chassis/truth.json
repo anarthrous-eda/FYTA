@@ -1,0 +1,541 @@
+{
+ "board": {
+  "design": "carrier_board.kicad_pcb",
+  "frame": "FYTA's board frame: x, y mm as FYTA reads the design (KiCad's y negated); z = 0 on the board's top surface, the board from z = -1.6 to 0.",
+  "thickness_mm": 1.6,
+  "outline": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    70.0,
+    0.0
+   ],
+   [
+    70.0,
+    6.0
+   ],
+   [
+    90.0,
+    6.0
+   ],
+   [
+    90.0,
+    0.0
+   ],
+   [
+    160.0,
+    0.0
+   ],
+   [
+    160.0,
+    90.0
+   ],
+   [
+    150.0,
+    100.0
+   ],
+   [
+    0.0,
+    100.0
+   ]
+  ],
+  "outline_area_mm2": 15830.0,
+  "holes": [
+   [
+    6.0,
+    6.0
+   ],
+   [
+    154.0,
+    6.0
+   ],
+   [
+    6.0,
+    94.0
+   ],
+   [
+    152.0,
+    78.0
+   ]
+  ],
+  "drill_mm": 3.2,
+  "parts": {
+   "U1": {
+    "model": "BGA_27x27",
+    "x": 45.0,
+    "y": 55.0,
+    "rotation_deg": 0.0,
+    "side": "top"
+   },
+   "U2": {
+    "model": "QFN_6x6",
+    "x": 118.0,
+    "y": 25.0,
+    "rotation_deg": 0.0,
+    "side": "top"
+   },
+   "Q1": {
+    "model": "DPAK",
+    "x": 95.0,
+    "y": 25.0,
+    "rotation_deg": 0.0,
+    "side": "top"
+   },
+   "L1": {
+    "model": "IND_10x10",
+    "x": 138.0,
+    "y": 25.0,
+    "rotation_deg": 0.0,
+    "side": "top"
+   },
+   "J1": {
+    "model": "CONN_MEZZ_60",
+    "x": 112.5,
+    "y": 90.0,
+    "rotation_deg": 0.0,
+    "side": "top"
+   },
+   "J2": {
+    "model": "CONN_PWR_3",
+    "x": 10.0,
+    "y": 50.0,
+    "rotation_deg": 90.0,
+    "side": "top"
+   },
+   "U3": {
+    "model": "MEM_12x14",
+    "x": 45.0,
+    "y": 20.0,
+    "rotation_deg": 0.0,
+    "side": "bottom"
+   }
+  },
+  "powers_w": {
+   "U1": 8.0,
+   "U2": 1.5,
+   "Q1": 1.0,
+   "L1": 0.4,
+   "U3": 0.6
+  }
+ },
+ "assemblies": {
+  "enclosure_cast_aluminium.step": {
+   "description": "Cast aluminium box; board turned 180 degrees in a nested PCBA sub-assembly with a mezzanine card (a second 1.6 mm plate).",
+   "structure": "nested",
+   "board_in_file": true,
+   "board_instance": "PCBA/carrier_board",
+   "board_to_assembly": [
+    [
+     -1.0,
+     0.0,
+     0.0,
+     168.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0,
+     108.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     12.6
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "flipped": false,
+   "board_parts": {
+    "U1": "PCBA/U1",
+    "U2": "PCBA/U2",
+    "Q1": "PCBA/Q1",
+    "L1": "PCBA/L1",
+    "J1": "PCBA/J1",
+    "J2": "PCBA/J2",
+    "U3": "PCBA/U3"
+   },
+   "not_in_design": [
+    "PCBA/mezzanine_card",
+    "PCBA/MEZZ_ASIC"
+   ],
+   "materials": {
+    "base": "cast aluminium",
+    "lid": "cast aluminium",
+    "gap_pad_U1": "gap pad",
+    "standoff_*": "brass",
+    "screw_*": "steel",
+    "PCBA/mezzanine_card": "FR-4 board",
+    "PCBA/MEZZ_ASIC": "package"
+   },
+   "powers_w": {
+    "PCBA/MEZZ_ASIC": 4.0
+   },
+   "contacts": [
+    {
+     "upper": "gap_pad_U1",
+     "lower": "PCBA/U1",
+     "gap_mm": 0.0,
+     "area_mm2": 625.0
+    },
+    {
+     "upper": "lid",
+     "lower": "gap_pad_U1",
+     "gap_mm": 0.0,
+     "area_mm2": 625.0
+    },
+    {
+     "upper": "lid",
+     "lower": "PCBA/U2",
+     "gap_mm": 1.0,
+     "area_mm2": 36.0
+    },
+    {
+     "upper": "PCBA/mezzanine_card",
+     "lower": "PCBA/J1",
+     "gap_mm": 0.0,
+     "area_mm2": 294.0
+    },
+    {
+     "upper": "PCBA/MEZZ_ASIC",
+     "lower": "PCBA/mezzanine_card",
+     "gap_mm": 0.0,
+     "area_mm2": 361.0
+    },
+    {
+     "upper": "PCBA/carrier_board",
+     "lower": "standoff_1",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "standoff_1",
+     "lower": "base",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "screw_1",
+     "lower": "PCBA/carrier_board",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "PCBA/carrier_board",
+     "lower": "standoff_2",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "standoff_2",
+     "lower": "base",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "screw_2",
+     "lower": "PCBA/carrier_board",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "PCBA/carrier_board",
+     "lower": "standoff_3",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "standoff_3",
+     "lower": "base",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "screw_3",
+     "lower": "PCBA/carrier_board",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "PCBA/carrier_board",
+     "lower": "standoff_4",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "standoff_4",
+     "lower": "base",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "screw_4",
+     "lower": "PCBA/carrier_board",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    }
+   ],
+   "bounds_mm": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     176.0,
+     116.0,
+     44.0
+    ]
+   ]
+  },
+  "enclosure_sheet_steel.step": {
+   "description": "Sheet steel box, flat structure, the board (named Part_7) hung upside down from the cover; bracket from the floor to Q1.",
+   "structure": "flat",
+   "board_in_file": true,
+   "board_instance": "Part_7",
+   "board_to_assembly": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     6.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0,
+     106.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0,
+     18.4
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "flipped": true,
+   "board_parts": {
+    "U1": "U1",
+    "U2": "U2",
+    "Q1": "Q1",
+    "L1": "L1",
+    "J1": "J1",
+    "J2": "J2",
+    "U3": "U3"
+   },
+   "not_in_design": [
+    "mezzanine_card",
+    "MEZZ_ASIC"
+   ],
+   "materials": {
+    "base": "steel",
+    "cover": "steel",
+    "bracket_Q1": "aluminium",
+    "gap_pad_Q1": "gap pad",
+    "standoff_*": "brass",
+    "screw_*": "steel",
+    "mezzanine_card": "FR-4 board",
+    "MEZZ_ASIC": "package"
+   },
+   "powers_w": {
+    "MEZZ_ASIC": 4.0
+   },
+   "contacts": [
+    {
+     "upper": "Q1",
+     "lower": "gap_pad_Q1",
+     "gap_mm": 0.0,
+     "area_mm2": 39.6
+    },
+    {
+     "upper": "gap_pad_Q1",
+     "lower": "bracket_Q1",
+     "gap_mm": 0.0,
+     "area_mm2": 64.0
+    },
+    {
+     "upper": "bracket_Q1",
+     "lower": "base",
+     "gap_mm": 0.0,
+     "area_mm2": 140.0
+    },
+    {
+     "upper": "standoff_1",
+     "lower": "Part_7",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "cover",
+     "lower": "standoff_1",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "Part_7",
+     "lower": "screw_1",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "standoff_2",
+     "lower": "Part_7",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "cover",
+     "lower": "standoff_2",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "Part_7",
+     "lower": "screw_2",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "standoff_3",
+     "lower": "Part_7",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "cover",
+     "lower": "standoff_3",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "Part_7",
+     "lower": "screw_3",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    },
+    {
+     "upper": "standoff_4",
+     "lower": "Part_7",
+     "gap_mm": 0.0,
+     "area_mm2": 20.0015358055228
+    },
+    {
+     "upper": "cover",
+     "lower": "standoff_4",
+     "gap_mm": 0.0,
+     "area_mm2": 27.95245687107224
+    },
+    {
+     "upper": "Part_7",
+     "lower": "screw_4",
+     "gap_mm": 0.0,
+     "area_mm2": 15.536907277504318
+    }
+   ],
+   "bounds_mm": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     172.0,
+     112.0,
+     29.0
+    ]
+   ]
+  },
+  "enclosure_plastic_no_board.step": {
+   "description": "Two-shell plastic housing with bosses for the board turned 90 degrees; no board in the file (it is placed by hand).",
+   "structure": "flat",
+   "board_in_file": false,
+   "board_instance": null,
+   "board_to_assembly": [
+    [
+     0.0,
+     -1.0,
+     0.0,
+     112.5
+    ],
+    [
+     1.0,
+     0.0,
+     0.0,
+     12.5
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     12.1
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "flipped": false,
+   "board_parts": {},
+   "not_in_design": [],
+   "materials": {
+    "shell_bottom": "ABS",
+    "shell_top": "ABS",
+    "boss_*": "ABS"
+   },
+   "powers_w": {},
+   "contacts": [
+    {
+     "upper": "boss_1",
+     "lower": "shell_bottom",
+     "gap_mm": 0.0,
+     "area_mm2": 38.046399630070546
+    },
+    {
+     "upper": "boss_2",
+     "lower": "shell_bottom",
+     "gap_mm": 0.0,
+     "area_mm2": 38.046399630070546
+    },
+    {
+     "upper": "boss_3",
+     "lower": "shell_bottom",
+     "gap_mm": 0.0,
+     "area_mm2": 38.046399630070546
+    },
+    {
+     "upper": "boss_4",
+     "lower": "shell_bottom",
+     "gap_mm": 0.0,
+     "area_mm2": 38.046399630070546
+    }
+   ],
+   "bounds_mm": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     125.0,
+     185.0,
+     35.0
+    ]
+   ]
+  }
+ }
+}

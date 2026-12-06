@@ -3,3 +3,10 @@
 # them into CRLF on a Windows checkout (CI's windows-latest runner
 # included, where core.autocrlf is on).
 tests/data/step/*.step -text
+# The same for the chassis fixtures (tests/data/chassis/generate.py).
+tests/data/chassis/*.step -text
+tests/data/chassis/models/*.step -text
+tests/data/chassis/*.kicad_pcb -text
+tests/data/chassis/*.kicad_pro -text
+tests/data/chassis/*.json -text
+tests/data/chassis/*.fyta -text
