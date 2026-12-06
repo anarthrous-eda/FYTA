@@ -654,7 +654,10 @@ def _solver(a: sp.csr_matrix):
         def solve(b):
             x = ps.solve(upper, np.asarray(b, dtype=np.float64))
             return np.asarray(x)
-        return solve, "pardiso", ps.free_memory
+        # Phase -1, all of this handle's memory: phase 0 (the default) frees
+        # only the factor and leaves the ordering and symbolic analysis,
+        # tens of MB a factorisation that nothing frees later.
+        return solve, "pardiso", lambda: ps.free_memory(everything=True)
     except Exception:  # noqa: BLE001 - optional accelerator
         import scipy.sparse.linalg as spla
         f = spla.factorized(a.tocsc())

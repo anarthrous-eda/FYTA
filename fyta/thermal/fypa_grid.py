@@ -406,7 +406,8 @@ def _factorize_spd(A) -> tuple[Callable[[np.ndarray], np.ndarray],
 
             def _solve(b):
                 return ps.solve(upper, b)
-            return _solve, ps.free_memory, "pardiso"
+            # All of the handle's memory, not only the factor (as fem._solver).
+            return _solve, lambda: ps.free_memory(everything=True), "pardiso"
         except Exception as exc:    # pragma: no cover - MKL specific
             log.warning("Thermal board: PARDISO failed (%s); using SuperLU.",
                         exc)
