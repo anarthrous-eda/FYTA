@@ -69,13 +69,15 @@ BARREL_ROWS = frozenset({"vias", "pths"})
 ADDED = "added"
 ADDED_LABEL = "Added by scenario"
 
-# FYPA's default colours (fypa/viewer/overlays.py), RGB 0..1; the board
-# outline keeps FYTA's light grey and the vias a scenario adds their pink.
+# FYPA's default colours (fypa/viewer/overlays.py), RGB 0..1, but for the
+# vias, the board outline and the vias a scenario adds, which keep FYTA's
+# colours: FYPA's orange vias sit inside the thermal ramp (#ff7a1a) and
+# would vanish over the hot copper.
 DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
     "silkscreen": (1.00, 1.00, 0.00),
     "pads": (1.00, 0.82, 0.29),
     "designators": (1.00, 1.00, 1.00),
-    "vias": (1.00, 0x8C / 255, 0.00),
+    "vias": (0xD7 / 255, 0xDB / 255, 0xE2 / 255),
     "pths": (0xB8 / 255, 0xB8 / 255, 0xB8 / 255),
     "npth": (0.00, 0x91 / 255, 0x90 / 255),
     "board_outline": (0xE6 / 255, 0xE6 / 255, 0xE6 / 255),
@@ -140,6 +142,29 @@ class FeatureStyle:
     rgb: tuple[float, float, float]
     alpha: float = 1.0
     solid: bool = True
+
+
+def default_styles() -> dict[tuple[str, str], FeatureStyle]:
+    """Every row's style as a design opens with no saved state (what
+    :meth:`fyta.viewer.features_panel.FeaturesPanel.styles` gives then, but
+    for rows the board has nothing for)."""
+    from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
+
+    out: dict[tuple[str, str], FeatureStyle] = {}
+    for key, _label, sides in FEATURE_ROWS:
+        vis = DEFAULT_VISIBLE.get(key)
+        solid = key in NO_FILL_ROWS or key not in WIRE_BY_DEFAULT
+        if sides:
+            out[(key, TOP)] = FeatureStyle(vis, DEFAULT_COLOURS[key], 1.0, solid)
+            out[(key, BOTTOM)] = FeatureStyle(
+                vis, DEFAULT_BOTTOM_COLOURS.get(key, DEFAULT_COLOURS[key]), 1.0, solid)
+        elif key == "vias":
+            for kind in BOARD_VIA_KINDS:
+                out[(key, kind)] = FeatureStyle(vis, DEFAULT_COLOURS[key])
+            out[(key, ADDED)] = FeatureStyle(vis, DEFAULT_ADDED_COLOUR)
+        else:
+            out[(key, "")] = FeatureStyle(vis, DEFAULT_COLOURS[key], 1.0, solid)
+    return out
 
 
 def _mesh_from(key: str, side: str, geoms: list[BaseGeometry]) -> FeatureMesh:

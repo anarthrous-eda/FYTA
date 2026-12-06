@@ -189,9 +189,9 @@ def test_enter_power_and_run(window, design):
     assert bar.parent() is w.view.viewer and bar.isVisible()
     assert bar.y() + bar.height() <= w.view.viewer.height()
     rows = w.view.legend_rows()
-    # Star, power, U1's status; the sandbox's two vias last.
-    assert [r.key for r in rows][:2] == ["star", "power"] and len(rows) == 4
-    assert rows[-1].key == "vias"
+    # Star, power, U1's status; the vias are the Board Features panel's.
+    assert [r.key for r in rows][:2] == ["star", "power"] and len(rows) == 3
+    assert "vias" not in [r.key for r in rows]
     # 2D: the layer on screen's hottest point, the layer named.
     top_name = w.view.analysis.model.layers[0].name
     assert rows[0].symbol == "flame" and rows[0].label == f"Hottest on {top_name}"

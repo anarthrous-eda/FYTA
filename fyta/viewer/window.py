@@ -77,6 +77,7 @@ from fyta.viewer.fypa_copies.scale_controls import ScaleController
 from fyta.viewer.fypa_copies.tab_strip import GroupedTabWidget, TabGroup, TabStrip
 from fyta.viewer.fypa_copies.theme import _T, apply_app_theme, current_theme_mode, save_theme_mode
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
+from fyta.viewer.features_panel import FEATURES_KEY, FeaturesPanel
 from fyta.viewer.layers_panel import LayersPanel
 from fyta.viewer.prefs import add_recent_design
 from fyta.viewer.recent_panel import RecentDialog
@@ -483,6 +484,7 @@ class FytaWindow(QMainWindow):
         self.design_watch = DesignWatch(self, lambda: self._reload(clean=False))
         self.view = BoardView()
         self.view.clicked.connect(self._on_board_click)
+        self.view.barrelsChanged.connect(self._on_barrels_changed)
         self.view.viewer.mouseHoveredAt.connect(self._on_hover_tip)
         # Toasts stack from the board view's corner; FYPA's toast bar looks
         # for this name.
@@ -670,6 +672,22 @@ class FytaWindow(QMainWindow):
         self.layers_panel.activeChanged.connect(self._on_layer)
         self.layers_panel.changed.connect(self._on_layers_changed)
         side.addWidget(self.layers_panel)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
+            "Board Features",
+            "What else the board carries: pads, the overlay (silkscreen), designators, "
+            "vias, plated and non-plated holes and the board outline. The left eye shows a "
+            "feature where the Physical layers show their copper (a Top or Bottom feature "
+            "while that side's layer is shown; a via or hole where it reaches a shown "
+            "layer); the right eye shows it everywhere. The swatch picks its colour, the "
+            "transparency and wire / solid buttons style it, and the split button gives "
+            "the Top and Bottom sides rows of their own. With more than one kind of via "
+            "the Vias row lists them; a shown scenario's added vias have a row of their "
+            "own. Only the vias and holes and the board outline show in the relief view."))
+        self.features_panel = FeaturesPanel()
+        self.features_panel.changed.connect(self._on_features_changed)
+        side.addWidget(self.features_panel)
 
         side.addSpacing(8)
         side.addLayout(self._section_header(
@@ -1344,6 +1362,13 @@ class FytaWindow(QMainWindow):
             self.layers_panel.set_state(self.project.viewer_settings.get(LAYERS_KEY))
         self.view.layer_index = self.layers_panel.active
         self._push_layer_style()
+        fp = self.features_panel
+        fp.reset_state()
+        fp.set_board(self.features, has_outline=self.outline is not None)
+        fp.set_state(self.project.viewer_settings.get(FEATURES_KEY)
+                     if self.project is not None else None)
+        self.view.features = self.features
+        self.view.feature_styles = fp.styles()
         self.view.set_board(board, copper.shapes, self.outline, layers,
                             meshes=copper.layers, barrels=self._design_barrels())
         self.temps_tab.clear()
@@ -1984,6 +2009,22 @@ class FytaWindow(QMainWindow):
         state = self.layers_panel.state()
         if self.project.viewer_settings.get(LAYERS_KEY) != state:
             self.project.viewer_settings[LAYERS_KEY] = state
+            self._layers_save_timer.start()
+
+    def _on_barrels_changed(self) -> None:
+        """The board view shows other barrels: the Board Features panel's via
+        rows follow (the view redraws next, with the new styles)."""
+        self.features_panel.set_barrels(*self.view.barrel_counts())
+        self.view.feature_styles = self.features_panel.styles()
+
+    def _on_features_changed(self) -> None:
+        self.view.set_feature_styles(self.features_panel.styles())
+        if self.project is None:
+            return
+        import copy
+        state = copy.deepcopy(self.features_panel.state())
+        if self.project.viewer_settings.get(FEATURES_KEY) != state:
+            self.project.viewer_settings[FEATURES_KEY] = state
             self._layers_save_timer.start()
 
     def _flush_layers_save(self) -> None:

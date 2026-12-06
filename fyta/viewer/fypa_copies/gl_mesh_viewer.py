@@ -1,8 +1,9 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
 # e37b443; the navlib_camera import path differs, FYTA can draw the top-left chip
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
-# marker symbol and LegendRow.symbol (both to go back to FYPA). AGPL-3.0-or-later;
-# see NOTICE.
+# marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
+# RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
+# fade their lines). AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -238,14 +239,14 @@ void main() {
 _THICK_LINE_VERTEX_SHADER_SRC = """
 #version 330 core
 layout(location = 0) in vec3 a_position;
-layout(location = 1) in vec3 a_color;
+layout(location = 1) in vec4 a_color;
 layout(location = 2) in vec2 a_relief;
 uniform mat4 u_mvp;
 uniform vec2 u_levels;
 uniform float u_relief;
 uniform float u_z_pivot;
 uniform float u_z_scale;
-out vec3 v_color;
+out vec4 v_color;
 void main() {
     float span = max(u_levels.y - u_levels.x, 1e-30);
     float t = clamp((a_relief.x - u_levels.x) / span, 0.0, 1.0);
@@ -261,8 +262,8 @@ _THICK_LINE_GEOMETRY_SHADER_SRC = """
 #version 330 core
 layout(lines) in;
 layout(triangle_strip, max_vertices = 4) out;
-in vec3 v_color[];
-out vec3 g_color;
+in vec4 v_color[];
+out vec4 g_color;
 uniform vec2 u_viewport;   // render-target size in pixels
 uniform float u_half_px;   // half the desired line width, in pixels
 void main() {
@@ -291,10 +292,10 @@ void main() {
 
 _THICK_LINE_FRAGMENT_SHADER_SRC = """
 #version 330 core
-in vec3 g_color;
+in vec4 g_color;
 out vec4 frag_color;
 void main() {
-    frag_color = vec4(g_color, 1.0);
+    frag_color = g_color;
 }
 """
 
@@ -2078,8 +2079,9 @@ class GLMeshViewer(QOpenGLWidget):
 
         ``positions`` is an (N, 2) OR (N, 3) float array; vertices come
         in pairs (``GL_LINES``), so N == 2 * num_segments. A (N, 2)
-        array is broadcast to z=0. ``colors`` is an (N, 3) float array
-        of RGB triples in [0..1]. The two arrays must have matching N.
+        array is broadcast to z=0. ``colors`` is an (N, 3) RGB or (N, 4)
+        RGBA float array in [0..1] (RGB is drawn opaque); the lines blend
+        by the alpha. The two arrays must have matching N.
 
         The segments are widened to a visible line at draw time by the
         thick-line geometry shader (see :meth:`_draw_lines`).
@@ -2100,10 +2102,13 @@ class GLMeshViewer(QOpenGLWidget):
         else:
             pos = pos2_or_3
         col = np.ascontiguousarray(colors, dtype=np.float32)
-        if col.ndim != 2 or col.shape[1] != 3:
-            raise ValueError("colors must be (N, 3)")
+        if col.ndim != 2 or col.shape[1] not in (3, 4):
+            raise ValueError("colors must be (N, 3) or (N, 4)")
         if pos.shape[0] != col.shape[0]:
             raise ValueError("positions and colors length mismatch")
+        if col.shape[1] == 3:
+            col = np.ascontiguousarray(np.concatenate(
+                [col, np.ones((col.shape[0], 1), dtype=np.float32)], axis=1))
         if relief is not None:
             rel = np.ascontiguousarray(relief, dtype=np.float32)
             if rel.shape != (pos.shape[0], 2):
@@ -4854,7 +4859,7 @@ class GLMeshViewer(QOpenGLWidget):
         self._line_pos_vbo.release()
         self._line_col_vbo.bind()
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        GL.glVertexAttribPointer(1, 4, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
         self._line_col_vbo.release()
         use_relief = (self._n_line_relief == self._n_line_vertices
                       and self._n_line_relief > 0)
@@ -4867,7 +4872,19 @@ class GLMeshViewer(QOpenGLWidget):
             GL.glDisableVertexAttribArray(2)
             GL.glVertexAttrib2f(2, 0.0, 0.0)
 
+        # Blend by the per-vertex alpha (FYTA: faded Board Features rows).
+        blend_was_on = bool(GL.glIsEnabled(GL.GL_BLEND))
+        saved = [int(GL.glGetIntegerv(q)) for q in (
+            GL.GL_BLEND_SRC_RGB, GL.GL_BLEND_DST_RGB,
+            GL.GL_BLEND_SRC_ALPHA, GL.GL_BLEND_DST_ALPHA)]
+        if not blend_was_on:
+            GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
+                               GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
         GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        GL.glBlendFuncSeparate(*saved)
+        if not blend_was_on:
+            GL.glDisable(GL.GL_BLEND)
 
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
