@@ -24,6 +24,7 @@ _SHOW_RELIEF_AXIS_QS_KEY = "ui/show_relief_axis"
 _SHOW_BOARD_ORIGIN_QS_KEY = "ui/show_board_origin"
 _ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
 _RECENT_QS_KEY = "files/recent_designs"
+_SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 RECENT_MAX = 10
 
 log = logging.getLogger(__name__)
@@ -125,6 +126,16 @@ def load_orthographic_3d() -> bool:
 
 def save_orthographic_3d(enabled: bool) -> None:
     _save(_ORTHOGRAPHIC_3D_QS_KEY, bool(enabled))
+
+
+def load_show_setup_chooser() -> bool:
+    """Whether the setup chooser (fyta.viewer.setup_chooser) opens when a
+    design loads with no part powers, as FYPA's. Default: yes."""
+    return _load_bool(_SETUP_CHOOSER_QS_KEY, True)
+
+
+def save_show_setup_chooser(enabled: bool) -> None:
+    _save(_SETUP_CHOOSER_QS_KEY, bool(enabled))
 
 
 # --- units ---------------------------------------------------------------------

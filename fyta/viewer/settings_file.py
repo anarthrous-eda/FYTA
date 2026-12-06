@@ -2,8 +2,8 @@
 another computer or another user.
 
 Only the settings worth sharing are written, from the list below
-(:data:`SETTINGS`): theme, units, table export, the 3D view choices, the IC
-designators and the import heading names. Recent designs and other personal
+(:data:`SETTINGS`): theme, units, table export, the 3D view choices, whether the
+setup chooser opens, the IC designators and the import heading names. Recent designs and other personal
 state stay out. Each setting has a stable name in the file (``units.distance``),
 not the name it is stored under, so the store can change without breaking an
 old file.
@@ -165,6 +165,8 @@ SETTINGS: tuple[Setting, ...] = (
             prefs.load_show_relief_axis, prefs.save_show_relief_axis, _bool, _on_off),
     Setting("view", "show_board_origin", "View: board origin",
             prefs.load_show_board_origin, prefs.save_show_board_origin, _bool, _on_off),
+    Setting("startup", "setup_chooser", "Show the setup chooser for a design with no powers",
+            prefs.load_show_setup_chooser, prefs.save_show_setup_chooser, _bool, _on_off),
     Setting("parts", "ic_designators", "IC designators", prefs.load_ic_designators,
             _write_ic_designators, _str_list, _list_text),
     Setting("parts", "spread_rows", "Spread power rows", prefs.load_spread_names,

@@ -21,6 +21,10 @@ def qapp(tmp_path_factory):
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
                       str(tmp_path_factory.mktemp("qsettings")))
     app = QApplication.instance() or QApplication([])
+    # The setup chooser is modal: on a load nobody answers it would hang the
+    # run (test_setup_chooser_* switch it on and answer it).
+    from fyta.viewer.prefs import save_show_setup_chooser
+    save_show_setup_chooser(False)
     yield app
 
 
@@ -1615,3 +1619,67 @@ def test_densify_cuts_segments_evenly():
     assert (out[2:5:2] == out[1:4:2]).all()                 # joined end to end
     assert out[6].tolist() == [2, 2] and out[7] == pytest.approx([2, 2.25])
     assert out[-1] == pytest.approx([0.3, 0.4])
+
+
+def test_setup_chooser_cards(qapp):
+    """Four cards; a Gerber design can't use the schematic route; the CAD
+    card opens its how-to page instead of closing; Not now picks nothing."""
+    from fyta.viewer.setup_chooser import (
+        ROUTE_AUTO,
+        ROUTE_BOARD,
+        ROUTE_CAD,
+        ROUTE_IMPORT,
+        ROUTE_MANUAL,
+        SetupChooserDialog,
+    )
+    dlg = SetupChooserDialog(None, tool="KiCad")
+    assert set(dlg.card_buttons) == {ROUTE_CAD, ROUTE_BOARD, ROUTE_AUTO, ROUTE_MANUAL}
+    assert all(b.isEnabled() for b in dlg.card_buttons.values())
+    dlg.card_buttons[ROUTE_CAD].click()
+    assert dlg.showing_cad_help() and dlg.route is None
+    assert not dlg.dont_show_again()
+    dlg._pick(ROUTE_IMPORT)
+    assert dlg.route == ROUTE_IMPORT
+
+    gerber = SetupChooserDialog(None, has_schematic=False, on_load=False)
+    assert not gerber.card_buttons[ROUTE_CAD].isEnabled()
+    assert gerber.card_buttons[ROUTE_BOARD].isEnabled()
+    assert gerber._dont_show is None            # only offered on a load
+
+
+def test_setup_chooser_on_load(window, monkeypatch):
+    """A design with no powers offers the chooser after loading; the picked
+    route is taken, and "Don't show this again" switches it off."""
+    from fyta.viewer import prefs, setup_chooser
+    from fyta.viewer import window as window_mod
+    from fyta.viewer.setup_chooser import ROUTE_MANUAL, SetupChooserDialog
+
+    shown = []
+
+    def fake_exec(dlg):
+        shown.append(dlg)
+        if dlg._dont_show is not None:
+            dlg._dont_show.setChecked(True)
+        dlg._pick(ROUTE_MANUAL)
+        return 1
+    monkeypatch.setattr(SetupChooserDialog, "exec", fake_exec)
+    monkeypatch.setattr(window_mod, "needs_setup", lambda w: True)
+    monkeypatch.setattr(setup_chooser, "needs_setup", lambda w: True)
+    prefs.save_show_setup_chooser(True)
+    window.setup_chooser_check.setChecked(True)
+    window.tabs.setCurrentWidget(window.board_page)
+    try:
+        window._offer_setup_chooser(window.design)
+        assert len(shown) == 1 and shown[0].windowTitle() == "Set up part powers"
+        assert shown[0].card_buttons["cad"].isEnabled()
+        assert window.tabs.currentWidget() is window.parts_tab
+        assert not prefs.load_show_setup_chooser()
+        assert not window.setup_chooser_check.isChecked()
+        # Switched off: no chooser, a status-bar line instead.
+        window._offer_setup_chooser(window.design)
+        assert len(shown) == 1
+        # Help > Set up part powers… opens it either way, without the tick box.
+        window.setup_chooser_act.trigger()
+        assert len(shown) == 2 and shown[1]._dont_show is None
+    finally:
+        prefs.save_show_setup_chooser(False)

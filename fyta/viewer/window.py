@@ -58,6 +58,7 @@ from fyta.importers.design_source import is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.placed import placed_parts, with_placed_parts
 from fyta.project_file import ProjectFile, load_beside, save_beside
+from fyta.viewer.setup_chooser import needs_setup
 from fyta.viewer.assets import apply_window_icon
 from fyta.viewer.board_view import (
     CHANGE_CMAP,
@@ -441,6 +442,13 @@ class FytaWindow(QMainWindow):
         act.setShortcut("F1")
         act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
         h.addAction(act)
+        self.setup_chooser_act = QAction("&Set up part powers…", self)
+        self.setup_chooser_act.setStatusTip(
+            "The ways to say what each part dissipates: in Altium / KiCad, on the "
+            "board, Auto setup or the Parts table.")
+        self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
+        self.setup_chooser_act.setEnabled(False)
+        h.addAction(self.setup_chooser_act)
         act = QAction("&About FYTA", self)
         act.triggered.connect(self._on_about)
         h.addAction(act)
@@ -808,6 +816,20 @@ class FytaWindow(QMainWindow):
         f.addRow("Theme", self.theme_combo)
         outer.addWidget(g)
         outer.addWidget(self._build_units_box())
+        g = QGroupBox("Start-up")
+        f = QVBoxLayout(g)
+        from fyta.viewer.prefs import load_show_setup_chooser, save_show_setup_chooser
+        self.setup_chooser_check = QCheckBox(
+            "Show the setup chooser when a design has no part powers")
+        self.setup_chooser_check.setChecked(load_show_setup_chooser())
+        self.setup_chooser_check.setToolTip(
+            "When checked, opening a design in which no part has a power opens the "
+            "chooser of ways to enter them. Help > Set up part powers… opens it either "
+            "way. Persists across launches.")
+        self.setup_chooser_check.toggled.connect(
+            lambda on: save_show_setup_chooser(bool(on)))
+        f.addWidget(self.setup_chooser_check)
+        outer.addWidget(g)
         g = QGroupBox("Assembly variant")
         f = QFormLayout(g)
         self.variant_combo = QComboBox()
@@ -878,6 +900,7 @@ class FytaWindow(QMainWindow):
             load_orthographic_3d,
             load_show_board_origin,
             load_show_relief_axis,
+            load_show_setup_chooser,
         )
         try:
             mode = str(_settings().value(_THEME_QS_KEY, load_saved_theme_mode()))
@@ -888,6 +911,11 @@ class FytaWindow(QMainWindow):
         self.ortho_act.setChecked(load_orthographic_3d())
         self.relief_axis_box.setChecked(load_show_relief_axis())
         self._set_show_board_origin(load_show_board_origin())
+        check = getattr(self, "setup_chooser_check", None)
+        if check is not None:
+            check.blockSignals(True)
+            check.setChecked(load_show_setup_chooser())
+            check.blockSignals(False)
         editor = getattr(self, "ic_designators_editor", None)
         if editor is not None:
             editor.blockSignals(True)
@@ -1274,6 +1302,7 @@ class FytaWindow(QMainWindow):
         self.run_act.setEnabled(True)
         self.run_btn.setEnabled(True)
         self.auto_act.setEnabled(True)
+        self.setup_chooser_act.setEnabled(True)
         self.design_watch.record(path)
         add_recent_design(str(path.resolve()))
         try:
@@ -1314,6 +1343,30 @@ class FytaWindow(QMainWindow):
             self.notify(f"Checklist: {n} item(s) to set before the results mean much "
                         "(Checklist tab).", 12000)
         self.loaded.emit()
+        if needs_setup(self):
+            # After the load dialog has closed (show_loaded runs before
+            # _close_load_dialog), and only if this design is still the open one.
+            QTimer.singleShot(0, lambda p=path: self._offer_setup_chooser(p))
+
+    def _offer_setup_chooser(self, path: Path) -> None:
+        """The setup chooser for a design that loaded with nothing to heat it
+        (switched off in Settings: a status-bar line says where it is)."""
+        from fyta.viewer.prefs import load_show_setup_chooser
+        if self.design != path or not needs_setup(self):
+            return
+        if load_show_setup_chooser():
+            self.open_setup_chooser(on_load=True)
+        else:
+            self.statusBar().showMessage(
+                "No part has a power yet - Help > Set up part powers… shows the ways "
+                "to enter them.", 20000)
+
+    def open_setup_chooser(self, on_load: bool = False):
+        """Help > Set up part powers…: the four ways to enter part powers."""
+        if self.board is None or self.project is None:
+            return None
+        from fyta.viewer.setup_chooser import open_setup_chooser
+        return open_setup_chooser(self, on_load=on_load)
 
     # ======================================================================
     # Setup changes
