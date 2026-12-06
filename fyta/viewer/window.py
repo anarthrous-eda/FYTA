@@ -54,6 +54,7 @@ from fyta import __version__
 from fyta import analysis as an
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.copper import BoardCopper, load_or_build_copper
+from fyta.viewer.features import BoardFeatures, load_or_build_features
 from fyta.importers.design_source import is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.placed import placed_parts, with_placed_parts
@@ -96,10 +97,12 @@ DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.he
 # --- workers ------------------------------------------------------------------------
 
 class _Loaded:
-    def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper) -> None:
+    def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper,
+                 features: BoardFeatures | None = None) -> None:
         self.board = board
         self.project = project
         self.copper = copper
+        self.features = features
 
 
 class _LoadWorker(QObject):
@@ -129,7 +132,10 @@ class _LoadWorker(QObject):
                                           read_cache=not self.clean,
                                           progress=self.stage_changed.emit)
             board.attach_copper(copper.shapes)
-            self.done.emit(_Loaded(board, project, copper))
+            self.stage_changed.emit("Board features…")
+            features = load_or_build_features(board, project_cache_dir(self.path),
+                                              read_cache=not self.clean)
+            self.done.emit(_Loaded(board, project, copper, features))
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("Loading %s failed", self.path)
             self.failed.emit(f"{type(e).__name__}: {e}")
@@ -1291,11 +1297,12 @@ class FytaWindow(QMainWindow):
     def _on_load_done(self, res: _Loaded) -> None:
         if self._worker is not None and self._worker.cancel:
             return
-        self.show_loaded(self._pending_path, res.board, res.project, res.copper)
+        self.show_loaded(self._pending_path, res.board, res.project, res.copper,
+                         res.features)
         self._close_load_dialog()
 
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
-                    copper: BoardCopper) -> None:
+                    copper: BoardCopper, features: BoardFeatures | None = None) -> None:
         from fyta.thermal.build import board_outline
         self._flush_layers_save()
         self.design = path
@@ -1305,6 +1312,11 @@ class FytaWindow(QMainWindow):
         self.board = with_placed_parts(board, placed_parts(project.placed_parts))
         board = self.board
         self.copper = copper
+        if features is None:
+            from fyta.viewer.features import build_features
+            features = build_features(self.design_board)
+        #: The design's Board Features geometry (pads, silkscreen, holes, texts).
+        self.features = features
         self.pnp_act.setEnabled(True)
         self.part_data_act.setEnabled(True)
         self.analysis = None
