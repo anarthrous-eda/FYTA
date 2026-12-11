@@ -1,0 +1,240 @@
+"""The last solve of a design, saved in its cache folder so that opening the
+design again (not from clean) shows it without running again, as FYPA keeps
+its ``solve.pkl``.
+
+One file per variant: ``solve_<variant>.pkl.gz`` in
+:func:`fyta.board.project_cache_dir`. It is gzip holding two pickles: a
+header (the keys below, when it was saved, the outside files it read) and
+the :class:`fyta.analysis.Analysis`. Opening reads the header first, so a
+file that no longer fits costs little.
+
+Two keys decide what opening does with a saved solve:
+
+* the **design key**: the board file and its copper (the copper cache's
+  fingerprint), the variant and FYTA's solver code. When it differs the
+  saved mesh is not this board's, so the solve is thrown away.
+* the **setup key**: what the ``.fyta`` gives the solve (conditions, part
+  setups, stackup, plies, placed parts) and the parts as resolved from the
+  design. When only this differs, or an outside STEP file the solve read
+  (part bodies, chassis) has changed, the results are shown marked out of
+  date, as if the setup had been edited after the run.
+
+Two caches in the model are left out of the file: the conduction matrix
+(``ThermalModel._k``) and the mesh's per-triangle arrays
+(``ThermalMesh._cache``). Both are rebuilt when asked for, and they are
+about three quarters of the pickle.
+"""
+from __future__ import annotations
+
+import copy
+import gzip
+import hashlib
+import json
+import logging
+import pickle
+import re
+import time
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: Bump when what is saved changes in a way an older file can't be read as.
+SCHEMA = 1
+_FORMAT = "fyta-solve"
+#: gzip level 1: a 26 MB pickle to 6.5 MB in 0.2 s (higher levels gain little).
+_COMPRESS_LEVEL = 1
+
+_PKG = Path(__file__).resolve().parent
+#: Code that does not change a solve's numbers (viewer, report, command line).
+_NOT_SOLVER = ("viewer", "report", "autosetup")
+_NOT_SOLVER_FILES = ("cli.py", "cli_json.py", "solve_cache.py", "log_buffer.py")
+
+
+@cache
+def code_key() -> str:
+    """FYTA's version and the content of the code and data a solve runs
+    through (a frozen build has no sources: its version stands for them)."""
+    from fyta import __version__
+    h = hashlib.sha1(__version__.encode("utf-8"))
+    files = sorted(p for p in _PKG.rglob("*") if p.suffix in (".py", ".json")
+                   and "__pycache__" not in p.parts)
+    for p in files:
+        rel = p.relative_to(_PKG)
+        if rel.parts[0] in _NOT_SOLVER or (len(rel.parts) == 1 and p.name in _NOT_SOLVER_FILES):
+            continue
+        try:
+            h.update(rel.as_posix().encode("utf-8") + b"\0" + p.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
+def variant_name(board) -> str:
+    """The variant the board was loaded as ("" for the base design)."""
+    v = getattr(board, "variant", None)
+    return "" if v is None or v.variant is None else str(v.name)
+
+
+def design_key(board) -> dict | None:
+    """What the saved mesh depends on, or None when the board's file can't
+    be read (nothing is saved then)."""
+    from fyta.copper import _copper_fingerprint
+    fp = _copper_fingerprint(board)
+    if fp is None:
+        return None
+    return {"schema": SCHEMA, "copper": fp, "variant": variant_name(board),
+            "code": code_key()}
+
+
+def setup_key(board, project) -> str:
+    """What the solve takes from the setup: the ``.fyta``'s solve inputs and
+    the parts as resolved from the design (powers from its parameters too)."""
+    from fyta.parts import resolve_parts
+    doc = {}
+    if project is not None:
+        doc = {"thermal_settings": project.thermal_settings, "parts": project.parts,
+               "stackup_overrides": project.stackup_overrides,
+               "ply_materials": project.ply_materials,
+               "placed_parts": project.placed_parts}
+    h = hashlib.sha1(json.dumps(doc, sort_keys=True, default=str).encode("utf-8"))
+    parts = resolve_parts(board, project.parts if project is not None else {})
+    for p in sorted(parts, key=lambda p: p.designator):
+        h.update(repr(p).encode("utf-8"))
+    return h.hexdigest()
+
+
+def cache_path(cache_dir: str | Path, board) -> Path:
+    v = variant_name(board)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", v)[:40]
+    tag = f"{slug}_{hashlib.sha1(v.encode('utf-8')).hexdigest()[:8]}" if v else "base"
+    return Path(cache_dir) / f"solve_{tag}.pkl.gz"
+
+
+def _file_stamp(path: str) -> tuple[str, int, int] | None:
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return str(Path(path).resolve()), st.st_mtime_ns, st.st_size
+
+
+def outside_files(analysis) -> list[tuple[str, int, int]]:
+    """The STEP files the solve read, stamped: part bodies' and the chassis'."""
+    paths = {b.model for b in (analysis.bodies or {}).values()
+             if getattr(b, "model", "") and Path(b.model).is_file()}
+    ch = getattr(analysis, "chassis", None)
+    if ch is not None and getattr(ch.setup, "file", ""):
+        paths.add(ch.setup.file)
+    return sorted(s for s in map(_file_stamp, paths) if s is not None)
+
+
+def _lean(analysis):
+    """A copy of *analysis* without the model's rebuildable caches; the
+    arrays are shared, not copied."""
+    lean = copy.copy(analysis)
+    lean.model = copy.copy(analysis.model)
+    lean.model._k = None
+    lean.model.mesh = copy.copy(analysis.model.mesh)
+    lean.model.mesh._cache = {}
+    return lean
+
+
+@dataclass
+class Packed:
+    """A solve pickled and ready to write (see :func:`pack`)."""
+    path: Path
+    header: dict
+    body: bytes
+
+
+def pack(analysis, board, setup: str, cache_dir: str | Path) -> Packed | None:
+    """Pickle *analysis* for :func:`write`. Quick (the arrays are copied as
+    they are), so it can run before the results are handed on and changed.
+    None when the board can't be keyed."""
+    key = design_key(board)
+    if key is None:
+        return None
+    header = {"format": _FORMAT, "design": key, "setup": setup,
+              "files": outside_files(analysis), "saved_at": time.time()}
+    body = pickle.dumps(_lean(analysis), protocol=pickle.HIGHEST_PROTOCOL)
+    return Packed(cache_path(cache_dir, board), header, body)
+
+
+def write(packed: Packed) -> bool:
+    """Compress and write *packed* (through a temporary file, so a crash
+    leaves no half file). A failure is logged, not raised."""
+    path = packed.path
+    tmp = path.with_name(path.name + ".tmp")
+    t0 = time.perf_counter()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(tmp, "wb", compresslevel=_COMPRESS_LEVEL) as f:
+            pickle.dump(packed.header, f, protocol=pickle.HIGHEST_PROTOCOL)
+            f.write(packed.body)
+        tmp.replace(path)
+    except Exception as e:  # noqa: BLE001 - the next open just solves again
+        log.warning("Couldn't save the solve for next time (%s).", e)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    log.info("Saved the solve for next time (%.1f MB, %.1f s).",
+             path.stat().st_size / 1e6, time.perf_counter() - t0)
+    return True
+
+
+def save(analysis, board, setup: str, cache_dir: str | Path) -> bool:
+    packed = pack(analysis, board, setup, cache_dir)
+    return packed is not None and write(packed)
+
+
+@dataclass
+class Restored:
+    """A saved solve that fits the design (see :func:`load`)."""
+    analysis: Any
+    setup: str
+    saved_at: float
+    files: list[tuple[str, int, int]] = field(default_factory=list)
+
+    def changed_files(self) -> list[str]:
+        """The outside files the solve read that have changed or gone since."""
+        out = []
+        for path, mtime, size in self.files:
+            now = _file_stamp(path)
+            if now is None or now[1:] != (mtime, size):
+                out.append(path)
+        return out
+
+
+def load(cache_dir: str | Path, board) -> Restored | None:
+    """The saved solve for *board* (its variant), or None when there is none
+    or it was made from another board, variant or version of the solver."""
+    path = cache_path(cache_dir, board)
+    if not path.is_file():
+        return None
+    key = design_key(board)
+    if key is None:
+        return None
+    t0 = time.perf_counter()
+    try:
+        with gzip.open(path, "rb") as f:
+            header = pickle.load(f)
+            if not isinstance(header, dict) or header.get("format") != _FORMAT:
+                log.info("Saved solve: not a FYTA solve file - ignored.")
+                return None
+            if header.get("design") != key:
+                log.info("Saved solve: the board, variant or solver has changed since - "
+                         "not used.")
+                return None
+            analysis = pickle.load(f)
+    except Exception as e:  # noqa: BLE001 - a bad file is just not used
+        log.warning("The saved solve at %s couldn't be read (%s); not used.", path, e)
+        return None
+    log.info("Read the saved solve (%.1f MB, %.1f s).", path.stat().st_size / 1e6,
+             time.perf_counter() - t0)
+    return Restored(analysis, str(header.get("setup", "")),
+                    float(header.get("saved_at", 0.0)), list(header.get("files") or ()))

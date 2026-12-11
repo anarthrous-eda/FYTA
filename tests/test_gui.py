@@ -158,9 +158,13 @@ def test_enter_power_and_run(window, design):
     assert design.with_suffix(".fyta").exists()        # saved beside the design
     assert any(p.designator == "U1" and p.dissipates for p in w.parts)
     w.run()
-    # FYPA's solve dialog: modal, with Cancel, closed when the run ends.
+    # FYPA's solve dialog: modal, with Stop (the window has no other), closed
+    # when the run ends.
+    from PySide6.QtWidgets import QPushButton
     dlg = w._solve_dialog
     assert dlg is not None and dlg.isVisible() and dlg.windowTitle() == "Solving"
+    assert [b.text() for b in dlg.findChildren(QPushButton)] == ["Stop"]
+    assert not hasattr(w, "stop_btn") and not hasattr(w, "stop_act")
     assert w.wait_solved(120000)
     from PySide6.QtWidgets import QApplication
     from shiboken6 import isValid
@@ -169,9 +173,9 @@ def test_enter_power_and_run(window, design):
     a = w.analysis
     assert a is not None
     assert a.result.power_in_w == pytest.approx(0.75)
-    # Cancel in the dialog stops the run and closes it.
+    # Stop in the dialog stops the run and closes it.
     w.run()
-    w._solve_dialog.canceled.emit()                  # its Cancel button
+    w._solve_dialog.canceled.emit()                  # its Stop button
     assert w.wait_solved(120000)
     assert w._solve_dialog is None and w.analysis is a
     assert a.result.t_max_c > a.result.ambient_c
@@ -188,6 +192,27 @@ def test_enter_power_and_run(window, design):
     bar = w.scale.bar
     assert bar.parent() is w.view.viewer and bar.isVisible()
     assert bar.y() + bar.height() <= w.view.viewer.height()
+    # No Min / Max boxes in the sidebar: the handles are double-clicked for
+    # a value, which stays inside the bar and keeps Min below Max.
+    from PySide6.QtWidgets import QLineEdit
+    assert not w.scale.findChildren(QLineEdit)
+    d_lo, d_hi = bar.dataRange()
+    lo, hi = bar.selectedRange()
+    mid = (lo + hi) / 2
+    assert bar.handleValueError("low", d_lo - 1.0)       # below the bar
+    assert bar.handleValueError("low", hi)               # not below the Max
+    assert bar.handleValueError("high", d_hi + 1.0)      # above the bar
+    assert bar.handleValueError("high", lo)              # not above the Min
+    assert bar.handleValueError("high", d_hi) is None
+    assert not bar.setHandleValue("high", lo - 1.0) and bar.selectedRange() == (lo, hi)
+    answers = iter([f"{mid:.6g}", None])
+    bar._prompt_value = lambda *a: next(answers)
+    bar.editHandle("high")                               # typed, applied
+    assert bar.selectedRange()[1] == pytest.approx(mid, rel=1e-5)
+    bar.editHandle("low")                                # cancelled: unchanged
+    assert bar.selectedRange()[0] == lo
+    assert bar.setHandleValue("high", hi)
+    del bar._prompt_value
     rows = w.view.legend_rows()
     # Star, power, U1's status; the vias are the Board Features panel's.
     assert [r.key for r in rows][:2] == ["star", "power"] and len(rows) == 3
@@ -316,6 +341,66 @@ def test_enter_power_and_run(window, design):
     w.view3d_act.setChecked(False)
     assert gl.relief_z_span() == 0.0 and not w.relief_row.isVisible()
     assert not w.layer_spacing_slider.isVisible()
+
+
+def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
+    """Holding Shift over the 2D board (FYPA's Shift probe) anchors a white
+    line at the cursor; the readout adds the offset from it and the shown
+    value's difference; releasing Shift clears both."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    from fyta.viewer import board_view as bv
+    w = window
+    v, gl = w.view, w.view.viewer
+    assert w.analysis is not None and not v.three_d and not v.editing
+    x0, y0, x1, y1 = v.outline.bounds
+    ax, ay = x0 + 0.25 * (x1 - x0), y0 + 0.5 * (y1 - y0)
+    bx, by = ax + 3.0, ay + 4.0
+    # Shift down with the cursor over the board: anchored there.
+    px, py = gl.world_to_screen(ax, ay)
+    monkeypatch.setattr(bv.QCursor, "pos", staticmethod(
+        lambda: gl.mapToGlobal(QPointF(px, py).toPoint())))
+    monkeypatch.setattr(w, "isActiveWindow", lambda: True)
+    monkeypatch.setattr(v, "isVisible", lambda: True)
+    press = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, Qt.KeyboardModifier.ShiftModifier)
+    assert v.eventFilter(w, press) is False          # never consumed
+    assert v._measure_anchor is not None and gl._measurement_line is not None
+    v._measure_anchor = (ax, ay)                     # exact, past pixel rounding
+    v.eventFilter(w, press)                          # seen again: no new anchor
+    assert v._measure_anchor == (ax, ay)
+    v._on_hover(bx, by, True)
+    text = v.readout.text()
+    assert "from Shift point" not in text and "distance" not in text
+    va, vb = v.value_at(ax, ay), v.value_at(bx, by)
+    assert va is not None and vb is not None
+    assert f"difference {vb - va:+.4g} °C" in text
+    # In the settings' temperature unit: °F reads the difference in °F.
+    from fyta import display_units as du
+    with du.using(temperature=du.FAHRENHEIT):
+        v.units_changed()
+        v._on_hover(bx, by, True)
+        fa, fb = v.value_at(ax, ay), v.value_at(bx, by)
+        assert f"difference {fb - fa:+.4g} °F" in v.readout.text()
+        assert fb - fa == pytest.approx(1.8 * (vb - va), rel=1e-6)
+    v.units_changed()
+    v._on_hover(bx, by, True)
+    assert gl._measurement_line == (ax, ay, bx, by)
+    # Shift up: line and words gone, the readout read again.
+    v.eventFilter(w, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift,
+                               Qt.KeyboardModifier.NoModifier))
+    assert v._measure_anchor is None and gl._measurement_line is None
+    assert "difference" not in v.readout.text() and v.readout.text()
+    # Not in 3D, nor in editor mode (Shift adds parts there).
+    v.editing = True
+    v.begin_measure(ax, ay)
+    assert v._measure_anchor is None
+    v.editing = False
+    v.begin_measure(ax, ay)
+    w.view3d_act.setChecked(True)                    # switching ends it
+    v._on_hover(bx, by, True)
+    assert v._measure_anchor is None and gl._measurement_line is None
+    w.view3d_act.setChecked(False)
 
 
 def test_board_origin_menu(window):
@@ -540,9 +625,13 @@ def test_physical_layers_panel(window):
     w.view3d_act.setChecked(False)
     w.copper_only.setChecked(False)
     # The Copper view draws the exact copper triangles over the plain board,
-    # not the mesh's copper share.
+    # not the mesh's copper share: as before a run, every shown layer in its
+    # own colour, the active one last (on top).
     w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
-    assert [d.key for d in gl._copper_draws] == [v.layer_index]
+    keys = [d.key for d in gl._copper_draws]
+    assert len(keys) == 2 and keys[-1] == v.layer_index
+    for d in gl._copper_draws:
+        assert tuple(d.passes[0][0][:3]) == tuple(v._layer_rgb(d.key))
     w.copper_only.setChecked(True)                       # the copper alone
     assert gl._n_indices == 0 and gl._copper_draws
     w.view3d_act.setChecked(True)
@@ -595,7 +684,40 @@ def test_setup_change_marks_results_stale(window):
     w.conditions_tab.ambient.setValue(40.0)
     assert w._stale
     assert w.project.thermal_settings["ambient_c"] == 40.0
-    assert "out of date" in w.run_label.text()
+    assert "out of date" in w.run_btn.toolTip()
+    # Run is green again: a plain run and F5 are back.
+    assert not w.run_btn.up_to_date and w.run_act.isEnabled()
+
+
+def test_run_greys_while_up_to_date_and_ctrl_click_forces(window):
+    """Run sits at the tab row's right-hand end; with nothing changed since
+    the last run it greys (Analysis > Run / F5 off, a plain click ignored),
+    and a Ctrl+click solves again anyway."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    w = window
+    assert w._tab_strip.corner_widget() is w.run_btn
+    if w._stale or w.analysis is None:
+        w.run()
+        assert w.wait_solved(120000)
+    assert w.run_btn.isEnabled() and w.run_btn.up_to_date
+    assert not w.run_act.isEnabled()
+    assert "Solved in" in w.run_btn.toolTip() and "Ctrl+click" in w.run_btn.toolTip()
+    a = w.analysis
+    QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton)
+    assert w._solve_thread is None and w.analysis is a          # ignored
+    QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.ControlModifier)
+    assert w._solve_thread is not None                          # forced
+    assert not w.run_btn.isEnabled()                            # while it runs
+    assert w.wait_solved(120000)
+    assert w.analysis is not a and w.run_btn.up_to_date and not w.run_act.isEnabled()
+    # A setup change turns it green: a plain click runs.
+    w._mark_stale()
+    assert not w.run_btn.up_to_date and w.run_act.isEnabled()
+    QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton)
+    assert w._solve_thread is not None
+    assert w.wait_solved(120000) and w.run_btn.up_to_date
 
 
 def test_package_gives_junction(window):
@@ -692,7 +814,7 @@ def test_units_setting(window):
         if t_lo is not None:
             lo, hi = w.view.data_range()
             assert hi == pytest.approx(t_hi * 1.8 + 32, rel=1e-6)
-        assert "°F" in w.run_label.text()
+        assert "°F" in w.run_btn.toolTip()
     finally:
         w.distance_units.setCurrentIndex(w.distance_units.findData(du.METRIC))
         w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.CELSIUS))
@@ -895,7 +1017,12 @@ def test_editor_asks_before_leaving_unapplied_edits(window, monkeypatch):
     _answer_unsaved(monkeypatch, "Discard")
     w.editor_act.setChecked(False)
     assert not ed.active and not ed.toggle_btn.isChecked() and not w.editor_act.isChecked()
-    # Leave the shared window as found: the power applied above undone.
+    # The part selected is shown read only out of editor mode.
+    assert ed.viewing == b and w.view.highlight == b
+    # Leave the shared window as found: nothing shown, the power applied
+    # above undone.
+    w._on_escape()
+    assert ed.viewing is None
     if old_power is None:
         w.project.parts[a].pop("power_w", None)
     else:
@@ -1162,6 +1289,34 @@ def test_editor_marquee_selects_parts_and_sets_them_together(window, monkeypatch
     w._on_parts_changed()
 
 
+def test_editor_marquee_direction_picks_enclosed_or_touching(window):
+    """A box dragged upward (press below release) takes only the parts wholly
+    inside; dragged downward (press above release) it takes every part it
+    touches."""
+    w = window
+    ed, v, gl = w.editor, w.view, w.view.viewer
+    w.editor_act.setChecked(True)
+    big = max((body.area, d) for d, (li, body, _s) in v.part_bodies.items()
+              if li == v.parts_layer())[1]
+    b = v.part_bodies[big][1].bounds
+    cx, cy = 0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3])
+    # The box covers the part's lower-left quarter, clipping it.
+    lo, hi = (b[0] - 0.01, b[1] - 0.01), (cx, cy)
+    assert big not in v.parts_in(*lo, *hi)
+    assert big in v.parts_in(*lo, *hi, touching=True)
+    # Upward drag: press at the bottom corner.
+    gl.editorMarqueeSelected.emit(lo[0], lo[1], hi[0], hi[1], False, False)
+    assert big not in ed.multi and ed.selected != big
+    # Downward drag over the same box: press at the top corner.
+    gl.editorMarqueeSelected.emit(lo[0], hi[1], hi[0], lo[1], False, False)
+    assert big in ed.multi or ed.selected == big
+    far = v.outline.bounds
+    gl.editorMarqueeSelected.emit(far[2] + 50, far[3] + 60, far[2] + 60, far[3] + 50,
+                                  False, False)
+    assert not ed.multi and ed.selected is None
+    w.editor_act.setChecked(False)
+
+
 def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatch):
     """Editor mode draws and picks the parts of the side being edited while
     the active layer is hidden (a project saved with only another layer
@@ -1174,7 +1329,10 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
                         lambda pos, col, relief=None: (drawn.append(len(pos)),
                                                        real(pos, col, relief=relief))[1])
     assert v.layer_index == 0 and not v.editing
-    p.eyes[0].setVisibleState(False)                     # the active layer hidden
+    # The active layer hidden on the view (the panel no longer lets an
+    # active layer be hidden; the view still copes).
+    v.layer_visible = [False] + list(v.layer_visible[1:])
+    v.redraw()
     without = drawn[-1]
     w.editor_act.setChecked(True)
     assert v.editing and v.parts_layer() == 0
@@ -1198,28 +1356,193 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     monkeypatch.undo()
     w.editor_act.setChecked(False)
     assert not v.editing and v.parts_layer() == v.layer_index == 0
-    p.eyes[0].setVisibleState(True)
+    w._push_layer_style()
+    v.redraw()
+    assert p.active == 0
     # Out of editor mode every part is still outlined and hatched, a part
     # with a power or not.
     assert v.part_bodies.keys() >= top.keys()
     assert len(v._part_outline_groups(0)) == 2 * len(
         [d for d in top if v.part_bodies[d][2] not in v.hidden_legend])
-    # A click on a part highlights it where it is (no zoom); a click off
-    # every part clears the highlight.
+    # A click on a part highlights it where it is (no zoom) and opens the
+    # editor's panel read only: its values as labels, no fields to type in.
+    from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QLineEdit
+    ed, panel = w.editor, w.editor.panel
     zoomed: list = []
     monkeypatch.setattr(v, "zoom_to", lambda *a, **k: zoomed.append(a))
     w._on_board_click(pt.x, pt.y)
-    assert v.highlight in top and not zoomed
+    des = v.highlight
+    assert des in top and not zoomed
+    assert not ed.active and ed.viewing == des
+    assert panel.isVisible() and panel.view_host.isVisibleTo(panel)
+    assert not panel.form_host.isVisibleTo(panel) and not panel.board_box.isVisibleTo(panel)
+    assert "Part Details" in panel.heading.text() and des in panel.v_title.text()
+    assert {"Part number", "Power", "θJC", "Body height", "Heatsink"} <= panel.v_values.keys()
+    assert not any(panel.v_rows.findChildren(t) for t in (QLineEdit, QComboBox, QDoubleSpinBox))
+    # A click off every part clears the highlight and closes the panel.
     bx0, by0, _bx1, _by1 = v.outline.bounds
     assert v.part_at(bx0 - 50.0, by0 - 50.0) is None
     w._on_board_click(bx0 - 50.0, by0 - 50.0)
     assert v.highlight is None and not w.part_list.selectedItems()
-    # Entering editor mode lets go of a highlighted part.
+    assert ed.viewing is None and not panel.isVisible()
+    # Escape closes it too.
     w._on_board_click(pt.x, pt.y)
-    assert v.highlight in top
-    w.editor_act.setChecked(True)
-    assert v.editing and v.highlight is None
+    assert ed.viewing == des and panel.isVisible()
+    w._on_escape()
+    assert ed.viewing is None and not panel.isVisible()
+    # Edit (the panel's button, as E or the pencil) enters editor mode with
+    # the part kept selected and the panel turned into its editable form.
+    w._on_board_click(pt.x, pt.y)
+    panel.edit_btn.click()
+    assert ed.active and w.editor_act.isChecked() and ed.toggle_btn.isChecked()
+    assert v.editing and v.highlight is None and ed.viewing is None
+    assert ed.selected == des and v.selected == des
+    assert panel.form_host.isVisibleTo(panel) and not panel.view_host.isVisibleTo(panel)
+    assert "Part Editor" in panel.heading.text()
+    # Leaving editor mode shows the part read only again.
     w.editor_act.setChecked(False)
+    assert not ed.active and ed.selected is None
+    assert v.highlight == des and ed.viewing == des and panel.view_host.isVisibleTo(panel)
+    # Entering editor mode with nothing shown: no part selected, the board's form.
+    w._on_escape()
+    w.editor_act.setChecked(True)
+    assert ed.selected is None and panel.board_box.isVisibleTo(panel)
+    w.editor_act.setChecked(False)
+    monkeypatch.undo()
+    w._flush_layers_save()
+
+
+def test_find_matches_ranks_and_wildcards():
+    """Find's matching: a designator before a part number, a whole match
+    before a start before a match inside, then designator order; * and ?
+    match the whole of one; commas separate several."""
+    from fyta.viewer.find_bar import find_matches
+    parts = [("R10", "RC0402-10K"), ("R1", "RC0402-1K"), ("CR1", ""), ("U1", "LM317"),
+             ("U2", "R1-REG"), ("R2", "RC0402-1K")]
+    assert find_matches("r1", parts) == ["R1", "R10", "U2", "CR1"]
+    assert find_matches("RC0402-1K", parts) == ["R1", "R2"]
+    assert find_matches("u*", parts) == ["U1", "U2"]
+    assert find_matches("r?", parts) == ["R1", "R2"]
+    assert find_matches("lm*", parts) == ["U1"]
+    assert find_matches("u2, R1*", parts) == ["R1", "R10", "U2"]
+    assert find_matches("", parts) == find_matches(" , ", parts) == []
+    assert find_matches("zz", parts) == []
+    assert find_matches("[", parts) == []           # no pattern syntax but * and ?
+
+
+def test_find_bar_selects_as_a_click(window, monkeypatch):
+    """Ctrl+F on the Board tab: typing selects nothing; Enter selects the
+    match as a click would (highlight and details, or the editor's selection
+    after its Unsaved Changes question), on whichever side it is, and zooms
+    when Zoom to is ticked (2D only)."""
+    from fyta.viewer.prefs import load_find_zoom
+    w = window
+    v, ed, bar = w.view, w.editor, w.find_bar
+    w.tabs.setCurrentWidget(w.parts_tab)
+    assert not w.find_act.isEnabled()                # the Board tab's
+    w.tabs.setCurrentWidget(w.board_page)
+    assert w.find_act.isEnabled() and not bar.isVisible()
+    w._on_escape()
+    assert not ed.active and v.highlight is None and not w.view3d_act.isChecked()
+    top = [d for d, (li, _b, _s) in v.part_bodies.items() if li == 0]
+    a, b = top[:2]
+    zoomed: list = []
+    monkeypatch.setattr(v, "zoom_to", lambda *args, **kw: zoomed.append(args))
+
+    w.find_act.trigger()
+    assert bar.isVisible() and bar.zoom_box.isChecked() and bar.zoom_box.isEnabled()
+    bar.edit.setText(a.lower())
+    assert "match" in bar.count.text() and v.highlight is None and not zoomed
+    assert bar.step()
+    assert v.highlight == a and ed.viewing == a and len(zoomed) == 1
+    assert bar.count.text().startswith(f"{a}   1 of ")
+    # Zoom to off (remembered): selected where it is.
+    bar.zoom_box.setChecked(False)
+    assert not load_find_zoom()
+    bar.edit.setText(b)
+    assert bar.step() and v.highlight == b and ed.viewing == b and len(zoomed) == 1
+    bar.zoom_box.setChecked(True)
+    assert load_find_zoom()
+    # Greyed in 3D, where a hit selects without framing.
+    w.view3d_act.setChecked(True)
+    assert not bar.zoom_box.isEnabled()
+    bar.edit.setText(a)
+    assert bar.step() and v.highlight == a and len(zoomed) == 1
+    w.view3d_act.setChecked(False)
+    assert bar.zoom_box.isEnabled()
+    # Nothing found: said in the bar, and nothing changes.
+    bar.edit.setText("no-such-part")
+    assert bar.count.text() == "No matches" and not bar.next_btn.isEnabled()
+    assert not bar.step() and v.highlight == a
+    # By part number.
+    pb = next(p for p in w.parts if p.designator == b)
+    monkeypatch.setattr(pb, "part_number", "FIND-ME-77")
+    bar.edit.setText("find-me*")
+    assert bar.matches() == [b] and bar.count.text() == "1 match"
+    assert bar.step() and v.highlight == b and bar.count.text() == f"{b}   1 of 1"
+    # Every part in turn, round and round; one on the other side brings its
+    # layer up.
+    bar.edit.setText("*")
+    every = bar.matches()
+    assert sorted(every) == sorted(v.part_bodies) and len(every) >= 2
+    w._find_step(+1)
+    w._find_step(+1)
+    assert v.highlight == every[1] and bar.current == every[1]
+    assert bar.count.text() == f"{every[1]}   2 of {len(every)}"
+    w._find_step(-1)
+    w._find_step(-1)
+    assert v.highlight == every[-1]
+    for _ in every:                                  # all the way round
+        w._find_step(+1)
+    assert v.highlight == every[-1]
+    last = len(v.layers) - 1
+    assert last > 0 and v.layer_index == 0
+    on_top = v.part_bodies[b]
+    v.part_bodies[b] = (last, *on_top[1:])           # as if b were on the bottom
+    bar.edit.setText(b)
+    assert bar.step() and v.highlight == b and v.layer_index == last
+    v.part_bodies[b] = on_top
+    w._set_layer(0)
+    # Esc closes the bar and keeps the part; again clears it.
+    kept = v.highlight
+    w._on_escape()
+    assert not bar.isVisible() and v.highlight == kept
+    w._on_escape()
+    assert v.highlight is None and ed.viewing is None
+    w._find_step(+1)                                 # F3 with the bar closed opens it
+    assert bar.isVisible()
+
+    # Editor mode: the hit is the selection, and leaving edits asks.
+    w.editor_act.setChecked(True)
+    bar.edit.setText(a)
+    assert bar.step() and ed.selected == a and v.selected == a and not ed.multi
+    ed.panel.power.setText("2.5")
+    asked = _answer_unsaved(monkeypatch, "Cancel")
+    bar.edit.setText(b)
+    assert not asked                                 # typing selects nothing
+    assert not bar.step()
+    assert len(asked) == 1 and ed.selected == a and ed.panel.power.text() == "2.5"
+    assert bar.current is None
+    bar.edit.setText(a)                              # the same part: no question
+    assert bar.step() and len(asked) == 1 and ed.panel.power.text() == "2.5"
+    _answer_unsaved(monkeypatch, "Discard")
+    bar.edit.setText(b)
+    assert bar.step() and ed.selected == b
+    ed.set_multi([a, b])                             # a hit replaces a multi-selection
+    bar.edit.setText(a)
+    assert bar.step() and ed.selected == a and not ed.multi
+    on_top = v.part_bodies[b]
+    v.part_bodies[b] = (last, *on_top[1:])           # the other side: its layer comes up
+    assert v.parts_layer() == 0
+    assert w.find_part(b, zoom=False) and ed.selected == b and v.parts_layer() == last
+    v.part_bodies[b] = on_top
+    w._set_layer(0)
+    assert not w.find_part("no-such-part") and ed.selected == b
+    ed.select(None)
+    w.editor_act.setChecked(False)
+    w._on_escape()
+    assert not bar.isVisible()
+    w._on_escape()
     monkeypatch.undo()
     w._flush_layers_save()
 
@@ -1227,8 +1550,8 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
 def test_click_active_layer_again_clears_it(window):
     """Clicking the active layer's row again leaves no active layer (as in
     FYPA): the view follows the topmost shown layer, and the panel's state
-    keeps the choice. In 3D a hidden active layer's board edge is drawn on
-    the nearest shown layer's plane."""
+    keeps the choice. Hiding the active layer clears it too. The view's
+    nearest shown layer to a hidden one is the closest shown in the stack."""
     w = window
     v, p = w.view, w.layers_panel
     n = len(p.names)
@@ -1245,16 +1568,56 @@ def test_click_active_layer_again_clears_it(window):
     assert p.active is None
     p.eyes[0].setVisibleState(True)
     assert v.layer_index == 0
-    # A hidden active layer: the edge sits on the nearest shown one.
+    # Hiding the active layer leaves none active; the view follows the
+    # topmost shown layer.
     p._on_item_clicked(p.items[n - 1])
+    assert p.active == n - 1 == v.active_layer
     for k in range(n):
         p.eyes[k].setVisibleState(k == 0)
+    assert p.active is None and v.active_layer is None and v.layer_index == 0
+    assert p.state()["active"] is None
     assert v.nearest_shown_layer(n - 1) == 0
     p.eyes[n - 1].setVisibleState(True)
     assert v.nearest_shown_layer(n - 1) == n - 1
     for k in range(n):
         p.eyes[k].setVisibleState(True)
     p._on_item_clicked(p.items[0])
+    assert p.active == 0 == v.active_layer
+    w._flush_layers_save()
+
+
+def test_click_hidden_layer_shows_it(window):
+    """Clicking a hidden layer's row selects it and turns its eye on; hiding
+    the active layer (its eye, Shift+click on another, the All layers eye)
+    leaves none active, so an active layer is never hidden."""
+    w = window
+    v, p = w.view, w.layers_panel
+    assert p.active == 0
+    p.eyes[1].setVisibleState(False)
+    assert v.layer_visible[1] is False and p.active == 0
+    p._on_item_clicked(p.items[1])
+    assert p.active == 1 == v.active_layer
+    assert p.eyes[1].isVisibleState() and v.layer_visible[1] is True
+    p.eyes[1].setVisibleState(False)                     # hiding it clears it
+    assert p.active is None and v.active_layer is None and v.layer_index == 0
+    p._on_item_clicked(p.items[1])
+    assert p.active == 1 and p.eyes[1].isVisibleState()
+    p._isolate(0)                                        # only the top: clears it
+    assert p.active is None and p.visible()[1] is False
+    p._on_item_clicked(p.items[1])
+    p._on_all_eye(False)                                 # every layer off
+    assert p.active is None
+    p._on_all_eye(True)
+    # The window's pick shows a hidden layer it makes active.
+    p.eyes[1].setVisibleState(False)
+    w._set_layer(1)
+    assert p.active == 1 and p.eyes[1].isVisibleState() and v.layer_visible[1] is True
+    # A saved state with a hidden active layer loads with none active.
+    p.set_state({"hidden": [p.names[1]], "active": p.names[1]})
+    assert p.active is None
+    p.set_state({"hidden": [], "active": p.names[0]})
+    w._on_layers_changed()
+    w._on_layer(0)
     assert p.active == 0 == v.active_layer
     w._flush_layers_save()
 
@@ -2003,3 +2366,58 @@ def test_setup_chooser_on_load(window, monkeypatch):
         assert len(shown) == 2 and shown[1]._dont_show is None
     finally:
         prefs.save_show_setup_chooser(False)
+
+
+def test_last_solve_reopens(qapp, tmp_path):
+    """A run's results come back on opening the design again (not from
+    clean), up to date; out of date when the setup changed after the run;
+    and not at all from clean."""
+    from fyta.viewer.window import FytaWindow
+    for f in KICAD_SANDBOX.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, tmp_path / f.name)
+    design = tmp_path / KICAD_SANDBOX.name
+
+    def opened(clean: bool):
+        w = FytaWindow()
+        w.show()
+        w.open_design(design, clean=clean)
+        assert w.wait_loaded(120000) and w.board is not None
+        return w
+
+    def closed(w):
+        w.editor._baseline = None
+        w.close()
+
+    w = opened(clean=True)
+    assert w.analysis is None
+    t = w.parts_tab.table
+    t.item(_row(t, "U1"), w.parts_tab.C_P).setText("750mW")
+    w.run()
+    assert w.wait_solved(120000)
+    t_max = w.analysis.result.t_max_c
+    closed(w)
+
+    # Opened again: the run is back, as it was, and Run is grey.
+    w = opened(clean=False)
+    assert w.analysis is not None and w.analysis.result.t_max_c == t_max
+    assert not w._stale and w.run_btn.up_to_date
+    assert "Restored the run of" in w.run_btn.toolTip()
+    assert w.temps_tab.parts.rowCount() == 1
+    # A setup change after it, then closed without running.
+    t = w.parts_tab.table
+    t.item(_row(t, "U1"), w.parts_tab.C_P).setText("1W")
+    assert w._stale
+    closed(w)
+
+    # Shown, but out of date.
+    w = opened(clean=False)
+    assert w.analysis is not None and w.analysis.result.t_max_c == t_max
+    assert w._stale and not w.run_btn.up_to_date and w.run_act.isEnabled()
+    assert "setup has changed" in w.run_btn.toolTip()
+    closed(w)
+
+    # From clean: nothing from before.
+    w = opened(clean=True)
+    assert w.analysis is None
+    closed(w)

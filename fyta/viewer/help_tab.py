@@ -57,12 +57,18 @@ their package so FYTA can model the junction. A design parameter <kbd>FYTA_POWER
 from before the tool was renamed.</li>
 <li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
 still or moving air, radiation.</li>
-<li><b>Run</b> (F5). A window follows the run, as in FYPA: the stage (reading the parts
+<li><b>Run</b> (F5, or the Run button at the right-hand end of the tab row). A window
+follows the run, as in FYPA: the stage (reading the parts
 and their bodies, meshing, placing them on the mesh, solving, collecting the results)
 with how long it has taken,
 what it is doing now (each solver iteration's largest change against the tolerance), the
-total time, and Cancel. The board then shows the temperature; the <i>Temperatures</i> tab lists
-every part's margin, each layer's hottest point and where the heat goes.</li>
+total time, and Stop, which ends the run after the step it is on. The board then shows the
+temperature; the <i>Temperatures</i> tab lists
+every part's margin, each layer's hottest point and where the heat goes. Hover over Run
+for the last run's time, hottest point and margins.</li>
+<li>Run turns <b>grey</b> while the results are up to date: nothing has changed since the
+last run, so another would give the same answer (F5 is off too). If you think a change has
+been missed, <kbd>Ctrl</kbd>+click Run to solve again anyway.</li>
 </ol>
 <p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
 in a project file beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
@@ -74,8 +80,9 @@ outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
 (Shift+click: only this layer; again: the rest), the transparency button fades it a
 quarter at a click, and the wire-mesh / solid button draws it as its copper outline
-instead of filled. Click a row to make that layer the active one; click the active row
-again to clear it, and the view follows the topmost shown layer. Before a run every
+instead of filled. Click a row to make that layer the active one (a hidden layer is
+shown as well); click the active row
+again, or hide it, to clear it, and the view follows the topmost shown layer. Before a run every
 shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
 view colours the active layer by the Mode quantity, with the other shown layers as
 outlines in their colours; in 3D every shown layer is coloured, and the active one
@@ -101,7 +108,10 @@ view keeps only the vias, holes and board outline. These settings are kept in th
 file.</p>
 <table>
 <tr><th>Mode</th><th>Meaning</th></tr>
-<tr><td>Temperature</td><td>°C, linear across each triangle as the model assumes.</td></tr>
+<tr><td>Temperature</td><td>The board's temperature at the layer (°C), the copper and the
+laminate between it, linear across each triangle as the model assumes. The parts' own
+temperatures (junction, case) are not on this scale: see <i>Hot parts</i> and the
+<i>Temperatures</i> tab.</td></tr>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
@@ -112,7 +122,8 @@ in another's warm air. Faint lines mark the air's paths (the <i>Air paths</i> le
 <tr><td>Convection coefficient</td><td>The coefficient off the layer's nearer face (W/m²K):
 the leading edge's high values with a local coefficient, the wakes behind tall parts, and
 0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
-<tr><td>Copper</td><td>The layer's copper as meshed.</td></tr>
+<tr><td>Copper</td><td>The board as before a run: every shown layer's copper in its
+Physical layers colour, the active one on top.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
@@ -124,8 +135,9 @@ design. Where a scenario adds vias or fills a layer its mesh differs from the de
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to
-narrow the range (the <i>Colour scale</i> box in the sidebar picks the scheme and takes
-exact values). The legend at the top right names the markers and the outline colours in
+narrow the range, or double-click a handle to type its value: the Min stays at or above
+the bottom of the scale and below the Max, the Max above the Min and at or below the top
+(the <i>Colour scale</i> box in the sidebar picks the scheme). The legend at the top right names the markers and the outline colours in
 use; click a row to hide or show those marks. The vias, holes and board outline are not in
 the legend: <i>Board Features</i> shows and colours them.</p>
 <p>A <b>flame</b> marks the hottest point (in the Air temperature view, the warmest
@@ -138,10 +150,33 @@ load</i>) sits on each part that dissipates power, and a blue down triangle
 of the active layer (in editor mode, of the side being edited). Hovering a part reads what
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
 parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
+Hold <kbd>Shift</kbd> over the board (2D, outside editor mode; as in FYPA) to anchor a
+thin white line at the cursor: while Shift is held the readout adds the difference of
+the Mode quantity at the cursor from its value there, temperatures in the unit chosen in
+the settings. Release Shift to clear it.
 The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
-to find it.</p>
+to find it. A part clicked on the board also opens its <b>details</b> on the right, read
+only: its part number, position, power, package, θ values, Tj max, body and heatsink.
+Its <i>Edit</i> button (or <kbd>E</kbd>, or the pencil button) enters editor mode with the
+part selected and its values ready to change; leaving editor mode shows it read only again.
+Clicking bare board or <kbd>Esc</kbd> closes it.</p>
+<p><b>Find a part</b> (<kbd>Ctrl+F</kbd>, or View &gt; Find Part…; on the Board tab, in
+editor mode or out of it): type a designator or a part number in the bar that opens
+above the board and press <kbd>Enter</kbd>. The part found is selected exactly as if you
+had clicked it: highlighted with its details shown, or in editor mode made the selection,
+which first asks about edits not yet applied to the part you are leaving (<i>Cancel</i>
+stays on it). Unlike a click, Find also reaches a part on the other side of the board,
+and makes that side the active layer. Nothing is selected while you type; the bar says
+how many parts match. <kbd>Enter</kbd> again (or <kbd>F3</kbd>, or the down arrow) goes to
+the next match and <kbd>Shift+Enter</kbd> (<kbd>Shift+F3</kbd>, the up arrow) to the one
+before; a designator that is exactly what you typed comes first, so <i>R1</i> lands on R1
+before R10. Letter case does not matter. <b>*</b> stands for any run of characters and
+<b>?</b> for any one, and then the whole designator or part number has to match
+(<i>U1*</i>); commas separate several (<i>R1, R5, C3</i>). <i>Zoom to</i> also frames the
+part found; it is remembered, and greyed in the 3D view, where Find selects without
+moving the camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</p>
 <p><i>View &gt; Board Origin</i> marks the board origin (0 mm, 0 mm), the design's user
 origin that every coordinate shown is measured from, with a circle and cross. It is
 remembered for the next launch.</p>
@@ -194,8 +229,10 @@ locked, as they come from the model; the STEP model field then reads <i>Replace
 with</i>, for a model to use instead. Offset and rotate open only with a STEP model
 chosen there, and a chosen model locks the height and standoff too. A design part keeps the design's position;
 a placed part's position, size and side can be edited, or the part deleted.</li>
-<li><b>Select several parts</b> (as in FYPA): drag a box on bare board round them; a
-part is taken only when all of it is inside the box. <kbd>Shift</kbd>+drag or
+<li><b>Select several parts</b>: drag a box on bare board round them. Drag it
+<b>upward</b> (start below where you finish) and a part is taken only when all of it is
+inside the box; drag it <b>downward</b> (start above where you finish) and every part the
+box touches is taken. <kbd>Shift</kbd>+drag or
 <kbd>Shift</kbd>+click adds parts, <kbd>Ctrl</kbd>+drag or <kbd>Ctrl</kbd>+click adds or
 takes them away. The panel shows the values they share (power, package, θ values, Tj max,
 body height and standoff), with <b>*</b> in a field where they differ. <i>Apply to N</i>
@@ -208,7 +245,8 @@ them that power; fields left on <b>*</b> are not touched.</li>
 isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
 <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
-<kbd>F5</kbd> run, <kbd>Esc</kbd> clear the highlight. In 3D the layers are pulled apart for legibility,
+<kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
+<kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D the layers are pulled apart for legibility,
 not to scale; the <i>Layer spacing</i> slider in the sidebar (3D only, hidden in the
 ignoring-layers relief) sets how far, from 1× to 100× (10× at start). The part bodies
 keep their true height.</p>
@@ -540,8 +578,14 @@ model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
 <p><b>Where the heat goes</b> splits the power between convection and radiation from each
 face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
 mesh and solver, and every assumption the numbers rest on.</p>
-<p>When the setup changes the results stay on screen marked <i>out of date</i> until you
-run again.</p>
+<p>When the setup changes the results stay on screen marked <i>out of date</i>, and Run
+turns green again, until you run again.</p>
+<p><b>The last run comes back</b> when you open the design again: each run is saved in
+FYTA's cache, one per variant. If nothing has changed since, the results are shown up to
+date and Run stays grey. If the setup has changed (a power, the conditions, the stackup,
+or a STEP model a part body or the chassis was read from), they are shown marked
+<i>out of date</i>. If the board or FYTA itself has changed, nothing is shown, as the old
+mesh no longer fits. Open Design (Clean) and Reload Design do not use the saved run.</p>
 <p><b>Each part's heat routes</b> (the columns after Power): the net heat leaving the
 part's footprint off its case top, down the vias inside the footprint, through the
 laminate under it, off the board's face there, and sideways in the copper (the rest).

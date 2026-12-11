@@ -11,7 +11,8 @@ Display modes (PLAN section 6):
   triangle as the P1 elements assume.
 * **Heat flow** (W/m) - in-plane heat flow per unit width, ``s |grad T|``.
 * **Power density** (W/m²) - where heat enters the layer.
-* **Copper** - the copper of the layer as meshed (1 = copper).
+* **Copper** - the board as before a run: every shown layer's exact copper
+  in its Physical layers colour, the active one on top in 2D.
 * **Change from design** (K) - only while a scenario is shown: the
   scenario's temperature less the design's at the same point.
 
@@ -41,6 +42,11 @@ Markers: the peak (a flame at the hottest point or the warmest air, a star at
 the largest change or the highest coefficient); heat load (red up
 triangle) at each part that dissipates; a heatsink (blue down triangle) at
 each heatsink. The readout gives their watts, and a chassis contact's.
+
+Shift measure (2D, as FYPA's Shift probe, fypa/viewer/probes.py): holding
+Shift over the board anchors a thin white line at the cursor, and while it is
+held the readout adds the shown quantity's difference from that point (a
+temperature in the chosen unit). Releasing Shift clears it.
 """
 from __future__ import annotations
 
@@ -48,8 +54,9 @@ import logging
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from fyta import display_units as du
 from fyta.viewer.colours import THERMAL_CMAP, cmap_lut
@@ -89,7 +96,7 @@ MODE_POWER = "power_density"
 MODE_COPPER = "copper"
 MODE_AIR = "air_temperature"
 MODE_HTC = "convection"
-MODES = ((MODE_TEMPERATURE, "Temperature", "Temperature", "°C"),
+MODES = ((MODE_TEMPERATURE, "Temperature", "Board temperature", "°C"),
          (MODE_HEAT_FLOW, "Heat flow", "Heat flow", "W/m"),
          (MODE_POWER, "Power density", "Power density", "W/m²"),
          (MODE_AIR, "Air temperature", "Air temperature", "°C"),
@@ -514,6 +521,16 @@ class BoardView(QWidget):
         self.selected_solid: str | None = None
         #: Parts the design replaces, drawn anyway (ghosted) when asked.
         self.shown_replaced: set[str] = set()
+        #: Shift measure: the board point (mm) Shift was pressed over, while
+        #: it is held (else None); and the viewer's last hover, to refresh the
+        #: readout when Shift goes down or up without a mouse move.
+        self._measure_anchor: tuple[float, float] | None = None
+        self._last_hover: tuple[float, float, bool] | None = None
+        # Shift goes to whichever widget has the focus, so it is watched
+        # application-wide (as FYPA's window does); never consumed.
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
     # --- inputs ---------------------------------------------------------------------
 
@@ -814,16 +831,24 @@ class BoardView(QWidget):
             [tuple(self.part_bodies[d][1].bounds) for d in designators
              if d in self.part_bodies])
 
-    def parts_in(self, x0: float, y0: float, x1: float, y1: float) -> list[str]:
+    def parts_in(self, x0: float, y0: float, x1: float, y1: float,
+                 touching: bool = False) -> list[str]:
         """The parts on the picked layer (:meth:`parts_layer`) lying wholly
         inside the rectangle, as FYPA's marquee: clipping a corner of a
-        big part does not take it."""
+        big part does not take it. With *touching*, any part whose body the
+        rectangle reaches at all is taken instead."""
+        from shapely.geometry import box
         from fyta.viewer.fypa_copies.editor_multiselect import normalise_rect, points_enclosed
         rect = normalise_rect(x0, y0, x1, y1)
+        band = box(*rect) if touching else None
         pl = self.parts_layer()
         out = []
         for des, (li, body, _s) in self.part_bodies.items():
             if li != pl or body.is_empty:
+                continue
+            if touching:
+                if body.intersects(band):
+                    out.append(des)
                 continue
             bx0, by0, bx1, by1 = body.bounds
             if points_enclosed([(bx0, by0), (bx1, by1)], rect):
@@ -1034,30 +1059,24 @@ class BoardView(QWidget):
         return a * self._layer_alpha(k)
 
     def _push_copper_draws(self) -> None:
-        """Before a run: each shown, solid layer's copper filled in its
-        colour and transparency (FYSA's look); in 2D the active layer last,
-        on top. After a run the field is drawn instead."""
+        """Before a run, and in the Copper view after one: each shown, solid
+        layer's copper filled in its colour and transparency (FYSA's look);
+        in 2D the active layer last, on top. The other views draw the field
+        instead."""
         v = self.viewer
         if self.outline is None:
             v.set_copper_draws([])
             return
-        dz = self._z_spacing()
-        if self.analysis is not None:
-            # The Copper view: the exact copper over the plain board (the
-            # thermal mesh's triangles need not follow the copper's edges).
-            # In 3D lifted a hair off its layer's board, which is drawn
-            # first at the same depth.
-            if self.mode != MODE_COPPER:
-                v.set_copper_draws([])
-                return
-            ks = (range(len(self.layers) - 1, -1, -1) if self.three_d
-                  else [self.layer_index])
-            v.set_copper_draws([
-                CopperDraw(key=k, z=(-k + 0.01) * dz if self.three_d else 0.0,
-                           under=False,
-                           passes=[((*_rgb(_COPPER_RGB), self._layer_alpha(k)), None, None)])
-                for k in ks if k in self._copper_keys and self._layer_filled(k)])
+        solved = self.analysis is not None
+        if solved and self.mode != MODE_COPPER:
+            v.set_copper_draws([])
             return
+        # After a run the Copper view draws the same: the exact copper (the
+        # thermal mesh's triangles need not follow the copper's edges) over
+        # the plain board, in 3D lifted a hair off its layer's board, which
+        # is drawn first at the same depth.
+        dz = self._z_spacing()
+        lift = 0.01 if solved else 0.0
         order = list(range(len(self.layers) - 1, -1, -1))     # bottom first
         if not self.three_d and self.layer_index in order:
             order.remove(self.layer_index)
@@ -1066,7 +1085,7 @@ class BoardView(QWidget):
         for k in order:
             if k in self._copper_keys and self._layer_filled(k):
                 r, g, b = self._layer_rgb(k)
-                draws.append(CopperDraw(key=k, z=-k * dz if self.three_d else 0.0,
+                draws.append(CopperDraw(key=k, z=(-k + lift) * dz if self.three_d else 0.0,
                                         under=False,
                                         passes=[((r, g, b, self._copper_alpha(k)),
                                                  None, None)]))
@@ -1225,7 +1244,7 @@ class BoardView(QWidget):
         self._shown_values = values[li]
         v.set_values(shown.astype(np.float32))
         if self.mode == MODE_COPPER:
-            v.set_colormap(_flat_lut(_BOARD_RGB, _COPPER_RGB))
+            v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
             v.set_levels(0.0, 1.0)
         else:
             v.set_colormap(cmap_lut(self.cmap))
@@ -1999,7 +2018,8 @@ class BoardView(QWidget):
             parts.append((board_e[0], edge, board_e[1]))
         if self.analysis is not None and self._layer_filled(self.layer_index):
             # (else filled in its colour, or drawn by _layer_outlines)
-            parts.append((copper_e[0], _rgb(_COPPER_RGB) if copper else (0.08, 0.08, 0.08),
+            parts.append((copper_e[0],
+                          self._layer_rgb(self.layer_index) if copper else (0.08, 0.08, 0.08),
                           copper_e[1]))
         # The drilled holes: per Board Features row, the barrels that reach
         # this layer (or all of them, for a row shown everywhere).
@@ -2458,7 +2478,80 @@ class BoardView(QWidget):
                 return des
         return None
 
+    # --- Shift measure ----------------------------------------------------------------
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        et = event.type()
+        if (et in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() == Qt.Key.Key_Shift and not event.isAutoRepeat()):
+            # A key event passes the application's filters once per widget
+            # it is offered to, so both handlers ignore a repeat.
+            if et == QEvent.Type.KeyPress:
+                self._on_shift_pressed()
+            else:
+                self.end_measure()
+        elif et == QEvent.Type.WindowDeactivate and obj is self.window():
+            self.end_measure()
+        return False
+
+    def _on_shift_pressed(self) -> None:
+        if (self._measure_anchor is not None or not self.isVisible()
+                or not self.window().isActiveWindow()):
+            return
+        v = self.viewer
+        local = v.mapFromGlobal(QCursor.pos())
+        if not (0 <= local.x() < v.width() and 0 <= local.y() < v.height()):
+            return
+        self.begin_measure(*v.screen_to_world(local.x(), local.y()))
+
+    def measure_allowed(self) -> bool:
+        """2D only, as in FYPA (in 3D the line would sit on one plane while
+        the pick follows the shown layer), and not in editor mode, where
+        Shift adds parts to the selection."""
+        return self.outline is not None and not self.three_d and not self.editing
+
+    def begin_measure(self, x: float, y: float) -> None:
+        """Anchor the Shift measure at board point (x, y), in mm."""
+        if not self.measure_allowed():
+            return
+        self._measure_anchor = (x, y)
+        # A zero-length line shows the anchor at once; moves grow it.
+        self.viewer.set_measurement_line(x, y, x, y)
+        self._on_hover(x, y, True)
+
+    def end_measure(self, refresh: bool = True) -> None:
+        """Clear the Shift measure; *refresh* reads the cursor again."""
+        if self._measure_anchor is None:
+            return
+        self._measure_anchor = None
+        self.viewer.clear_measurement_line()
+        if refresh and self._last_hover is not None:
+            self._on_hover(*self._last_hover)
+
+    def measure_bits(self, x: float, y: float, val: float | None) -> list[str]:
+        """The readout's words for the Shift measure to (x, y), where the
+        shown value is *val*: the value's difference from the anchor's (read
+        now, so a change of units or mode while Shift is held reads right)."""
+        if self._measure_anchor is None:
+            return []
+        if not self.measure_allowed():
+            self.end_measure(refresh=False)
+            return []
+        ax, ay = self._measure_anchor
+        self.viewer.set_measurement_line(ax, ay, x, y)
+        if self.analysis is None or self.mode == MODE_COPPER:
+            return []
+        a_val = self.value_at(ax, ay)
+        if val is None or a_val is None:
+            return ["difference n/a"]
+        # Temperatures in the chosen temperature unit (°C, °F or K), as the
+        # readout's own temperature; others in the mode's unit.
+        unit = (du.unit(du.TEMP) if MODE_KIND.get(self.mode) is not None
+                else _MODE_LABEL[self.mode][1])
+        return [f"difference {val - a_val:+.4g} {unit}"]
+
     def _on_hover(self, x: float, y: float, inside: bool) -> None:
+        self._last_hover = (x, y, inside)
         if self.outline is None:
             return
         if not inside:
@@ -2485,6 +2578,7 @@ class BoardView(QWidget):
         barrel = self.barrel_at(x, y)
         if barrel is not None:
             bits.append(barrel.describe())
+        bits += self.measure_bits(x, y, val)
         self.readout.setText("   ·   ".join(bits))
 
     def zoom_to(self, geom, margin: float = 3.0) -> None:

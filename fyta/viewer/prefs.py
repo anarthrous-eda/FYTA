@@ -25,6 +25,7 @@ _SHOW_BOARD_ORIGIN_QS_KEY = "ui/show_board_origin"
 _ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
 _RECENT_QS_KEY = "files/recent_designs"
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
+_FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
 RECENT_MAX = 10
 
 log = logging.getLogger(__name__)
@@ -136,6 +137,16 @@ def load_show_setup_chooser() -> bool:
 
 def save_show_setup_chooser(enabled: bool) -> None:
     _save(_SETUP_CHOOSER_QS_KEY, bool(enabled))
+
+
+def load_find_zoom() -> bool:
+    """Whether Find (fyta.viewer.find_bar) zooms to the part it finds.
+    Default: yes."""
+    return _load_bool(_FIND_ZOOM_QS_KEY, True)
+
+
+def save_find_zoom(enabled: bool) -> None:
+    _save(_FIND_ZOOM_QS_KEY, bool(enabled))
 
 
 # --- units ---------------------------------------------------------------------

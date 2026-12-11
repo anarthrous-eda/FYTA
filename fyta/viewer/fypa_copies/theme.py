@@ -49,6 +49,7 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "warn":            "#ffb84d",   # warning text
         "err":             "#ff7070",   # error text
         "ok":              "#7fdc7f",   # success flash
+        "ok_pastel":       "#a8e6a8",   # soft success note (editor "Applied")
         "warn_bg":         "#5a1a1a",   # warning cell background (table)
         "warn_fg":         "#ff9696",   # warning cell foreground (table)
         "pass_bg":         "#1a4a1a",   # pass cell background (table)
@@ -106,6 +107,7 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "warn":            "#c47a00",
         "err":             "#c0392b",
         "ok":              "#2e8b57",
+        "ok_pastel":       "#3f9a5f",   # a true pastel would vanish on light grey
         "warn_bg":         "#ffd6d6",
         "warn_fg":         "#a31010",
         "pass_bg":         "#d6ffd6",

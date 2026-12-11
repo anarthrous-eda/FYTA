@@ -150,6 +150,7 @@ fyta/
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
   project_file.py       <design>.fyta beside the design (setup, never results); for
                         an imported Gerber set the .fyta is the design
+  solve_cache.py        the last run, saved in the cache and shown on the next open
   board.py, stackup.py  the design as read (from FYSA)
   bodies.py             each part's 3D body: STEP model, design body, height, package
   placed.py             parts placed by hand (editor mode, pick-and-place) as components
@@ -400,6 +401,13 @@ in FYTA's own folder (beside `FYTA.py` or `FYTA.exe`), or under
 `%LOCALAPPDATA%\FYTA\cache` when that folder is read-only. Each is
 fingerprinted with FYTA's version, the code that builds it and the design
 files' size and time, so a stale cache is rebuilt rather than reused.
+The last run of each variant is saved there too (`solve_<variant>.pkl.gz`,
+`solve_cache.py`) and shown on the next open that isn't clean. Its key is in
+two halves. A changed board, variant or solver code throws the run away. A
+changed setup (`.fyta` solve inputs, the parts as resolved, the STEP files
+read) shows it marked out of date. The conduction matrix and the mesh's
+per-triangle caches are left out of the file and rebuilt on demand, which
+cuts it to about a quarter (about 6 MB gzipped for 125k nodes).
 
 **Tests.** `uv run pytest` runs everything on the public sandboxes and on
 synthetic cases (about 15 s). The GUI tests run off screen

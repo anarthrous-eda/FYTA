@@ -10,7 +10,9 @@ Shift+click it again to show the rest.
 FYTA's changes: rows are keyed by stackup index (the board view's
 ``layer_index``); the active layer is the one the 2D view shows and the
 3D view outlines, and clicking the active row clears it, as in FYPA (the
-view then follows the topmost shown layer); wire means the layer's copper outline in its colour instead of the
+view then follows the topmost shown layer). The active layer is always
+shown: clicking a hidden layer's row shows it, and hiding the active layer
+clears it; wire means the layer's copper outline in its colour instead of the
 filled field.
 """
 from __future__ import annotations
@@ -211,6 +213,7 @@ class LayersPanel(QWidget):
             self.active = index[st["active"]]
         elif "active" in st and st["active"] is None:
             self.active = None
+        self._drop_hidden_active()
         if self._all_eye is not None:
             self._all_eye.setVisibleState(any(self.visible()), emit=False)
         if self._all_fill is not None:
@@ -219,13 +222,31 @@ class LayersPanel(QWidget):
 
     # --- handlers ----------------------------------------------------------------
 
+    def _drop_hidden_active(self) -> bool:
+        """A hidden layer is never the active one: clear it if its eye is
+        off. True if it was cleared."""
+        k = self.active
+        if k is None or k not in self.eyes or self.eyes[k].isVisibleState():
+            return False
+        self.active = None
+        self._highlight()
+        return True
+
+    def _emit_visibility(self) -> None:
+        """A visibility change: the styles, then the active layer if hiding
+        it cleared it."""
+        dropped = self._drop_hidden_active()
+        self.changed.emit()
+        if dropped:
+            self.activeChanged.emit(-1)
+
     def _sync_all(self) -> None:
         if self._all_eye is not None:
             self._all_eye.setVisibleState(any(e.isVisibleState() for e in self.eyes.values()),
                                           emit=False)
         if self._all_fill is not None and self.fills:
             self._all_fill.setSolid(all(f.isSolid() for f in self.fills.values()), emit=False)
-        self.changed.emit()
+        self._emit_visibility()
 
     def _on_eye(self, _on: bool) -> None:
         self._isolated_key = None
@@ -235,7 +256,7 @@ class LayersPanel(QWidget):
         for e in self.eyes.values():
             e.setVisibleState(on, emit=False)
         self._isolated_key = None
-        self.changed.emit()
+        self._emit_visibility()
 
     def _on_all_transp(self, step: int) -> None:
         for t in self.transp.values():
@@ -264,15 +285,26 @@ class LayersPanel(QWidget):
         if k is None:
             return
         # Clicking the active row again clears it (FYPA's
-        # ``_on_layer_item_clicked``).
+        # ``_on_layer_item_clicked``); a click on a hidden layer's row
+        # selects it and shows it (the active layer is always shown).
         self.active = None if k == self.active else k
         self._highlight()
+        if not self.eyes[k].isVisibleState():
+            self.eyes[k].setVisibleState(True, emit=False)
+            self._isolated_key = None
+            self._sync_all()
         self.activeChanged.emit(-1 if self.active is None else k)
 
     def set_active(self, k: int | None) -> None:
-        """Make layer *k* the active one, None for none (no signal)."""
+        """Make layer *k* the active one, None for none, showing it if it
+        was hidden (no signal)."""
         if k is None or k in self.items:
             self.active = k
+            if k is not None and not self.eyes[k].isVisibleState():
+                self.eyes[k].setVisibleState(True, emit=False)
+                self._isolated_key = None
+                if self._all_eye is not None:
+                    self._all_eye.setVisibleState(True, emit=False)
             self._highlight()
 
     def _highlight(self) -> None:

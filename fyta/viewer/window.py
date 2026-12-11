@@ -10,12 +10,15 @@ Parts, Stackup, Conditions), RESULTS (Temperatures; the caption says "NOT
 RUN YET" or "OUT OF DATE"), APP (Messages, Settings, Help).
 
 Opening a design reads it and triangulates its copper in a worker thread;
-Run (F5) builds the thermal model and solves it in another, which Stop
-cancels between steps. Every edit is saved straight away to the project
-file beside the design (:func:`fyta.project_file.save_beside`).
+Run (F5, the button at the right-hand end of the tab row) builds the thermal
+model and solves it in another, which the solve window's Stop cancels between
+steps. Run greys while the results are up to date; Ctrl+click runs anyway.
+Every edit is saved straight away to the project file beside the design
+(:func:`fyta.project_file.save_beside`).
 
 Hotkeys: Ctrl+O open, F5 run, Home fit board, 2 / 3 2D / 3D view, 0 reset
-the 3D view, B show / hide the sidebar, T cursor tooltip, Esc clear the
+the 3D view, B show / hide the sidebar, T cursor tooltip, Ctrl+F find a part
+(F3 / Shift+F3 the next / the one before), Esc close Find, then clear the
 highlighted part.
 """
 from __future__ import annotations
@@ -52,6 +55,7 @@ from PySide6.QtWidgets import (
 
 from fyta import __version__
 from fyta import analysis as an
+from fyta import solve_cache
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.copper import BoardCopper, load_or_build_copper
 from fyta.viewer.features import BoardFeatures, load_or_build_features
@@ -99,11 +103,14 @@ DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.he
 
 class _Loaded:
     def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper,
-                 features: BoardFeatures | None = None) -> None:
+                 features: BoardFeatures | None = None,
+                 restored: solve_cache.Restored | None = None) -> None:
         self.board = board
         self.project = project
         self.copper = copper
         self.features = features
+        #: The last solve of this design and variant, saved by a run before.
+        self.restored = restored
 
 
 class _LoadWorker(QObject):
@@ -136,7 +143,12 @@ class _LoadWorker(QObject):
             self.stage_changed.emit("Board features…")
             features = load_or_build_features(board, project_cache_dir(self.path),
                                               read_cache=not self.clean)
-            self.done.emit(_Loaded(board, project, copper, features))
+            restored = None
+            if not self.clean:
+                if solve_cache.cache_path(project_cache_dir(self.path), board).is_file():
+                    self.stage_changed.emit("Reading the last solve…")
+                restored = solve_cache.load(project_cache_dir(self.path), board)
+            self.done.emit(_Loaded(board, project, copper, features, restored))
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("Loading %s failed", self.path)
             self.failed.emit(f"{type(e).__name__}: {e}")
@@ -163,17 +175,34 @@ class _SolveWorker(QObject):
 
     def run(self) -> None:
         try:
+            setup = solve_cache.setup_key(self.board, self.project)
+        except Exception as e:  # noqa: BLE001 - the solve goes on, unsaved
+            log.warning("Couldn't key the solve's setup (%s); it won't be saved.", e)
+            setup = None
+        try:
             a = an.run_analysis(self.board, self.shapes, self.project,
                                 progress=self.stage_changed.emit,
                                 detail=self.substage_changed.emit,
                                 stages=self.total_stages.emit,
                                 cancelled=lambda: self.cancel)
-            self.done.emit(a)
         except an.Cancelled:
             self.stopped.emit()
+            return
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("The thermal solve failed")
             self.failed.emit(f"{type(e).__name__}: {e}")
+            return
+        # Pickled before the window has the results (and may change them),
+        # then compressed and written here, after it shows them.
+        packed = None
+        try:
+            if setup is not None:
+                packed = solve_cache.pack(a, self.board, setup, project_cache_dir(self.board.path))
+        except Exception as e:  # noqa: BLE001 - the next open just solves again
+            log.warning("Couldn't save the solve for next time (%s).", e)
+        self.done.emit(a)
+        if packed is not None:
+            solve_cache.write(packed)
 
 
 # --- the window -------------------------------------------------------------------------
@@ -273,7 +302,7 @@ class FytaWindow(QMainWindow):
         m.addAction(act)
         act = QAction("Open Design (&Clean)…", self)
         act.setShortcut("Ctrl+Shift+L")
-        act.setToolTip("Open without the extract and copper caches")
+        act.setToolTip("Open without the extract and copper caches or the last run")
         act.triggered.connect(lambda: self._on_open(clean=True))
         m.addAction(act)
         act = QAction("Open &Gerber Design…", self)
@@ -315,7 +344,7 @@ class FytaWindow(QMainWindow):
         m.addAction(act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
-        self.reload_act.setToolTip("Read the design again, ignoring the caches")
+        self.reload_act.setToolTip("Read the design again, ignoring the caches and the last run")
         self.reload_act.triggered.connect(lambda: self._reload(clean=True))
         self.reload_act.setEnabled(False)
         m.addAction(self.reload_act)
@@ -347,6 +376,15 @@ class FytaWindow(QMainWindow):
         act.setShortcut("Home")
         act.triggered.connect(lambda: self.view.viewer.fit_to_data())
         v.addAction(act)
+        # Find: on the Board tab with a design open (_sync_find_act), so
+        # Ctrl+F does nothing elsewhere.
+        self.find_act = QAction("Fi&nd Part…", self)
+        self.find_act.setShortcut(QKeySequence.StandardKey.Find)
+        self.find_act.setToolTip("Find a part on the board by its designator or part number; "
+                                 "it is selected as if clicked, and zoomed to if asked")
+        self.find_act.triggered.connect(lambda: self.find_bar.open())
+        self.find_act.setEnabled(False)
+        v.addAction(self.find_act)
         self.view3d_act = QAction("&3D View", self)
         self.view3d_act.setCheckable(True)
         self.view3d_act.setToolTip("Every layer stacked and pulled apart (keys 2 / 3; 0 resets)")
@@ -445,15 +483,10 @@ class FytaWindow(QMainWindow):
         self.run_act.setShortcut("F5")
         self.run_act.triggered.connect(self.run)
         self.run_act.setEnabled(False)
-        from fyta.viewer.logo import run_icon, stop_icon
+        from fyta.viewer.logo import run_icon
         self.run_act.setIcon(run_icon())
         a.addAction(self.run_act)
-        self.stop_act = QAction("&Stop", self)
-        self.stop_act.setIcon(stop_icon())
-        self.stop_act.setShortcut("Shift+F5")
-        self.stop_act.triggered.connect(self.stop)
-        self.stop_act.setEnabled(False)
-        a.addAction(self.stop_act)
+        # No Stop here: the solve window is modal, and its Stop button stops.
         a.addSeparator()
         self.auto_act = QAction("&Auto Setup…", self)
         self.auto_act.setToolTip("Each part's supply rails and thermal values from the design "
@@ -494,6 +527,15 @@ class FytaWindow(QMainWindow):
         self.tabs = GroupedTabWidget(shell)
         self._tab_strip = TabStrip(self.tabs, shell)
         self.tabs.strip = self._tab_strip
+        # Run: one button for the window, at the right-hand end of the tab
+        # row, in the same place whichever tab is open (FYPA's Solve).
+        from fyta.viewer.run_button import RunButton
+        self.run_btn = RunButton()
+        self.run_btn.runRequested.connect(self._on_run_requested)
+        #: What the Run button's tooltip says about the last run (or why none).
+        self._run_note = "Open a design."
+        self._tab_strip.set_corner_widget(self.run_btn)
+        self._refresh_run_button()
         shell_lay.addWidget(self._tab_strip)
         shell_lay.addWidget(self.tabs, 1)
         self.setCentralWidget(shell)
@@ -526,8 +568,9 @@ class FytaWindow(QMainWindow):
         side_widget = self._build_sidebar()
         # The colour-scale strip sits on the board view's bottom-left
         # corner, as in FYPA (fypa/viewer/ui_build.py, e37b443): a live child
-        # widget, so its Min/Max handles stay draggable. The ScaleController
-        # in the sidebar still owns it (scheme, Min/Max boxes, range);
+        # widget, so its Min/Max handles stay draggable (and double-click for
+        # a typed value). The ScaleController in the sidebar still owns it
+        # (scheme, range);
         # _position_scale_overlay keeps it pinned on every resize.
         self._scale_overlay = self.scale.bar
         self._scale_overlay.setParent(self.view.viewer)
@@ -541,6 +584,12 @@ class FytaWindow(QMainWindow):
         from fyta.viewer.view_toolbar import ViewToolbar
         self.view_toolbar = ViewToolbar(self)
         self.view.redrawn.connect(self.view_toolbar.position)
+        from fyta.viewer.find_bar import FindBar
+        self.find_bar = FindBar(self)
+        self.view.redrawn.connect(self.find_bar.position)
+        self.view3d_act.toggled.connect(lambda _on: self.find_bar.sync())
+        self.loaded.connect(self.find_bar.refresh)
+        self.loaded.connect(self._sync_find_act)
         from fyta.viewer.view_cube import ViewCube
         self.view_cube = ViewCube(self)
         self.view.redrawn.connect(self.view_cube.position)
@@ -616,6 +665,7 @@ class FytaWindow(QMainWindow):
                      key="app", tone="neutral"),
         ])
         self._refresh_tab_strip_state()
+        self.tabs.currentChanged.connect(lambda _i: self._sync_find_act())
         self._checklist_timer = QTimer(self)
         self._checklist_timer.setSingleShot(True)
         self._checklist_timer.setInterval(150)
@@ -656,33 +706,12 @@ class FytaWindow(QMainWindow):
         side.setSpacing(6)
 
         side.addLayout(self._section_header(
-            "Analysis",
-            "Run builds the thermal model of the board (copper, laminate, vias, parts) and "
-            "solves it for the steady state with the Conditions tab's air and radiation. "
-            "Stop abandons a run. The results go out of date when the setup changes."))
-        row = QHBoxLayout()
-        from fyta.viewer.logo import run_icon, stop_icon
-        self.run_btn = QPushButton(run_icon(), "Run")
-        self.run_btn.setToolTip("Solve the board (F5)")
-        self.run_btn.clicked.connect(self.run)
-        self.run_btn.setEnabled(False)
-        self.stop_btn = QPushButton(stop_icon(), "Stop")
-        self.stop_btn.setToolTip("Stop the run (Shift+F5)")
-        self.stop_btn.clicked.connect(self.stop)
-        self.stop_btn.setEnabled(False)
-        row.addWidget(self.run_btn)
-        row.addWidget(self.stop_btn)
-        side.addLayout(row)
-        self.run_label = QLabel("Open a design.")
-        self.run_label.setWordWrap(True)
-        side.addWidget(self.run_label)
-
-        side.addSpacing(8)
-        side.addLayout(self._section_header(
             "Physical layers",
             "Copper per layer. The eye shows or hides the layer (Shift+click: only this "
             "layer; again: the rest); the transparency and wire-mesh / solid buttons style "
-            "it. Click a row to make that layer the active one: drawn on top, and after a "
+            "it. Click a row to make that layer the active one (showing it if hidden; "
+            "hiding the active layer leaves none active): "
+            "drawn on top, and after a "
             "run the layer whose temperatures the 2D view colours (the other shown layers "
             "as outlines in their colours); in 3D it carries the outlines and the hotspot. "
             "The All layers row sets every layer at once."))
@@ -1057,7 +1086,8 @@ class FytaWindow(QMainWindow):
         self.scenarios_tab.units_changed()
         if self.analysis is not None:
             self.temps_tab.show_analysis(self.analysis)
-            self._set_run_label(self.analysis)
+            if not self._stale:
+                self._refresh_run_button(self._run_summary(self.analysis))
         self._fill_part_list()
         if getattr(self, "editor", None) is not None:
             self.editor.units_changed()
@@ -1140,6 +1170,8 @@ class FytaWindow(QMainWindow):
                           ("Shift+B", lambda: self.editor.toggle_panel()),
                           ("M", lambda: self._cycle_mode(+1)),
                           ("Shift+M", lambda: self._cycle_mode(-1)),
+                          ("F3", lambda: self._find_step(+1)),
+                          ("Shift+F3", lambda: self._find_step(-1)),
                           ("Escape", self._on_escape)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
@@ -1192,8 +1224,7 @@ class FytaWindow(QMainWindow):
         self.scenarios_tab.clear_results()
         if self.analysis is not None:
             self._stale = True
-            self.run_label.setText("The setup changed: the results are out of date. Run "
-                                   "again (F5).")
+            self._refresh_run_button("The setup changed: the results are out of date.")
         self._refresh_tab_strip_state()
         self._checklist_timer.start()
 
@@ -1340,11 +1371,12 @@ class FytaWindow(QMainWindow):
         if self._worker is not None and self._worker.cancel:
             return
         self.show_loaded(self._pending_path, res.board, res.project, res.copper,
-                         res.features)
+                         res.features, res.restored)
         self._close_load_dialog()
 
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
-                    copper: BoardCopper, features: BoardFeatures | None = None) -> None:
+                    copper: BoardCopper, features: BoardFeatures | None = None,
+                    restored: solve_cache.Restored | None = None) -> None:
         from fyta.thermal.build import board_outline
         self._flush_layers_save()
         self.design = path
@@ -1369,8 +1401,6 @@ class FytaWindow(QMainWindow):
         self.setWindowTitle(f"FYTA -- {path.stem}")
         self.reload_act.setEnabled(True)
         self.report_act.setEnabled(True)
-        self.run_act.setEnabled(True)
-        self.run_btn.setEnabled(True)
         self.auto_act.setEnabled(True)
         self.setup_chooser_act.setEnabled(True)
         self.design_watch.record(path)
@@ -1404,8 +1434,7 @@ class FytaWindow(QMainWindow):
         self._fill_variants()
         self._refresh_tab_strip_state()
         hot = [p for p in self.parts if p.dissipates]
-        self.run_label.setText(f"Not run yet. {len(hot)} part(s) with a power. Press Run "
-                               "(F5).")
+        self._refresh_run_button(f"Not run yet. {len(hot)} part(s) with a power.")
         msg = (f"Opened {path.name}: {len(board.stackup.copper)} layers, "
                f"{len(board.components)} parts, {len(hot)} with a power")
         if board.variant is not None and board.variant.variant is not None:
@@ -1414,6 +1443,8 @@ class FytaWindow(QMainWindow):
         self.statusBar().showMessage(msg, 8000)
         for note in board.stackup.notes:
             log.warning("Stackup: %s", note)
+        if restored is not None:
+            self._restore_solve(restored)
         self.checklist.refresh()
         n = self.checklist.open_count()
         if n:
@@ -1592,6 +1623,7 @@ class FytaWindow(QMainWindow):
         self.editor.refresh_spread()
         self._update_part_bodies()
         self._fill_part_list()
+        self.editor.refresh_view()
 
     def set_spread(self, values: dict) -> None:
         """Write the spread power's settings (ThermalSettings keys: from the
@@ -1697,6 +1729,41 @@ class FytaWindow(QMainWindow):
     # Running
     # ======================================================================
 
+    def _results_up_to_date(self) -> bool:
+        """True when the results shown come from the setup as it is now, so
+        another run would give the same answer."""
+        return self.analysis is not None and not self._stale
+
+    def _refresh_run_button(self, note: str | None = None) -> None:
+        """Run's state: off with no design or while a run is going, grey while
+        the results are up to date (Ctrl+click still runs, and Analysis > Run
+        and F5 are off), green otherwise. *note* replaces what the tooltip
+        says about the last run."""
+        if note is not None:
+            self._run_note = note
+        loaded = self.board is not None
+        idle = self._solve_thread is None
+        fresh = loaded and self._results_up_to_date()
+        self.run_btn.setEnabled(loaded and idle)
+        self.run_btn.set_up_to_date(fresh)
+        self.run_act.setEnabled(loaded and idle and not fresh)
+        if fresh:
+            hint = ("Up to date: nothing has changed since this run, so another would give "
+                    "the same answer. Ctrl+click to solve again anyway.")
+        elif loaded:
+            hint = ("Run (F5): build the thermal model of the board (copper, laminate, "
+                    "vias, parts) and solve it for the steady state with the Conditions "
+                    "tab's air and radiation.")
+        else:
+            hint = ""
+        self.run_btn.setToolTip(f"{self._run_note}\n\n{hint}" if hint else self._run_note)
+
+    def _on_run_requested(self, forced: bool) -> None:
+        """A click on Run (*forced*: a Ctrl+click on up-to-date results)."""
+        if forced:
+            log.info("Run: Ctrl+click, solving again though nothing has changed")
+        self.run()
+
     def run(self) -> None:
         if self.board is None or self.project is None or self.copper is None:
             return
@@ -1713,7 +1780,6 @@ class FytaWindow(QMainWindow):
         worker = _SolveWorker(self.board, self.copper.shapes, self.project)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.stage_changed.connect(self._on_solve_progress)
         worker.done.connect(self._on_solved)
         worker.failed.connect(self._on_solve_failed)
         worker.stopped.connect(self._on_solve_stopped)
@@ -1722,29 +1788,32 @@ class FytaWindow(QMainWindow):
         thread.finished.connect(self._on_solve_thread_finished)
         self._solve_thread, self._solver = thread, worker
         self._stale_at_start = False
-        self.run_btn.setEnabled(False)
-        self.run_act.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-        self.stop_act.setEnabled(True)
-        self.run_label.setText("Building the model…")
+        self._refresh_run_button()
         self._open_solve_dialog(worker)
         thread.start()
 
     def _open_solve_dialog(self, worker: _SolveWorker) -> None:
         """FYPA's solve dialog (fypa/viewer/file_menu.py, 'Solving'): modal,
         the stage with its time and a "Currently:" line, the total elapsed
-        time, a bar that fills stage by stage, and Cancel."""
+        time, a bar that fills stage by stage, and Stop (the window's only
+        one: the run stops after the step it is on)."""
         from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
         name = self.design.name if self.design is not None else "the board"
         dlg = self._progress_dialog("Solving", f"Starting the thermal solve of {name}…",
-                                    self.stop)
+                                    self.stop, button="Stop")
+        from fyta.viewer.logo import stop_icon
+        stop_btn = dlg.findChild(QPushButton)
+        if stop_btn is not None:
+            stop_btn.setIcon(stop_icon())       # the red square, as the old Stop
         self._solve_dialog = dlg
         self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
 
-    def _progress_dialog(self, title: str, text: str, on_cancel) -> QProgressDialog:
+    def _progress_dialog(self, title: str, text: str, on_cancel,
+                         button: str = "Cancel") -> QProgressDialog:
         """FYPA's progress dialog: application-modal, barber pole until the
-        worker says how many stages, Cancel, 44 % wider than Qt's own size."""
-        dlg = QProgressDialog(text, "Cancel", 0, 0, self)
+        worker says how many stages, a *button* that calls *on_cancel*, 44 %
+        wider than Qt's own size."""
+        dlg = QProgressDialog(text, button, 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
         dlg.setMinimumDuration(0)
@@ -1777,15 +1846,10 @@ class FytaWindow(QMainWindow):
     def stop(self) -> None:
         if self._solver is not None:
             self._solver.cancel = True
-            self.run_label.setText("Stopping after this step…")
             dlg = getattr(self, "_solve_dialog", None)
             if dlg is not None:
                 dlg.setLabelText("Stopping after this step…")
                 dlg.setCancelButton(None)
-
-    def _on_solve_progress(self, msg: str) -> None:
-        """The sidebar's run line follows the stage (the dialog shows the rest)."""
-        self.run_label.setText(msg)
 
     def _on_solve_thread_finished(self) -> None:
         self._close_solve_dialog()
@@ -1795,14 +1859,11 @@ class FytaWindow(QMainWindow):
             self._solver.deleteLater()
         self._solve_thread = None
         self._solver = None
-        self.run_btn.setEnabled(self.board is not None)
-        self.run_act.setEnabled(self.board is not None)
-        self.stop_btn.setEnabled(False)
-        self.stop_act.setEnabled(False)
+        self._refresh_run_button()
 
     def _on_solve_failed(self, msg: str) -> None:
         self._close_solve_dialog()
-        self.run_label.setText(f"The run failed: {msg}")
+        self._refresh_run_button(f"The last run failed: {msg}")
         box = QMessageBox(QMessageBox.Icon.Warning, "Solving",
                           f"The run failed.\n\n{msg}\n\nMessages has the details.",
                           QMessageBox.StandardButton.Ok, self)
@@ -1811,25 +1872,63 @@ class FytaWindow(QMainWindow):
 
     def _on_solve_stopped(self) -> None:
         self._close_solve_dialog()
-        self.run_label.setText("Stopped." + (" The results shown are older." if self.analysis
-                                             else ""))
+        older = " The results shown are from the run before." if self.analysis else ""
+        self.statusBar().showMessage("Run stopped." + older, 8000)
+        # The note on the results shown stays, unless there are none.
+        if self.analysis is None:
+            self._refresh_run_button("Stopped before the first run finished.")
 
-    def _set_run_label(self, a: an.Analysis) -> None:
+    @staticmethod
+    def _run_summary(a: an.Analysis) -> str:
+        """One line on a run: its time, the hottest point and the parts' margins."""
         from fyta import display_units as du
         c = a.counts
-        self.run_label.setText(
-            f"Solved in {a.elapsed_s:.1f} s. Hottest {du.fmt(a.result.t_max_c, du.TEMP)}; "
-            f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, {c[an.UNCHECKED]} unchecked.")
+        return (f"Solved in {a.elapsed_s:.1f} s. Hottest {du.fmt(a.result.t_max_c, du.TEMP)}; "
+                f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, "
+                f"{c[an.UNCHECKED]} unchecked.")
 
     def _on_solved(self, a: an.Analysis) -> None:
         self._close_solve_dialog()
-        self.analysis = a
-        self._stale = False
-        r = a.result
-        self._set_run_label(a)
-        if not r.converged:
+        self._show_analysis(a, self._run_summary(a))
+        if not a.result.converged:
             self.notify("The convection / radiation iteration did not converge: the results "
                         "are approximate (see Messages).", 15000)
+
+    def _restore_solve(self, restored: solve_cache.Restored) -> None:
+        """Show the solve a run before saved for this design and variant
+        (:mod:`fyta.solve_cache`): as it was when the setup is the same,
+        out of date when the setup or a STEP file it read has changed."""
+        import datetime as dt
+        a = restored.analysis
+        when = dt.datetime.fromtimestamp(restored.saved_at).strftime("%d %b %Y %H:%M")
+        try:
+            same_setup = solve_cache.setup_key(self.board, self.project) == restored.setup
+        except Exception as e:  # noqa: BLE001 - shown, but as out of date
+            log.warning("Couldn't compare the saved solve's setup (%s).", e)
+            same_setup = False
+        changed = restored.changed_files()
+        self._show_analysis(a, f"Restored the run of {when}. {self._run_summary(a)}")
+        if same_setup and not changed:
+            log.info("Showing the saved solve of %s: nothing has changed since.", when)
+            self.statusBar().showMessage(
+                f"Showing the last run ({when}): nothing has changed since.", 8000)
+            return
+        why = ("the setup has changed" if not same_setup else
+               "a STEP model it read has changed: " + ", ".join(Path(p).name for p in changed))
+        log.info("Showing the saved solve of %s as out of date: %s since.", when, why)
+        self._stale = True
+        self._refresh_run_button(f"Restored the run of {when}, but {why} since: the "
+                                 "results are out of date.")
+        self._refresh_tab_strip_state()
+        self.statusBar().showMessage(
+            f"Showing the last run ({when}), out of date: {why} since. Run again.", 12000)
+
+    def _show_analysis(self, a: an.Analysis, note: str) -> None:
+        """Put the design's results *a* on screen, up to date; *note* is
+        what the Run button says about them."""
+        self.analysis = a
+        self._stale = False
+        self._refresh_run_button(note)
         self._shown = None
         self._refresh_sources()
         self.view.set_analysis(a)
@@ -1994,27 +2093,86 @@ class FytaWindow(QMainWindow):
             self.show_part(str(cur.data(Qt.ItemDataRole.UserRole)), switch=False)
 
     def show_part(self, designator: str | None, switch: bool = True,
-                  frame: bool = True) -> None:
+                  frame: bool = True, details: bool = False) -> None:
         """Highlight a part on the board (None clears) and, with *frame*,
-        zoom to it."""
+        zoom to it. With *details* (a part clicked on the board), out of
+        editor mode, its values are shown read only in the editor's panel;
+        the panel, once up, follows the highlight, and closes with it."""
         self.view.highlight = designator
+        ed = getattr(self, "editor", None)
+        if ed is not None and not ed.active and (details or ed.viewing is not None):
+            ed.view_part(designator)
         body = self.view.part_bodies.get(designator) if designator else None
         if body is not None:
             li, geom, _s = body
             if li != self.view.active_layer:
                 self._set_layer(li)
             self.view.redraw()
-            if frame and not self.view3d_act.isChecked():
-                self.view.zoom_to(geom, margin=max(5.0, 2 * max(
-                    geom.bounds[2] - geom.bounds[0], geom.bounds[3] - geom.bounds[1])))
+            if frame:
+                self._frame_part(geom)
             if switch:
                 self.tabs.setCurrentWidget(self.board_page)
         else:
             self.view.redraw()
 
+    def _frame_part(self, geom) -> None:
+        """Zoom the 2D view to a part's body (the 3D view is left as it is)."""
+        if not self.view3d_act.isChecked():
+            self.view.zoom_to(geom, margin=max(5.0, 2 * max(
+                geom.bounds[2] - geom.bounds[0], geom.bounds[3] - geom.bounds[1])))
+
+    # --- find (fyta.viewer.find_bar) ------------------------------------------------------
+
+    def _sync_find_act(self) -> None:
+        """Find is the Board tab's, with a design open."""
+        self.find_act.setEnabled(self.board is not None
+                                 and self.tabs.currentWidget() is self.board_page)
+
+    def _find_step(self, direction: int) -> None:
+        """F3 / Shift+F3: the next match or the one before; with the bar
+        closed, open it."""
+        if not self.find_act.isEnabled():
+            return
+        if self.find_bar.isVisible():
+            self.find_bar.step(direction)
+        else:
+            self.find_bar.open()
+
+    def find_candidates(self) -> list[tuple[str, str]]:
+        """What Find searches: ``(designator, part number)`` of every part
+        drawn on the board."""
+        numbers = {p.designator: p.part_number for p in self._shown_analysis()[1]}
+        return [(des, numbers.get(des) or "") for des in self.view.part_bodies]
+
+    def find_part(self, designator: str, zoom: bool = True) -> bool:
+        """Find's hit: as a click on the part, on whichever side of the board
+        it is, and with *zoom* framed as well (2D only). In editor mode the
+        part becomes the selection, after the Unsaved Changes question when
+        the form holds edits not applied. False when that was cancelled, or
+        the part is not on the board: nothing changed."""
+        body = self.view.part_bodies.get(designator)
+        if body is None:
+            return False
+        ed = self.editor
+        if not ed.active:
+            self.show_part(designator, switch=False, frame=zoom, details=True)
+            self.select_in_part_list(designator)
+            return True
+        ed.select(designator)
+        if ed.selected != designator or ed.multi:
+            return False                     # Unsaved Changes: Cancel
+        li, geom, _status = body
+        if li != self.view.parts_layer():
+            # The other side: a click could not have reached it.
+            self._set_layer(li)
+        if zoom:
+            self._frame_part(geom)
+        return True
+
     def _set_layer(self, row: int) -> None:
         """Make *row* the active layer, in the panel and on the board."""
         self.layers_panel.set_active(row)
+        self._push_layer_style()                         # it may have shown the layer
         self._on_layer(row)
 
     def _push_layer_style(self) -> None:
@@ -2201,6 +2359,8 @@ class FytaWindow(QMainWindow):
                 self.editor.position()
             if getattr(self, "view_toolbar", None) is not None:
                 self.view_toolbar.position()
+            if getattr(self, "find_bar", None) is not None:
+                self.find_bar.position()
             if getattr(self, "view_cube", None) is not None:
                 self.view_cube.position()
         return super().eventFilter(obj, event)
@@ -2250,6 +2410,9 @@ class FytaWindow(QMainWindow):
         self.view.redraw()
 
     def _on_escape(self) -> None:
+        if self.find_bar.isVisible():
+            self.find_bar.close_bar()        # the part it found stays selected
+            return
         ed = self.editor
         if ed.active and (ed.selected or ed.multi or ed.place_btn.isChecked()
                           or ed.contact_btn.isChecked()):
@@ -2262,10 +2425,10 @@ class FytaWindow(QMainWindow):
     def _on_board_click(self, x: float, y: float) -> None:
         if self.editor.click(x, y):
             return
-        # A part clicked is highlighted where it is (no zoom); a click off
-        # every part clears the highlight.
+        # A part clicked is highlighted where it is (no zoom) and its values
+        # shown read only in the panel; a click off every part clears both.
         des = self.view.part_at(x, y)
-        self.show_part(des, switch=False, frame=False)
+        self.show_part(des, switch=False, frame=False, details=True)
         self.select_in_part_list(des)
 
     def select_in_part_list(self, des: str | None) -> None:
