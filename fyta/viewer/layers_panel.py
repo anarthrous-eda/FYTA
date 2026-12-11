@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import (
     EyeButton,
     FillToggleButton,
@@ -59,13 +60,12 @@ def style_list(lst: QListWidget) -> None:
     """FYPA's sidebar list look (fypa/viewer/ui_build.py): themed background,
     a 1 px border, alternating rows, a hover tint, no selection or focus
     frame."""
-    t = _T()
     lst.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    lst.setStyleSheet(
+    themed_style(lst, lambda t: (
         f"QListWidget {{ background-color: {t['bg']}; color: {t['fg']};"
         f"              border: 1px solid {t['border']}; padding: 2px;"
         f"              alternate-background-color: {t['bg_alt']}; }}"
-        f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}")
+        f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}"))
     lst.setAlternatingRowColors(True)
 
 
@@ -162,9 +162,8 @@ class LayersPanel(QWidget):
             sw.setPixmap(pix)
         h.addWidget(sw)
         name = QLabel(text)
-        fg = _T()["fg"]
-        name.setStyleSheet(f"QLabel {{ color: {fg}; font-weight: bold; }}" if bold
-                           else f"QLabel {{ color: {fg}; }}")
+        weight = " font-weight: bold;" if bold else ""
+        themed_style(name, lambda t: f"QLabel {{ color: {t['fg']};{weight} }}")
         h.addWidget(name)
         h.addStretch(1)
         h.addWidget(transp)
@@ -306,6 +305,10 @@ class LayersPanel(QWidget):
                 if self._all_eye is not None:
                     self._all_eye.setVisibleState(True, emit=False)
             self._highlight()
+
+    def apply_theme(self) -> None:
+        """The active row's tint is the theme's selection colour."""
+        self._highlight()
 
     def _highlight(self) -> None:
         bg = _T()["bg_selection"]

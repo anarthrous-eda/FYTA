@@ -61,6 +61,7 @@ from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import HelpBadge
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
@@ -253,7 +254,7 @@ class PartsTab(QWidget):
         row.addStretch(1)
         row.addWidget(self.filter.make_clear_button())
         self.count = QLabel("")
-        self.count.setStyleSheet(f"QLabel {{ color: {_T()['fg_muted']}; }}")
+        themed_style(self.count, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
         row.addWidget(self.count)
         self.export = TableCsvExport(
             self.table, name="Parts", numeric_cols=self._NUMERIC,
@@ -864,7 +865,13 @@ class _Tile(QFrame):
         lay.addWidget(self.caption)
         lay.addWidget(self.value)
 
+    def apply_theme(self) -> None:
+        last = getattr(self, "_last", None)
+        if last is not None:
+            self.set(*last)
+
     def set(self, value: str, unit: str = "", warn: bool = False) -> None:
+        self._last = (value, unit, warn)
         t = _T()
         self.caption.setStyleSheet(f"color: {t['fg_muted']}")
         small = (f" <span style='font-size: small; color: {t['fg_muted']}'>{unit}</span>"

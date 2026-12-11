@@ -59,6 +59,7 @@ from fyta.parts import POWER_SINKS, PartSetup, parse_quantity, part_number_of
 from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
@@ -1062,9 +1063,9 @@ class PartEditor(QObject):
         # applied are what differs from them.
         self._baseline: dict[str, object] | None = None
         self._drag: tuple[str, float, float] | None = None
-        t = _T()
-        qss = _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
-                          "accent": "#9cc3ff"}
+        def qss(t: dict[str, str]) -> str:
+            return _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
+                               "accent": "#9cc3ff"}
         self.toggle_btn = QToolButton(v)
         self.toggle_btn.setCheckable(True)
         self.toggle_btn.setIcon(_editmode_icon())
@@ -1072,7 +1073,7 @@ class PartEditor(QObject):
         self.toggle_btn.setFixedSize(_BTN, _BTN)
         self.toggle_btn.setToolTip("Editor mode (E): place parts by hand, and give any part "
                                    "a STEP model for its body")
-        self.toggle_btn.setStyleSheet(qss)
+        themed_style(self.toggle_btn, qss)
         self.toggle_btn.toggled.connect(self.set_active)
         self.place_btn = QToolButton(v)
         self.place_btn.setCheckable(True)
@@ -1081,7 +1082,7 @@ class PartEditor(QObject):
         self.place_btn.setFixedSize(_BTN, _BTN)
         self.place_btn.setToolTip("Place Part (P): drag a rectangle on the board. Its pads "
                                   "are the copper under it, on the side shown.")
-        self.place_btn.setStyleSheet(qss)
+        themed_style(self.place_btn, qss)
         self.place_btn.toggled.connect(self._on_place_armed)
         self.place_btn.hide()
         self.contact_btn = QToolButton(v)
@@ -1092,7 +1093,7 @@ class PartEditor(QObject):
         self.contact_btn.setToolTip("Place Chassis Contact: drag a rectangle on the board, on "
                                     "the face shown. Set its temperature or contact resistance "
                                     "on the Conditions tab.")
-        self.contact_btn.setStyleSheet(qss)
+        themed_style(self.contact_btn, qss)
         self.contact_btn.toggled.connect(self._on_contact_armed)
         self.contact_btn.hide()
         self.panel = PartPanel(v)

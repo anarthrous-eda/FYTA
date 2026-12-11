@@ -27,7 +27,7 @@ from fyta import display_units as du
 from fyta.viewer import kpi
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.unit_widgets import headers
 
@@ -188,7 +188,7 @@ class TemperaturesTab(QWidget):
         self.parts.cellDoubleClicked.connect(self._on_part_double)
         head.addWidget(self.parts_filter.make_clear_button())
         self.parts_count = QLabel("")
-        self.parts_count.setStyleSheet(f"QLabel {{ color: {_T()['fg_muted']}; }}")
+        themed_style(self.parts_count, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
         head.addWidget(self.parts_count)
         self.parts_export = TableCsvExport(self.parts, name="Part temperatures",
                                            numeric_cols=self.NUMERIC,
@@ -225,9 +225,8 @@ class TemperaturesTab(QWidget):
         self.model_info.setTextFormat(Qt.TextFormat.RichText)
         self.model_info.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.model_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        t = _T()
-        self.model_info.setStyleSheet(f"QLabel {{ background-color: {t['bg_alt']}; "
-                                      "border: none; padding: 6px; }")
+        themed_style(self.model_info, lambda t: f"QLabel {{ background-color: {t['bg_alt']}; "
+                                                "border: none; padding: 6px; }")
         # The assumptions list can run past the panel: scroll it, with the bar
         # only showing when the text does not fit.
         model_scroll = QScrollArea()
@@ -236,9 +235,9 @@ class TemperaturesTab(QWidget):
         model_scroll.setWidgetResizable(True)
         model_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         model_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        model_scroll.setStyleSheet(f"QScrollArea#modelInfoScroll {{ background-color: "
-                                   f"{t['bg_alt']}; border: 1px solid {t['border']}; "
-                                   "border-radius: 4px; }")
+        themed_style(model_scroll, lambda t: (
+            f"QScrollArea#modelInfoScroll {{ background-color: "
+            f"{t['bg_alt']}; border: 1px solid {t['border']}; border-radius: 4px; }}"))
         col.addWidget(model_scroll, 1)
         bl.addLayout(col, 3)
         split.addWidget(bottom)

@@ -206,7 +206,11 @@ class FindBar(_ClickAbsorbingPanel):
         self.move(max(_clear_of_left_buttons(self, _TOP), (width - self.width()) // 2), _TOP)
         self.raise_()
 
+    def apply_theme(self) -> None:
+        self._apply_theme(getattr(self, "_error", False))
+
     def _apply_theme(self, error: bool = False) -> None:
+        self._error = error
         t = _T()
         edge = t["err"] if error else t["border"]
         self.setStyleSheet(

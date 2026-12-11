@@ -108,6 +108,9 @@ class DesignChangedChip(QWidget):
         self.restyle()
         self.setVisible(bool(self._names))
 
+    def apply_theme(self) -> None:
+        self.restyle()
+
     def restyle(self) -> None:
         t = _T()
         warn = t["warn"]
@@ -115,7 +118,7 @@ class DesignChangedChip(QWidget):
         self._action.setStyleSheet(f"QLabel {{ color: {warn}; }}")
         self.setStyleSheet(
             f"QWidget#fysaDesignChangedChip {{ border: 1px solid {warn};"
-            f" border-radius: 3px; background: transparent; }}"
+            f" border-radius: 3px; background: {t['bg']}; }}"
             f"QWidget#fysaDesignChangedChip:hover {{ background: {t['bg_hover']}; }}")
         self.adjustSize()
 

@@ -45,7 +45,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMainWindow,
     QMessageBox,
     QProgressDialog,
     QPushButton,
@@ -61,6 +60,7 @@ from fyta import analysis as an
 from fyta import solve_cache
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.copper import BoardCopper, load_or_build_copper
+from fyta.viewer.title_bar import TitledWindow
 from fyta.viewer.features import BoardFeatures, load_or_build_features
 from fyta.importers.design_source import is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
@@ -89,7 +89,8 @@ from fyta.viewer.checklist_tab import ChecklistTab
 from fyta.viewer.colours import THERMAL_CMAP
 from fyta.viewer.fypa_copies.scale_controls import ScaleController
 from fyta.viewer.fypa_copies.tab_strip import GroupedTabWidget, TabGroup, TabStrip
-from fyta.viewer.fypa_copies.theme import _T, apply_app_theme, current_theme_mode, save_theme_mode
+from fyta.viewer.fypa_copies.theme import current_theme_mode
+from fyta.viewer.live_theme import switch_theme, themed_style
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
 from fyta.viewer.features_panel import FEATURES_KEY, FeaturesPanel
 from fyta.viewer.layers_panel import LayersPanel
@@ -246,7 +247,7 @@ class _CloseIsCancel(QObject):
 
 # --- the window -------------------------------------------------------------------------
 
-class FytaWindow(QMainWindow):
+class FytaWindow(TitledWindow):
     """The main window. ``open_design`` loads a design in the background;
     ``show_loaded`` puts a loaded design on screen and ``run`` solves it
     (tests call them directly)."""
@@ -674,7 +675,7 @@ class FytaWindow(QMainWindow):
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.sidebar.setFixedWidth(self._SIDEBAR_DEFAULT_W + self._SIDEBAR_SCROLLBAR_W)
-        self.sidebar.setStyleSheet(f"QScrollArea {{ background-color: {_T()['bg']}; }}")
+        themed_style(self.sidebar, lambda t: f"QScrollArea {{ background-color: {t['bg']}; }}")
         outer.addWidget(self.sidebar)
         self._sidebar_toggle_btn = SidebarToggleButton()
         self._sidebar_toggle_btn.setToolTip(
@@ -766,9 +767,8 @@ class FytaWindow(QMainWindow):
 
     @staticmethod
     def _style_list(lw: QListWidget) -> None:
-        t = _T()
         lw.setAlternatingRowColors(True)
-        lw.setStyleSheet(f"QListWidget {{ border: 1px solid {t['border']}; }}")
+        themed_style(lw, lambda t: f"QListWidget {{ border: 1px solid {t['border']}; }}")
 
     def _build_sidebar(self) -> QWidget:
         w = QWidget()
@@ -1020,7 +1020,7 @@ class FytaWindow(QMainWindow):
                       "export, 3D view options, IC designators, spread power rows and import "
                       "heading names; not recent designs. You see what an import changes before it does.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
         row = QHBoxLayout()
         btn = QPushButton("Export Settings…")
@@ -1123,7 +1123,7 @@ class FytaWindow(QMainWindow):
         f.addRow("Temperature", self.temperature_units)
         note = QLabel("For FYTA, not the project: project files keep SI values (mm, °C).")
         note.setWordWrap(True)
-        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         f.addRow(note)
         return g
 
@@ -1178,7 +1178,7 @@ class FytaWindow(QMainWindow):
                       "insensitive; ? stands for the number (U? is U1, U12 ...), * for "
                       "any text.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
         editor = StringListEditor(load_ic_designators(), defaults=DEFAULT_IC_DESIGNATORS,
                                   placeholder="Designator, e.g. Q?", parent=g)
@@ -1205,7 +1205,7 @@ class FytaWindow(QMainWindow):
                       "heat as one figure, spread over the board). Case, spaces and "
                       "punctuation are ignored.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
         defaults = default_spread_names()
         editor = StringListEditor(load_spread_names(), defaults=defaults,
@@ -1226,7 +1226,7 @@ class FytaWindow(QMainWindow):
         lay = QVBoxLayout(g)
         note = QLabel(HELP_TEXT)
         note.setWordWrap(True)
-        note.setStyleSheet(f"QLabel {{ color: {_T()['fg_label']}; }}")
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
         self.import_headings_editor = HeadingNamesEditor(g)
         lay.addWidget(self.import_headings_editor)
@@ -1951,11 +1951,20 @@ class FytaWindow(QMainWindow):
         self._reload(clean=False)
 
     def _on_theme(self, index: int) -> None:
-        mode = "dark" if index == 0 else "light"
-        app = QApplication.instance()
-        if isinstance(app, QApplication):
-            apply_app_theme(app, mode)
-        save_theme_mode(mode)
+        switch_theme("dark" if index == 0 else "light")
+
+    def apply_theme(self) -> None:
+        """After a theme switch (:mod:`fyta.viewer.live_theme`): refill what
+        holds the theme's colours in its items, as a units change does."""
+        self._refresh_tab_strip_state()
+        if self.project is None:
+            return
+        self.parts_tab.fill(self.parts)
+        self.stackup_tab.fill()
+        self.conditions_tab.fill()
+        if self.analysis is not None:
+            self.temps_tab.show_analysis(self.analysis)
+        self._fill_part_list()
 
     # ======================================================================
     # Running
@@ -2726,8 +2735,8 @@ class FytaWindow(QMainWindow):
             self._icon_applied = True
             apply_window_icon(self)
 
-    def resizeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
-        super().resizeEvent(ev)
+    def resizeEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(e)
         watch = getattr(self, "design_watch", None)
         if watch is not None:
             watch.position()

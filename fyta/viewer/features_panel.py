@@ -43,7 +43,7 @@ from fyta.viewer.features import (
     BoardFeatures,
     FeatureStyle,
 )
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS, VIA_KIND_LABELS
 from fyta.viewer.fypa_copies.widgets import (
     EyeButton,
@@ -274,7 +274,7 @@ class FeaturesPanel(QWidget):
         colour.colorChanged.connect(lambda rgb: self._on_colour(key, variant, rgb))
         h.addWidget(colour)
         name = QLabel(text)
-        name.setStyleSheet(f"QLabel {{ color: {_T()['fg']}; }}")
+        themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
         if key == "vias" and len(self.via_kinds()) > 1:
             fold = QToolButton()
@@ -334,7 +334,7 @@ class FeaturesPanel(QWidget):
         colour.colorChanged.connect(lambda rgb: self._on_kind_colour(kind, rgb))
         h.addWidget(colour)
         name = QLabel(f"{label} ({count})")
-        name.setStyleSheet(f"QLabel {{ color: {_T()['fg']}; }}")
+        themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
         h.addStretch(1)
         return w

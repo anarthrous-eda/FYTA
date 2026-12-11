@@ -12,6 +12,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 
 
 def _style() -> str:
@@ -748,11 +749,17 @@ class HelpTab(QWidget):
         self.browser.setOpenExternalLinks(False)
         self.browser.setOpenLinks(False)
         self.browser.anchorClicked.connect(self._on_anchor)
-        t = _T()
-        self.browser.setStyleSheet(
-            f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; }}")
+        themed_style(self.browser, lambda t: (
+            f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; }}"))
         self.browser.setHtml(help_html(self.expanded, self.sections))
         lay.addWidget(self.browser)
+
+    def apply_theme(self) -> None:
+        """The page again: its colours are written into the HTML."""
+        bar = self.browser.verticalScrollBar()
+        pos = bar.value()
+        self.browser.setHtml(help_html(self.expanded, self.sections))
+        bar.setValue(pos)
 
     def _on_anchor(self, url) -> None:
         href = url.toString()

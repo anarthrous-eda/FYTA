@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QToolButton, QWidget)
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 
 _TEXT_WIDTH_PX = 300   # widest a card's text gets before it wraps
 _EDGE_GAP_PX = 14      # gap to the right and bottom edges of the anchor
@@ -227,7 +228,7 @@ class _Toast(QFrame):
         clicking it closes the card and calls ``on_link``."""
         self.reset_swipe()
         t = _T()
-        self.setStyleSheet(
+        themed_style(self, lambda t: (      # FYTA: follows a theme switch
             f"QFrame#fypaToast {{ background: {t['toast_bg']}; "
             f"border: 1px solid {t['toast_border']}; "
             f"border-left: {_STRIPE_PX}px solid {t['toast_stripe']}; "
@@ -238,7 +239,7 @@ class _Toast(QFrame):
             f"border: none; border-radius: 4px; color: {t['toast_close']}; }}"
             "QFrame#fypaToast QToolButton:hover { "
             f"background: {t['toast_hover']}; color: {t['toast_fg']}; }}"
-        )
+        ))
         before, found, after = text.partition(link) if link else (text, "", "")
         if found and on_link is not None:
             self._on_link = on_link

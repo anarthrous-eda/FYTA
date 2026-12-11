@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMainWindow,
     QMenu,
     QPushButton,
     QTabWidget,
@@ -33,13 +32,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta.viewer.title_bar import TitledWindow
 from fyta.viewer.assets import apply_window_icon, mark_pixmap, wordmark_pixmap
 from fyta.viewer.fypa_copies.theme import (
     _T,
-    apply_app_theme,
     current_theme_mode,
-    save_theme_mode,
 )
+from fyta.viewer.live_theme import switch_theme
 from fyta.viewer.recent_panel import RecentPanel
 
 # As the main window's (fyta.viewer.window.DESIGN_FILTER; not imported, to
@@ -112,7 +111,7 @@ class _ClickLabel(QLabel):
         super().mousePressEvent(event)
 
 
-class LauncherWindow(QMainWindow):
+class LauncherWindow(TitledWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("FYTA")
@@ -326,11 +325,7 @@ class LauncherWindow(QMainWindow):
         return w
 
     def _on_theme(self, index: int) -> None:
-        mode = "dark" if index == 0 else "light"
-        app = QApplication.instance()
-        if isinstance(app, QApplication):
-            apply_app_theme(app, mode)
-        save_theme_mode(mode)
+        switch_theme("dark" if index == 0 else "light")
         # Rebuild the Home tab: its inline colours and the wordmark follow the theme.
         old = self.tabs.widget(0)
         self.tabs.removeTab(0)

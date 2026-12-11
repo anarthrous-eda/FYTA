@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from fyta import checklist as rd
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.kpi import FAIL, PASS, STATUS_COLOUR, WARN, KpiStrip
 
 log = logging.getLogger(__name__)
@@ -90,9 +91,9 @@ class ChecklistTab(QWidget):
         self.detail.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.detail.setMinimumHeight(110)
-        t = _T()
-        self.detail.setStyleSheet(f"QLabel {{ background-color: {t['bg_alt']}; border: 1px "
-                                  f"solid {t['border']}; border-radius: 4px; padding: 8px; }}")
+        themed_style(self.detail, lambda t: (
+            f"QLabel {{ background-color: {t['bg_alt']}; border: 1px "
+            f"solid {t['border']}; border-radius: 4px; padding: 8px; }}"))
         lay.addWidget(self.detail, 1)
 
     # --- data --------------------------------------------------------------------
@@ -119,6 +120,14 @@ class ChecklistTab(QWidget):
             self.counted.emit(0)
             return
         self._fill()
+
+    def apply_theme(self) -> None:
+        """Refill: the priority column's colours are the theme's. The same row
+        stays selected."""
+        row = self.table.currentRow()
+        self._fill()
+        if 0 <= row < self.table.rowCount():
+            self.table.selectRow(row)
 
     def _visible(self) -> list[rd.Gap]:
         return [g for g in self.gaps if self.show_dismissed.isChecked() or not g.dismissed]

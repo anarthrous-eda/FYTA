@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 
 # Width of the clickable × area at the right of each row (px).
 _X_W = 22
@@ -102,7 +103,6 @@ class StringListEditor(QWidget):
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._defaults = list(defaults) if defaults is not None else None
-        t = _T()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -113,11 +113,11 @@ class StringListEditor(QWidget):
         self.list.setDefaultDropAction(Qt.MoveAction)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setMouseTracking(True)
-        self.list.setStyleSheet(
+        themed_style(self.list, lambda t: (     # FYTA: follows a theme switch
             f"QListWidget {{ background-color: {t['bg_input']};"
             f"  border: 1px solid {t['border']}; }}"
             f"QListWidget::item:selected {{ background-color: {t['bg_selection']}; }}"
-            f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}")
+            f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}"))
         self.list.model().rowsMoved.connect(lambda *_: self._emit())
         # Delete / Backspace removes the selected row.
         for seq in (QKeySequence.Delete, QKeySequence(Qt.Key_Backspace)):

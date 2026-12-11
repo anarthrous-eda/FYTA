@@ -61,6 +61,10 @@ class KpiStrip(QWidget):
     def clear(self) -> None:
         self.set_tiles([])
 
+    def apply_theme(self) -> None:
+        """The tiles again, in the theme's colours."""
+        self.set_tiles(self.tiles)
+
     def set_tiles(self, tiles: list[tuple[str, str, str]]) -> None:
         self.tiles = list(tiles)
         while self._lay.count() > 1:

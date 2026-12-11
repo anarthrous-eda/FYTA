@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import EyeButton, TransparencyButton, _transparency_alpha
 
 _KEY = Qt.ItemDataRole.UserRole
@@ -89,8 +89,7 @@ class ModelsPanel(QWidget):
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemSelectionChanged.connect(self._on_select)
         self.tree.itemDoubleClicked.connect(self._on_double)
-        t = _T()
-        self.tree.setStyleSheet(f"QTreeWidget {{ border: 1px solid {t['border']}; }}")
+        themed_style(self.tree, lambda t: f"QTreeWidget {{ border: 1px solid {t['border']}; }}")
         lay.addWidget(self.tree)
         row = QHBoxLayout()
         self.import_btn = QPushButton("Import 3D Model…")

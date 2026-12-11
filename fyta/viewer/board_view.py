@@ -75,7 +75,7 @@ from fyta.viewer.fypa_copies.gl_mesh_viewer import (
     LegendRow,
     MarkerGroup,
 )
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
 from fyta.viewer.mesh_locator import mesh_locator
 
@@ -422,10 +422,9 @@ class BoardView(QWidget):
         self.viewer.legendRowClicked.connect(self._on_legend_row)
         lay.addWidget(self.viewer, 1)
         self.readout = QLabel("Open a design to see the board.")
-        t = _T()
-        self.readout.setStyleSheet(
+        themed_style(self.readout, lambda t: (
             f"QLabel {{ font-family: Consolas, monospace; padding: 6px 10px; color: {t['fg']};"
-            f" background-color: {t['bg']}; border-top: 1px solid {t['border']}; }}")
+            f" background-color: {t['bg']}; border-top: 1px solid {t['border']}; }}"))
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lay.addWidget(self.readout)
 

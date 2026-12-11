@@ -58,6 +58,8 @@ dependencies = [
     # --- STEP models of part bodies (fyta.geometry.step_model) ---
     # OpenCASCADE's STEP reader and mesher, STEP -> GLB, prebuilt wheels.
     "cascadio==0.1.1",
+    # --- Frameless window: the menu bar in the title bar (fyta/viewer/title_bar.py) ---
+    "pysidesix-frameless-window==0.8.2",
 ]
 
 [project.optional-dependencies]

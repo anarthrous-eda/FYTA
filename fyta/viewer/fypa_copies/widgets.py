@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.viewer.fypa_copies.theme import _T, current_theme, current_theme_mode
+from fyta.viewer.live_theme import themed_style
 
 
 # Hover-probe throttle. Mouse-move callbacks fire up to ~125 Hz on a
@@ -1221,9 +1222,8 @@ class _ClickAbsorbingPanel(QWidget):
             self._grip_zone = QWidget(self)
             self._grip_zone.setCursor(Qt.SizeHorCursor)
             self._grip_line = QFrame(self)
-            self._grip_line.setStyleSheet(
-                f"background-color: {_T()['border']};"
-            )
+            themed_style(self._grip_line,       # FYTA: follows a theme switch
+                         lambda t: f"background-color: {t['border']};")
             self._grip_line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
     def _in_grip(self, x: float) -> bool:
@@ -1322,9 +1322,6 @@ class HelpBadge(QWidget):
         d = int(self._DIAM) + 2
         self.setFixedSize(d, d)
         self.setCursor(Qt.WhatsThisCursor)
-        t = _T()
-        self._col = QColor(t["fg_dim"])
-        self._col_hover = QColor(t["fg"])
         # Same look as the app's QToolTip style (theme.py).
         # Parented to the badge (still its own top-level window thanks to
         # Qt.ToolTip) so the two are deleted together.
@@ -1333,6 +1330,14 @@ class HelpBadge(QWidget):
         self._popup.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._popup.setWordWrap(True)
         self._popup.setMaximumWidth(560)
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        """FYTA: the ring and the popup in the theme's colours (also after a
+        theme switch)."""
+        t = _T()
+        self._col = QColor(t["fg_dim"])
+        self._col_hover = QColor(t["fg"])
         self._popup.setStyleSheet(
             f"QLabel {{ background-color: {t['bg']}; color: {t['fg']};"
             f"          border: 1px solid {t['border']}; padding: 3px 6px; }}"

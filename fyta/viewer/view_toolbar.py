@@ -14,7 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QToolButton, QWidget
 
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.live_theme import themed_style
 from fyta.viewer.part_editor import _BTN, _BTN_QSS
 
 #: Gap between the buttons, and from the view's top edge.
@@ -104,9 +104,9 @@ class ViewToolbar(QWidget):
         super().__init__(window.view.viewer)
         self.win = window
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        t = _T()
-        qss = _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
-                          "accent": "#9cc3ff"}
+        def qss(t: dict[str, str]) -> str:
+            return _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
+                               "accent": "#9cc3ff"}
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(_GAP)
@@ -117,7 +117,7 @@ class ViewToolbar(QWidget):
             b.setIcon(icon)
             b.setIconSize(QSize(20, 20))
             b.setFixedSize(_BTN, _BTN)
-            b.setStyleSheet(qss)
+            themed_style(b, qss)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(b)
             return b
