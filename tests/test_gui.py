@@ -1100,6 +1100,36 @@ def test_editor_body_fields_lock_for_a_design_model(window):
     p.clear()                                    # the window is shared
 
 
+def test_editor_shows_a_design_parts_body_size(window):
+    """A design part's Width and Height are its body's, in its own frame
+    (not the spin boxes' minimum or the last placed part's); blank when
+    not known. The read-only view lists the same size."""
+    import shapely
+    from shapely import affinity
+
+    from fyta.parts import PartSetup
+    from fyta.placed import PlacedPart
+    from fyta.viewer.part_editor import body_size, part_details
+
+    body = affinity.rotate(shapely.box(0, 0, 12.0, 8.0), 90, origin="centroid")
+    assert body_size(body, 90) == pytest.approx((12.0, 8.0))
+    assert body_size(shapely.Polygon(), 0) is None
+
+    from fyta.importers.altium.extract import Pt2D
+    comp = type("C", (), {"layer_name": "TOP", "center": Pt2D(5.0, 6.0), "rotation_deg": 90.0})()
+    p = window.editor.panel
+    p.show_part("Q9", PlacedPart(designator="Q9", x_mm=1, y_mm=2, w_mm=3, h_mm=4), None,
+                PartSetup())
+    p.show_part("U1", None, comp, PartSetup(), design_size=(12.0, 8.0))
+    assert (p.size_w.value(), p.size_h.value()) == pytest.approx((12.0, 8.0))
+    assert p.size_w.text() != " "
+    p.show_part("U1", None, comp, PartSetup())
+    assert p.size_w.text().strip() == "" and p.size_h.text().strip() == ""
+    p.clear()
+    rows = dict(part_details(None, comp, PartSetup(), design_size=(12.0, 8.0))[0][1])
+    assert "12.00" in rows["Size"] and "8.00" in rows["Size"]
+
+
 def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     """Editor mode (FYPA's fashion): place a part by dragging a rectangle,
     set its values in the panel, give a design part a STEP model, run, and

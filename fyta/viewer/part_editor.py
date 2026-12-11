@@ -707,10 +707,13 @@ class PartPanel(_ClickAbsorbingPanel):
 
     def show_part(self, designator: str, placed: PlacedPart | None, comp,
                   setup: PartSetup, design_part_number: str = "", design_body=None,
-                  design_notes: list[str] | tuple[str, ...] = ()) -> None:
+                  design_notes: list[str] | tuple[str, ...] = (),
+                  design_size: tuple[float, float] | None = None) -> None:
         """Fill the form for one part. *design_body* is the body the design
         gives it on its own (:func:`fyta.bodies.design_body`; None: none),
-        *design_notes* why a model the design names was not used."""
+        *design_notes* why a model the design names was not used,
+        *design_size* a design part's body width and height in its own frame
+        (:func:`body_size`; None: not known)."""
         kind = "Placed part" if placed is not None else "Component"
         self.heading.setText(_EDITOR_HEADING)
         self.hide_view()
@@ -733,6 +736,8 @@ class PartPanel(_ClickAbsorbingPanel):
         if placed is not None:
             self.des.setText(placed.designator)
             self.side.setCurrentIndex(1 if placed.side == "BOTTOM" else 0)
+            self.size_w.setSpecialValueText("")
+            self.size_h.setSpecialValueText("")
             for w, v in ((self.pos_x, placed.x_mm), (self.pos_y, placed.y_mm), (self.size_w, placed.w_mm),
                          (self.size_h, placed.h_mm), (self.rot, placed.rotation_deg)):
                 w.setValue(v)
@@ -742,6 +747,13 @@ class PartPanel(_ClickAbsorbingPanel):
             self.pos_x.setValue(comp.center.x)
             self.pos_y.setValue(comp.center.y)
             self.rot.setValue(comp.rotation_deg)
+        if placed is None:
+            # A design part's body as the model has it (its package's size, or
+            # its pads' extent); blank, not the last part's, when not known.
+            w, h = design_size if design_size is not None else (None, None)
+            for spin, v in ((self.size_w, w), (self.size_h, h)):
+                spin.setSpecialValueText("" if v is not None else " ")
+                spin.setValue(v if v is not None else spin.minimum())
         self.power.setText(_fmt(setup.power_w))
         i = self.package.findData(setup.package or "")
         self.package.setCurrentIndex(max(i, 0))
@@ -961,9 +973,21 @@ class PartPanel(_ClickAbsorbingPanel):
         return s
 
 
+def body_size(body, rotation_deg: float) -> tuple[float, float] | None:
+    """Width and height of a part's *body* outline (board coordinates,
+    turned with the part by *rotation_deg*) in the part's own frame; None
+    for no outline."""
+    if body is None or body.is_empty:
+        return None
+    from shapely import affinity
+    x0, y0, x1, y1 = affinity.rotate(body, -rotation_deg, origin="centroid").bounds
+    return x1 - x0, y1 - y0
+
+
 def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
                  design_part_number: str = "", design_body=None,
                  design_notes: list[str] | tuple[str, ...] = (),
+                 design_size: tuple[float, float] | None = None,
                  designator: str = "") -> list[tuple[str, list[tuple[str, str]]]]:
     """What the read-only panel shows for one part, as the editor's form
     has it: ``[(heading, [(label, value), ...]), ...]``, a value ``""``
@@ -981,8 +1005,10 @@ def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
     elif comp is not None:
         bottom = str(comp.layer_name).upper().startswith("B")
         place += [("Side", "Bottom" if bottom else "Top"),
-                  ("Position", du.fmt_xy(comp.center.x, comp.center.y, ".2f")),
-                  ("Rotation", rot(comp.rotation_deg))]
+                  ("Position", du.fmt_xy(comp.center.x, comp.center.y, ".2f"))]
+        if design_size is not None:
+            place.append(("Size", du.fmt_dims(design_size, du.LENGTH, ".2f")))
+        place.append(("Rotation", rot(comp.rotation_deg)))
 
     if setup.mode == POWER_SINKS:
         power = "From its supply rails (the Parts tab's sinks)"
@@ -1342,8 +1368,9 @@ class PartEditor(QObject):
 
     def _part_data(self, designator: str) -> tuple:
         """What the panel shows for *designator*: ``(placed part, design
-        component, setup, design part number, design body, design notes)``,
-        :meth:`PartPanel.show_part`'s arguments after the designator."""
+        component, setup, design part number, design body, design notes,
+        design size)``, :meth:`PartPanel.show_part`'s arguments after the
+        designator."""
         board, proj = self.win.board, self.win.project
         comp = next((c for c in board.extract.pcb_components
                      if c.designator == designator), None)
@@ -1361,8 +1388,14 @@ class PartEditor(QObject):
                 log.exception("%s: the design's 3D body", designator)
             finally:
                 QApplication.restoreOverrideCursor()
+        # The body outline the board draws (and the model uses): the
+        # package's size, or the pads' extent without one.
+        size = None
+        drawn = self.win.view.part_bodies.get(designator)
+        if comp is not None and drawn is not None:
+            size = body_size(drawn[1], comp.rotation_deg)
         return (self._placed_by_name(designator), comp, setup,
-                part_number_of(bc.parameters) if bc is not None else "", db, dnotes)
+                part_number_of(bc.parameters) if bc is not None else "", db, dnotes, size)
 
     def view_part(self, designator: str | None) -> None:
         """Out of editor mode: show *designator*'s values in the panel, read

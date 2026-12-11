@@ -1,16 +1,17 @@
 """A VS Code-style title bar: the menu bar shares one row with the window buttons.
 
 Spike on PySide6-Frameless-Window (``qframelesswindow``, LGPLv3). The library
-removes the Windows frame and keeps its behaviour (edge resizing, the shadow,
-dragging to snap, a maximised window fitting the screen); this module adds
-FYTA's row: app icon, menu bar, centred title, minimise / maximise / close.
+gives the window its shadow, edge hit tests and window buttons; this module
+adds FYTA's row (app icon, menu bar, centred title, minimise / maximise /
+close) and takes only the caption away from Windows' frame, so Windows still
+resizes, snaps and maximises the window with its own (invisible) borders.
 """
 from __future__ import annotations
 
 import sys
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QLabel, QMenuBar, QSizePolicy
 from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
@@ -154,19 +155,39 @@ class TitledWindow(FramelessMainWindow):
         self._title_bar = FytaTitleBar(self)
         self.setTitleBar(self._title_bar)
         self.setMenuWidget(self._title_bar)
+        if sys.platform == "win32":
+            # Frameless to Windows only: Windows keeps its own (invisible)
+            # resize borders on the left, right and bottom (see nativeEvent),
+            # and Qt, not told the window is frameless, measures them, so its
+            # geometry is the client area's. A window the library leaves
+            # frameless to Qt and Windows alike judders and flickers when
+            # dragged by its left or top edge.
+            self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.FramelessWindowHint)
 
     def menuBar(self) -> QMenuBar:  # noqa: N802 (Qt override)
         return self._title_bar.menu_bar
 
+    def nativeEvent(self, event_type, message):  # noqa: N802 (Qt override)
+        if sys.platform == "win32":
+            result = _client_area(int(message))
+            if result is not None:
+                return True, result
+        return super().nativeEvent(event_type, message)
+
     def event(self, e) -> bool:
-        # The first OpenGL view makes Qt rebuild the native window, and the new
-        # one has lost the styles the library set: without WS_THICKFRAME /
+        # A rebuilt native window (Qt makes a new one when the window flags
+        # change) has lost the styles the library set: without WS_THICKFRAME /
         # WS_CAPTION Windows will not resize, snap or Win+arrow it. Put them
         # back (and the shadow) on every rebuild. Not updateFrameless(): its
         # setWindowFlags would hide a window that is on screen.
-        if e.type() == QEvent.Type.WinIdChange and sys.platform == "win32":
-            self._restore_frame()
-            QTimer.singleShot(0, self, self._restore_frame)
+        if sys.platform == "win32":
+            if e.type() == QEvent.Type.WinIdChange:
+                self._restore_frame()
+                QTimer.singleShot(0, self, self._restore_frame)
+            elif (e.type() in (QEvent.Type.PaletteChange,
+                               QEvent.Type.ApplicationPaletteChange)
+                  and self.internalWinId()):
+                self._paint_frame()     # a theme switch
         return super().event(e)
 
     def _restore_frame(self) -> None:
@@ -175,3 +196,81 @@ class TitledWindow(FramelessMainWindow):
         hwnd = self.winId()
         self.windowEffect.addWindowAnimation(hwnd)
         self.windowEffect.addShadowEffect(hwnd)
+        self._paint_frame()
+
+    def _paint_frame(self) -> None:
+        """The shadow effect makes the whole window Windows' own frame, and
+        that frame shows wherever Qt has not painted yet: the strip a fast
+        resize uncovers. Windows draws it white; give it the theme's window
+        colour so the strip blends in."""
+        bg = self.palette().color(QPalette.ColorRole.Window)
+        _set_frame_colour(int(self.winId()), bg, dark=bg.lightness() < 128)
+
+
+_WM_NCCALCSIZE = 0x0083
+
+
+def _client_area(message: int) -> int | None:
+    """WM_NCCALCSIZE for :class:`TitledWindow`: Windows' own frame less its
+    caption, so the title bar row is ours and the resize borders stay
+    Windows'. Returns the message's result, or None for any other message."""
+    import ctypes
+    from ctypes import wintypes
+
+    from qframelesswindow.utils import win32_utils as wu
+    from qframelesswindow.windows.c_structures import LPNCCALCSIZE_PARAMS
+
+    msg = wintypes.MSG.from_address(message)
+    if msg.message != _WM_NCCALCSIZE:
+        return None
+    hwnd = msg.hWnd
+    rect = (ctypes.cast(msg.lParam, LPNCCALCSIZE_PARAMS).contents.rgrc[0] if msg.wParam
+            else ctypes.cast(msg.lParam, wintypes.LPRECT).contents)
+    if wu.isFullScreen(hwnd):
+        return 0                                # all of it, as the library does
+    top = rect.top
+    user32 = ctypes.windll.user32
+    user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT,
+                                      wintypes.WPARAM, wintypes.LPARAM)
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.DefWindowProcW(hwnd, msg.message, msg.wParam, msg.lParam)
+    rect.top = top                              # no caption
+    if wu.isMaximized(hwnd):
+        # Maximised, the frame hangs off the screen: the top one too.
+        rect.top += wu.getResizeBorderThickness(hwnd, False)
+        if wu.Taskbar.isAutoHide():
+            # Leave the hidden taskbar a strip to pop up from.
+            edge = wu.Taskbar.getPosition(hwnd)
+            gap = wu.Taskbar.AUTO_HIDE_THICKNESS
+            if edge == wu.Taskbar.TOP:
+                rect.top += gap
+            elif edge == wu.Taskbar.BOTTOM:
+                rect.bottom -= gap
+            elif edge == wu.Taskbar.LEFT:
+                rect.left += gap
+            elif edge == wu.Taskbar.RIGHT:
+                rect.right -= gap
+    return 0
+
+
+# Windows' DWM attributes: the frame's caption colour (Windows 11) fills the
+# whole frame; dark mode (Windows 10 2004 on, 19 before) darkens it where the
+# caption colour is not offered.
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
+_DWMWA_CAPTION_COLOR = 35
+
+
+def _set_frame_colour(hwnd: int, color: QColor, *, dark: bool) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    def put(attr: int, value: int) -> bool:
+        val = wintypes.DWORD(value)
+        return ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val)) == 0
+
+    if not put(_DWMWA_USE_IMMERSIVE_DARK_MODE, int(dark)):
+        put(_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, int(dark))
+    put(_DWMWA_CAPTION_COLOR,
+        color.red() | (color.green() << 8) | (color.blue() << 16))
