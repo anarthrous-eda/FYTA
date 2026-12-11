@@ -193,8 +193,7 @@ class ReportJob(QObject):
     def cancel(self) -> None:
         self.worker.cancel = True
         if self.dialog is not None:
-            self.dialog.setLabelText("Stopping after this step…")
-            self.dialog.setCancelButton(None)
+            self.window._progress_stopping(self.dialog)
 
     def wait(self, timeout_ms: int = 300000) -> bool:
         """Block (processing events) until the report is written or has
@@ -205,7 +204,7 @@ class ReportJob(QObject):
         dlg, self.dialog = self.dialog, None
         if dlg is not None:
             dlg.canceled.disconnect(self.cancel)
-            dlg.close()
+            dlg.hide()
             dlg.deleteLater()
 
     def _on_progress(self, msg: str) -> None:
@@ -218,6 +217,8 @@ class ReportJob(QObject):
         sev, head, _why = report.verdict()
         log.info("Report %s: %s (%s)", self.written[0], head, sev)
         self.window.last_report = self.written[0]
+        # Every file it wrote (the report and any JSON beside it): Save Package offers them.
+        self.window.last_report_files = list(self.written)
         extra = (" (solved afresh: the results on screen were missing or out of date)"
                  if self.solved_afresh else "")
         self.window.notify("Wrote " + ", ".join(p.name for p in self.written)

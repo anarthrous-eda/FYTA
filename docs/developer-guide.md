@@ -149,7 +149,9 @@ fyta/
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
   project_file.py       <design>.fyta beside the design (setup, never results); for
-                        an imported Gerber set the .fyta is the design
+                        an imported Gerber set the .fyta is the design; a version
+                        saved anywhere (Save Project As) names its design
+  package.py            Save Package: the design, setup and files they read in a zip
   solve_cache.py        the last run, saved in the cache and shown on the next open
   board.py, stackup.py  the design as read (from FYSA)
   bodies.py             each part's 3D body: STEP model, design body, height, package
@@ -402,7 +404,8 @@ in FYTA's own folder (beside `FYTA.py` or `FYTA.exe`), or under
 fingerprinted with FYTA's version, the code that builds it and the design
 files' size and time, so a stale cache is rebuilt rather than reused.
 The last run of each variant is saved there too (`solve_<variant>.pkl.gz`,
-`solve_cache.py`) and shown on the next open that isn't clean. Its key is in
+`solve_cache.py`; a project file saved away from the design is a version with
+runs of its own, `solve_<variant>~<hash of its path>.pkl.gz`) and shown on the next open that isn't clean. Its key is in
 two halves. A changed board, variant or solver code throws the run away. A
 changed setup (`.fyta` solve inputs, the parts as resolved, the STEP files
 read) shows it marked out of date. The conduction matrix and the mesh's

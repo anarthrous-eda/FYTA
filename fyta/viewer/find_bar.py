@@ -20,7 +20,14 @@ import re
 from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QToolButton
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QToolButton,
+    QWidget,
+)
 
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.fypa_copies.widgets import _ClickAbsorbingPanel
@@ -72,6 +79,22 @@ def find_matches(query: str, parts: Iterable[tuple[str, str]]) -> list[str]:
             found.append((min(ranks), _natural(des), des))
     found.sort()
     return [des for _rank_, _key, des in found]
+
+
+def _clear_of_left_buttons(bar, top: int) -> int:
+    """The smallest x that keeps *bar* (about to sit at *top*) clear of the
+    buttons pinned to the board view's left edge (the editor's column), so
+    a narrow view slides the bar right rather than over them."""
+    gl = bar.parentWidget()
+    left = 0
+    bottom = top + bar.sizeHint().height()
+    for w in gl.children() if gl is not None else ():
+        if w is bar or not isinstance(w, QWidget) or not w.isVisible():
+            continue
+        g = w.geometry()
+        if g.left() < 60 and g.top() < bottom and g.bottom() > top:
+            left = max(left, g.right() + 8)
+    return left
 
 
 class _FindEdit(QLineEdit):
@@ -180,7 +203,7 @@ class FindBar(_ClickAbsorbingPanel):
             return
         self.adjustSize()
         width = v.width() - int(getattr(v, "_legend_right_inset", 0))
-        self.move(max(0, (width - self.width()) // 2), _TOP)
+        self.move(max(_clear_of_left_buttons(self, _TOP), (width - self.width()) // 2), _TOP)
         self.raise_()
 
     def _apply_theme(self, error: bool = False) -> None:
@@ -219,8 +242,8 @@ class FindBar(_ClickAbsorbingPanel):
 
     def _show_count(self) -> None:
         """Say what the text finds, without going to any of it."""
-        found = self.matches()
         typed = bool(self.edit.text().strip())
+        found = self.matches() if typed else []
         if not typed:
             text = ""
         elif not found:

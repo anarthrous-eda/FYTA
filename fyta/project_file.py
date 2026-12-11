@@ -235,6 +235,69 @@ def save_beside(project: ProjectFile, design: str | Path) -> Path:
         return fb
 
 
+# --- versions saved elsewhere ---------------------------------------------------
+
+def is_setup_file(path: str | Path) -> bool:
+    """True for a ``.fyta`` (or ``.heta``) holding a design's setup, saved
+    beside it or anywhere else (File > Save Project As…): the design is
+    the file its ``design_path`` names. False for a Gerber design, which is
+    its own design. Reads the file."""
+    p = Path(path)
+    if p.suffix.lower() not in PROJECT_FILE_SUFFIXES:
+        return False
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(doc, dict) and "schema_version" in doc
+            and doc.get("source_kind") != "gerber")
+
+
+def design_of(path: str | Path) -> Path | None:
+    """The design a setup file (:func:`is_setup_file`) belongs to, as it
+    names it (None when it names none); it may no longer be there."""
+    pf = ProjectFile.load(path)
+    return Path(pf.design_path) if pf.design_path else None
+
+
+def is_default_project_path(design: str | Path, project_path: str | Path | None) -> bool:
+    """True when *project_path* is where the design's own project file is
+    kept (:func:`project_path_for`, the ``.heta`` from before the rename or
+    the per-user copy), or None."""
+    if project_path is None:
+        return True
+    key = _path_key(project_path)
+    return key in {_path_key(project_path_for(design)), _path_key(legacy_project_path_for(design)),
+                   _path_key(fallback_path_for(design))}
+
+
+def save_copy(project: ProjectFile, design: str | Path, target: str | Path) -> Path:
+    """Write *project* to *target*, a ``.fyta`` anywhere (File > Save
+    Project As… / Save a Copy…), with its paths relative to *target*; the
+    design stays where it is. A Gerber design's copy is a Gerber design of
+    its own (it names itself as the design). Returns the path written.
+
+    Refused (``ValueError``): writing over a Gerber design other than this
+    one."""
+    from dataclasses import replace
+
+    from fyta.importers.design_source import is_gerber_design_path
+    target = Path(target)
+    if target.suffix.lower() != PROJECT_FILE_SUFFIX:
+        target = target.with_name(target.name + PROJECT_FILE_SUFFIX)
+    if _path_key(target) != _path_key(design) and is_gerber_design_path(target):
+        raise ValueError(f"{target.name} is a Gerber design of its own; choose another name.")
+    out = project
+    if is_project_design(design):
+        out = replace(project, design_path=str(target.resolve()))
+    out.save(target)
+    return target
+
+
+def _path_key(p: str | Path) -> str:
+    return str(Path(p).resolve()).replace("\\", "/").lower()
+
+
 # --- helpers -----------------------------------------------------------------
 
 def _load_stackup_overrides(raw: Any) -> dict[str, dict[str, float]]:

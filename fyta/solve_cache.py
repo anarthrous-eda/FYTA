@@ -3,7 +3,10 @@ design again (not from clean) shows it without running again, as FYPA keeps
 its ``solve.pkl``.
 
 One file per variant: ``solve_<variant>.pkl.gz`` in
-:func:`fyta.board.project_cache_dir`. It is gzip holding two pickles: a
+:func:`fyta.board.project_cache_dir`. A project file saved away from the
+design (File > Save Project As…) is a version with runs of its own:
+``solve_<variant>~<version>.pkl.gz``, ``<version>`` a hash of the project
+file's path (:func:`version_tag`). It is gzip holding two pickles: a
 header (the keys below, when it was saved, the outside files it read) and
 the :class:`fyta.analysis.Analysis`. Opening reads the header first, so a
 file that no longer fits costs little.
@@ -106,11 +109,53 @@ def setup_key(board, project) -> str:
     return h.hexdigest()
 
 
-def cache_path(cache_dir: str | Path, board) -> Path:
+#: Between the variant and the version in a file name (not in a variant's slug).
+_VERSION_SEP = "~"
+
+
+def version_tag(project_path: str | Path | None) -> str:
+    """The file-name tag of a project file saved away from its design: a
+    hash of its path. ``""`` for None (the project file beside the design)."""
+    if not project_path:
+        return ""
+    key = str(Path(project_path).resolve()).replace("\\", "/").lower()
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def cache_path(cache_dir: str | Path, board, version: str | Path | None = None) -> Path:
+    """The saved solve of *board*'s variant; *version* is the project file
+    when it is not the one beside the design (see :func:`version_tag`)."""
     v = variant_name(board)
     slug = re.sub(r"[^A-Za-z0-9_-]+", "_", v)[:40]
     tag = f"{slug}_{hashlib.sha1(v.encode('utf-8')).hexdigest()[:8]}" if v else "base"
+    ver = version_tag(version)
+    if ver:
+        tag += _VERSION_SEP + ver
     return Path(cache_dir) / f"solve_{tag}.pkl.gz"
+
+
+def copy_runs(cache_dir: str | Path, from_version: str | Path | None,
+              to_version: str | Path | None) -> int:
+    """Copy one version's saved solves (every variant's) to another, for a
+    project file saved as a new version: the same setup, so the same run.
+    Returns how many were copied; a failure is logged, not raised."""
+    import shutil
+    src_tag, dst_tag = version_tag(from_version), version_tag(to_version)
+    if src_tag == dst_tag:
+        return 0
+    n = 0
+    for f in Path(cache_dir).glob("solve_*.pkl.gz"):
+        stem = f.name[len("solve_"):-len(".pkl.gz")]
+        variant, sep, tag = stem.partition(_VERSION_SEP)
+        if (tag if sep else "") != src_tag:
+            continue
+        name = f"solve_{variant}{_VERSION_SEP + dst_tag if dst_tag else ''}.pkl.gz"
+        try:
+            shutil.copy2(f, f.with_name(name))
+            n += 1
+        except OSError as e:
+            log.warning("Couldn't copy the saved solve %s (%s).", f.name, e)
+    return n
 
 
 def _file_stamp(path: str) -> tuple[str, int, int] | None:
@@ -150,17 +195,18 @@ class Packed:
     body: bytes
 
 
-def pack(analysis, board, setup: str, cache_dir: str | Path) -> Packed | None:
+def pack(analysis, board, setup: str, cache_dir: str | Path,
+         version: str | Path | None = None) -> Packed | None:
     """Pickle *analysis* for :func:`write`. Quick (the arrays are copied as
     they are), so it can run before the results are handed on and changed.
-    None when the board can't be keyed."""
+    None when the board can't be keyed. *version*: :func:`cache_path`."""
     key = design_key(board)
     if key is None:
         return None
     header = {"format": _FORMAT, "design": key, "setup": setup,
               "files": outside_files(analysis), "saved_at": time.time()}
     body = pickle.dumps(_lean(analysis), protocol=pickle.HIGHEST_PROTOCOL)
-    return Packed(cache_path(cache_dir, board), header, body)
+    return Packed(cache_path(cache_dir, board, version), header, body)
 
 
 def write(packed: Packed) -> bool:
@@ -187,8 +233,9 @@ def write(packed: Packed) -> bool:
     return True
 
 
-def save(analysis, board, setup: str, cache_dir: str | Path) -> bool:
-    packed = pack(analysis, board, setup, cache_dir)
+def save(analysis, board, setup: str, cache_dir: str | Path,
+         version: str | Path | None = None) -> bool:
+    packed = pack(analysis, board, setup, cache_dir, version)
     return packed is not None and write(packed)
 
 
@@ -210,10 +257,11 @@ class Restored:
         return out
 
 
-def load(cache_dir: str | Path, board) -> Restored | None:
-    """The saved solve for *board* (its variant), or None when there is none
-    or it was made from another board, variant or version of the solver."""
-    path = cache_path(cache_dir, board)
+def load(cache_dir: str | Path, board, version: str | Path | None = None) -> Restored | None:
+    """The saved solve for *board* (its variant) and project file *version*
+    (:func:`cache_path`), or None when there is none or it was made from
+    another board, variant or version of the solver."""
+    path = cache_path(cache_dir, board, version)
     if not path.is_file():
         return None
     key = design_key(board)

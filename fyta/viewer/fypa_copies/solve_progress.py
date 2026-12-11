@@ -1,5 +1,6 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/solve_worker.py
-# (_SolveProgressUpdater) at commit e37b443; only the imports and the worker's type hint differ.
+# (_SolveProgressUpdater) at commit e37b443; the imports and the worker's type hint differ,
+# and FYTA adds stopping() (Stop's "Stopping…" text, kept over the stage updates).
 # AGPL-3.0-or-later; see NOTICE.
 """FYPA's solve progress dialog driver: stage, its elapsed time, a
 "Currently:" line, a total elapsed counter and a bar that turns
@@ -45,6 +46,9 @@ class _SolveProgressUpdater(QObject):
         self._stage_text: str = ""
         self._substage_text: str = ""
         self._stage_start: float = 0.0
+        #: Set by stopping(): the text shown in place of the stage lines.
+        self._stopping_text: str = ""
+        self._stopping_start: float = 0.0
         # Determinate-bar bookkeeping: a stage counter that ticks once per
         # stage_changed and a maximum that's set when the worker emits
         # total_stages. Until then the dialog stays in barber-pole mode
@@ -143,6 +147,12 @@ class _SolveProgressUpdater(QObject):
         # independent of which stage is currently running.
         total = int(time.monotonic() - self._total_start)
         self._elapsed_label.setText(f"Elapsed: {total}s")
+        if self._stopping_text:
+            elapsed = int(time.monotonic() - self._stopping_start)
+            self._dlg.setLabelText(self._fit_lines(
+                [f"{self._stopping_text}  ({elapsed}s)" if elapsed > 0
+                 else self._stopping_text]))
+            return
         if not self._stage_text:
             return
         elapsed = int(time.monotonic() - self._stage_start)
@@ -171,6 +181,14 @@ class _SolveProgressUpdater(QObject):
             for part in line.split("\n"):
                 out.append(fm.elidedText(part, Qt.ElideRight, max(width, 50)))
         return "\n".join(out)
+
+    def stopping(self, text: str) -> None:
+        """Show *text* (with its own seconds count) in place of the stage
+        lines until the dialog closes: the stage updates still coming from
+        the worker would otherwise write over it. The total counter goes on."""
+        self._stopping_text = text
+        self._stopping_start = time.monotonic()
+        self._render()
 
     def stop(self) -> None:
         """Stop the elapsed-time timer. Safe to call multiple times."""

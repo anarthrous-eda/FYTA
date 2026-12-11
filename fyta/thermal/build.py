@@ -841,12 +841,19 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 edits: ModelEdits | None = None,
                 bodies: Mapping[str, BodyShape] | None = None,
                 detail: Callable[[str], None] | None = None,
-                chassis_c: float | None = None
+                chassis_c: float | None = None,
+                check: Callable[[], None] | None = None
                 ) -> tuple[ThermalModel, BuildInfo]:
     """*progress* hears each stage; *detail*, when given, the lines under
     a stage (the model's size), which otherwise go to *progress*.
     *chassis_c*: the temperature of a chassis contact that gives none
-    (None: the ambient; a box's wall when the board is in one)."""
+    (None: the ambient; a box's wall when the board is in one).
+    *check* is called between the build's steps (and between parts); it
+    raises to stop the build, so Stop needn't wait for the whole model."""
+    def stop_point() -> None:
+        if check is not None:
+            check()
+
     def say(msg: str) -> None:
         log.info(msg)
         if progress is not None:
@@ -858,6 +865,10 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         else:
             log.info(msg)
             detail(msg)
+
+    def mesh_lap(msg: str) -> None:
+        say_detail(f"mesh: {msg}")
+        stop_point()
 
     info = BuildInfo()
     ply_materials = ply_materials or {}
@@ -914,7 +925,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                       max_area_mm2=settings.mesh_max_area_mm2 or None,
                       simplify_mm=settings.mesh_simplify_mm, keep=keep,
                       refine=near, refine_area_mm2=near_area,
-                      mode=settings.mesh_mode, timing=lambda m: say_detail(f"mesh: {m}"))
+                      mode=settings.mesh_mode, timing=mesh_lap)
     mi = mesh.info
     say_detail(f"Mesh ({mi['mode']}): {mi['nodes']} nodes, {mi['triangles']} triangles, "
                f"{n_l * mi['nodes']} board unknowns, in {time.perf_counter() - t_mesh:.1f} s")
@@ -926,6 +937,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             "that is copper on each layer (exact); copper narrower than a triangle "
             f"(~{math.sqrt(2 * mi['max_area_mm2']):.2g} mm) is spread over it"
             + (f" ({mi['why']})." if mi["why"] else "."))
+    stop_point()
     say("Placing the parts, heatsinks and air on the mesh…")
     hole_spread = disc_weights(mesh, [(b.x_mm, b.y_mm, 0.5 * b.hole_mm) for b in barrels])
     info.barrels = [b for i, b in enumerate(barrels) if mesh.points[i] >= 0]
@@ -944,6 +956,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     model_bodies: dict[str, PartBody] = {}
     if settings.part_bodies and bodies:
         for rp in parts:
+            stop_point()
             b = bodies.get(rp.designator)
             ci = comp_index.get(rp.designator)
             if b is None or ci is None or not rp.fitted or rp.excluded:
@@ -954,6 +967,7 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             if pb is not None:
                 model_bodies[rp.designator] = pb
     for rp in active:
+        stop_point()
         ci = comp_index.get(rp.designator)
         if ci is None:
             info.parts_unplaced.append(rp.designator)
@@ -1022,11 +1036,13 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         model_parts.append(pt)
         info.parts_modelled.append(rp.designator)
 
+    stop_point()
     sinks = _sinks(board, parts, mesh, layer_ids, settings, model_bodies,
                    {p.designator for p in model_parts if p.theta_jc is not None
                     and p.theta_jb is not None}, top_open, bottom_open, bodies, info)
     contacts, fixed = _contacts(board, mesh, n_l, settings, top_open, bottom_open, info,
                                 chassis_c)
+    stop_point()
 
     minx, miny, maxx, maxy = outline.bounds
     if settings.orientation == "vertical":

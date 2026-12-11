@@ -13,10 +13,13 @@ Opening a design reads it and triangulates its copper in a worker thread;
 Run (F5, the button at the right-hand end of the tab row) builds the thermal
 model and solves it in another, which the solve window's Stop cancels between
 steps. Run greys while the results are up to date; Ctrl+click runs anyway.
-Every edit is saved straight away to the project file beside the design
-(:func:`fyta.project_file.save_beside`).
+Every edit is saved straight away to the open project file: the one beside
+the design (:func:`fyta.project_file.save_beside`), or the version File >
+Save Project As… moved to (``project_path``), which keeps runs of its own.
+Save a Copy… writes a snapshot and stays put; Save Package… zips the design
+with its setup for someone else (:mod:`fyta.package`).
 
-Hotkeys: Ctrl+O open, F5 run, Home fit board, 2 / 3 2D / 3D view, 0 reset
+Hotkeys: Ctrl+O open, Ctrl+S save (say where), Ctrl+Shift+S save as, F5 run, Home fit board, 2 / 3 2D / 3D view, 0 reset
 the 3D view, B show / hide the sidebar, T cursor tooltip, Ctrl+F find a part
 (F3 / Shift+F3 the next / the one before), Esc close Find, then clear the
 highlighted part.
@@ -62,7 +65,13 @@ from fyta.viewer.features import BoardFeatures, load_or_build_features
 from fyta.importers.design_source import is_design_path
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.placed import placed_parts, with_placed_parts
-from fyta.project_file import ProjectFile, load_beside, save_beside
+from fyta.project_file import (
+    ProjectFile,
+    is_default_project_path,
+    is_setup_file,
+    load_beside,
+    save_beside,
+)
 from fyta.viewer.setup_chooser import needs_setup
 from fyta.viewer.assets import apply_window_icon
 from fyta.viewer.board_view import (
@@ -74,6 +83,7 @@ from fyta.viewer.board_view import (
     MODE_TEMPERATURE,
     MODES,
     BoardView,
+    prepare_view,
 )
 from fyta.viewer.checklist_tab import ChecklistTab
 from fyta.viewer.colours import THERMAL_CMAP
@@ -96,7 +106,7 @@ LAYERS_KEY = "physical_layers"
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
-                 "Imported Gerber design (*.fyta *.heta)")
+                 "FYTA project or Gerber design (*.fyta *.heta)")
 
 
 # --- workers ------------------------------------------------------------------------
@@ -122,10 +132,12 @@ class _LoadWorker(QObject):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, path: Path, clean: bool) -> None:
+    def __init__(self, path: Path, clean: bool, project_path: Path | None = None) -> None:
         super().__init__()
         self.path = path
         self.clean = clean
+        #: A project file saved away from the design (None: the one beside it).
+        self.project_path = project_path
         # Set by Cancel on the dialog. The steps can't be interrupted, so the
         # load runs on and its result is dropped.
         self.cancel = False
@@ -133,7 +145,8 @@ class _LoadWorker(QObject):
     def run(self) -> None:
         try:
             self.stage_changed.emit(f"Reading {self.path.name}…")
-            project = load_beside(self.path)
+            project = (ProjectFile.load(self.project_path) if self.project_path is not None
+                       else load_beside(self.path))
             board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
             board.set_stackup_overrides(project.stackup_overrides)
             copper = load_or_build_copper(board, project_cache_dir(self.path),
@@ -145,9 +158,12 @@ class _LoadWorker(QObject):
                                               read_cache=not self.clean)
             restored = None
             if not self.clean:
-                if solve_cache.cache_path(project_cache_dir(self.path), board).is_file():
+                cache_dir, ver = project_cache_dir(self.path), self.project_path
+                if solve_cache.cache_path(cache_dir, board, ver).is_file():
                     self.stage_changed.emit("Reading the last solve…")
-                restored = solve_cache.load(project_cache_dir(self.path), board)
+                restored = solve_cache.load(cache_dir, board, ver)
+                if restored is not None:
+                    prepare_view(restored.analysis)
             self.done.emit(_Loaded(board, project, copper, features, restored))
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("Loading %s failed", self.path)
@@ -165,12 +181,15 @@ class _SolveWorker(QObject):
     failed = Signal(str)
     stopped = Signal()
 
-    def __init__(self, board: Board, shapes, project: ProjectFile) -> None:
+    def __init__(self, board: Board, shapes, project: ProjectFile,
+                 version: Path | None = None) -> None:
         super().__init__()
         self.board = board
         self.shapes = shapes
         # A copy: the user may go on editing while the solve runs.
         self.project = copy.deepcopy(project)
+        #: The project file version the run is saved for (solve_cache.cache_path).
+        self.version = version
         self.cancel = False
 
     def run(self) -> None:
@@ -197,12 +216,32 @@ class _SolveWorker(QObject):
         packed = None
         try:
             if setup is not None:
-                packed = solve_cache.pack(a, self.board, setup, project_cache_dir(self.board.path))
+                packed = solve_cache.pack(a, self.board, setup,
+                                          project_cache_dir(self.board.path), self.version)
         except Exception as e:  # noqa: BLE001 - the next open just solves again
             log.warning("Couldn't save the solve for next time (%s).", e)
+        # After pack (which leaves the mesh's cache out), with the dialog
+        # still up, so the first hover doesn't build it on the UI thread.
+        self.substage_changed.emit("preparing the view")
+        prepare_view(a)
         self.done.emit(a)
         if packed is not None:
             solve_cache.write(packed)
+
+
+class _CloseIsCancel(QObject):
+    """On a progress dialog: its title bar's close clicks its button (once;
+    later ones do nothing) instead of hiding it, so a run being stopped
+    keeps its window until it has stopped."""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt's name
+        if event.type() == QEvent.Type.Close:
+            event.ignore()
+            btn = obj.findChild(QPushButton)
+            if btn is not None and btn.isEnabled():
+                btn.click()
+            return True
+        return False
 
 
 # --- the window -------------------------------------------------------------------------
@@ -225,6 +264,9 @@ class FytaWindow(QMainWindow):
         self.setWindowTitle("FYTA")
         self.resize(1400, 900)
         self.design: Path | None = None
+        #: The open project file when it is not the one beside the design
+        #: (File > Save Project As…, or a .fyta opened); None: beside it.
+        self.project_path: Path | None = None
         self.board: Board | None = None
         self.design_board: Board | None = None
         self.project: ProjectFile | None = None
@@ -238,6 +280,8 @@ class FytaWindow(QMainWindow):
         self._solver: _SolveWorker | None = None
         self._stale = False
         self.last_report: Path | None = None
+        #: Every file the last report wrote (Save Package offers them).
+        self.last_report_files: list[Path] = []
         #: The report being written, if any (fyta.viewer.report_dialog.ReportJob).
         self._report_job = None
         #: fyta.bodies.preview_bodies' cache: the parts' bodies drawn before a run.
@@ -323,6 +367,33 @@ class FytaWindow(QMainWindow):
                 act.triggered.connect(lambda _c=False, p=path: self.open_design(p))
                 ex.addAction(act)
             ex.setToolTipsVisible(True)
+        m.addSeparator()
+        # Changes save as they are made; these choose where, and make copies.
+        self.save_acts: list[QAction] = []
+        for text, key, tip, slot in (
+                ("&Save", QKeySequence.StandardKey.Save,
+                 "Changes are saved as you make them; this saves now and says where",
+                 self._on_save_now),
+                ("Save Project &As…", QKeySequence("Ctrl+Shift+S"),
+                 "Save the setup to a .fyta of your choosing and go on working in it: a version "
+                 "with its own last run (the design stays where it is)",
+                 lambda: self._on_save_as(keep_working=False)),
+                ("Save a Cop&y…", None,
+                 "Save a copy of the setup to a .fyta of your choosing, and go on working in "
+                 "this one",
+                 lambda: self._on_save_as(keep_working=True)),
+                ("Save Pac&kage…", None,
+                 "Save the design, its setup and the files they read (STEP models, "
+                 "pick-and-place, BOM, chassis) in one zip, for someone without the design",
+                 self._on_save_package)):
+            act = QAction(text, self)
+            if key is not None:
+                act.setShortcut(key)
+            act.setToolTip(tip)
+            act.triggered.connect(slot)
+            act.setEnabled(False)
+            m.addAction(act)
+            self.save_acts.append(act)
         m.addSeparator()
         self.pnp_act = QAction("Import &Pick-and-Place…", self)
         self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
@@ -1255,14 +1326,14 @@ class FytaWindow(QMainWindow):
             "from Gerber and drill files.")
 
     def _on_open(self, clean: bool = False) -> None:
-        start = str(self.design.parent) if self.design else ""
+        start = str(self._project_file().parent) if self.design else ""
         path, _ = QFileDialog.getOpenFileName(self, "Open Design", start, DESIGN_FILTER)
         if path:
             self.open_design(Path(path), clean=clean)
 
     def _reload(self, clean: bool) -> None:
         if self.design is not None:
-            self.open_design(self.design, clean=clean)
+            self.open_design(self.design, clean=clean, project_path=self.project_path)
 
     def _quit_app(self) -> None:
         from fyta.viewer.launcher import quit_app
@@ -1272,7 +1343,19 @@ class FytaWindow(QMainWindow):
         from fyta.viewer.launcher import close_to_launcher
         close_to_launcher(self)
 
-    def open_design(self, path: Path, clean: bool = False) -> None:
+    def open_design(self, path: Path, clean: bool = False,
+                    project_path: Path | None = None) -> None:
+        """Open a design, or a project file (``.fyta``) saved anywhere: then
+        its design, with that file as the project file. *project_path*: a
+        project file for *path* other than the one beside it."""
+        path = Path(path)
+        if project_path is None and path.is_file() and is_setup_file(path):
+            design = self._design_for_setup_file(path)
+            if design is None:
+                return
+            path, project_path = design, path
+        if project_path is not None and is_default_project_path(path, project_path):
+            project_path = None
         if not is_design_path(path) or not path.exists():
             QMessageBox.warning(self, "FYTA", f"Not a design FYTA can open:\n{path}")
             return
@@ -1282,7 +1365,7 @@ class FytaWindow(QMainWindow):
         self.stop()
         self._flush_layers_save()
         thread = QThread(self)
-        worker = _LoadWorker(path, clean)
+        worker = _LoadWorker(path, clean, project_path)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.done.connect(self._on_load_done)
@@ -1292,8 +1375,45 @@ class FytaWindow(QMainWindow):
         thread.finished.connect(self._on_load_thread_finished)
         self._thread, self._worker = thread, worker
         self._pending_path = path
+        self._pending_project_path = project_path
         self._open_load_dialog(worker, path, clean)
         thread.start()
+
+    def _design_for_setup_file(self, setup: Path) -> Path | None:
+        """The design a project file saved anywhere belongs to. When it is
+        not where the file says (a file someone sent), ask where it is and
+        note the answer in the file. None: not opened."""
+        from fyta.project_file import design_of
+        try:
+            design = design_of(setup)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "FYTA", f"Could not read {setup.name}: {e}")
+            return None
+        if design is not None and design.is_file():
+            return design
+        named = f"names {design.name}, which is not at\n{design.parent}" if design else \
+            "doesn't name its design"
+        box = QMessageBox(QMessageBox.Icon.Question, "Find the Design",
+                          f"{setup.name} {named}.\n\nFind the design it belongs to?",
+                          QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
+                          self)
+        if box.exec() != QMessageBox.StandardButton.Open:
+            return None
+        start = str(setup.parent)
+        filt = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro);;"
+                + (f"{design.name} ({design.name})" if design else "All files (*)"))
+        picked, _ = QFileDialog.getOpenFileName(self, f"Find the Design for {setup.name}",
+                                                start, filt)
+        if not picked:
+            return None
+        picked_path = Path(picked)
+        try:
+            pf = ProjectFile.load(setup)
+            pf.design_path = str(picked_path.resolve())
+            pf.save(setup)
+        except (OSError, ValueError) as e:
+            log.warning("Couldn't note the design's new place in %s (%s).", setup, e)
+        return picked_path
 
     def _open_load_dialog(self, worker: _LoadWorker, path: Path, clean: bool) -> None:
         """FYPA's import dialog (fypa/viewer/project_open.py, 'Loading project'):
@@ -1314,10 +1434,8 @@ class FytaWindow(QMainWindow):
             upd.stop()
             upd.deleteLater()
         if dlg is not None:
-            # close() routes through cancel(): drop the handler first so a
-            # finished load isn't taken for a Cancel.
             dlg.canceled.disconnect(self._cancel_load)
-            dlg.close()
+            dlg.hide()
             dlg.deleteLater()
 
     def _cancel_load(self) -> None:
@@ -1371,15 +1489,20 @@ class FytaWindow(QMainWindow):
         if self._worker is not None and self._worker.cancel:
             return
         self.show_loaded(self._pending_path, res.board, res.project, res.copper,
-                         res.features, res.restored)
+                         res.features, res.restored,
+                         project_path=getattr(self, "_pending_project_path", None))
         self._close_load_dialog()
 
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
                     copper: BoardCopper, features: BoardFeatures | None = None,
-                    restored: solve_cache.Restored | None = None) -> None:
+                    restored: solve_cache.Restored | None = None,
+                    project_path: Path | None = None) -> None:
         from fyta.thermal.build import board_outline
         self._flush_layers_save()
+        if self.design != path:
+            self.last_report_files = []     # another design's reports
         self.design = path
+        self.project_path = project_path
         board.attach_copper(copper.shapes)
         self.design_board = board
         self.project = project
@@ -1398,13 +1521,15 @@ class FytaWindow(QMainWindow):
         self._preview_body_cache = {}
         self._set_change_mode_offered(False)
         self._stale = False
-        self.setWindowTitle(f"FYTA -- {path.stem}")
+        self._refresh_title()
         self.reload_act.setEnabled(True)
         self.report_act.setEnabled(True)
         self.auto_act.setEnabled(True)
         self.setup_chooser_act.setEnabled(True)
+        for act in self.save_acts:
+            act.setEnabled(True)
         self.design_watch.record(path)
-        add_recent_design(str(path.resolve()))
+        add_recent_design(str((project_path or path).resolve()))
         try:
             self.outline = board_outline(board)
         except ValueError as e:
@@ -1448,7 +1573,8 @@ class FytaWindow(QMainWindow):
         self.checklist.refresh()
         n = self.checklist.open_count()
         if n:
-            self.notify(f"Checklist: {n} item(s) to set before the results mean much "
+            items = "item" if n == 1 else "items"
+            self.notify(f"Checklist: {n} {items} to set to improve the results "
                         "(Checklist tab).", 12000)
         self.loaded.emit()
         if needs_setup(self):
@@ -1480,14 +1606,120 @@ class FytaWindow(QMainWindow):
     # Setup changes
     # ======================================================================
 
-    def _save_project(self) -> None:
+    def _save_project(self) -> Path | None:
+        """Save the setup to the open project file; returns where (None when
+        nothing was saved)."""
         if self.project is None or self.design is None:
-            return
+            return None
         try:
-            save_beside(self.project, self.design)
+            if self.project_path is not None:
+                self.project.save(self.project_path)
+                return self.project_path
+            self._beside_written = save_beside(self.project, self.design)
+            return self._beside_written
         except OSError as e:
             log.error("Could not save the project file: %s", e)
             self.statusBar().showMessage(f"Could not save the project file: {e}", 8000)
+            return None
+
+    def _project_file(self) -> Path:
+        """The open project file: the version saved elsewhere, else the one
+        beside the design (or its per-user copy, when that is where it went)."""
+        from fyta.project_file import project_path_for
+        assert self.design is not None, "no design open"
+        if self.project_path is not None:
+            return self.project_path
+        written = getattr(self, "_beside_written", None)
+        if written is not None and self.design is not None \
+                and is_default_project_path(self.design, written):
+            return written
+        return project_path_for(self.design)
+
+    def _refresh_title(self) -> None:
+        if self.design is None:
+            self.setWindowTitle("FYTA")
+            return
+        title = f"FYTA -- {self.design.stem}"
+        if self.project_path is not None:
+            title += f" -- {self.project_path.name}"
+        self.setWindowTitle(title)
+
+    # --- File > Save… --------------------------------------------------------------
+
+    def _on_save_now(self) -> None:
+        """File > Save (Ctrl+S): changes are already saved; save now and say where."""
+        self._flush_layers_save()
+        where = self._save_project()
+        if where is not None:
+            self.statusBar().showMessage(f"Saved to {where}", 6000)
+
+    def _on_save_as(self, keep_working: bool) -> Path | None:
+        """File > Save Project As… (*keep_working* False: go on in the new
+        file, a version with its own last run) or Save a Copy… (True: a
+        snapshot; go on in this one). Returns the file written."""
+        if self.project is None or self.design is None:
+            return None
+        from fyta.project_file import PROJECT_FILE_SUFFIX
+        self._flush_layers_save()
+        self._save_project()
+        current = self._project_file()
+        title = "Save a Copy" if keep_working else "Save Project As"
+        suggested = current.with_name(f"{current.stem}_copy{PROJECT_FILE_SUFFIX}")
+        picked, _ = QFileDialog.getSaveFileName(self, title, str(suggested),
+                                                "FYTA project (*.fyta)")
+        if not picked:
+            return None
+        return self.save_project_as(Path(picked), keep_working=keep_working)
+
+    def save_project_as(self, target: Path, keep_working: bool = False) -> Path | None:
+        """Write the setup to *target* (see :meth:`_on_save_as`); tests call it
+        directly. The saved runs go with it: the setup is the same."""
+        from fyta.project_file import is_project_design, save_copy
+        title = "Save a Copy" if keep_working else "Save Project As"
+        if self.project is None or self.design is None:
+            return None
+        try:
+            written = save_copy(self.project, self.design, target)
+        except ValueError as e:
+            QMessageBox.warning(self, title, str(e))
+            return None
+        except OSError as e:
+            QMessageBox.warning(self, title, f"Could not write {target.name}: "
+                                             f"{e.strerror or e}.")
+            return None
+        gerber = is_project_design(self.design)
+        same = (written.resolve() == self._project_file().resolve())
+        if same:
+            self.statusBar().showMessage(f"Saved to {written}", 6000)
+            return written
+        if not gerber:
+            to = None if is_default_project_path(self.design, written) else written
+            solve_cache.copy_runs(project_cache_dir(self.design), self.project_path, to)
+        if keep_working:
+            self.notify(f"Saved a copy to {written}; still working in "
+                        f"{self._project_file().name}.", 10000)
+        elif gerber:
+            # A Gerber design's copy is a design of its own: open it.
+            self.notify(f"Saved {written.name}; opening it.", 8000)
+            self.open_design(written)
+        else:
+            self.project_path = None if is_default_project_path(self.design, written) \
+                else written
+            self._refresh_title()
+            add_recent_design(str(written.resolve()))
+            self.notify(f"Now working in {written} (the design stays at "
+                        f"{self.design}).", 10000)
+        log.info("%s: %s", title, written)
+        return written
+
+    def _on_save_package(self) -> None:
+        """File > Save Package…: the design and its setup in one zip."""
+        if self.project is None or self.design is None:
+            return
+        self._flush_layers_save()
+        self._save_project()
+        from fyta.viewer.package_dialog import save_package_interactive
+        save_package_interactive(self)
 
     def preview_placed_parts(self) -> None:
         """Rebuild the board with the project's placed parts and redraw the
@@ -1777,7 +2009,7 @@ class FytaWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.parts_tab)
             return
         thread = QThread(self)
-        worker = _SolveWorker(self.board, self.copper.shapes, self.project)
+        worker = _SolveWorker(self.board, self.copper.shapes, self.project, self.project_path)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.done.connect(self._on_solved)
@@ -1820,7 +2052,14 @@ class FytaWindow(QMainWindow):
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        # Qt's own cancel() hides the dialog and empties its bar, and the
+        # next stage's setValue() shows it again: off, so the button only
+        # calls *on_cancel* and the dialog stays as it was until we close it.
+        dlg.canceled.disconnect(dlg.cancel)
         dlg.canceled.connect(on_cancel)
+        # The title bar's close presses the button rather than hiding the
+        # dialog (closed by hide(), which doesn't come through here).
+        dlg.installEventFilter(_CloseIsCancel(dlg))
         # Size for two lines (stage + "Currently:") before fixing the size,
         # so the second line is not clipped once it appears.
         dlg.setLabelText(f"{text}\n{text}")
@@ -1840,7 +2079,7 @@ class FytaWindow(QMainWindow):
             upd.deleteLater()
         if dlg is not None:
             dlg.canceled.disconnect(self.stop)
-            dlg.close()
+            dlg.hide()
             dlg.deleteLater()
 
     def stop(self) -> None:
@@ -1848,8 +2087,20 @@ class FytaWindow(QMainWindow):
             self._solver.cancel = True
             dlg = getattr(self, "_solve_dialog", None)
             if dlg is not None:
-                dlg.setLabelText("Stopping after this step…")
-                dlg.setCancelButton(None)
+                self._progress_stopping(dlg)
+                upd = getattr(self, "_solve_updater", None)
+                if upd is not None:
+                    upd.stopping("Stopping…")
+
+    @staticmethod
+    def _progress_stopping(dlg: QProgressDialog) -> None:
+        """A progress dialog once its button is pressed: "Stopping…" and the
+        button greyed until the worker stops (kept, not removed, so the bar
+        and the elapsed time stay where they were)."""
+        dlg.setLabelText("Stopping…")
+        btn = dlg.findChild(QPushButton)
+        if btn is not None:
+            btn.setEnabled(False)
 
     def _on_solve_thread_finished(self) -> None:
         self._close_solve_dialog()

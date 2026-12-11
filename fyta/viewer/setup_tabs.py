@@ -12,13 +12,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -60,9 +61,23 @@ from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.fypa_copies.widgets import HelpBadge
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.spread_widgets import SpreadFields
+from fyta.viewer.stackup_view import (
+    ASYM_ROLE,
+    CHOICE_ROLE,
+    CHOOSABLE_ROLE,
+    DEFAULT_ROLE,
+    EDITED_ROLE,
+    KIND_ROLE,
+    THICK_ROLE,
+    CrossSection,
+    DrawnPly,
+    KindKey,
+    StackupDelegate,
+)
 from fyta.viewer.unit_widgets import UNIT_ROLE, UnitSpinBox, headers, item_si, unit_item
 
 log = logging.getLogger(__name__)
@@ -157,19 +172,6 @@ class PartsTab(QWidget):
         self._filling = False
         self._sink_part: str | None = None
         lay = QVBoxLayout(self)
-        info = QLabel(
-            "Enter what each part dissipates, either as one figure (Simple ticked) or as "
-            "its supply rails: every rail it draws from with the rail's voltage and the "
-            "worst-case current, summed (select the part to edit them below). Give its "
-            "package so FYTA can model its junction (θJC to its top, θJB to the board, "
-            "θJC bot to an exposed pad). Values in grey italics come from the design's "
-            "FYTA_* parameters, a data sheet (Auto Setup), the package library or a "
-            "footprint guess; hover for the source. Type over one to make it yours, clear "
-            "it to give it back. A spreadsheet of these values can be read with Import…, or "
-            "its cells copied and pasted into the table. Parts too small to enter one by one "
-            "can go in as one figure, the spread power, spread over the board.")
-        info.setWordWrap(True)
-        lay.addWidget(info)
         bar = QHBoxLayout()
         self.auto_btn = QPushButton("Auto Setup…")
         self.auto_btn.setToolTip("Find each part's supply rails, their voltages and worst-case "
@@ -787,104 +789,390 @@ class PartsTab(QWidget):
 
 # --- Stackup ------------------------------------------------------------------------
 
+def stackup_figures(rows: list[tuple[str, float, float, float]]) -> dict[str, float]:
+    """Whole-board figures from ``(kind, thickness_mm, k_in_plane, k_through)``
+    per ply: the effective in-plane k (thickness-weighted, the plies side by
+    side), the effective through k (the plies in series), copper's share of
+    the in-plane conduction and each ply's share of the through-board
+    resistance (``share``, percent, in the order given)."""
+    total = sum(t for _, t, _, _ in rows)
+    g_xy = sum(t * kxy for _, t, kxy, _ in rows)
+    r = [t / kz if kz > 0 else 0.0 for _, t, _, kz in rows]
+    r_sum = sum(r)
+    g_cu = sum(t * kxy for kind, t, kxy, _ in rows if kind == STACK_PLY_COPPER)
+    return {"k_xy": g_xy / total if total > 0 else 0.0,
+            "k_z": total / r_sum if r_sum > 0 else 0.0,
+            "copper_share": 100.0 * g_cu / g_xy if g_xy > 0 else 0.0,
+            "share": [100.0 * x / r_sum if r_sum > 0 else 0.0 for x in r]}
+
+
+#: Mirror plies whose thicknesses differ by less than this share of the
+#: thicker (or by under :data:`SYMMETRY_ABS_MM`) count as the same.
+SYMMETRY_REL = 0.01
+SYMMETRY_ABS_MM = 0.0005
+
+
+def symmetry_mismatches(plies: list[tuple[str, float, str]]
+                        ) -> list[tuple[int, int, tuple[str, ...]]]:
+    """Mirror pairs that differ, from ``(kind, thickness_mm, material)`` per
+    ply, top to bottom: ``(i, j, what)`` with *j* the mirror of *i* (the
+    first ply with the last, and so on inwards; a middle ply has none) and
+    *what* naming ``"kind"``, ``"thickness"`` and / or ``"material"``. A
+    board that is not symmetric warps as it heats and cools."""
+    n = len(plies)
+    out = []
+    for i in range(n // 2):
+        j = n - 1 - i
+        (ki, ti, mi), (kj, tj, mj) = plies[i], plies[j]
+        if ki != kj:
+            out.append((i, j, ("kind",)))
+            continue
+        what = []
+        if abs(ti - tj) > max(SYMMETRY_ABS_MM, SYMMETRY_REL * max(ti, tj)):
+            what.append("thickness")
+        if mi != mj:
+            what.append("material")
+        if what:
+            out.append((i, j, tuple(what)))
+    return out
+
+
+def _short_source(source: str) -> str:
+    """A material's source cut to its first clause: who said it."""
+    for sep in (",", ". ", ":"):
+        if sep in source:
+            source = source.split(sep, 1)[0]
+    return source.strip()
+
+
+class _Tile(QFrame):
+    """One figure of the Stackup tab's summary strip."""
+
+    def __init__(self, caption: str, tip: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setToolTip(tip)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 5, 10, 5)
+        lay.setSpacing(0)
+        self.caption = QLabel(caption)
+        self.value = QLabel("-")
+        self.value.setTextFormat(Qt.TextFormat.RichText)
+        f = self.value.font()
+        f.setPointSizeF(f.pointSizeF() * 1.3)
+        self.value.setFont(f)
+        lay.addWidget(self.caption)
+        lay.addWidget(self.value)
+
+    def set(self, value: str, unit: str = "", warn: bool = False) -> None:
+        t = _T()
+        self.caption.setStyleSheet(f"color: {t['fg_muted']}")
+        small = (f" <span style='font-size: small; color: {t['fg_muted']}'>{unit}</span>"
+                 if unit else "")
+        if warn:
+            value = f"<span style='color: {t['warn']}'>{value}</span>"
+        self.value.setText(f"{value}{small}")
+
+
 class StackupTab(QWidget):
-    """The plies with the thermal material of each."""
+    """The plies with the thermal material of each, drawn beside the table
+    as a cross-section, with the whole board's figures above."""
 
     changed = Signal()
-    COLS = ["Ply", "Kind", ("Thickness", du.LENGTH), "Material", "k in-plane (W/m·K)",
-            "k through (W/m·K)", "Source"]
+    COLS = ["Ply", ("Thickness", du.LENGTH), "Material", "k in-plane (W/m·K)",
+            "k through (W/m·K)", "Through-board resistance", "Source"]
+    C_PLY, C_TH, C_MAT, C_KXY, C_KZ, C_SHARE, C_SRC = range(7)
     DEFAULT = "(default)"
 
     def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
         super().__init__(parent)
         self.main = window
         self._filling = False
+        self._plies: list = []
+        self._design_mm: dict[str, float] = {}
         lay = QVBoxLayout(self)
-        info = QLabel(
-            "Choose each laminate and soldermask ply's material; '(default)' uses the "
-            "default dielectric of the Conditions tab (soldermask plies: LPI soldermask). "
-            "Edit a thickness to override the design's. Copper conductivity is set on the "
-            "Conditions tab. ✎ marks an overridden thickness.")
+
+        strip = QHBoxLayout()
+        self.t_copper = _Tile("Copper layers", "Copper layers in the stack")
+        self.t_total = _Tile("Total thickness", "Every ply added up, masks included")
+        self.t_kxy = _Tile("Effective k in-plane",
+                           "The plies side by side: each ply's k weighted by its thickness. "
+                           "Sets how far heat spreads across the board; nearly all of it "
+                           "is the copper's")
+        self.t_kz = _Tile("Effective k through",
+                          "The plies in series: total thickness over the sum of each ply's "
+                          "thickness / k. Sets how well heat crosses from one face to the "
+                          "other")
+        self.t_default = _Tile("On the default material",
+                               "Laminate and soldermask plies with no material chosen: they "
+                               "use the default dielectric of the Conditions tab (soldermask: "
+                               "LPI soldermask)")
+        self.t_symmetry = _Tile("Symmetry",
+                                "Each ply against its mirror (the first with the last, and so "
+                                "on inwards): kind, thickness and material. An unbalanced "
+                                "stack warps as it heats and cools")
+        for tile in (self.t_copper, self.t_total, self.t_kxy, self.t_kz, self.t_default,
+                     self.t_symmetry):
+            strip.addWidget(tile, 1)
+        lay.addLayout(strip)
+
+        info = QLabel("Pick a material for each laminate and soldermask ply, and edit any "
+                      "thickness (↺ puts the design's back). Copper conductivity is set on "
+                      "the <a href='conditions'>Conditions tab</a>.")
         info.setWordWrap(True)
-        lay.addWidget(info)
+        info.setToolTip("'default' marks a ply on the default dielectric of the Conditions "
+                        "tab (soldermask plies: LPI soldermask). 'edited' marks a thickness "
+                        "you changed from the design's.")
+        info.linkActivated.connect(self._go_conditions)
+        # The table's buttons sit at the end of this line (added below, once
+        # the table exists).
+        top_row = QHBoxLayout()
+        top_row.addWidget(info, 1)
+        lay.addLayout(top_row)
+
+        body = QSplitter(Qt.Orientation.Horizontal)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(2)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 6, 0)
+        head.setSpacing(3)
+        head.addWidget(QLabel("Cross-section"), 0, Qt.AlignmentFlag.AlignBottom)
+        head.addStretch(1)
+        self.section_info = HelpBadge(
+            f"To scale; plies too thin to see are drawn {CrossSection.MIN_PX} px thick. "
+            "Click a ply to select its row; hover one for its name and thickness.")
+        head.addWidget(self.section_info, 0, Qt.AlignmentFlag.AlignBottom)
+        ll.addLayout(head)
+        self.section = CrossSection()
+        self.section.setToolTip("")
+        self.section.plyClicked.connect(self.table_select)
+        ll.addWidget(self.section, 1)
+        body.addWidget(left)
+
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(headers(self.COLS))
         self.table.verticalHeader().setVisible(False)
-        self.table.setItemDelegateForColumn(3, _ComboDelegate(self._material_choices,
-                                                              self.table))
+        self.table.setShowGrid(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.delegate = StackupDelegate(
+            {"ply": self.C_PLY, "thickness": self.C_TH, "material": self.C_MAT,
+             "share": self.C_SHARE},
+            self._material_choices, self.DEFAULT, self._reset_row, self.table)
+        self.table.setItemDelegate(self.delegate)
         self.table.itemChanged.connect(self._on_edit)
-        lay.addWidget(self.table, 1)
-        row = QHBoxLayout()
-        self.summary = QLabel("")
-        row.addWidget(self.summary, 1)
-        btn = QPushButton("Reset thicknesses")
-        btn.clicked.connect(self._on_reset)
-        row.addWidget(btn)
+        self.table.itemSelectionChanged.connect(
+            lambda: self.section.set_selected(self.table.currentRow()))
+        self.table.clicked.connect(self._on_click)
+        tips = {self.C_TH: "Double-click to type a thickness (with a unit if you like: "
+                           "0.035mm, 1.4mil, 1oz). Copper also shows its weight",
+                self.C_MAT: "Click to choose the ply's material",
+                self.C_SHARE: "Each ply's share of the board's resistance to heat crossing "
+                              "from one face to the other: the plies to choose with care",
+                self.C_SRC: "Where the conductivity comes from: hover a cell for the full "
+                            "reference and what was assumed"}
+        for c, tip in tips.items():
+            _header_tip(self.table, c, tip)
+        right_side = QWidget()
+        rl = QVBoxLayout(right_side)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+        rl.addWidget(self.table, 1)
+        self.key = KindKey()
+        rl.addWidget(self.key)
+        body.addWidget(right_side)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setSizes([250, 900])
+        lay.addWidget(body, 1)
+
+        self.reset_btn = QPushButton("Reset thicknesses")
+        self.reset_btn.setToolTip("Put the design's thickness back on every ply")
+        self.reset_btn.clicked.connect(self._on_reset)
+        top_row.addWidget(self.reset_btn, 0, Qt.AlignmentFlag.AlignBottom)
         self.export = TableCsvExport(
-            self.table, name="Stackup", numeric_cols=(2, 4, 5),
+            self.table, name="Stackup", numeric_cols=(self.C_TH, self.C_KXY, self.C_KZ,
+                                                      self.C_SHARE),
+            cell_text={self.C_PLY: lambda it: f"{it.text()} ({it.data(KIND_ROLE)})",
+                       self.C_MAT: lambda it: it.text() + (f" {self.DEFAULT}"
+                                                           if it.data(DEFAULT_ROLE) else ""),
+                       self.C_SRC: lambda it: it.data(Qt.ItemDataRole.UserRole) or it.text()},
             file_stem=lambda: window.design.stem if window.design else "design",
             start_dir=lambda: str(window.design.parent) if window.design else "",
             notify=notify)
-        row.addWidget(self.export.make_button())
-        lay.addLayout(row)
-        self._plies: list = []
+        top_row.addWidget(self.export.make_button(), 0, Qt.AlignmentFlag.AlignBottom)
+
+    def _go_conditions(self, _link: str = "") -> None:
+        go = getattr(self.main, "_go_to_tab", None)
+        if go is not None:
+            go("Conditions")
+
+    def table_select(self, row: int) -> None:
+        if 0 <= row < self.table.rowCount():
+            self.table.selectRow(row)
+            self.table.scrollToItem(self.table.item(row, 0))
 
     def _material_choices(self, row: int) -> list[str]:
         if 0 <= row < len(self._plies) and self._plies[row].kind == STACK_PLY_COPPER:
             return []
         return [self.DEFAULT, *mt.dielectrics()]
 
+    def _on_click(self, index) -> None:
+        """One click opens a material's drop-down."""
+        if index.column() != self.C_MAT or not index.data(CHOOSABLE_ROLE):
+            return
+        self.table.edit(index)
+        editor = self.table.indexWidget(index)
+        if isinstance(editor, QComboBox):
+            QTimer.singleShot(0, editor.showPopup)
+
+    def _item(self, text: str, kind: str, number: float | None = None) -> QTableWidgetItem:
+        it = _ro(text, number)
+        it.setData(KIND_ROLE, kind)
+        return it
+
     def fill(self) -> None:
+        from fyta.stackup import build_stackup
         from fyta.thermal.build import ply_material
         w = self.main
         if w.board is None or w.project is None:
             self.table.setRowCount(0)
+            self.section.set_plies([])
             return
         self._filling = True
         settings = ThermalSettings.from_dict(w.project.thermal_settings)
         cu = mt.conductors().get(settings.conductor) or mt.conductors()[mt.DEFAULT_CONDUCTOR]
-        plies = list(w.board.stackup.plies)
+        stack = w.board.stackup
+        plies = list(stack.plies)
         self._plies = plies
+        try:
+            self._design_mm = {p.name: p.thickness_mm
+                               for p in build_stackup(w.board.extract).plies}
+        except Exception:      # noqa: BLE001 - only the reset's tooltip needs it
+            log.debug("design stackup for the reset tooltip", exc_info=True)
+            self._design_mm = {}
+        mats = []
+        for p in plies:
+            if p.kind == STACK_PLY_COPPER:
+                mats.append((cu.name, cu.k, cu.k, cu.source, cu.assumption, False))
+            else:
+                m, assumed = ply_material(p, settings, w.project.ply_materials)
+                mats.append((m.name, m.k_xy, m.k_z, m.source, m.assumption, assumed))
+        fig = stackup_figures([(p.kind, p.thickness_mm, m[1], m[2])
+                               for p, m in zip(plies, mats, strict=True)])
+        mismatches = symmetry_mismatches([(p.kind, p.thickness_mm, m[0])
+                                          for p, m in zip(plies, mats, strict=True)])
+        asym: dict[int, tuple[str, ...]] = {}
+        asym_tip: dict[int, str] = {}
+        for i, j, what in mismatches:
+            for a, b in ((i, j), (j, i)):
+                asym[a] = what
+                pa, pb = plies[a], plies[b]
+                if "kind" in what:
+                    asym_tip[a] = (f"Not symmetric: its mirror, {pb.name}, is {pb.kind}, "
+                                   f"not {pa.kind}.")
+                    continue
+                parts = []
+                if "thickness" in what:
+                    parts.append(f"{du.fmt(pb.thickness_mm, du.LENGTH, '.4f')} thick")
+                if "material" in what:
+                    parts.append(mats[b][0])
+                asym_tip[a] = (f"Not symmetric: its mirror, {pb.name}, is "
+                               f"{' and '.join(parts)}.")
         t = self.table
         t.setHorizontalHeaderLabels(headers(self.COLS))
         t.setRowCount(len(plies))
-        dim = QBrush(QColor(_T()["fg_dim"]))
-        for r, p in enumerate(plies):
-            t.setItem(r, 0, _ro(p.name))
-            t.setItem(r, 1, _ro(p.kind))
+        right = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for r, (p, (name, kxy, kz, source, assumption, assumed)) in enumerate(
+                zip(plies, mats, strict=True)):
+            kind = p.kind
+            what = asym.get(r, ())
+            ply_it = self._item(p.name, kind)
+            ply_it.setData(ASYM_ROLE, what)
+            if what:
+                ply_it.setToolTip(asym_tip[r])
+            t.setItem(r, self.C_PLY, ply_it)
             shown = du.number(p.thickness_mm, du.LENGTH, ".4f")
-            th = QTableWidgetItem(shown + (" ✎" if "thickness_mm" in p.overridden else ""))
+            th = QTableWidgetItem(shown)
+            th.setData(KIND_ROLE, kind)
             th.setData(Qt.ItemDataRole.UserRole, du.to_display(p.thickness_mm, du.LENGTH))
             # What is shown stands for the exact value (not the rounded text).
             th.setData(UNIT_ROLE, (shown, p.thickness_mm))
-            t.setItem(r, 2, th)
-            if p.kind == STACK_PLY_COPPER:
-                mat = _ro(cu.name)
-                mat.setForeground(dim)
-                t.setItem(r, 3, mat)
-                t.setItem(r, 4, _ro(f"{cu.k:g}", cu.k))
-                t.setItem(r, 5, _ro(f"{cu.k:g}", cu.k))
-                src = _ro(cu.source)
-                src.setToolTip(f"{cu.source}\n\n{cu.assumption}".strip())
-                t.setItem(r, 6, src)
-                continue
-            m, assumed = ply_material(p, settings, w.project.ply_materials)
-            mat = QTableWidgetItem(self.DEFAULT if assumed else m.name)
-            if assumed:
-                mat.setToolTip(f"Using {m.name}: no material chosen for this ply.")
-            t.setItem(r, 3, mat)
-            t.setItem(r, 4, _ro(f"{m.k_xy:g}", m.k_xy))
-            t.setItem(r, 5, _ro(f"{m.k_z:g}", m.k_z))
-            src = _ro(m.source)
-            src.setToolTip(f"{m.source}\n\n{m.assumption}".strip())
-            t.setItem(r, 6, src)
+            th.setData(THICK_ROLE, float(p.thickness_mm))
+            edited = "thickness_mm" in p.overridden
+            th.setData(EDITED_ROLE, edited)
+            th.setData(ASYM_ROLE, what)
+            tips = []
+            if edited and p.name in self._design_mm:
+                tips.append(f"Edited: the design gives "
+                            f"{du.fmt(self._design_mm[p.name], du.LENGTH, '.4f')}. "
+                            "Click ↺ to put it back.")
+            if "thickness" in what:
+                tips.append(asym_tip[r])
+            if tips:
+                th.setToolTip("\n".join(tips))
+            t.setItem(r, self.C_TH, th)
+            mat = self._item(name, kind)
+            mat.setData(DEFAULT_ROLE, assumed)
+            mat.setData(ASYM_ROLE, what)
+            choosable = kind != STACK_PLY_COPPER
+            mat.setData(CHOOSABLE_ROLE, choosable)
+            if choosable:
+                mat.setFlags(mat.flags() | Qt.ItemFlag.ItemIsEditable)
+                mat.setToolTip(f"Using {name}: no material chosen for this ply."
+                               if assumed else "Click to choose another material")
+            else:
+                mat.setToolTip("Copper conductivity is set on the Conditions tab")
+            if "material" in what:
+                mat.setToolTip(f"{asym_tip[r]}\n{mat.toolTip()}")
+            t.setItem(r, self.C_MAT, mat)
+            for c, k in ((self.C_KXY, kxy), (self.C_KZ, kz)):
+                it = self._item(f"{k:g}", kind, k)
+                it.setData(Qt.ItemDataRole.TextAlignmentRole, right)
+                t.setItem(r, c, it)
+            share = fig["share"][r]
+            sh = self._item("<0.1%" if share < 0.1 else f"{share:.1f}%", kind, share)
+            sh.setToolTip(f"{p.name} is {share:.1f}% of the board's resistance to heat "
+                          "crossing from one face to the other")
+            t.setItem(r, self.C_SHARE, sh)
+            src = self._item(f"{_short_source(source)}  ⓘ", kind)
+            src.setData(Qt.ItemDataRole.UserRole, source)
+            src.setToolTip(f"{source}\n\n{assumption}".strip())
+            t.setItem(r, self.C_SRC, src)
         t.resizeColumnsToContents()
-        t.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        n_ass = sum(1 for p in plies if p.kind != STACK_PLY_COPPER
-                    and p.name not in w.project.ply_materials)
-        self.summary.setText(f"{len(w.board.stackup.copper)} copper layers, "
-                             f"{du.fmt(w.board.stackup.total_thickness_mm, du.LENGTH, '.3f')}; "
-                             f"{n_ass} ply material(s) on the default")
+        t.resizeRowsToContents()
+        t.horizontalHeader().setSectionResizeMode(self.C_SRC, QHeaderView.ResizeMode.Stretch)
+        self.section.set_plies([DrawnPly(p.name, p.kind, p.thickness_mm, i in asym)
+                                for i, p in enumerate(plies)])
+        self.section.set_selected(t.currentRow())
+
+        n_cu = len(stack.copper)
+        others = [p for p in plies if p.kind != STACK_PLY_COPPER]
+        n_def = sum(1 for m, p in zip(mats, plies, strict=True)
+                    if p.kind != STACK_PLY_COPPER and m[5])
+        self.t_copper.set(str(n_cu))
+        self.t_total.set(du.number(stack.total_thickness_mm, du.LENGTH, ".3f"),
+                         du.unit(du.LENGTH))
+        self.t_kxy.set(f"{fig['k_xy']:.3g}",
+                       f"W/m·K · {fig['copper_share']:.0f}% in copper")
+        self.t_kz.set(f"{fig['k_z']:.2g}", "W/m·K")
+        self.t_default.set(str(n_def), f"of {len(others)} plies")
+        if mismatches:
+            self.t_symmetry.set(f"{len(mismatches)}", "mirror pair(s) differ", warn=True)
+            lines = [f"{plies[i].name} / {plies[j].name}: {', '.join(what)}"
+                     for i, j, what in mismatches]
+            self.t_symmetry.setToolTip("Mirror pairs that differ (marked in the table and "
+                                       "the cross-section):\n" + "\n".join(lines))
+        else:
+            self.t_symmetry.set("Symmetric")
+            self.t_symmetry.setToolTip("Every ply matches its mirror in kind, thickness "
+                                       f"(within {SYMMETRY_REL:.0%}) and material.")
+        n_edit = sum(1 for p in plies if "thickness_mm" in p.overridden)
+        self.reset_btn.setText(f"Reset thicknesses ({n_edit} edited)" if n_edit
+                               else "Reset thicknesses")
+        self.reset_btn.setEnabled(bool(n_edit))
         self._filling = False
 
     def _on_edit(self, item: QTableWidgetItem) -> None:
@@ -895,7 +1183,7 @@ class StackupTab(QWidget):
         if not 0 <= r < len(self._plies):
             return
         ply = self._plies[r]
-        if item.column() == 2:
+        if item.column() == self.C_TH:
             raw = item.text().replace("✎", "").strip()
             held = item.data(UNIT_ROLE)
             v: float | None = (held[1] if isinstance(held, (tuple, list)) and raw == held[0]
@@ -904,17 +1192,41 @@ class StackupTab(QWidget):
                 w.statusBar().showMessage(
                     f"A thickness is a positive number of {du.unit(du.LENGTH)} (or with its "
                     "unit: 0.035mm, 1.4mil, 1oz)", 6000)
-            else:
-                w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
-                w.board.set_stackup_overrides(w.project.stackup_overrides)
-        elif item.column() == 3:
-            name = item.text()
-            if name == self.DEFAULT or not name:
+                QTimer.singleShot(0, self.fill)
+                return
+            if isinstance(held, (tuple, list)) and v == held[1]:
+                return
+            w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
+            w.board.set_stackup_overrides(w.project.stackup_overrides)
+        elif item.column() == self.C_MAT:
+            name = item.data(CHOICE_ROLE)
+            if not name:
+                return
+            was = None if item.data(DEFAULT_ROLE) else item.text()
+            now = None if name == self.DEFAULT else name
+            if now == was or (now is not None and now not in mt.dielectrics()):
+                return
+            if now is None:
                 w.project.ply_materials.pop(ply.name, None)
-            elif name in mt.dielectrics():
-                w.project.ply_materials[ply.name] = name
+            else:
+                w.project.ply_materials[ply.name] = now
         else:
             return
+        self.changed.emit()
+
+    def _reset_row(self, row: int) -> None:
+        """Put the design's thickness back on one ply."""
+        w = self.main
+        if w.project is None or w.board is None or not 0 <= row < len(self._plies):
+            return
+        name = self._plies[row].name
+        ov = w.project.stackup_overrides.get(name)
+        if not ov or "thickness_mm" not in ov:
+            return
+        del ov["thickness_mm"]
+        if not ov:
+            del w.project.stackup_overrides[name]
+        w.board.set_stackup_overrides(w.project.stackup_overrides)
         self.changed.emit()
 
     def _on_reset(self) -> None:

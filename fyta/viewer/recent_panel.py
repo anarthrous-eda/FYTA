@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.importers.design_source import is_board_only_path, kind_of_path
+from fyta.project_file import is_setup_file
 from fyta.viewer.prefs import (
     add_recent_projects_listener,
     clear_recent_projects,
@@ -67,6 +68,8 @@ _KIND_CHIPS: dict[str, tuple[str, str]] = {
     "kicad":    ("KiCad",    "#bcd8f0"),
     "board":    ("Board",    "#f6e2a6"),     # an Altium .PcbDoc without its project
     "whatif":   ("What-if",  "#c9e8c3"),     # a pre-layout topology (.whatif)
+    "gerber":   ("Gerber",   "#e3d3f2"),     # an imported Gerber design (.fyta)
+    "setup":    ("Project",  "#d6e9d0"),     # a design's .fyta saved anywhere
 }
 _CHIP_FG = "#2a2a2a"
 
@@ -84,6 +87,8 @@ def _chip_kind(entry: dict) -> str:
         return "whatif"
     if is_board_only_path(path):
         return "board"
+    if path and is_setup_file(path):
+        return "setup"
     return kind_of_path(path)
 
 

@@ -387,6 +387,17 @@ def test_run_with_placed_part_and_body(kicad_with_copper, tmp_path):
     with pytest.raises(Cancelled):
         run_analysis(b2, shapes, None, settings=s, part_setups=setups,
                      detail=calls.append, cancelled=cancel_after_first_step)
+    # A cancel during the model's build ends it there: Stop doesn't wait for
+    # the parts, heatsinks and air to be placed.
+    stages: list[str] = []
+
+    def cancel_once_meshing() -> bool:
+        return any(m.startswith("Meshing") for m in stages)
+
+    with pytest.raises(Cancelled):
+        run_analysis(b2, shapes, None, settings=s, part_setups=setups,
+                     progress=stages.append, cancelled=cancel_once_meshing)
+    assert not any(m.startswith("Placing") for m in stages)
     assert a.info.bodies["HX1"] == SOURCE_ASSIGNED
     assert "HX1" in a.info.bodies_gap_assumed or a.bodies["HX1"].z_bottom_mm == 0.0
     r = a.result

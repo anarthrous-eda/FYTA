@@ -47,6 +47,11 @@ Copied directly from FYPA at commit 9e500dd:
                                               pencil icon and the outline of an
                                               edited cell)
 
+Copied directly from FYPA at commit c2d19ea:
+
+  fyta/viewer/fypa_copies/tri_sampler.py   <- fypa/viewer/mesh_geometry.py
+                                              (_FastTriSampler)
+
 Copied from FYPA by way of FYSA (each header names the FYPA file and commit;
 most at a2c931c):
 

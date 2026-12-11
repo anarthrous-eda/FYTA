@@ -133,6 +133,10 @@ somewhere permanent and double-click `FYTA.exe`.
 
 The *Checklist* tab lists what is still assumed. Everything you enter is saved
 in `<design>.fyta` beside the design; your design files are never changed.
+*File > Save Project As…* keeps a version of the setup anywhere you like (each
+version keeps its own last run), *Save a Copy…* saves a snapshot, and
+*Save Package…* zips the design, its setup and the files they read for someone
+who doesn't have the design. *File > Open Design…* opens any `.fyta`.
 
 To try it without your own board, open *File > Open Example* (the public
 Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -225,10 +226,20 @@ class TemperaturesTab(QWidget):
         self.model_info.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.model_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         t = _T()
-        self.model_info.setStyleSheet(f"QLabel {{ background-color: {t['bg_alt']}; border: "
-                                      f"1px solid {t['border']}; border-radius: 4px; "
-                                      "padding: 6px; }")
-        col.addWidget(self.model_info, 1)
+        self.model_info.setStyleSheet(f"QLabel {{ background-color: {t['bg_alt']}; "
+                                      "border: none; padding: 6px; }")
+        # The assumptions list can run past the panel: scroll it, with the bar
+        # only showing when the text does not fit.
+        model_scroll = QScrollArea()
+        model_scroll.setObjectName("modelInfoScroll")
+        model_scroll.setWidget(self.model_info)
+        model_scroll.setWidgetResizable(True)
+        model_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        model_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        model_scroll.setStyleSheet(f"QScrollArea#modelInfoScroll {{ background-color: "
+                                   f"{t['bg_alt']}; border: 1px solid {t['border']}; "
+                                   "border-radius: 4px; }")
+        col.addWidget(model_scroll, 1)
         bl.addLayout(col, 3)
         split.addWidget(bottom)
         split.setStretchFactor(0, 3)

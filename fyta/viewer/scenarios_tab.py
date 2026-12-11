@@ -53,6 +53,7 @@ from fyta.settings import (
     ThermalSettings,
 )
 from fyta.thermal import materials as mt
+from fyta.viewer.board_view import prepare_view
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.setup_tabs import _ComboDelegate
 from fyta.viewer.sort_item import SortItem
@@ -84,14 +85,19 @@ class _Worker(QObject):
 
     def run(self) -> None:
         try:
-            self.done.emit(run_scenario(self.board, self.shapes, self.project, self.scenario,
-                                        base=self.base, progress=self.progress.emit,
-                                        cancelled=lambda: self.cancel))
+            res = run_scenario(self.board, self.shapes, self.project, self.scenario,
+                               base=self.base, progress=self.progress.emit,
+                               cancelled=lambda: self.cancel)
         except an.Cancelled:
             self.stopped.emit()
+            return
         except Exception as e:  # noqa: BLE001 - shown to the user
             log.exception("Scenario failed")
             self.failed.emit(f"{type(e).__name__}: {e}")
+            return
+        # Here, not on the first hover over the shown scenario.
+        prepare_view(res.analysis, res.base)
+        self.done.emit(res)
 
 
 def _ro_u(v: float | None, kind: str, spec: str = ".1f") -> QTableWidgetItem:

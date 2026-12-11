@@ -77,6 +77,7 @@ from fyta.viewer.fypa_copies.gl_mesh_viewer import (
 )
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
+from fyta.viewer.mesh_locator import mesh_locator
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +287,21 @@ def hatch_segments(geom, pitch: float) -> np.ndarray:
     return np.asarray(segs, np.float32).reshape(-1, 2)
 
 
+def prepare_view(*analyses) -> None:
+    """Make what the board view needs to show each analysis that would
+    otherwise be built on the UI thread, at the first hover (its mesh's
+    :func:`mesh_locator`). For the worker threads; a failure only leaves it
+    to be built when needed."""
+    for a in analyses:
+        mesh = getattr(getattr(a, "model", None), "mesh", None)
+        if mesh is None:
+            continue
+        try:
+            mesh_locator(mesh)
+        except Exception as e:  # noqa: BLE001 - the hover builds it instead
+            log.warning("Couldn't prepare the hover lookup (%s).", e)
+
+
 def change_field(analysis, base) -> np.ndarray | None:
     """(L, N) scenario temperature less the design's, on *analysis*'s mesh.
 
@@ -302,14 +318,13 @@ def change_field(analysis, base) -> np.ndarray | None:
     m, mb = analysis.model.mesh, base.model.mesh
     if m.n_nodes == mb.n_nodes and np.allclose(m.xy, mb.xy, atol=1e-9):
         return t - tb
-    from matplotlib.tri import LinearTriInterpolator, Triangulation
     from scipy.spatial import KDTree
-    tri = Triangulation(mb.xy[:, 0], mb.xy[:, 1], mb.tris)
+    loc = mesh_locator(mb)
+    tri, bary = loc.locate_many(m.xy[:, 0], m.xy[:, 1])
     nearest = KDTree(mb.xy).query(m.xy)[1]
     out = np.empty_like(t)
     for li in range(t.shape[0]):
-        z = LinearTriInterpolator(tri, tb[li])(m.xy[:, 0], m.xy[:, 1])
-        vals = np.ma.filled(np.ma.asarray(z, dtype=float), np.nan)
+        vals = loc.interpolate(tb[li], tri, bary)
         miss = ~np.isfinite(vals)
         vals[miss] = tb[li][nearest[miss]]
         out[li] = t[li] - vals
@@ -464,9 +479,9 @@ class BoardView(QWidget):
         #: The layer the flame (or star) is on: (index, name).
         self._peak_layer: tuple[int, str] | None = None
         self._last_pick: tuple[float, float] | None = None
-        self._interp = None
         self._fields: dict[str, np.ndarray] = {}
-        self._trifinder = None
+        #: The shown mesh's triangle finder (mesh_locator), once needed.
+        self._locator = None
         self._layer_segments: dict[int, np.ndarray] = {}
         #: (layer, step) -> that layer's copper outlines cut into pieces
         #: no longer than step (the relief on a coverage mesh).
@@ -566,8 +581,7 @@ class BoardView(QWidget):
         self.preview_bodies = {}
         self.highlight = None
         self._fields = {}
-        self._trifinder = None
-        self._interp = None
+        self._locator = None
         self._mesh_edge_cache = {}
         self._layer_segments = {}
         self._densified_copper = {}
@@ -864,8 +878,7 @@ class BoardView(QWidget):
         if self.base is None and self.mode == MODE_CHANGE:
             self.mode = MODE_TEMPERATURE
         self._fields = {}
-        self._trifinder = None
-        self._interp = None
+        self._locator = None
         self._mesh_edge_cache = {}
         self.levels = None
         self.barrelsChanged.emit()
@@ -879,7 +892,6 @@ class BoardView(QWidget):
         for mode in MODE_KIND:
             self._fields.pop(mode, None)
         self._shown_values = None
-        self._interp = None
         self.levels = None
         self.redraw()
 
@@ -1183,7 +1195,6 @@ class BoardView(QWidget):
                     # hide the layers below.
                     v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
             self._shown_values = None
-            self._interp = None
             self._star = None
             v.set_relief_height(0.0)
             v.clear_relief_axis()
@@ -1239,8 +1250,6 @@ class BoardView(QWidget):
             v.set_vertex_alpha(np.full(len(xy_k), a_li, np.float32) if a_li < 0.999
                                else None)
             z_here = 0.0
-        if self._shown_values is not values[li]:
-            self._interp = None
         self._shown_values = values[li]
         v.set_values(shown.astype(np.float32))
         if self.mode == MODE_COPPER:
@@ -2298,24 +2307,17 @@ class BoardView(QWidget):
 
     # --- reading the board -----------------------------------------------------------
 
-    def _ensure_trifinder(self) -> None:
-        if self._trifinder is None and self.analysis is not None:
-            from matplotlib.tri import Triangulation
-            mesh = self.analysis.model.mesh
-            self._tri = Triangulation(mesh.xy[:, 0], mesh.xy[:, 1], mesh.tris)
-            self._trifinder = self._tri.get_trifinder()
+    def _mesh_locator(self):
+        """The shown mesh's triangle finder (None before a run)."""
+        if self._locator is None and self.analysis is not None:
+            self._locator = mesh_locator(self.analysis.model.mesh)
+        return self._locator
 
     def _sample(self, xs, ys) -> np.ndarray:
         """The shown layer's values at many points (NaN off the mesh)."""
         if self._shown_values is None:
             return np.full(np.shape(xs), np.nan)
-        self._ensure_trifinder()
-        if self._interp is None:
-            from matplotlib.tri import LinearTriInterpolator
-            self._interp = LinearTriInterpolator(self._tri, self._shown_values,
-                                                 trifinder=self._trifinder)
-        z = self._interp(np.asarray(xs, float), np.asarray(ys, float))
-        return np.ma.filled(np.ma.asarray(z, dtype=float), np.nan)
+        return self._mesh_locator().sample(self._shown_values, xs, ys)
 
     # Ray march for the relief hover pick (after FYPA's _relief_ray_hit,
     # fypa/viewer/probes.py at e37b443): samples down the relief's z range,
@@ -2406,21 +2408,11 @@ class BoardView(QWidget):
         a = self.analysis
         if a is None or self._shown_values is None:
             return None
-        mesh = a.model.mesh
-        self._ensure_trifinder()
-        assert self._trifinder is not None
-        t = int(np.asarray(self._trifinder(x, y)).ravel()[0])
-        if t < 0:
+        loc = self._mesh_locator()
+        tri, bary = loc.locate_many([x], [y])
+        if tri[0] < 0:
             return None
-        i, j, k = mesh.tris[t]
-        p = mesh.xy
-        det = (p[j, 1] - p[k, 1]) * (p[i, 0] - p[k, 0]) + (p[k, 0] - p[j, 0]) * (p[i, 1] - p[k, 1])
-        if abs(det) < 1e-30:
-            return float(self._shown_values[i])
-        l1 = ((p[j, 1] - p[k, 1]) * (x - p[k, 0]) + (p[k, 0] - p[j, 0]) * (y - p[k, 1])) / det
-        l2 = ((p[k, 1] - p[i, 1]) * (x - p[k, 0]) + (p[i, 0] - p[k, 0]) * (y - p[k, 1])) / det
-        vals = self._shown_values
-        return float(l1 * vals[i] + l2 * vals[j] + (1 - l1 - l2) * vals[k])
+        return float(loc.interpolate(self._shown_values, tri, bary)[0])
 
     def net_at(self, x: float, y: float) -> str | None:
         """The net whose copper is under (x, y) on the shown layer."""
@@ -2598,7 +2590,7 @@ class BoardView(QWidget):
 __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
            "MODE_AIR", "MODE_HEAT_FLOW", "MODE_HTC", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
-           "change_field", "ring_segments"]
+           "change_field", "prepare_view", "ring_segments"]
 
 
 def _extrude(outline, z0: float, z1: float) -> np.ndarray:

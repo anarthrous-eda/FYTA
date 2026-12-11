@@ -47,7 +47,7 @@ from fyta.viewer.recent_panel import RecentPanel
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
-                 "Imported Gerber design (*.fyta *.heta)")
+                 "FYTA project or Gerber design (*.fyta *.heta)")
 
 
 def _main_windows(app) -> list:

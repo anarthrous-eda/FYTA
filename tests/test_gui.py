@@ -175,7 +175,20 @@ def test_enter_power_and_run(window, design):
     assert a.result.power_in_w == pytest.approx(0.75)
     # Stop in the dialog stops the run and closes it.
     w.run()
-    w._solve_dialog.canceled.emit()                  # its Stop button
+    dlg = w._solve_dialog
+    dlg.setRange(0, 6)
+    dlg.setValue(3)
+    btn = dlg.findChild(QPushButton)
+    btn.click()                                      # its Stop button
+    # The dialog stays up as it was (Qt's own cancel would hide it and empty
+    # the bar, and the next stage show it again), the button greyed, and the
+    # stage updates don't write over "Stopping…" while the run winds down.
+    assert dlg.isVisible() and dlg.value() == 3
+    assert not btn.isEnabled() and btn.text() == "Stop"
+    dlg.close()                                      # the title bar's close
+    assert dlg.isVisible()
+    w._solve_updater._on_stage("Meshing the board…")
+    assert dlg.labelText().startswith("Stopping…")
     assert w.wait_solved(120000)
     assert w._solve_dialog is None and w.analysis is a
     assert a.result.t_max_c > a.result.ambient_c
@@ -676,6 +689,26 @@ def test_physical_layers_saved_in_project(window, design):
     w._flush_layers_save()
     assert w.project.viewer_settings[LAYERS_KEY] == {
         "hidden": [], "steps": {}, "wire": [], "active": top}
+
+
+def test_stackup_figures_and_cross_section_heights():
+    from fyta.viewer.setup_tabs import stackup_figures
+    from fyta.viewer.stackup_view import CrossSection, DrawnPly, copper_oz
+    fig = stackup_figures([("copper", 0.035, 386.0, 386.0), ("dielectric", 1.5, 0.81, 0.29),
+                           ("copper", 0.035, 386.0, 386.0)])
+    total = 1.57
+    assert fig["k_xy"] == pytest.approx((2 * 0.035 * 386 + 1.5 * 0.81) / total)
+    assert fig["k_z"] == pytest.approx(total / (2 * 0.035 / 386 + 1.5 / 0.29))
+    assert sum(fig["share"]) == pytest.approx(100.0)
+    assert fig["share"][1] > 99.9 and fig["copper_share"] > 95
+    assert copper_oz(0.035) == "1 oz" and copper_oz(0.0175) == "0.5 oz"
+    assert copper_oz(0.07) == "2 oz" and copper_oz(0.003) == ""
+    cs = CrossSection()
+    cs.set_plies([DrawnPly("m", "soldermask", 0.01), DrawnPly("c", "copper", 0.035),
+                  DrawnPly("d", "dielectric", 1.5), DrawnPly("c2", "copper", 0.035)])
+    hs = cs.heights(300)
+    assert sum(hs) == 300
+    assert min(hs) >= CrossSection.MIN_PX - 1 and hs[2] == max(hs)
 
 
 def test_setup_change_marks_results_stale(window):
@@ -2421,3 +2454,73 @@ def test_last_solve_reopens(qapp, tmp_path):
     w = opened(clean=True)
     assert w.analysis is None
     closed(w)
+
+
+def test_symmetry_mismatches():
+    from fyta.viewer.setup_tabs import symmetry_mismatches
+    sm, cu, di = "soldermask", "copper", "dielectric"
+    even = [(sm, 0.01, "LPI"), (cu, 0.035, "Cu"), (di, 0.2, "FR-4"), (cu, 0.035, "Cu"),
+            (di, 1.0, "FR-4"), (cu, 0.035, "Cu"), (di, 0.2, "FR-4"), (cu, 0.035, "Cu"),
+            (sm, 0.01, "LPI")]
+    assert symmetry_mismatches(even) == []
+    # Within the tolerance is still symmetric; the middle ply has no mirror.
+    near = list(even)
+    near[6] = (di, 0.2015, "FR-4")
+    near[4] = (di, 3.0, "Rogers")
+    assert symmetry_mismatches(near) == []
+    off = list(even)
+    off[6] = (di, 0.25, "370HR")
+    off[0] = (cu, 0.01, "Cu")
+    assert symmetry_mismatches(off) == [(0, 8, ("kind",)), (2, 6, ("thickness", "material"))]
+
+
+def test_stackup_tab(window):
+    from PySide6.QtCore import Qt
+
+    from fyta.viewer.stackup_view import CHOICE_ROLE, DEFAULT_ROLE, EDITED_ROLE, KIND_ROLE
+    w = window
+    st = w.stackup_tab
+    st.fill()
+    t = st.table
+    kinds = [t.item(r, st.C_PLY).data(KIND_ROLE) for r in range(t.rowCount())]
+    assert "copper" in kinds and "dielectric" in kinds
+    d = kinds.index("dielectric")
+    name = t.item(d, st.C_PLY).text()
+    shares = [t.item(r, st.C_SHARE).data(Qt.ItemDataRole.UserRole) for r in range(t.rowCount())]
+    assert sum(shares) == pytest.approx(100.0)
+    assert st.t_copper.value.text().startswith(str(len(w.board.stackup.copper)))
+    # The cross-section follows the table's selection, and a click on it selects.
+    st.table_select(d)
+    assert st.section._selected == d
+    st.section.plyClicked.emit(0)
+    assert t.currentRow() == 0
+    # A material picked from the drop-down is saved; back to the default clears it.
+    assert t.item(d, st.C_MAT).data(DEFAULT_ROLE)
+    t.item(d, st.C_MAT).setData(CHOICE_ROLE, "Isola 370HR")
+    assert w.project.ply_materials[name] == "Isola 370HR"
+    assert not t.item(d, st.C_MAT).data(DEFAULT_ROLE)
+    t.item(d, st.C_MAT).setData(CHOICE_ROLE, st.DEFAULT)
+    assert name not in w.project.ply_materials
+    # An edited thickness is badged, and its ↺ puts the design's back.
+    t.item(d, st.C_TH).setText("1.2")
+    assert w.project.stackup_overrides[name]["thickness_mm"] == pytest.approx(1.2)
+    assert t.item(d, st.C_TH).data(EDITED_ROLE)
+    assert "1 edited" in st.reset_btn.text()
+    st._reset_row(d)
+    assert name not in w.project.stackup_overrides
+    assert not t.item(d, st.C_TH).data(EDITED_ROLE) and not st.reset_btn.isEnabled()
+    # Symmetry: thickening one outer copper flags it and its mirror.
+    from fyta.viewer.stackup_view import ASYM_ROLE
+    assert "Symmetric" in st.t_symmetry.value.text()
+    cu_rows = [r for r, k in enumerate(kinds) if k == "copper"]
+    top, bottom = cu_rows[0], cu_rows[-1]
+    t.item(top, st.C_TH).setText("0.07")
+    assert "1</span>" in st.t_symmetry.value.text()
+    assert "thickness" in t.item(bottom, st.C_TH).data(ASYM_ROLE)
+    assert "mirror" in t.item(bottom, st.C_TH).toolTip()
+    assert st.section._plies[top].asym and st.section._plies[bottom].asym
+    st._reset_row(top)
+    assert "Symmetric" in st.t_symmetry.value.text()
+    # The export keeps the kind and the full source.
+    csv = st.export.csv_text(full=True)
+    assert f"{name} (dielectric)" in csv and "Azar and Graebner, " in csv

@@ -72,6 +72,15 @@ been missed, <kbd>Ctrl</kbd>+click Run to solve again anyway.</li>
 </ol>
 <p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
 in a project file beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
+<p><b>Versions and sharing.</b> <i>File &gt; Save Project As…</i> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>)
+saves the setup to a <kbd>.fyta</kbd> of your choosing and goes on in it: a version, with
+its own last run, while the design stays where it is. <i>Save a Copy…</i> saves a snapshot
+and stays in the file you have open. <i>File &gt; Open Design…</i> opens any <kbd>.fyta</kbd>
+with its design; if the design has moved, FYTA asks where it is. <i>Save Package…</i> puts
+the design, its setup and the files they read (STEP models, pick-and-place, BOM, chassis
+model, optionally the last report) in one zip for someone without the design: they unzip
+it anywhere, open the <kbd>.fyta</kbd> and press Run (the last run is not in the zip).
+<kbd>Ctrl</kbd>+<kbd>S</kbd> saves now and says where.</p>
 """),
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
@@ -460,8 +469,20 @@ through it. Copper uses the conductor of the Conditions tab; laminate and solder
 plies use the material you choose, or the default dielectric. The published FR-4
 values in FYTA's library conduct about three times better in-plane than through the
 thickness (0.81 / 0.29 and 1.06 / 0.34 W/(m·K)), and they differ from each other: choose
-the laminate maker's value where you know it. A thickness
-can be overridden (✎).</p>
+the laminate maker's value where you know it.</p>
+<p>The figures along the top are the whole board's: the effective in-plane k (the plies
+side by side, each weighted by its thickness: nearly all copper) and the effective k
+through it (the plies in series). Rows are tinted by kind: copper, dielectric,
+soldermask. <b>Through-board resistance</b> is each ply's share of the board's resistance
+to heat crossing from one face to the other, so it shows which plies' materials matter.
+The cross-section beside the table draws the plies to scale (too-thin ones at a
+minimum height); click a ply there to select its row. Click a material to choose
+another; double-click a thickness to type a new one. An edited thickness is marked
+<i>edited</i>, and its ↺ puts the design's back.</p>
+<p><b>Symmetry</b> compares each ply with its mirror (the first with the last, and so on
+inwards): a different kind, a thickness more than 1 % apart or a different material is
+shown in amber in the table, with an amber mark beside both plies in the cross-section,
+and counted in the Symmetry figure. An unbalanced stack warps as it heats and cools.</p>
 """),
     ("Conditions", """
 <p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
