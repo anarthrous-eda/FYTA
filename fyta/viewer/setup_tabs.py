@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import TypedDict
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QKeySequence, QShortcut
@@ -790,7 +791,14 @@ class PartsTab(QWidget):
 
 # --- Stackup ------------------------------------------------------------------------
 
-def stackup_figures(rows: list[tuple[str, float, float, float]]) -> dict[str, float]:
+class StackupFigures(TypedDict):
+    k_xy: float
+    k_z: float
+    copper_share: float
+    share: list[float]
+
+
+def stackup_figures(rows: list[tuple[str, float, float, float]]) -> StackupFigures:
     """Whole-board figures from ``(kind, thickness_mm, k_in_plane, k_through)``
     per ply: the effective in-plane k (thickness-weighted, the plies side by
     side), the effective through k (the plies in series), copper's share of
@@ -1019,7 +1027,9 @@ class StackupTab(QWidget):
     def table_select(self, row: int) -> None:
         if 0 <= row < self.table.rowCount():
             self.table.selectRow(row)
-            self.table.scrollToItem(self.table.item(row, 0))
+            item = self.table.item(row, 0)
+            if item is not None:
+                self.table.scrollToItem(item)
 
     def _material_choices(self, row: int) -> list[str]:
         if 0 <= row < len(self._plies) and self._plies[row].kind == STACK_PLY_COPPER:

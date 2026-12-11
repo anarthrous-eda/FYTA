@@ -18,7 +18,7 @@ from qframelesswindow.utils import startSystemMove, toggleMaxState
 
 _HEIGHT = 32
 #: The app icon's tile colour (assets/icon.svg), the title bar's in both themes.
-BRAND = "#C8553D"
+BRAND = "#A34532"
 
 
 class _DragMenuBar(QMenuBar):
