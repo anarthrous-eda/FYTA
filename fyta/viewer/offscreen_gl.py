@@ -45,7 +45,7 @@ class _FboPaintDevice(QOpenGLPaintDevice):
     """The GL paint engine's target: rebinds the view's framebuffer when the
     engine takes the context back (after native painting)."""
 
-    def __init__(self, owner: "OffscreenGLWidget") -> None:
+    def __init__(self, owner: OffscreenGLWidget) -> None:
         super().__init__()
         self._owner = owner
 
