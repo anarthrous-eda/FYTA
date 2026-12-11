@@ -1746,6 +1746,21 @@ def test_heatsink_and_air_conditions(window):
     r = _row(w.parts_tab.table, "U1")
     assert "rated θSA 8" in w.parts_tab.table.item(r, w.parts_tab.C_HS).text()
     assert w.view.heatsink_parts == {"U1": ()}
+    # Before a run, the sink is drawn already: its outline, its marker at
+    # its placed centre and (3D) its fins.
+    from fyta.viewer.board_view import LEGEND_HEATSINK
+    w.analysis, w._shown = None, None          # as on opening a project not yet run
+    w.view.set_analysis(None)
+    w._update_part_bodies()
+    pre = w.view.preview_sinks["U1"]
+    assert w.view.sink_places() == {"U1": pre}
+    keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
+    assert tuple(keyed[LEGEND_HEATSINK][1][0]) == pytest.approx((pre.cx, pre.cy))
+    w.view.three_d = True
+    assert ("sink", "U1") in w.view.drawn_solids()
+    pos, owner = w.view.body_triangles(1.0)
+    assert len(pos) and owner.max() == len(w.view.drawn_solids()) - 1
+    w.view.three_d = False
 
     c = w.conditions_tab
     c.h_mode.setCurrentIndex(c.h_mode.findData("forced"))
@@ -1771,13 +1786,21 @@ def test_heatsink_and_air_conditions(window):
     assert ("sink", "U1") in w.view.drawn_solids()
     pos, owner = w.view.body_triangles(1.0)
     assert len(pos) and owner.max() == len(w.view.drawn_solids()) - 1
+    # Switching the Heatsink row off in the key hides its fins too.
+    w.view.show_bodies = True
+    n_on = sum(len(p) for p in w.view._body_fills(1.0)[0])
+    w.view._on_legend_row(LEGEND_HEATSINK)
+    n_off = sum(len(p) for p in w.view._body_fills(1.0)[0])
+    w.view._on_legend_row(LEGEND_HEATSINK)
+    assert n_off < n_on
     w.view.three_d = False
     # The heatsink's marker at its placed centre, and its heat on hover.
-    from fyta.viewer.board_view import LEGEND_HEATSINK
     keyed = {k: (d, p) for k, d, p in w.view.role_markers()}
     sp = a.info.sink_places["U1"]
     assert keyed[LEGEND_HEATSINK][0] == ["U1"]
     assert tuple(keyed[LEGEND_HEATSINK][1][0]) == pytest.approx((sp.cx, sp.cy))
+    # The run put it where the preview did.
+    assert (sp.cx, sp.cy, sp.angle_deg) == pytest.approx((pre.cx, pre.cy, pre.angle_deg))
     assert LEGEND_HEATSINK in [r.key for r in w.view.legend_rows()]
     u1 = w.view.part_bodies["U1"][1].centroid
     assert any(s.startswith("to heatsink ") for s in w.view.heat_at(u1.x, u1.y, "U1"))

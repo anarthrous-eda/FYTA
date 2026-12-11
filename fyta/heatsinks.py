@@ -999,13 +999,13 @@ def fit_step(path, hs: Heatsink) -> StepFit:
     best = min(t[0] for t in tried)
     _miss, _flat, rot = max((t for t in tried if t[0] <= best + 0.05), key=lambda t: t[1])
     rot = list(rot)
-    v = xyz @ placement_matrix(rotate_deg=rot)[:3, :3].T
+    v = xyz @ placement_matrix(rotate_deg=np.asarray(rot, dtype=float))[:3, :3].T
     ext = v.max(axis=0) - v.min(axis=0)
     # Its longer footprint side along the sink's longer side.
     if (abs(ext[1] - hs.length_mm) + abs(ext[0] - hs.width_mm) + 1e-6
             < abs(ext[0] - hs.length_mm) + abs(ext[1] - hs.width_mm)):
         rot[2] = 90.0
-        v = xyz @ placement_matrix(rotate_deg=rot)[:3, :3].T
+        v = xyz @ placement_matrix(rotate_deg=np.asarray(rot, dtype=float))[:3, :3].T
     lo, hi = v.min(axis=0), v.max(axis=0)
     ext = hi - lo
     offset = [round(float(-0.5 * (lo[0] + hi[0])), 4), round(float(-0.5 * (lo[1] + hi[1])), 4),

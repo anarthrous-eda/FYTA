@@ -493,6 +493,9 @@ class BoardView(QWidget):
         self.show_bodies = True
         #: Before a run: designator -> (body, on the bottom), drawn grey in 3D.
         self.preview_bodies: dict[str, tuple[Any, bool]] = {}
+        #: Before a run: designator -> its heatsink placed as a run would
+        #: (fyta.heatsinks.SinkPlacement), its outline in 2D, its fins in 3D.
+        self.preview_sinks: dict[str, Any] = {}
         #: Animated air particles (View > Animate Air Flow).
         self.animate_air = False
         self._particles: np.ndarray | None = None
@@ -578,6 +581,7 @@ class BoardView(QWidget):
         self.part_bodies = {}
         self._hatch_cache = {}
         self.preview_bodies = {}
+        self.preview_sinks = {}
         self.highlight = None
         self._fields = {}
         self._locator = None
@@ -813,17 +817,32 @@ class BoardView(QWidget):
         return best
 
     def set_preview_bodies(self, bodies: dict[str, tuple[Any, bool]],
-                           redraw: bool = True) -> None:
+                           redraw: bool = True,
+                           sinks: dict[str, Any] | None = None) -> None:
         """The parts' bodies drawn (grey) in 3D before a run: designator ->
-        ``(fyta.bodies.BodyShape, on the bottom)``. Redrawn only when they
-        changed (and *redraw*)."""
+        ``(fyta.bodies.BodyShape, on the bottom)``; and *sinks*, their
+        heatsinks (designator -> fyta.heatsinks.SinkPlacement), drawn in 2D
+        and 3D. Redrawn only when they changed (and *redraw*)."""
+        sinks = dict(sinks or {})
         old = self.preview_bodies
         same = (bodies.keys() == old.keys()
                 and all(bodies[d][0] is old[d][0] and bodies[d][1] == old[d][1]
                         for d in bodies))
+        old_s = self.preview_sinks
+        same_s = (sinks.keys() == old_s.keys()
+                  and all(sinks[d] is old_s[d] for d in sinks))
         self.preview_bodies = bodies
-        if not same and redraw and self.analysis is None and self.three_d:
+        self.preview_sinks = sinks
+        if redraw and self.analysis is None and (
+                (not same and self.three_d) or not same_s):
             self.redraw()
+
+    def sink_places(self) -> dict[str, Any]:
+        """The heatsinks drawn: the shown run's, else before a run the
+        preview's (designator -> fyta.heatsinks.SinkPlacement)."""
+        if self.analysis is None:
+            return self.preview_sinks
+        return getattr(getattr(self.analysis, "info", None), "sink_places", None) or {}
 
     def replace_board(self, board) -> None:
         """The same design with other parts (placed parts added or moved):
@@ -1329,19 +1348,17 @@ class BoardView(QWidget):
     def drawn_solids(self) -> list[tuple[str, str]]:
         """``(kind, designator)`` of each solid drawn in 3D, in the order of
         :meth:`body_triangles`' owner index: the part bodies, then the
-        heatsinks; before a run, the preview bodies (no heatsinks)."""
+        heatsinks; before a run, the preview bodies and heatsinks."""
         a = self.analysis
-        if a is None:
-            return [("body", d) for d in sorted(self.preview_bodies)]
-        bodies = getattr(a, "bodies", None) or {}
-        sinks = getattr(getattr(a, "info", None), "sink_places", None) or {}
+        bodies = (self.preview_bodies if a is None
+                  else getattr(a, "bodies", None) or {})
         return ([("body", d) for d in sorted(bodies)]
-                + [("sink", d) for d in sorted(sinks)])
+                + [("sink", d) for d in sorted(self.sink_places())])
 
     def body_triangles(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
         """``(positions (3k, 3), solid index per triangle)`` of every part body
         and heatsink of the shown analysis (:meth:`drawn_solids`), or before a
-        run of every preview body, standing on its mounting layer at its true
+        run of every preview body and heatsink, standing on its mounting layer at its true
         height (mm): a STEP model's own triangles, else the outline extruded;
         a sink's generated fins."""
         a = self.analysis
@@ -1351,14 +1368,13 @@ class BoardView(QWidget):
         if a is None:
             bodies = {d: b for d, (b, _bot) in self.preview_bodies.items()}
             bottoms = {d for d, (_b, bot) in self.preview_bodies.items() if bot}
-            sinks = {}
             n_l = len(self.layers or ())
         else:
             bodies = getattr(a, "bodies", None) or {}
             bottoms = {r.designator for r in a.part_rows
                        if str(r.side).upper().startswith("B")}
-            sinks = a.info.sink_places
             n_l = len(a.model.layers)
+        sinks = self.sink_places()
         pos, owner = [], []
         for k, (kind, des) in enumerate(solids):
             if kind == "sink":
@@ -1511,7 +1527,10 @@ class BoardView(QWidget):
             if key == self.selected_solid:
                 rgba[k, :3] = 0.55 * rgba[k, :3] + 0.45 * np.array(_SELECTED_RGB)
             rgba[k, 3] = self.solid_alpha.get(key, 1.0)
-        shown = np.array([key not in self.hidden_solids for key in keys], dtype=bool)
+        sinks_off = LEGEND_HEATSINK in self.hidden_legend
+        shown = np.array([key not in self.hidden_solids
+                          and not (sinks_off and key.startswith("sink:"))
+                          for key in keys], dtype=bool)
         keep = shown[owner]
         pos = pos.reshape(-1, 3, 3)[keep].reshape(-1, 3)
         owner = owner[keep]
@@ -1650,9 +1669,10 @@ class BoardView(QWidget):
         """``(legend key, designators, (n, 2) points)`` of the parts' role
         markers on the layer whose parts are drawn (:meth:`parts_layer`):
         a heat load at each dissipating part's body centre; a heatsink
-        at its placed centre after a run, before one at the centre of the
-        parts it sits on. Rows hidden in the legend are left out unless
-        *with_hidden* (the legend lists them, to show them again)."""
+        at its placed centre (before a run, one that could not be placed at
+        the centre of the parts it sits on). Rows hidden in the legend are
+        left out unless *with_hidden* (the legend lists them, to show them
+        again)."""
         out: list[tuple[str, list[str], np.ndarray]] = []
         if not self.layer_shown(self.layer_index) and not self.editing:
             return out
@@ -1665,16 +1685,17 @@ class BoardView(QWidget):
                 out.append((LEGEND_POWER, des, np.array([(p.x, p.y) for p in pts])))
         if with_hidden or LEGEND_HEATSINK not in self.hidden_legend:
             des, pts = [], []
-            places = getattr(getattr(self.analysis, "info", None), "sink_places", None)
-            if self.analysis is not None:
-                n_l = len(self.layers)
-                for d, sp in (places or {}).items():
-                    if (n_l - 1 if sp.bottom else 0) == pl:
-                        des.append(d)
-                        pts.append((sp.cx, sp.cy))
-            else:
+            places = self.sink_places()
+            n_l = len(self.layers)
+            for d, sp in places.items():
+                if (n_l - 1 if sp.bottom else 0) == pl:
+                    des.append(d)
+                    pts.append((sp.cx, sp.cy))
+            if self.analysis is None:
                 import shapely
                 for d, also in self.heatsink_parts.items():
+                    if d in places:
+                        continue
                     own = self.part_bodies.get(d)
                     if own is None or own[0] != pl:
                         continue
@@ -2037,7 +2058,9 @@ class BoardView(QWidget):
             parts += part_groups
         # Heatsinks: their plan outline, in a light steel blue.
         n_l = len(self.layers)
-        places = getattr(getattr(self.analysis, "info", None), "sink_places", None) or {}
+        places = self.sink_places()
+        if LEGEND_HEATSINK in self.hidden_legend:
+            places = {}
         for sp in places.values():
             if (n_l - 1 if sp.bottom else 0) != self.layer_index:
                 continue

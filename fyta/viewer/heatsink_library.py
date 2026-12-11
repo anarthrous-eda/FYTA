@@ -215,10 +215,10 @@ class HeatsinkLibraryDialog(QDialog):
                                        "(* and ? are wildcards)")
         self.search.setClearButtonEnabled(True)
         self.maker = QComboBox()
-        self.style = QComboBox()
+        self.style_box = QComboBox()
         for combo, what, values in (
                 (self.maker, "manufacturers", [e.manufacturer for e in self.entries]),
-                (self.style, "styles", [e.style for e in self.entries if e.style])):
+                (self.style_box, "styles", [e.style for e in self.entries if e.style])):
             combo.addItem(f"All {what}", "")
             for v in sorted(set(values), key=str.casefold):
                 combo.addItem(f"{v} ({values.count(v)})", v)
@@ -230,7 +230,7 @@ class HeatsinkLibraryDialog(QDialog):
         row.addWidget(self.maker)
         row.addSpacing(12)
         row.addWidget(QLabel("Style"))
-        row.addWidget(self.style)
+        row.addWidget(self.style_box)
         lay.addLayout(row)
 
         row = QHBoxLayout()
@@ -354,7 +354,7 @@ class HeatsinkLibraryDialog(QDialog):
 
         self.search.textChanged.connect(self.refresh)
         self.theta_max.textChanged.connect(self.refresh)
-        for combo in (self.maker, self.style, self.theta_air):
+        for combo in (self.maker, self.style_box, self.theta_air):
             combo.currentIndexChanged.connect(self.refresh)
         self.speed.valueChanged.connect(self.refresh)
         for box in (self.either, self.with_model):
@@ -371,7 +371,7 @@ class HeatsinkLibraryDialog(QDialog):
             return lo.si_or_none(), hi.si_or_none()
         return LibraryFilter(
             text=self.search.text(), manufacturer=str(self.maker.currentData() or ""),
-            style=str(self.style.currentData() or ""), length=pair("length"),
+            style=str(self.style_box.currentData() or ""), length=pair("length"),
             width=pair("width"), height=pair("height"), either_way=self.either.isChecked(),
             theta_max=self.theta_max.si_or_none(),
             speed_m_s=self.speed.value() if self.theta_air.currentData() else None,
@@ -380,7 +380,7 @@ class HeatsinkLibraryDialog(QDialog):
     def clear_filters(self) -> None:
         self.search.clear()
         self.maker.setCurrentIndex(0)
-        self.style.setCurrentIndex(0)
+        self.style_box.setCurrentIndex(0)
         for lo, hi in self.ranges.values():
             lo.set_si(None)
             hi.set_si(None)
@@ -407,8 +407,13 @@ class HeatsinkLibraryDialog(QDialog):
     def shown(self) -> list[str]:
         """The library names in the table, in the order shown (not those the
         header's filters hide)."""
-        return [self.table.item(r, 0).data(_NAME_ROLE) for r in range(self.table.rowCount())
+        return [self._name_at(r) for r in range(self.table.rowCount())
                 if not self.table.isRowHidden(r)]
+
+    def _name_at(self, r: int) -> str:
+        """The library name of table row *r* ("" if it has no cell)."""
+        it = self.table.item(r, 0)
+        return str(it.data(_NAME_ROLE)) if it is not None else ""
 
     def refresh(self, *_a) -> None:
         f = self.filter()
@@ -438,8 +443,9 @@ class HeatsinkLibraryDialog(QDialog):
                     it.setData(Qt.ItemDataRole.UserRole, float(value))
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight
                                         | Qt.AlignmentFlag.AlignVCenter)
+                if c == 0:
+                    it.setData(_NAME_ROLE, e.name)
                 t.setItem(r, c, it)
-            t.item(r, 0).setData(_NAME_ROLE, e.name)
         t.blockSignals(False)
         t.setSortingEnabled(True)
         self._hide_rows(keep)
@@ -467,9 +473,10 @@ class HeatsinkLibraryDialog(QDialog):
 
     def select(self, name: str) -> bool:
         for r in range(self.table.rowCount()):
-            if self.table.item(r, 0).data(_NAME_ROLE) == name and not self.table.isRowHidden(r):
+            it = self.table.item(r, 0)
+            if it is not None and it.data(_NAME_ROLE) == name and not self.table.isRowHidden(r):
                 self.table.selectRow(r)
-                self.table.scrollToItem(self.table.item(r, 0))
+                self.table.scrollToItem(it)
                 return True
         return False
 
@@ -500,7 +507,7 @@ class HeatsinkLibraryDialog(QDialog):
         if st:
             self.search.setText(st["text"])
             self.maker.setCurrentIndex(max(self.maker.findData(st["maker"]), 0))
-            self.style.setCurrentIndex(max(self.style.findData(st["style"]), 0))
+            self.style_box.setCurrentIndex(max(self.style_box.findData(st["style"]), 0))
             for col, (excluded, lo, hi) in st.get("columns", {}).items():
                 self.col_filter.set_state(col, excluded=excluded, lo=lo, hi=hi)
             self.resize(st["size"])
@@ -520,7 +527,7 @@ class HeatsinkLibraryDialog(QDialog):
     def done(self, result: int) -> None:
         head = self.table.horizontalHeader()
         _last.update(text=self.search.text(), maker=self.maker.currentData(),
-                     style=self.style.currentData(), size=self.size(),
+                     style=self.style_box.currentData(), size=self.size(),
                      sort=head.sortIndicatorSection(), order=head.sortIndicatorOrder(),
                      columns={c: (set(s.excluded), s.lo, s.hi)
                               for c, s in self.col_filter._states.items() if s.active()})

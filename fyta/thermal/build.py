@@ -1161,6 +1161,106 @@ def _sink_height(parts: list[ResolvedPart], des: str) -> float:
     return float(rp.heatsink.height_mm) if rp is not None and rp.heatsink is not None else 0.0
 
 
+@dataclass
+class SinkSpot:
+    """Where a part's heatsink goes: the part, its mounting layer (stack
+    index), its pads and body there, the other parts a shared sink sits on
+    (with their bodies) and the sink placed (:class:`fyta.heatsinks.SinkPlacement`)."""
+    rp: ResolvedPart
+    li: int
+    pad_geom: BaseGeometry
+    body: BaseGeometry
+    others: list[tuple[ResolvedPart, BaseGeometry]]
+    place: Any
+
+
+def sink_spots(board, parts: list[ResolvedPart], layer_ids: list[int],
+               bodies: Mapping[str, BodyShape] | None, skipped: list[str],
+               cache: dict | None = None) -> list[SinkSpot]:
+    """Each fitted part's heatsink placed on the board: centred on the
+    part's body (or on the bodies of all the parts a shared sink covers),
+    its base on the tallest of them (case mount) or on the board. Sinks
+    that cannot be placed are left out, with the reason added to *skipped*.
+    The model build and the picture before a run both place sinks here, so
+    they agree. *cache* (kept by the caller) holds placements by what they
+    are made from, so an unchanged sink is not made again."""
+    from fyta import heatsinks as hsm
+
+    comps = board.extract.pcb_components
+    comp_index = {c.designator: i for i, c in enumerate(comps)}
+    by_des = {p.designator: p for p in parts}
+    n_l = len(layer_ids)
+    out: list[SinkSpot] = []
+    used = set()
+    for rp in parts:
+        hs = rp.heatsink
+        if hs is None or not rp.fitted or rp.excluded:
+            continue
+        probs = hs.problems()
+        if probs:
+            skipped.append(f"{rp.designator} ({'; '.join(probs)})")
+            continue
+        ci = comp_index.get(rp.designator)
+        if ci is None or not n_l:
+            skipped.append(f"{rp.designator} (not on the board)")
+            continue
+        comp = comps[ci]
+        li = _mount_index(rp.side, n_l)
+        bottom = li != 0
+        pad_geom, body, _ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        shape = (bodies or {}).get(rp.designator)
+        # The other parts a shared sink sits on, on the same side.
+        others = []
+        for des in hs.mount == hsm.MOUNT_CASE and hs.also_on or []:
+            orp, oci = by_des.get(des), comp_index.get(des)
+            if orp is None or oci is None or not orp.fitted or orp.excluded:
+                skipped.append(f"{rp.designator}'s sink on {des} (not on the board)")
+                continue
+            if _mount_index(orp.side, n_l) != li:
+                skipped.append(f"{rp.designator}'s sink on {des} (other side)")
+                continue
+            _p, obody, _e = part_shapes(board, oci, layer_ids[li], orp.body_mm)
+            others.append((orp, obody))
+        if hs.mount == hsm.MOUNT_CASE:
+            tops = [shape.z_top_mm if shape is not None and shape.height_known
+                    else (rp.body_height_mm or 1.0)]
+            for orp, _ob in others:
+                osh = (bodies or {}).get(orp.designator)
+                tops.append(osh.z_top_mm if osh is not None and osh.height_known
+                            else (orp.body_height_mm or 1.0))
+            z0 = max(tops)
+        else:
+            z0 = 0.0
+        c = (shapely.union_all([body] + [ob for _r, ob in others]).centroid if others
+             else body.centroid)
+        key = (rp.designator, repr(hs), round(c.x, 6), round(c.y, 6),
+               round(comp.rotation_deg, 6), bottom, round(z0, 6))
+        place = cache.get(key) if cache is not None else None
+        if place is None:
+            place = hsm.place_sink(hs, rp.designator, c.x, c.y, comp.rotation_deg, bottom, z0)
+        if cache is not None:
+            cache[key] = place
+            used.add(key)
+        out.append(SinkSpot(rp, li, pad_geom, body, others, place))
+    if cache is not None:
+        # Only what the sinks are now: a dragged part leaves no trail.
+        for k in [k for k in cache if k not in used]:
+            del cache[k]
+    return out
+
+
+def place_sinks(board, parts: list[ResolvedPart],
+                bodies: Mapping[str, BodyShape] | None = None,
+                cache: dict | None = None) -> tuple[dict[str, Any], list[str]]:
+    """The parts' heatsinks placed for drawing before a run, as a run would
+    place them (:func:`sink_spots`): ``(designator -> SinkPlacement, the
+    sinks left out and why)``."""
+    layer_ids = [lay.layer_id for lay in board.stackup.copper]
+    skipped: list[str] = []
+    spots = sink_spots(board, parts, layer_ids, bodies, skipped, cache)
+    return {s.rp.designator: s.place for s in spots}, skipped
+
+
 def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
            settings: ThermalSettings, model_bodies: dict[str, PartBody], two_r: set[str],
            top_open: np.ndarray, bottom_open: np.ndarray,
@@ -1170,10 +1270,6 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
     from fyta.thermal.convection import pressure_ratio
     from fyta.thermal.fem import SinkLink
 
-    comps = board.extract.pcb_components
-    comp_index = {c.designator: i for i, c in enumerate(comps)}
-    by_des = {p.designator: p for p in parts}
-    n_l = len(layer_ids)
     out: list[SinkNode] = []
     forced = settings.h_mode == "forced"
 
@@ -1200,48 +1296,11 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
                     + hsm.spreading_resistance(contact, base_a, hs.base_mm, k, g_air))
         return link_fn
 
-    for rp in parts:
+    for spot in sink_spots(board, parts, layer_ids, bodies, info.sinks_skipped):
+        rp, li, pad_geom, body, others, place = (spot.rp, spot.li, spot.pad_geom, spot.body,
+                                                 spot.others, spot.place)
         hs = rp.heatsink
-        if hs is None or not rp.fitted or rp.excluded:
-            continue
-        probs = hs.problems()
-        if probs:
-            info.sinks_skipped.append(f"{rp.designator} ({'; '.join(probs)})")
-            continue
-        ci = comp_index.get(rp.designator)
-        if ci is None:
-            info.sinks_skipped.append(f"{rp.designator} (not on the board)")
-            continue
-        comp = comps[ci]
-        li = _mount_index(rp.side, n_l)
-        bottom = li != 0
-        pad_geom, body, _ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
-        shape = (bodies or {}).get(rp.designator)
-        # The other parts a shared sink sits on, on the same side.
-        others = []
-        for des in hs.mount == hsm.MOUNT_CASE and hs.also_on or []:
-            orp, oci = by_des.get(des), comp_index.get(des)
-            if orp is None or oci is None or not orp.fitted or orp.excluded:
-                info.sinks_skipped.append(f"{rp.designator}'s sink on {des} (not on the board)")
-                continue
-            if _mount_index(orp.side, n_l) != li:
-                info.sinks_skipped.append(f"{rp.designator}'s sink on {des} (other side)")
-                continue
-            _p, obody, _e = part_shapes(board, oci, layer_ids[li], orp.body_mm)
-            others.append((orp, obody))
-        if hs.mount == hsm.MOUNT_CASE:
-            tops = [shape.z_top_mm if shape is not None and shape.height_known
-                    else (rp.body_height_mm or 1.0)]
-            for orp, _ob in others:
-                osh = (bodies or {}).get(orp.designator)
-                tops.append(osh.z_top_mm if osh is not None and osh.height_known
-                            else (orp.body_height_mm or 1.0))
-            z0 = max(tops)
-        else:
-            z0 = 0.0
-        c = (shapely.union_all([body] + [ob for _r, ob in others]).centroid if others
-             else body.centroid)
-        place = hsm.place_sink(hs, rp.designator, c.x, c.y, comp.rotation_deg, bottom, z0)
+        assert hs is not None
         info.sink_places[rp.designator] = place
         speed = settings.top_speed_m_s if li == 0 else settings.bottom_speed_m_s
         air = hsm.AirState(speed_m_s=speed, forced=forced,

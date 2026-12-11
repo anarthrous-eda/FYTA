@@ -287,6 +287,8 @@ class FytaWindow(TitledWindow):
         self._report_job = None
         #: fyta.bodies.preview_bodies' cache: the parts' bodies drawn before a run.
         self._preview_body_cache: dict = {}
+        #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
+        self._preview_sink_cache: dict = {}
 
         from fyta import log_buffer
         log_buffer.install()
@@ -1525,6 +1527,7 @@ class FytaWindow(TitledWindow):
         self.analysis = None
         self._shown = None
         self._preview_body_cache = {}
+        self._preview_sink_cache = {}
         self._set_change_mode_offered(False)
         self._stale = False
         self._refresh_title()
@@ -2235,25 +2238,39 @@ class FytaWindow(TitledWindow):
 
     def _update_preview_bodies(self, redraw: bool = True) -> None:
         """Before a run, the parts' bodies for the 3D view (grey): read only
-        while they would be drawn, and again only for parts that changed."""
+        while they would be drawn, and again only for parts that changed;
+        and their heatsinks, placed as a run would place them, in 2D and 3D."""
         a, _parts = self._shown_analysis()
-        if (self.board is None or a is not None or not self.view.three_d
-                or not self.view.show_bodies):
+        if self.board is None or a is not None:
             self.view.set_preview_bodies({}, redraw)
             return
-        from fyta.bodies import preview_bodies
-        project_dir = (Path(self.project.design_path).parent
-                       if self.project is not None and self.project.design_path else None)
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            bodies = preview_bodies(self.board, self.parts, self._preview_body_cache,
-                                    project_dir=project_dir)
-        except Exception:  # noqa: BLE001 - a picture, not a result
-            log.exception("Part bodies for the 3D view")
-            bodies = {}
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.view.set_preview_bodies(bodies, redraw)
+        bodies: dict = {}
+        if self.view.three_d and self.view.show_bodies:
+            from fyta.bodies import preview_bodies
+            project_dir = (Path(self.project.design_path).parent
+                           if self.project is not None and self.project.design_path else None)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                bodies = preview_bodies(self.board, self.parts, self._preview_body_cache,
+                                        project_dir=project_dir)
+            except Exception:  # noqa: BLE001 - a picture, not a result
+                log.exception("Part bodies for the 3D view")
+                bodies = {}
+            finally:
+                QApplication.restoreOverrideCursor()
+        sinks: dict = {}
+        if any(p.heatsink is not None for p in self.parts):
+            from fyta.thermal.build import place_sinks
+            try:
+                # The bodies' heights set a case-mounted sink's base; without
+                # them (2D) the parts' entered heights do, as in a run without.
+                sinks, _skipped = place_sinks(self.board, self.parts,
+                                              {d: b for d, (b, _bot) in bodies.items()},
+                                              self._preview_sink_cache)
+            except Exception:  # noqa: BLE001 - a picture, not a result
+                log.exception("Heatsinks before a run")
+                sinks = {}
+        self.view.set_preview_bodies(bodies, redraw, sinks=sinks)
 
     # --- what the board shows: the design or a scenario ---------------------------------
 

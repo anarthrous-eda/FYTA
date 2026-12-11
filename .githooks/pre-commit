@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run CI's lint and type check before every commit (both take about a second),
+# so a commit that would fail them is stopped here rather than on GitHub.
+# Enabled once per clone with:  git config core.hooksPath .githooks
+
+echo "== Lint (ruff) =="
+uv run ruff check . || { echo "Commit stopped: ruff found problems (above)."; exit 1; }
+
+echo "== Type check (ty) =="
+uv run ty check || { echo "Commit stopped: ty found problems (above)."; exit 1; }

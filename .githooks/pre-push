@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run CI's test suite before every push (it takes a few minutes, so it runs
+# here rather than on each commit).
+# Enabled once per clone with:  git config core.hooksPath .githooks
+
+echo "== Test (pytest) =="
+uv run pytest -q || { echo "Push stopped: tests failed (above)."; exit 1; }
