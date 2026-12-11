@@ -172,7 +172,7 @@ only: its part number, position, power, package, θ values, Tj max, body and hea
 Its <i>Edit</i> button (or <kbd>E</kbd>, or the pencil button) enters editor mode with the
 part selected and its values ready to change; leaving editor mode shows it read only again.
 Clicking bare board or <kbd>Esc</kbd> closes it.</p>
-<p><b>Find a part</b> (<kbd>Ctrl+F</kbd>, or View &gt; Find Part…; on the Board tab, in
+<p><b>Find a part</b> (<kbd>Ctrl+F</kbd>, or View &gt; Find part…; on the Board tab, in
 editor mode or out of it): type a designator or a part number in the bar that opens
 above the board and press <kbd>Enter</kbd>. The part found is selected exactly as if you
 had clicked it: highlighted with its details shown, or in editor mode made the selection,
@@ -187,7 +187,7 @@ before R10. Letter case does not matter. <b>*</b> stands for any run of characte
 (<i>U1*</i>); commas separate several (<i>R1, R5, C3</i>). <i>Zoom to</i> also frames the
 part found; it is remembered, and greyed in the 3D view, where Find selects without
 moving the camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</p>
-<p><i>View &gt; Board Origin</i> marks the board origin (0 mm, 0 mm), the design's user
+<p><i>View &gt; Board origin</i> marks the board origin (0 mm, 0 mm), the design's user
 origin that every coordinate shown is measured from, with a circle and cross. It is
 remembered for the next launch.</p>
 <p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
@@ -381,8 +381,31 @@ ratings (docs/validation.md) the plate-fin model came within 8 % ducted and with
 in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
 some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
 use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
-<p>The <b>library</b> holds manufacturers' rated sinks with their sources; pick one to fill
-the dialog. <b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
+<p>The <b>library</b> holds manufacturers' rated sinks with their sources. <i>Browse
+Library…</i> opens it as a table you can sort on any column and narrow by a word (a part
+number, maker, style or the package it is made for; * and ? are wildcards), by
+manufacturer and style, by length,
+width and height (<i>Either way round</i> also finds a sink that fits turned 90°), and by
+the most θSA you can accept, in still air or at an air speed (from each sink's curve; it
+starts at the Conditions tab's speed). <i>Near the part's size</i> fills the size limits
+from the part the sink is for. Each column's header also has a funnel, as in the Parts
+tab: click it (or right-click the header) to keep only some of that column's values, or a
+range of its numbers; <i>Clear Filters</i> clears these as well. The pane beside the table
+sketches the picked sink and
+gives its rating, where the figures came from, and links to its data sheet and 3D model
+where its maker publishes them. <i>Use This Heatsink</i> (or a double-click) fills the
+dialog; what you then change is yours. Each entry's note says what its maker leaves
+unstated (a rating's test condition, for one); the dialog repeats it under the preview.
+A sink rated only in moving air has no still-air figure: used in still air it is
+over-credited, and the Checklist says so.</p>
+<p><b>3D models.</b> The library does not hold the makers' STEP models (they are theirs to
+give out); where a maker publishes one, the dialog's <i>Get the maker's STEP model</i>
+opens it, and you choose the saved file as the sink's <i>Model</i>. Makers draw their models
+about any origin with any axis up, so FYTA <b>fits</b> a chosen model to the sink: stood on
+its base, centred, its longer side along the sink's. It goes by the size entered, so pick
+the library sink (or enter the size) first; <i>Fit Model to Sink</i> does it again. The
+model is for drawing only: the rating is what is solved.</p>
+<p><b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
 sink's model. <b>Also on</b> lists other parts the same sink sits on (a bar along a row of
 TO-220s), each joined through its own interface. The interface can come from the library
 of materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base

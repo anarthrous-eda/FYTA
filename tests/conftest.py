@@ -2,7 +2,9 @@
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 from __future__ import annotations
 
+import gc
 import os
+import sys
 
 # As fyta/__init__.py: one OpenBLAS thread (set before anything imports numpy).
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -16,6 +18,34 @@ from fyta.board import Board, load_board  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 SANDBOX = REPO / "ExampleDesigns" / "Sandbox" / "Sandbox.PrjPcb"
 KICAD_SANDBOX = REPO / "ExampleDesigns" / "KiCad_Sandbox" / "KiCad_Sandbox.kicad_pcb"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _delete_qt_windows_at_end():
+    """Delete every window the tests left behind while Qt is still running.
+
+    Closing a window only hides it, so a run ends with every window and
+    dialog the tests made still alive (over a thousand widgets). Left to the
+    interpreter's shutdown they are destroyed in no set order, around the
+    QApplication's own teardown, and now and then that crashes the process
+    after the last test has passed: pytest reports success, the exit code is
+    not 0. Deleted here (deleteLater, not close: no Unsaved Changes box can
+    open once the tests' dialog patches are gone) the shutdown has nothing
+    of Qt's left to destroy."""
+    yield
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    for w in app.topLevelWidgets():
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    gc.collect()
 
 
 @pytest.fixture(scope="session")

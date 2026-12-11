@@ -223,18 +223,83 @@ def test_shared_sink_takes_heat_from_both_parts():
 
 def test_libraries_are_sourced():
     lib = hsm.library()
-    assert len(lib) >= 9
+    assert len(lib) >= 200
+    makers = {e.manufacturer for e in hsm.library_entries()}
+    assert {"MyHeatSinks", "Boyd", "Wakefield Thermal"} <= makers
+    from fyta.thermal import materials as mt
+    known_materials, known_finishes = set(mt.conductors()), set(mt.emissivities())
     for name, e in lib.items():
         assert e["source"].strip(), name
         hs = hsm.from_library(name)
         assert hs is not None and not hs.problems(), name
         assert hs.library == name and hs.kind == hsm.KIND_RATED
+        assert hs.material in known_materials and hs.finish in known_finishes, name
+        assert min(hs.length_mm, hs.width_mm, hs.height_mm) > 0, name
+        # A curve runs slowest first, each point no worse than the one before
+        # and none worse than still air.
+        speeds = [p[0] for p in hs.curve]
+        assert speeds == sorted(speeds) and all(sp > 0 for sp in speeds), name
+        if hs.theta_sa is not None and hs.curve:
+            assert hs.curve[0][1] <= hs.theta_sa, name
+        for key in ("datasheet", "product_url", "model_url"):
+            assert str(e.get(key, "https://")).startswith("https://"), (name, key)
+    # A maker's table, row for row (Boyd's tape-on BGA sinks; Wakefield's 900 Series).
+    hs = hsm.from_library("Boyd 374324B00035G")
+    assert (hs.length_mm, hs.width_mm, hs.height_mm) == (27.0, 27.0, 10.0)
+    assert hs.theta_sa == 30.6 and hs.curve == [[1.0, 9.35]]
+    hs = hsm.from_library("Wakefield 910-40-2-15-2-B-0")
+    assert hs.theta_sa == 8.71 and hs.height_mm == 14.6
+    assert hs.curve == [[1.016, 2.64], [2.032, 1.65], [3.048, 1.18]]
+    by = {x.name: x for x in hsm.library_entries()}
+    assert by["Wakefield 902-21-1-18-2-B-0"].model_url.endswith(
+        "/Models/Elliptical/902-21-1-18-X-B-0.STEP")
+    assert by["Wakefield 902-21-1-18-2-B-0"].style == "elliptical fin"
+    assert by["Boyd 374324B00035G"].fits == "BGA 27 x 27 mm, plastic"
+    assert "no test condition" in lib["Wakefield 902-21-1-18-2-B-0"]["note"]
     hs = hsm.from_library("MyHeatSinks S819-220-18-100")
     assert hs.theta_sa == 2.98 and hs.curve[0] == [1.0, 0.43] and hs.fin_count == 30
     # Drawn with its fins: more than the base and one block.
     assert len(hsm.local_triangles(hs)) > 2 * 36
     for name, e in hsm.interfaces().items():
         assert e["source"].strip() and e["r_k_cm2_w"] > 0, name
+
+
+def test_library_entries_and_filter():
+    from fyta.heatsinks import LibraryFilter
+    entries = hsm.library_entries()
+    assert [e.name for e in entries] == list(hsm.library())
+    by = {e.name: e for e in entries}
+    e = by["MyHeatSinks S819-220-18-100"]
+    assert (e.manufacturer, e.part_number, e.style) == ("MyHeatSinks", "S819-220-18-100",
+                                                        "plate fin")
+    # The rating in still air, on the curve, and held at the curve's ends.
+    assert e.theta_at(None) == 2.98
+    assert e.theta_at(1.5) == pytest.approx(0.375) and e.theta_at(9.0) == 0.26
+    # Every entry is one of its maker's, and has a part number.
+    assert all(x.manufacturer and x.part_number for x in entries)
+
+    def names(**kw) -> set[str]:
+        f = LibraryFilter(**kw)
+        return {x.name for x in entries if f.matches(x)}
+
+    everything = names()
+    assert everything == set(by)
+    assert names(manufacturer="MyHeatSinks") >= {e.name}
+    assert names(manufacturer="Nobody") == set()
+    # Words must all be found; wildcards; case ignored.
+    assert e.name in names(text="s819 220") and e.name not in names(text="s819 nothing")
+    assert names(text="S819-220-18-?00") == {n for n in by if n.startswith(
+        "MyHeatSinks S819-220-18-")}
+    # 100 long by 220 wide: found as it is, and turned when either way round.
+    assert e.name in names(length=(90, 110), width=(200, 230))
+    assert e.name in names(length=(200, 230), width=(90, 110))
+    assert e.name not in names(length=(200, 230), width=(90, 110), either_way=False)
+    assert e.name not in names(height=(None, 10)) and e.name in names(height=(18, 18))
+    # A rating limit: in still air, and in moving air from the curve.
+    assert e.name in names(theta_max=3.0) and e.name not in names(theta_max=2.5)
+    assert e.name in names(theta_max=0.5, speed_m_s=1.0)
+    assert e.name not in names(theta_max=0.3, speed_m_s=1.0)
+    assert all(by[n].heatsink.curve for n in names(theta_max=1e9, speed_m_s=2.0))
 
 
 def test_interface_area_resistance_and_base_k():
@@ -300,6 +365,50 @@ def test_sink_shape_from_step(tmp_path):
     assert pins.kind == hsm.KIND_PIN and (pins.pins_x, pins.pins_y) == (3, 2)
 
 
+def test_step_model_fitted_to_the_sink(tmp_path):
+    """A maker's model drawn about its own origin with y up and the fins
+    pointing down it: stood on its base, centred, its long side along the
+    sink's length."""
+    from fyta.bodies import _apply, _model_matrix, _read
+    gen = _gen()
+    # 30 long (z) x 20 wide (x) x 15 high (y), the base at the top of y,
+    # 5 fins hanging from it; all moved away from the origin.
+    ox, oy, oz = 40.0, -7.0, 100.0
+    solids = [gen._box(ox, oy + 12, oz, ox + 20, oy + 15, oz + 30)]
+    for k in range(5):
+        x0 = ox + k * (20 - 1.5) / 4
+        solids.append(gen._box(x0, oy, oz, x0 + 1.5, oy + 12, oz + 30))
+    f = tmp_path / "maker.step"
+    f.write_text(gen._part_file("maker", solids), encoding="ascii", newline="\n")
+    hs = Heatsink(kind=hsm.KIND_PLATE, length_mm=30, width_mm=20, height_mm=15, base_mm=3,
+                  fin_count=5, fin_thickness_mm=1.5)
+    fit = hsm.fit_step(f, hs)
+    assert fit.size_mm == pytest.approx((30, 20, 15)) and not fit.notes
+    xyz, tris = _read(f)
+    placed = _apply(_model_matrix(tuple(fit.offset), tuple(fit.rotate)), xyz)
+    assert placed.min(axis=0) == pytest.approx([-15, -10, 0], abs=1e-3)
+    assert placed.max(axis=0) == pytest.approx([15, 10, 15], abs=1e-3)
+    # Base down: the lowest 3 mm is the whole footprint, the top is fins.
+    low = hsm._section(placed, tris, 1.5)
+    high = hsm._section(placed, tris, 10.0)
+    assert sum(p.area for p in low) == pytest.approx(600, rel=1e-3)
+    assert sum(p.area for p in high) == pytest.approx(5 * 1.5 * 30, rel=1e-3)
+    # The fitted model reads as the sink it is, and is drawn in its place.
+    hs.step_model, hs.step_rotate, hs.step_offset = str(f), fit.rotate, fit.offset
+    back = Heatsink.from_dict(hs.to_dict())
+    assert back.step_rotate == fit.rotate and back.step_offset == fit.offset
+    place = hsm.place_sink(back, "U1", 50.0, 20.0, 0.0, False, 1.0)
+    assert place.source == "STEP model maker.step"
+    assert place.triangles.min(axis=0) == pytest.approx([35, 10, 1], abs=1e-3)
+    assert place.triangles.max(axis=0) == pytest.approx([65, 30, 16], abs=1e-3)
+    # A sink entered at another size: fitted all the same, and it says so.
+    other = hsm.fit_step(f, Heatsink(length_mm=30, width_mm=20, height_mm=17))
+    assert other.rotate == fit.rotate and "The model is 30 x 20 x 15 mm" in other.notes[0]
+    # Entered the other way round, the model is turned to match.
+    turned = hsm.fit_step(f, Heatsink(length_mm=20, width_mm=30, height_mm=15))
+    assert turned.size_mm == pytest.approx((20, 30, 15))
+
+
 # --- end to end ---------------------------------------------------------------------
 
 
@@ -336,6 +445,29 @@ def test_end_to_end_box_fan_wakes(d2pak):
                  air_heating=True, air_mixing_mm=1.0, channel_top_mm=10.0)
     assert abs(wakes.result.balance_error_w) < 1e-3
     assert "top" in wakes.result.h_nodes
+
+
+def test_checklist_sink_rated_only_in_moving_air(d2pak):
+    """A curve with no still-air figure: its slowest point stands in for
+    still air, which over-credits the sink, so the Checklist says so."""
+    from fyta.checklist import HIGH, find_gaps
+    from fyta.project_file import ProjectFile
+    board, _shapes = d2pak
+
+    def gaps(sink: Heatsink, **ts):
+        pf = ProjectFile(thermal_settings=ts,
+                         parts={"U1": {"power_w": 1.0, "heatsink": sink.to_dict()}})
+        return {g.id: g for g in find_gaps(board, pf)}
+
+    curve_only = Heatsink(curve=[[1.0, 6.0], [2.0, 4.0]])
+    assert not curve_only.problems()
+    still = gaps(curve_only)
+    assert still["sink-rating-moving-air"].priority == HIGH
+    assert still["sink-rating-moving-air"].items == ("U1",)
+    assert "sink-rating-moving-air" not in gaps(curve_only, h_mode="forced",
+                                                air_speed_m_s=1.0)
+    assert "sink-rating-moving-air" not in gaps(Heatsink(theta_sa=20.0,
+                                                         curve=[[1.0, 6.0], [2.0, 4.0]]))
 
 
 def test_checklist_box_against_the_board(d2pak):

@@ -443,20 +443,10 @@ class FytaWindow(TitledWindow):
         act.triggered.connect(self._quit_app)
         m.addAction(act)
 
+        # View: FYPA's order and labels (fypa/viewer/file_menu.py) - its
+        # display entries, a separator, then Fit and Find - with FYTA's own
+        # entries in the same blocks or in groups of their own below.
         v = mb.addMenu("&View")
-        act = QAction("&Fit Board", self)
-        act.setShortcut("Home")
-        act.triggered.connect(lambda: self.view.viewer.fit_to_data())
-        v.addAction(act)
-        # Find: on the Board tab with a design open (_sync_find_act), so
-        # Ctrl+F does nothing elsewhere.
-        self.find_act = QAction("Fi&nd Part…", self)
-        self.find_act.setShortcut(QKeySequence.StandardKey.Find)
-        self.find_act.setToolTip("Find a part on the board by its designator or part number; "
-                                 "it is selected as if clicked, and zoomed to if asked")
-        self.find_act.triggered.connect(lambda: self.find_bar.open())
-        self.find_act.setEnabled(False)
-        v.addAction(self.find_act)
         self.view3d_act = QAction("&3D View", self)
         self.view3d_act.setCheckable(True)
         self.view3d_act.setToolTip("Every layer stacked and pulled apart (keys 2 / 3; 0 resets)")
@@ -470,24 +460,13 @@ class FytaWindow(TitledWindow):
             "Per layer, Ignoring layers. From 2D, switches to 3D with per-layer relief.")
         self.relief_act.triggered.connect(self._hotkey_toggle_relief)
         v.addAction(self.relief_act)
-        self.relief_axis_act = QAction("Relief Axis [hidden]", self)
+        self.relief_axis_act = QAction("Relief axis [hidden]", self)
         self.relief_axis_act.setToolTip(
             "Ignoring-layers relief: a ruler beside the board reading each height as a "
             "value, from the colour scale's Min to its Max. Remembered.")
         self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
         self.relief_axis_act.setEnabled(False)
         v.addAction(self.relief_axis_act)
-        # FYPA's View > Board origin (fypa/viewer/file_menu.py); the glyph is
-        # applied to the viewer once it exists (_build_ui).
-        from fyta.viewer.prefs import load_show_board_origin
-        self.board_origin_act = QAction(self)
-        self.board_origin_act.setToolTip(
-            "Mark the board origin (0 mm, 0 mm) - the design's user origin, which every "
-            "coordinate shown is measured from - with a circle and cross. Remembered.")
-        self.board_origin_act.triggered.connect(
-            lambda: self._set_show_board_origin(not self.view.viewer.show_board_origin()))
-        self._refresh_board_origin_label(load_show_board_origin())
-        v.addAction(self.board_origin_act)
         self.bodies_act = QAction("Part &Bodies in 3D", self)
         self.bodies_act.setCheckable(True)
         self.bodies_act.setChecked(True)
@@ -503,12 +482,32 @@ class FytaWindow(TitledWindow):
                                     "the air's temperature")
         self.animate_act.toggled.connect(lambda on: self.view.set_animate_air(on))
         v.addAction(self.animate_act)
-        self.editor_act = QAction("&Editor Mode", self)
-        self.editor_act.setCheckable(True)
-        self.editor_act.setShortcut("E")
-        self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
-        self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
-        v.addAction(self.editor_act)
+        # FYPA's View > Board origin, last of the display entries as there;
+        # the glyph is applied to the viewer once it exists (_build_ui).
+        from fyta.viewer.prefs import load_show_board_origin
+        self.board_origin_act = QAction(self)
+        self.board_origin_act.setToolTip(
+            "Mark the board origin (0 mm, 0 mm) - the design's user origin, which every "
+            "coordinate shown is measured from - with a circle and cross. Remembered.")
+        self.board_origin_act.triggered.connect(
+            lambda: self._set_show_board_origin(not self.view.viewer.show_board_origin()))
+        self._refresh_board_origin_label(load_show_board_origin())
+        v.addAction(self.board_origin_act)
+        v.addSeparator()
+        act = QAction("&Fit to board", self)
+        act.setShortcut("Home")
+        act.triggered.connect(lambda: self.view.viewer.fit_to_data())
+        v.addAction(act)
+        # Find: on the Board tab with a design open (_sync_find_act), so
+        # Ctrl+F does nothing elsewhere.
+        self.find_act = QAction("Fi&nd part…", self)
+        self.find_act.setShortcut(QKeySequence.StandardKey.Find)
+        self.find_act.setToolTip("Find a part on the board by its designator or part number; "
+                                 "it is selected as if clicked, and zoomed to if asked")
+        self.find_act.triggered.connect(lambda: self.find_bar.open())
+        self.find_act.setEnabled(False)
+        v.addAction(self.find_act)
+        v.addSeparator()
         act = QAction("&Reset 3D View", self)
         act.setShortcut("0")
         act.triggered.connect(lambda: self.view.viewer.reset_3d_view()
@@ -539,6 +538,7 @@ class FytaWindow(TitledWindow):
             "views read as true elevations. Off: perspective. Remembered.")
         self.ortho_act.toggled.connect(self._on_orthographic)
         v.addAction(self.ortho_act)
+        v.addSeparator()
         self.tooltip_act = QAction("Cursor &Tooltip", self)
         self.tooltip_act.setCheckable(True)
         self.tooltip_act.setChecked(False)
@@ -549,6 +549,12 @@ class FytaWindow(TitledWindow):
         act.setShortcut("B")
         act.triggered.connect(self._toggle_sidebar)
         v.addAction(act)
+        self.editor_act = QAction("&Editor Mode", self)
+        self.editor_act.setCheckable(True)
+        self.editor_act.setShortcut("E")
+        self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
+        self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
+        v.addAction(self.editor_act)
 
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
@@ -2544,8 +2550,8 @@ class FytaWindow(TitledWindow):
         self.relief_height_slider.setVisible(mode != 0)
         self.relief_axis_box.setVisible(mode == 2)
         self.relief_act.setText(f"Relief View [{('off', 'per layer', 'ignoring layers')[mode]}] (Z)")
-        self.relief_axis_act.setText("Relief Axis [shown]" if self.relief_axis_box.isChecked()
-                                     else "Relief Axis [hidden]")
+        self.relief_axis_act.setText("Relief axis [shown]" if self.relief_axis_box.isChecked()
+                                     else "Relief axis [hidden]")
         self.relief_axis_act.setEnabled(mode == 2)
 
     def _on_relief_mode(self, index: int) -> None:
@@ -2573,7 +2579,7 @@ class FytaWindow(TitledWindow):
 
     def _refresh_board_origin_label(self, on: bool) -> None:
         self.board_origin_act.setText(
-            "Board Origin (0, 0) [shown]" if on else "Board Origin (0, 0) [hidden]")
+            "Board origin (0, 0) [shown]" if on else "Board origin (0, 0) [hidden]")
 
     def _show_standard_view(self, name: str) -> None:
         """View > Standard 3D Views: switch to 3D if needed, then turn the
@@ -2589,7 +2595,7 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_projection("orthographic" if on else "perspective")
 
     def _set_show_board_origin(self, on: bool) -> None:
-        """View > Board Origin: persist and apply the origin glyph."""
+        """View > Board origin: persist and apply the origin glyph."""
         from fyta.viewer.prefs import save_show_board_origin
         on = bool(on)
         save_show_board_origin(on)

@@ -148,6 +148,8 @@ fyta/
   enclosure.py          the board in a box: the box's air from the power and walls
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
+                        each entry sourced; makers' STEP models are linked
+                        (model_url), never copied in: their terms do not allow it
   project_file.py       <design>.fyta beside the design (setup, never results); for
                         an imported Gerber set the .fyta is the design; a version
                         saved anywhere (Save Project As) names its design

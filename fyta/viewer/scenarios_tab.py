@@ -467,7 +467,7 @@ class ScenariosTab(QWidget):
     def _edit_sink(self) -> None:
         from fyta.heatsinks import Heatsink
         from fyta.parts import PartSetup
-        from fyta.viewer.heatsink_dialog import HeatsinkDialog
+        from fyta.viewer.heatsink_dialog import HeatsinkDialog, part_size
         des = self.sink_part.currentText()
         s = self.current()
         if s is None or not des:
@@ -478,7 +478,7 @@ class ScenariosTab(QWidget):
         current = Heatsink.from_dict(raw) if raw else None
         base = ThermalSettings.from_dict({**(self.main.project.thermal_settings
                                              if self.main.project else {}), **s.conditions})
-        dlg = HeatsinkDialog(des, current, base, self)
+        dlg = HeatsinkDialog(des, current, base, self, part_size=part_size(self.main, des))
         if dlg.exec():
             self._set_sink(des, {"kind": "none"} if dlg.removed else dlg.heatsink().to_dict())
 

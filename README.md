@@ -67,9 +67,10 @@ much margin each part's junction has, in still or moving air.
   wakes behind tall parts.
 - **Seeing the air**: air temperature and convection coefficient views, flow arrows, the
   air's paths, duct walls and animated particles.
-- **More heatsinks**: a library of manufacturers' rated sinks and of interface
-  materials, sinks shared by several parts, sinks read from their STEP model, heat-pipe
-  bases.
+- **More heatsinks**: a library of over 200 manufacturers' rated sinks (each with its
+  source) that you browse by maker, style, size and rating, and of interface materials;
+  a maker's STEP model fitted to the sink for drawing; sinks shared by several parts,
+  sinks read from their STEP model, heat-pipe bases.
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
   the copper under them, move them, and give any part a STEP model.
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files

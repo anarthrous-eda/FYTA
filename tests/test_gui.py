@@ -417,20 +417,35 @@ def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
 
 
 def test_board_origin_menu(window):
-    """View > Board Origin (FYPA's): off by default, toggles the glyph at
+    """View > Board origin (FYPA's): off by default, toggles the glyph at
     (0 mm, 0 mm), says its state and is remembered."""
     from fyta.viewer.prefs import load_show_board_origin
     w, gl, act = window, window.view.viewer, window.board_origin_act
     assert not gl.show_board_origin() and not load_show_board_origin()
-    assert act.text() == "Board Origin (0, 0) [hidden]"
+    assert act.text() == "Board origin (0, 0) [hidden]"
     act.trigger()
     assert gl.show_board_origin() and load_show_board_origin()
-    assert act.text() == "Board Origin (0, 0) [shown]"
+    assert act.text() == "Board origin (0, 0) [shown]"
     w.view3d_act.setChecked(False)
     gl.grabFramebuffer()                    # paints the glyph without error
     act.trigger()
     assert not gl.show_board_origin() and not load_show_board_origin()
-    assert act.text() == "Board Origin (0, 0) [hidden]"
+    assert act.text() == "Board origin (0, 0) [hidden]"
+
+
+def test_view_menu_order(window):
+    """The View menu follows FYPA's: its display entries, a separator, then
+    Fit and Find; FYTA's camera and window entries in groups below."""
+    from PySide6.QtWidgets import QMenu
+    menu = next(m for m in window.menuBar().findChildren(QMenu) if m.title() == "&View")
+    texts = ["---" if a.isSeparator() else a.text().split(" [")[0].replace("&", "")
+             for a in menu.actions()]
+    assert texts == [
+        "3D View", "Relief View", "Relief axis", "Part Bodies in 3D", "Animate Air Flow",
+        "Board origin (0, 0)", "---",
+        "Fit to board", "Find part…", "---",
+        "Reset 3D View", "Standard 3D Views", "Orthographic 3D", "---",
+        "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode"]
 
 
 def _wait_view_animation(gl, timeout_ms: int = 3000) -> None:
@@ -1866,10 +1881,97 @@ def test_coefficient_view_contacts_particles_and_box(window):
     w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
     # The sink dialog's library and interface pickers.
     dlg = HeatsinkDialog("U1", None)
-    dlg._on_library(dlg.lib.findData("MyHeatSinks S819-220-18-100"))
+    assert dlg.use_library("MyHeatSinks S819-220-18-100") and not dlg.use_library("no such")
+    assert dlg.lib_label.text() == "MyHeatSinks S819-220-18-100" == dlg.label.text()
     hs = dlg.heatsink()
     assert hs.library == "MyHeatSinks S819-220-18-100" and hs.theta_sa == 2.98
     assert hs.curve[0] == [1.0, 0.43] and hs.length_mm == 100
+    # The library browser: filters narrow the table, columns sort by value,
+    # and what is picked fills the dialog.
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+
+    from fyta.settings import ThermalSettings
+    from fyta.viewer import heatsink_library as hl
+    hl._last.clear()
+    moving = ThermalSettings(h_mode="forced", air_speed_m_s=4.0)
+    lib = hl.HeatsinkLibraryDialog(moving, dlg, part_size=(100.0, 210.0), part_name="U1")
+    assert lib.speed.value() == 4.0
+    everything = lib.shown()
+    assert set(everything) == set(hsm.library()) and "heatsinks" in lib.count.text()
+    lib.search.setText("s819-220")
+    assert lib.shown() and all("S819-220" in n for n in lib.shown())
+    assert f"of {len(everything)}" in lib.count.text()
+    lib.table.sortByColumn(hl.C_STILL, Qt.SortOrder.AscendingOrder)
+    still = [hsm.from_library(n).theta_sa for n in lib.shown()]
+    assert still == sorted(still) and len(still) == 3
+    lib.table.sortByColumn(hl.C_L, Qt.SortOrder.DescendingOrder)
+    assert [hsm.from_library(n).length_mm for n in lib.shown()] == [300, 200, 100]
+    lib.theta_max.setText("0.1")                     # in moving air (the run is forced)
+    assert lib.theta_air.currentData() and lib.shown() == ["MyHeatSinks S819-220-18-300"]
+    lib.theta_max.setText("0.0001")
+    assert lib.shown() == [] and not lib.use_btn.isEnabled()
+    lib.accept()                                     # nothing picked: stays open
+    assert lib.picked == "" and lib.result() != QDialog.DialogCode.Accepted
+    lib.clear_filters()
+    assert lib.shown() and set(lib.shown()) == set(everything)
+    # The header's column filters, as the Parts tab's: by value and by range.
+    makers = {lib._by_name[n].manufacturer for n in everything} - {"MyHeatSinks"}
+    lib.col_filter.set_state(hl.C_MAKER, excluded=makers)
+    assert lib.shown() and all(n.startswith("MyHeatSinks ") for n in lib.shown())
+    assert f"of {len(everything)}" in lib.count.text()
+    lib.col_filter.set_state(hl.C_L, lo=250.0)
+    assert lib.shown() == ["MyHeatSinks S819-220-18-300"]
+    assert lib.current_name() == "MyHeatSinks S819-220-18-300"
+    lib.col_filter.set_state(hl.C_L, hi=1.0)
+    assert lib.shown() == [] and not lib.use_btn.isEnabled()
+    lib.clear_filters()                              # clears the header's filters too
+    assert not lib.col_filter.is_active() and set(lib.shown()) == set(everything)
+    lib.near_part()                                  # 0.75 - 1.5 x the part's 210 x 100
+    assert lib.ranges["length"][0].si() == pytest.approx(157.5)
+    assert lib.ranges["width"][1].si() == pytest.approx(150.0)
+    assert "MyHeatSinks S819-220-18-100" in lib.shown()
+    assert "MyHeatSinks S811-0880-050" not in lib.shown()
+    assert lib.select("MyHeatSinks S819-220-18-100")
+    assert lib.sketch.triangle_count() > 2 * 12      # its fins, not a block
+    assert "2.98" in lib.details.toPlainText() and "Source" in lib.details.toPlainText()
+    lib.accept()
+    assert lib.picked == "MyHeatSinks S819-220-18-100"
+    # Left as it was for the next opening in the session.
+    again = hl.HeatsinkLibraryDialog(None, dlg, current="MyHeatSinks S811-1900-095")
+    assert again.current_name() == "MyHeatSinks S811-1900-095"
+    assert not again.near_btn.isEnabled()
+    again.reject()
+    hl._last.clear()
+    # The sketch's depth buffer: the nearer surface wins whatever the order.
+    import numpy as np
+    far = [[-1, -1, 0], [1, -1, 0], [0, 1, 0]]
+    img = hl.render(np.array([far, [[-9, -9, -5], [9, -9, -5], [0, 9, -5]]], float), 40, 40)
+    assert img.shape == (40, 40, 4) and img[..., 3].any() and not img[0, 0, 3]
+    # A library sink whose maker publishes a model: the dialog links to it, says
+    # what the library leaves unstated, and fits a chosen model to the sink.
+    assert dlg.model_link.text() == "" and not dlg.fit_btn.isEnabled()
+    assert dlg.use_library("Wakefield 902-21-1-18-2-B-0")
+    assert "902-21-1-18-X-B-0.STEP" in dlg.model_link.text()
+    assert "no test condition" in dlg.preview.text()
+    assert dlg.heatsink().curve[0] == [1.016, 4.95] and not dlg.fit_model()
+    from pathlib import Path
+    model = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
+    dlg.size_l.setValue(10.0)
+    dlg.size_w.setValue(6.0)
+    dlg.size_h.setValue(2.0)
+    dlg.step.setText(str(model))
+    dlg._on_step_edited()
+    assert dlg.fit_btn.isEnabled() and "10 x 6 x 2" in dlg.fit_note.text()
+    fitted = dlg.heatsink()
+    assert fitted.step_model == str(model) and len(fitted.step_offset) == 3
+    reopened = HeatsinkDialog("U1", fitted)
+    assert reopened.heatsink().step_offset == fitted.step_offset
+    assert reopened.heatsink().step_rotate == fitted.step_rotate
+    reopened.close()
+    dlg.step.setText("")
+    dlg._on_step_edited()
+    assert dlg.heatsink().step_offset == [] and dlg.heatsink().step_model is None
     name = next(iter(hsm.interfaces()))
     dlg._on_tim_library(dlg.tim_lib.findData(name))
     assert dlg.heatsink().tim_r_k_cm2_w == hsm.interfaces()[name]["r_k_cm2_w"]

@@ -324,6 +324,17 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                        "still-air rating, so the sink is under-credited.", (JUNCTIONS,),
                        TAB_PARTS, "Enter the data sheet's θSA against air speed.",
                        _few(still_rating)))
+    moving_rating = [p.designator for p in sunk if not forced and p.heatsink.kind == KIND_RATED
+                     and p.heatsink.curve and p.heatsink.theta_sa is None]
+    if moving_rating:
+        out.append(Gap("sink-rating-moving-air", HIGH, "Heatsinks rated only in moving air, "
+                       "used in still air", "They have a curve against air speed but no "
+                       "still-air θSA, so the curve's slowest point is used: the sink is "
+                       "over-credited, often several times over, and the parts will run "
+                       "hotter than shown.", (JUNCTIONS,), TAB_PARTS,
+                       "Enter the sink's still-air θSA (its data sheet's natural-convection "
+                       "figure), describe it by its fins so FYTA computes one, or set the "
+                       "Conditions tab's air to forced.", _few(moving_rating)))
     computed = [p.designator for p in sunk if p.heatsink.kind != KIND_RATED]
     if computed:
         out.append(Gap("sink-computed", LOW, "Heatsinks computed from their shape",
