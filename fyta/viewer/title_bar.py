@@ -167,12 +167,12 @@ class TitledWindow(FramelessMainWindow):
     def menuBar(self) -> QMenuBar:  # noqa: N802 (Qt override)
         return self._title_bar.menu_bar
 
-    def nativeEvent(self, event_type, message):  # noqa: N802 (Qt override)
+    def nativeEvent(self, eventType, message):  # noqa: N802, N803 (Qt override)
         if sys.platform == "win32":
             result = _client_area(int(message))
             if result is not None:
                 return True, result
-        return super().nativeEvent(event_type, message)
+        return super().nativeEvent(eventType, message)
 
     def event(self, e) -> bool:
         # A rebuilt native window (Qt makes a new one when the window flags
