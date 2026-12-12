@@ -240,7 +240,9 @@ no factorisation, and follows the same iterates to the same answer. It is
 kept only when it takes at most a quarter of the free memory
 (`fem.KEEP_FACTOR_SHARE`; 3 GB at a million unknowns), and released when
 another design is shown or the window closes (`fem.release_kept`). Each
-step's matrix is written into one fixed pattern (`fem._Merged`).
+step's matrix is written into one fixed pattern (`fem._Merged`), and the
+conduction matrix is kept with its mesh for the next model made of the same
+numbers (`fem.REUSE_CONDUCTION`; shared, never written to).
 PARDISO runs with parallel METIS reordering and without iterative refinement
 (`fem.PARDISO_IPARM`), which halves each back-substitution. Do not hand
 PARDISO an ordering of your own (`iparm(5) = 1`) with the two-level

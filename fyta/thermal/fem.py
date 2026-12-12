@@ -779,6 +779,12 @@ def release_kept() -> None:
 atexit.register(release_kept)
 
 
+#: Keep the last conduction matrix made on a mesh with the mesh, for a
+#: model on it with the same conduction
+#: (:meth:`ThermalModel.conduction_matrix`).
+REUSE_CONDUCTION = True
+
+
 #: PARDISO's settings (1-based ``iparm`` numbers, as MKL's manual): MKL's
 #: own defaults except the reordering, METIS on all cores (2 = 3), no
 #: iterative refinement after each back-substitution (8 = 0), and the
@@ -1481,35 +1487,21 @@ class ThermalModel:
 
     def conduction_matrix(self) -> sp.csr_matrix:
         """The temperature-independent part: sheets, layer coupling, barrels
-        and the parts' resistors."""
+        and the parts' resistors.
+
+        The last one made on this mesh is kept with it
+        (:data:`REUSE_CONDUCTION`) and handed back when everything it is
+        made from is the same: a run after editing a power or a condition
+        (the mesh itself is then the last run's,
+        :func:`fyta.thermal.build._reused_mesh`). It is shared between the
+        models that get it, and never written to."""
         if self._k is not None:
             return self._k
         m = self.mesh
         n = self.n_unknowns
         nn = m.n_nodes
-        p = m.xy[m.tris]
-        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
-                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
-        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
-                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
-        area = m.tri_area
-        local = ((b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :])
-                 / (4.0 * np.maximum(area, 1e-30))[:, None, None]).reshape(len(area), 9)
         s = self.sheet_conductance()
         rows, cols, vals = [], [], []
-        ri = np.repeat(m.tris, 3, axis=1)
-        ci = np.tile(m.tris, (1, 3))
-        # Every sheet (each copper layer's, each hidden one's) has the same
-        # pattern, the mesh's: it is found once, with where each triangle's
-        # nine entries go in it, and each sheet's values summed into it
-        # directly. The sheets then stack down the diagonal as they are;
-        # assembling them all as loose entries sorted ~20 million of them.
-        sheet = m._cache.get("sheet_pattern")         # the mesh's own: kept with it
-        if sheet is None:
-            sheet = m._cache["sheet_pattern"] = _SheetPattern(ri.ravel(), ci.ravel(), nn)
-        blocks: list[tuple[int, np.ndarray]] = []      # (first unknown, values)
-        for li in range(self.n_layers):
-            blocks.append((li * nn, sheet.values(local * s[li][:, None])))
 
         def couple(a, bb, g):
             a, bb, g = np.atleast_1d(a), np.atleast_1d(bb), np.atleast_1d(g)
@@ -1517,17 +1509,8 @@ class ThermalModel:
             cols.extend((a, bb, bb, a))
             vals.extend((g, g, -g, -g))
 
-        node_a = m.node_area() * 1e-6       # m^2
-        for li in range(self.n_layers - 1):
-            # Through the laminate: straight across, or down a chain of
-            # hidden sheets, each step an equal part of the resistance.
-            inner = self.inner_uids(li)
-            chain = [self.uid(li, np.arange(nn)), *inner, self.uid(li + 1, np.arange(nn))]
-            g = node_a * (len(chain) - 1) / max(self.r_between[li], 1e-12)
-            for a_u, b_u in zip(chain[:-1], chain[1:], strict=True):
-                couple(a_u, b_u, g)
-            for u in inner:
-                blocks.append((int(u[0]), sheet.values(local * self.inner_kt[li])))
+        # What joins single unknowns: the barrels, the two-resistor parts'
+        # nodes and the add-ons' own conduction.
         for br in self.barrels:
             if br.node < 0 or br.area_mm2 <= 0:
                 continue
@@ -1549,11 +1532,71 @@ class ThermalModel:
             rows.extend(r_)
             cols.extend(c_)
             vals.extend(v_)
-        if not rows:                         # one sheet, nothing joined to it
-            rows, cols, vals = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)]
-        rest = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows),
-                                                      np.concatenate(cols))),
-                             shape=(n, n)).tocsr()
+        if rows:
+            single = (np.concatenate(rows).astype(np.int64),
+                      np.concatenate(cols).astype(np.int64),
+                      np.concatenate(vals).astype(np.float64))
+        else:
+            single = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0))
+        # The sheets joined across the laminate: straight across, or down a
+        # chain of hidden sheets, each step an equal part of the resistance
+        # (first unknown of each sheet in the chain, its steps, m^2 K/W).
+        chains: list[tuple[list[int], int, float]] = []
+        inner_sheets: list[tuple[int, float]] = []       # (first unknown, k t)
+        for li in range(self.n_layers - 1):
+            inner = self.inner_uids(li)
+            starts = [li * nn, *(int(u[0]) for u in inner), (li + 1) * nn]
+            chains.append((starts, len(starts) - 1, max(self.r_between[li], 1e-12)))
+            inner_sheets.extend((int(u[0]), float(self.inner_kt[li])) for u in inner)
+
+        key = None
+        if REUSE_CONDUCTION:
+            # Everything the matrix is made from but the mesh it is kept
+            # with: the numbers themselves, not what they were worked out
+            # from, so it cannot be handed back for other numbers.
+            import hashlib
+            h = hashlib.blake2b(digest_size=20)
+            h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
+            for arr in (s, *single):
+                h.update(np.ascontiguousarray(arr))
+            key = h.digest()
+            hit = m._cache.get("conduction")
+            if hit is not None and hit[0] == key:
+                self._k = hit[1]
+                return hit[1]
+
+        p = m.xy[m.tris]
+        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
+                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
+        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
+                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
+        area = m.tri_area
+        local = ((b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :])
+                 / (4.0 * np.maximum(area, 1e-30))[:, None, None]).reshape(len(area), 9)
+        # Every sheet (each copper layer's, each hidden one's) has the same
+        # pattern, the mesh's: it is found once, with where each triangle's
+        # nine entries go in it, and each sheet's values summed into it
+        # directly. The sheets then stack down the diagonal as they are;
+        # assembling them all as loose entries sorted ~20 million of them.
+        sheet = m._cache.get("sheet_pattern")         # the mesh's own: kept with it
+        if sheet is None:
+            sheet = m._cache["sheet_pattern"] = _SheetPattern(
+                np.repeat(m.tris, 3, axis=1).ravel(), np.tile(m.tris, (1, 3)).ravel(), nn)
+        blocks: list[tuple[int, np.ndarray]] = []      # (first unknown, values)
+        for li in range(self.n_layers):
+            blocks.append((li * nn, sheet.values(local * s[li][:, None])))
+        for start, kt in inner_sheets:
+            blocks.append((start, sheet.values(local * kt)))
+        node_a = m.node_area() * 1e-6       # m^2
+        nodes = np.arange(nn)
+        rows, cols, vals = [], [], []
+        for starts, steps, r_m2 in chains:
+            g = node_a * steps / r_m2
+            for a0, b0 in zip(starts[:-1], starts[1:], strict=True):
+                couple(a0 + nodes, b0 + nodes, g)
+        rest = sp.coo_matrix((np.concatenate([*vals, single[2]]),
+                              (np.concatenate([*rows, single[0]]),
+                               np.concatenate([*cols, single[1]]))), shape=(n, n)).tocsr()
         rest.sum_duplicates()
         k_mat = (sheet.stack(blocks, n) + rest).tocsr()
         k_mat.sum_duplicates()
@@ -1562,6 +1605,8 @@ class ThermalModel:
         # and PARDISO wants a symmetric matrix's diagonal stored anyway.
         k_mat = _with_diagonal(k_mat)
         self._k = k_mat
+        if key is not None:
+            m._cache["conduction"] = (key, k_mat, _diagonal_positions(k_mat))
         return k_mat
 
     #: ``pitch_mm[l]``: centre-to-centre distance of copper layers l, l+1,
@@ -1687,7 +1732,9 @@ class ThermalModel:
         nn = m.n_nodes
         n = self.n_unknowns
         k_mat = self.conduction_matrix()
-        merged = _Merged(k_mat, _diagonal_positions(k_mat))
+        made = m._cache.get("conduction")           # with its diagonal's positions
+        merged = _Merged(k_mat, made[2] if made is not None and made[1] is k_mat
+                         else _diagonal_positions(k_mat))
         q = self.heat_vector()
         a_top, a_bot = self.face_areas()
         top_layer, bot_layer = 0, self.n_layers - 1

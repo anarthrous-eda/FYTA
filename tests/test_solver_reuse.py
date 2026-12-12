@@ -170,6 +170,7 @@ def test_the_next_solve_uses_the_kept_factorisation(monkeypatch):
     """A second solve of the same model analyses and factorises nothing, and
     gives the first's answer; so does one after its heat changes, against a
     solve from scratch."""
+    monkeypatch.setattr(fem, "REFACTOR_SHARE", 1e9)     # not by the clock, here
     m = _plate()
     first = m.solve(25.0)
     handle = _kept()
@@ -201,7 +202,9 @@ def test_a_kept_factorisation_far_from_the_matrix_is_made_again(monkeypatch):
     """Coefficients a thousand times the kept factorisation's: it is no
     preconditioner for them, so the matrix is factorised afresh, on the kept
     analysis (the pattern has not changed), and the answer is the plain
-    solve's."""
+    solve's. (The rule weighs measured times; with no allowance, a solve
+    that needs more steps than a fresh factorisation's factorises.)"""
+    monkeypatch.setattr(fem, "REFACTOR_SHARE", 0.0)
     m = _plate()
     for f in (m.top, m.bottom):
         f.h_mode, f.h_fixed, f.radiation = H_FIXED, 2.0, False
@@ -221,7 +224,8 @@ def test_a_kept_factorisation_far_from_the_matrix_is_made_again(monkeypatch):
 
 
 @needs_pardiso
-def test_another_mesh_releases_the_kept_factorisation():
+def test_another_mesh_releases_the_kept_factorisation(monkeypatch):
+    monkeypatch.setattr(fem, "REFACTOR_SHARE", 1e9)
     m = _plate()
     m.solve(25.0)
     old = _kept()
@@ -278,6 +282,44 @@ def test_a_cancelled_solve_keeps_nothing():
     assert _kept() is None
     assert handle is not None and not handle.factorised
     assert m.solve(25.0).converged
+
+
+def _on_same_mesh(m: ThermalModel) -> ThermalModel:
+    """Another model on *m*'s mesh with the same conduction (a second run)."""
+    other = ThermalModel(mesh=m.mesh, layers=list(m.layers), r_between=list(m.r_between),
+                         top=m.top, bottom=m.bottom)
+    other.node_heat_w = m.node_heat_w
+    return other
+
+
+def test_the_conduction_matrix_is_kept_with_its_mesh(monkeypatch):
+    """A second model on the mesh with the same conduction gets the first's
+    matrix; anything it is made from changed, a new one. A solve leaves the
+    shared matrix as it was."""
+    m = _plate()
+    k = m.conduction_matrix()
+    values = k.data.copy()
+    again = _on_same_mesh(m)
+    assert again.conduction_matrix() is k
+    r = again.solve(25.0)
+    assert np.array_equal(k.data, values)
+    monkeypatch.setattr(fem, "KEEP_FACTOR", False)
+    fem.release_kept()
+    assert np.max(np.abs(r.t_nodes - m.solve(25.0).t_nodes)) < 1e-9
+
+    thinner = _on_same_mesh(m)
+    thinner.r_between = [0.5e-3]                       # another laminate
+    k2 = thinner.conduction_matrix()
+    assert k2 is not k and abs(k2 - k).max() > 0
+    thicker = _on_same_mesh(m)
+    thicker.layers = [SheetLayer(lay.name, lay.layer_id, 0.070, K_CU, 0.0) for lay in m.layers]
+    assert thicker.conduction_matrix() is not k2       # another copper weight
+    # Back to the first: made again (one is kept), and equal to it.
+    back = _on_same_mesh(m).conduction_matrix()
+    assert back is not k and np.array_equal(back.data, values)
+
+    monkeypatch.setattr(fem, "REUSE_CONDUCTION", False)
+    assert _on_same_mesh(m).conduction_matrix() is not back
 
 
 def test_free_memory_reads_as_a_positive_number_or_none():
