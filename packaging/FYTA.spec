@@ -139,6 +139,10 @@ a = Analysis(
     ],
     noarchive=False,
     optimize=0,
+    # Solved air (fyta.cfd): Numba compiles these modules' loops from their
+    # source at run time, so their .py files must ship beside the bytecode.
+    # (Not yet checked in a frozen build.)
+    module_collection_mode={'fyta.cfd': 'pyz+py'},
 )
 
 pyz = PYZ(a.pure)

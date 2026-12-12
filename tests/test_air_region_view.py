@@ -67,3 +67,18 @@ def test_drag_arithmetic():
     assert dragged(r, env, "back", 0.0, 50.0).clear("back") == 0.0     # not past the board
     assert handle_moved(r, env, "below", -25.0, 0.0).clear("below") == 0.0
     assert handle_moved(r, env, "above", 4.3, 1.0).clear("above") == pytest.approx(24.0)
+
+
+def test_air_slice_quads():
+    xf = np.array([0.0, 1.0, 3.0])
+    yf = np.array([0.0, 2.0])
+    vals = np.array([[10.0], [20.0]])
+    keep = np.array([[True], [False]])
+    pos, v = arv.slice_quads(xf, yf, 4.0, vals, keep)
+    assert pos.shape == (6, 3) and np.all(pos[:, 2] == 4.0)
+    assert np.all(v == 10.0)
+    tri = pos.reshape(-1, 3, 3)
+    area = 0.5 * np.abs(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2]).sum()
+    assert area == pytest.approx(2.0)                  # the one 1 x 2 cell
+    assert arv.slice_layer(np.array([0.0, 1.0, 2.0, 3.0]), 1.5) == 1
+    assert arv.slice_layer(np.array([0.0, 1.0, 2.0, 3.0]), 99.0) == 2

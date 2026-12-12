@@ -1540,6 +1540,36 @@ class BoardView(QWidget):
                                       occludable=False))
         return groups
 
+    def _air_slice_fills(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """3D, after a run with solved air: the air's temperature on a level
+        plane at the Surroundings panel's height over the top face (under
+        the bottom face when negative), on the board's colour scale."""
+        st = self.surround_styles.get("air_slice")
+        a = self.analysis
+        air = getattr(a, "air", None)
+        if (st is None or not st.shown or not self.three_d or air is None
+                or self.relief_active() or self.board is None):
+            return [], []
+        from fyta.viewer import air_region_view as arv
+        t = float(self.board.stackup.total_thickness_mm)
+        h = float(getattr(st, "height_mm", 5.0))
+        z_true = h if h >= 0 else -t + h
+        g = air.grid
+        k = arv.slice_layer(np.asarray(g.zf), z_true)
+        keep = g.owner[:, :, k] < 0
+        vals = du.to_display(0.0, du.TEMP) + (du.to_display(1.0, du.TEMP)
+                                              - du.to_display(0.0, du.TEMP)) * air.result.T[:, :, k]
+        z_drawn = float(self._model_z(np.array([z_true]), self._z_spacing())[0])
+        pos, v = arv.slice_quads(np.asarray(g.xf), np.asarray(g.yf), z_drawn, vals, keep)
+        if not len(pos):
+            return [], []
+        lo, hi = self.levels if self.levels is not None else self.data_range()
+        lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
+        f = np.clip((v - lo) / (hi - lo), 0.0, 1.0) if hi > lo else np.zeros(len(v))
+        col = lut[np.round(f * 255).astype(int)].copy()
+        col[:, 3] = st.alpha
+        return [pos.astype(np.float32)], [col.astype(np.float32)]
+
     def region_side_at(self, x: float, y: float) -> str | None:
         """Editor mode, plan view: the region's wall under (x, y) mm (within
         a few pixels), or None."""
@@ -1620,12 +1650,13 @@ class BoardView(QWidget):
         fp, fc = self._feature_fills(dz)
         bp, bc = self._body_fills(dz)
         rp, rc = self._region_fills()
+        sp, sc = self._air_slice_fills()
         solid = [i for i, c in enumerate(fc) if float(c[:, 3].min()) >= 0.999]
         clear = [i for i in range(len(fc)) if i not in solid]
         # The air region's faint faces last, as the viewer's veil: drawn
         # after the copper and writing no depth, so they hide nothing.
-        parts_p = [fp[i] for i in solid] + bp + [fp[i] for i in clear] + rp
-        parts_c = [fc[i] for i in solid] + bc + [fc[i] for i in clear] + rc
+        parts_p = [fp[i] for i in solid] + bp + sp + [fp[i] for i in clear] + rp
+        parts_c = [fc[i] for i in solid] + bc + sc + [fc[i] for i in clear] + rc
         parts_p = [q for q in parts_p if len(q)]
         parts_c = [q for q in parts_c if len(q)]
         if not parts_p:

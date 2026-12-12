@@ -83,6 +83,28 @@ def axis_of(side: str) -> tuple[int, float]:
     return axis, (1.0 if end else -1.0)
 
 
+def slice_layer(zf: np.ndarray, z: float) -> int:
+    """The grid's cell layer holding the height *z* (clamped)."""
+    return int(np.clip(np.searchsorted(zf, z) - 1, 0, len(zf) - 2))
+
+
+def slice_quads(xf: np.ndarray, yf: np.ndarray, z: float, values: np.ndarray,
+                keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(positions (6k, 3), value per vertex (6k,))``: two triangles per
+    cell of a plan grid at height *z*, for the cells where *keep* (nx, ny);
+    each carries its cell's value (flat shading, cell by cell)."""
+    ii, jj = np.nonzero(keep)
+    if not len(ii):
+        return np.zeros((0, 3)), np.zeros(0)
+    x0, x1 = xf[ii], xf[ii + 1]
+    y0, y1 = yf[jj], yf[jj + 1]
+    zz = np.full(len(ii), float(z))
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)]
+    pos = np.stack([np.stack([cx, cy, zz], axis=1) for cx, cy in corners], axis=1)
+    vals = np.repeat(values[ii, jj], 6)
+    return pos.reshape(-1, 3), vals
+
+
 def plan_edges(lo: Vec3, hi: Vec3) -> np.ndarray:
     """The box seen from above: its four plan edges (8, 2)."""
     x0, y0, x1, y1 = lo[0], lo[1], hi[0], hi[1]

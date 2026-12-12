@@ -7,6 +7,9 @@ and (the air region) wire / solid, as the Board Features rows.
   is solved. Solid draws its faces faintly in 3D; the edges always.
 * **Gravity**: an arrow beside the region pointing down (3D; in the plan
   view only for a vertical board, whose "down" lies in it).
+* **Air slice** (after a run with solved air, 3D): the air's temperature on
+  a level plane through the region, at the height given above the board's
+  top face, coloured on the board's temperature scale.
 """
 from __future__ import annotations
 
@@ -30,13 +33,18 @@ SURROUNDINGS_KEY = "surroundings"
 
 AIR_REGION = "air_region"
 GRAVITY = "gravity"
+AIR_SLICE = "air_slice"
 #: (key, label, has a wire / solid choice)
 ROWS: tuple[tuple[str, str, bool], ...] = ((AIR_REGION, "Air region", True),
-                                           (GRAVITY, "Gravity", False))
+                                           (GRAVITY, "Gravity", False),
+                                           (AIR_SLICE, "Air slice", False))
 DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
     AIR_REGION: (0.55, 0.80, 1.00),
-    GRAVITY: (0.92, 0.92, 0.92)}
-DEFAULT_SHOWN = {AIR_REGION: True, GRAVITY: True}
+    GRAVITY: (0.92, 0.92, 0.92),
+    AIR_SLICE: (1.0, 1.0, 1.0)}
+DEFAULT_SHOWN = {AIR_REGION: True, GRAVITY: True, AIR_SLICE: False}
+#: The air slice's height over the board's top face by default (mm).
+DEFAULT_SLICE_MM = 5.0
 
 
 @dataclass(frozen=True)
@@ -45,6 +53,8 @@ class SurroundStyle:
     rgb: tuple[float, float, float]
     alpha: float = 1.0
     solid: bool = True
+    #: The air slice's height over the top face (mm); unused by the others.
+    height_mm: float = DEFAULT_SLICE_MM
 
 
 def default_styles() -> dict[str, SurroundStyle]:
@@ -69,7 +79,8 @@ class SurroundingsPanel(QWidget):
 
     def reset_state(self) -> None:
         self.st = {k: {"shown": DEFAULT_SHOWN[k], "rgb": list(DEFAULT_COLOURS[k]),
-                       "alpha_step": 0, "solid": True} for k, _l, _s in ROWS}
+                       "alpha_step": 0, "solid": True, "height_mm": DEFAULT_SLICE_MM}
+                   for k, _l, _s in ROWS}
         self.rebuild()
 
     # --- persistence -------------------------------------------------------------
@@ -89,6 +100,12 @@ class SurroundingsPanel(QWidget):
                 cur["solid"] = entry["solid"]
             try:
                 cur["alpha_step"] = int(entry.get("alpha_step", cur["alpha_step"]))
+            except (TypeError, ValueError):
+                pass
+            try:
+                h = float(entry.get("height_mm", cur.get("height_mm", DEFAULT_SLICE_MM)))
+                if -1e4 < h < 1e4:
+                    cur["height_mm"] = h
             except (TypeError, ValueError):
                 pass
             try:
@@ -132,6 +149,18 @@ class SurroundingsPanel(QWidget):
         name = QLabel(label)
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
+        if key == AIR_SLICE:
+            colour.hide()                      # coloured by temperature
+            from fyta import display_units as du
+            from fyta.viewer.unit_widgets import UnitSpinBox
+            hb = UnitSpinBox(du.LENGTH, -1000.0, 1000.0, 1.0, 1)
+            hb.setValue(float(sub.get("height_mm", DEFAULT_SLICE_MM)))
+            hb.setToolTip("The slice's height over the board's top face (negative: under "
+                          "the bottom face). After a run with solved air, in 3D")
+            hb.setKeyboardTracking(False)
+            hb.valueChanged.connect(lambda v: self._set(key, "height_mm", float(v)))
+            self.slice_height = hb
+            h.addWidget(hb)
         h.addStretch(1)
         tr = TransparencyButton(step=int(sub.get("alpha_step", 0) or 0))
         tr.toggled_transparency.connect(lambda s: self._set(key, "alpha_step", int(s)))
@@ -154,5 +183,6 @@ class SurroundingsPanel(QWidget):
         return {k: SurroundStyle(bool(v["shown"]), (float(v["rgb"][0]), float(v["rgb"][1]),
                                                     float(v["rgb"][2])),
                                  _transparency_alpha(int(v.get("alpha_step", 0) or 0)),
-                                 bool(v.get("solid", True)))
+                                 bool(v.get("solid", True)),
+                                 float(v.get("height_mm", DEFAULT_SLICE_MM)))
                 for k, v in self.st.items()}
