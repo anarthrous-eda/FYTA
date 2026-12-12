@@ -1238,7 +1238,8 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     w._hotkey_toggle_relief()
     w._hotkey_toggle_relief()
     w.bodies_act.setChecked(False)
-    assert gl._n_ovl_vertices == 0
+    # No bodies left: only the air region's faint faces (its veil), if any.
+    assert gl._n_ovl_vertices == gl._n_ovl_veil_vertices
     w.bodies_act.setChecked(True)
     # The view toolbar mirrors the actions both ways; Shift+Z is the bodies key.
     tb = w.view_toolbar
@@ -1246,7 +1247,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert tb.bodies_btn.isVisible() and tb.relief_btn.isVisible()
     assert tb.view3d_btn.isChecked() and tb.bodies_btn.isChecked()
     tb.bodies_btn.click()
-    assert not w.bodies_act.isChecked() and gl._n_ovl_vertices == 0
+    assert not w.bodies_act.isChecked() and gl._n_ovl_vertices == gl._n_ovl_veil_vertices
     w.bodies_act.setChecked(True)
     assert tb.bodies_btn.isChecked() and gl._n_ovl_vertices > 0
     tb.relief_btn.click()

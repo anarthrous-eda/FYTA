@@ -41,12 +41,35 @@ SNAP_MM = 0.01
 
 @dataclass(frozen=True)
 class Solid:
-    """A box-shaped solid in the region (mm, board frame), e.g. the board,
-    a part's body, a heatsink's base."""
+    """A solid in the region (mm, board frame): the box *lo* - *hi*, or with
+    a *footprint* (a shapely polygon in plan) that plan shape standing from
+    ``lo[2]`` to ``hi[2]`` (*lo* and *hi* then its bounds). The board, a
+    part's body, a heatsink as its envelope."""
     name: str
     lo: tuple[float, float, float]
     hi: tuple[float, float, float]
     kind: str = "solid"
+    footprint: object = None
+
+    def plan_lines(self) -> tuple[list[float], list[float]]:
+        """The x and y of its plan's straight edges along the axes (a box:
+        its four sides); a slanted or curved edge adds none and is
+        staircased."""
+        if self.footprint is None:
+            return [self.lo[0], self.hi[0]], [self.lo[1], self.hi[1]]
+        import shapely
+        xs, ys = [self.lo[0], self.hi[0]], [self.lo[1], self.hi[1]]
+        rings = shapely.get_rings(self.footprint)
+        for ring in rings:
+            c = shapely.get_coordinates(ring)
+            if len(c) < 2:
+                continue
+            d = np.diff(c, axis=0)
+            along_y = np.abs(d[:, 0]) < 1e-9          # a vertical edge: its x
+            along_x = np.abs(d[:, 1]) < 1e-9          # a horizontal edge: its y
+            xs += list(c[:-1][along_y, 0])
+            ys += list(c[:-1][along_x, 1])
+        return xs, ys
 
 
 @dataclass
@@ -124,10 +147,11 @@ def _fill(length: float, h_lo: float, h_hi: float, h_max: float, growth: float,
 def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *,
                fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
                min_cells_gap: int = MIN_CELLS_GAP, snap_mm: float | None = None,
-               fine_at_ends: bool = False) -> np.ndarray:
+               fine_at_ends: bool = False, extra: Sequence[float] = ()) -> np.ndarray:
     """The grid's faces along one axis from *lo* to *hi*, with lines at both
     ends of every ``(a, b)`` in *intervals* (the solids' extents on this
-    axis) that lies in the region. The region's own ends are fine only with
+    axis) that lies in the region, and at each of *extra* (a footprint's
+    straight edges). The region's own ends are fine only with
     *fine_at_ends* (an enclosure's walls); open faces start coarse.
 
     Key lines closer than *snap_mm* (default half of *fine_mm*) are merged:
@@ -140,6 +164,7 @@ def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *
     keys = [lo, hi]
     for a, b in intervals:
         keys += [min(max(a, lo), hi), min(max(b, lo), hi)]
+    keys += [min(max(e, lo), hi) for e in extra]
     keys = _merge(keys, snap)
     keys[0], keys[-1] = lo, hi
     solid_at = [False] * (len(keys) - 1)
@@ -175,11 +200,13 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
            if all(s.hi[a] > lo[a] and s.lo[a] < hi[a] for a in range(3))]
     fine_lo = (walls[0], walls[2], walls[5])
     fine_hi = (walls[1], walls[3], walls[4])
+    plans = [s.plan_lines() for s in sol]
     axes = []
     for a in range(3):
+        extra = [v for p in plans for v in p[a]] if a < 2 else []
         f = axis_faces(lo[a], hi[a], [(s.lo[a], s.hi[a]) for s in sol], fine_mm=fine_mm,
                        max_mm=max_mm, growth=growth, min_cells_gap=min_cells_gap,
-                       fine_at_ends=fine_lo[a] or fine_hi[a])
+                       fine_at_ends=fine_lo[a] or fine_hi[a], extra=extra)
         axes.append(f)
     xf, yf, zf = axes
     xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in axes)
@@ -188,6 +215,15 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
         ix = np.flatnonzero((xc > s.lo[0]) & (xc < s.hi[0]))
         iy = np.flatnonzero((yc > s.lo[1]) & (yc < s.hi[1]))
         iz = np.flatnonzero((zc > s.lo[2]) & (zc < s.hi[2]))
-        if len(ix) and len(iy) and len(iz):
+        if not (len(ix) and len(iy) and len(iz)):
+            continue
+        if s.footprint is None:
             owner[np.ix_(ix, iy, iz)] = k
+            continue
+        import shapely
+        gx, gy = np.meshgrid(xc[ix], yc[iy], indexing="ij")
+        inside = shapely.contains_xy(s.footprint, gx, gy)          # (len ix, len iy)
+        sub = owner[np.ix_(ix, iy, iz)]
+        sub[inside] = k
+        owner[np.ix_(ix, iy, iz)] = sub
     return Grid3D(xf, yf, zf, owner, list(sol))

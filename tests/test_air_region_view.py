@@ -1,0 +1,69 @@
+"""The air region's drawing geometry and drag arithmetic (no Qt)."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from fyta.cfd.region import AirRegion, Envelope
+from fyta.viewer import air_region_view as arv
+
+LO, HI = (-10.0, -5.0, -12.0), (110.0, 65.0, 30.0)
+
+
+def test_edges_and_faces():
+    e = arv.box_edges(LO, HI)
+    assert e.shape == (24, 3)
+    # every edge along one axis only
+    d = np.abs(e[1::2] - e[0::2])
+    assert np.all((d > 0).sum(axis=1) == 1)
+    f = arv.box_faces(LO, HI)
+    assert f.shape == (36, 3)
+    # the twelve triangles cover the six faces: total area
+    tri = f.reshape(-1, 3, 3)
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    sx, sy, sz = (HI[a] - LO[a] for a in range(3))
+    assert area.sum() == pytest.approx(2 * (sx * sy + sy * sz + sx * sz))
+    for side in ("left", "above"):
+        fe = arv.face_edges(LO, HI, side)
+        assert fe.shape == (8, 3)
+
+
+def test_face_centres_and_axes():
+    c = arv.face_centres(LO, HI)
+    assert c["right"] == pytest.approx((110.0, 30.0, 9.0))
+    assert c["below"] == pytest.approx((50.0, 30.0, -12.0))
+    assert arv.axis_of("front") == (1, -1.0)
+    assert arv.axis_of("above") == (2, 1.0)
+
+
+def test_plan_side_at():
+    assert arv.plan_side_at(LO, HI, 110.3, 20.0, 0.5) == "right"
+    assert arv.plan_side_at(LO, HI, 40.0, -5.2, 0.5) == "front"
+    assert arv.plan_side_at(LO, HI, 40.0, 20.0, 0.5) is None
+    assert arv.plan_side_at(LO, HI, 140.0, 20.0, 0.5) is None
+    # near a corner: the nearer wall
+    assert arv.plan_side_at(LO, HI, -10.1, -5.4, 0.5) == "left"
+    assert arv.plan_side_at(LO, HI, -10.4, -5.1, 0.5) == "front"
+
+
+def test_gravity_arrow_points_down():
+    a = arv.gravity_arrow(LO, HI, (0.0, 0.0, -1.0))
+    start, tip = a[0], a[1]
+    assert tip[2] < start[2] and tip[0] > HI[0]
+    assert np.allclose(tip[:2], start[:2])
+    a = arv.gravity_arrow(LO, HI, (0.0, -1.0, 0.0))
+    assert a[1][1] < a[0][1]
+
+
+def test_drag_arithmetic():
+    from fyta.viewer.region_editor import dragged, handle_moved, snap_clear
+    env = Envelope(0.3, 0.0, 100.3, 60.0, 1.6)
+    r = AirRegion((10, 10, 10, 10, 20, 10))
+    # the right wall to x = 117.6 snapped to 1 mm: x 118, clearance 17.7
+    assert snap_clear("right", 117.6 - 100.3, env, 1.0) == pytest.approx(118.0 - 100.3)
+    assert snap_clear("left", 9.6, env, 1.0) == pytest.approx(0.3 - (-9.0))
+    assert snap_clear("above", 20.4, env, 0.5) == pytest.approx(20.5)
+    assert snap_clear("above", 20.4, env, 0.0) == pytest.approx(20.4)
+    assert dragged(r, env, "back", 0.0, 50.0).clear("back") == 0.0     # not past the board
+    assert handle_moved(r, env, "below", -25.0, 0.0).clear("below") == 0.0
+    assert handle_moved(r, env, "above", 4.3, 1.0).clear("above") == pytest.approx(24.0)

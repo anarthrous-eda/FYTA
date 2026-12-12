@@ -384,7 +384,7 @@ interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
 """)
         write(case / "system" / region / "fvSolution", "dictionary", "fvSolution", """
-solvers { h { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0.01; } }
+solvers { h { solver PCG; preconditioner DIC; tolerance 1e-9; relTol 0.01; maxIter 200; } }
 SIMPLE { nNonOrthogonalCorrectors 0; }
 relaxationFactors { equations { h 1; } }
 """)
@@ -415,9 +415,9 @@ snGradSchemes { default corrected; }
     write(case / "system" / "air" / "fvSolution", "dictionary", "fvSolution", """
 solvers
 {
-    rho   { solver PCG; preconditioner DIC; tolerance 1e-8; relTol 0; }
-    p_rgh { solver GAMG; smoother GaussSeidel; tolerance 1e-10; relTol 0.01; }
-    "(U|h)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0.1; }
+    rho   { solver PCG; preconditioner DIC; tolerance 1e-9; relTol 0; maxIter 200; }
+    p_rgh { solver GAMG; smoother GaussSeidel; tolerance 1e-9; relTol 0.01; maxIter 200; }
+    "(U|h)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-9; relTol 0.1; maxIter 200; }
 }
 SIMPLE
 {

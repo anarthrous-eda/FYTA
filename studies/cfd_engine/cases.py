@@ -4,7 +4,14 @@ published answer it is checked against. Run ``python -m studies.cfd_engine.run``
 * **Cavity**: de Vahl Davis (1983), "Natural convection of air in a square
   cavity: a bench mark numerical solution", Int. J. Numer. Meth. Fluids 3,
   249-264: a square box, left wall hot, right cold, top and bottom
-  adiabatic, Pr = 0.71.
+  adiabatic, Pr = 0.71. His values come from extrapolated finite
+  differences (he gives them as within 1 % at Ra = 1e6); the later, more
+  accurate solutions at Ra = 1e6 give Nu = 8.8251 (Hortmann, Peric and
+  Scheuerer 1990, multigrid finite volumes) and 8.825 (Le Quere 1991,
+  Computers & Fluids 20, 29-41, spectral), against de Vahl Davis's 8.800,
+  as tabulated by Leal and Perez Guerrero (ENCIT 2000, paper S06P08,
+  Table 1; https://www.abcm.org.br/anais/encit/2000/arquivos/s06/s06p08.pdf,
+  read 12 Dec 2026).
 * **Flat plate, forced**: a laminar boundary layer on an isothermal plate,
   Pohlhausen's similarity solution, Nu_x = 0.332 Re_x^1/2 Pr^1/3
   (Incropera eq. 7.23, Pr >= 0.6).
@@ -26,6 +33,9 @@ from fyta.cfd.fv2d import INLET, OPENING, SYMMETRY, WALL, Case2D, Fluid, Side
 #: de Vahl Davis's benchmark (Table: Nu average on the hot wall, u_max on the
 #: vertical mid-line and its height, v_max on the horizontal mid-line and its
 #: x), velocities as u L / alpha.
+#: Ra = 1e6's average Nu from the accurate solutions (see the module doc).
+NU_1E6_ACCURATE = {"Hortmann et al. 1990": 8.8251, "Le Quere 1991": 8.825}
+
 DE_VAHL_DAVIS = {
     1e3: {"nu": 1.118, "u_max": 3.649, "y": 0.813, "v_max": 3.697, "x": 0.178},
     1e4: {"nu": 2.243, "u_max": 16.178, "y": 0.823, "v_max": 19.617, "x": 0.119},

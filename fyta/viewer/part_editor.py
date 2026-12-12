@@ -421,6 +421,8 @@ class PartPanel(_ClickAbsorbingPanel):
         form_lay.addWidget(self.status)
         form_lay.addStretch(1)
         self.start_dir = ""
+        #: Other editors' forms hosted here (:meth:`add_extra_form`).
+        self._extras: list[QWidget] = []
         self.apply_theme()
 
     def _build_multi_form(self) -> None:
@@ -556,10 +558,40 @@ class PartPanel(_ClickAbsorbingPanel):
         self.board_box.hide()
         self.form_host.hide()
         self.hide_multi()
+        self._hide_extras()
         self.view_host.show()
 
     def hide_view(self) -> None:
         self.view_host.hide()
+
+    # --- forms of other editors (the air region's) --------------------------------
+
+    def add_extra_form(self, w: QWidget) -> None:
+        """Host another editor's form (shown by :meth:`show_extra`), above
+        the idle filler."""
+        lay = self.layout()
+        assert isinstance(lay, QVBoxLayout)
+        lay.insertWidget(lay.indexOf(self._idle_fill), w, 1)
+        w.hide()
+        self._extras.append(w)
+
+    def show_extra(self, w: QWidget, heading: str, hint: str = "") -> None:
+        """Show *w* (an :meth:`add_extra_form` form) alone in the panel."""
+        self.heading.setText(heading)
+        self.hint.setText(hint)
+        self.hint.setVisible(bool(hint))
+        self.hide_view()
+        self.hide_multi()
+        self.form_host.hide()
+        self.board_box.hide()
+        self._idle_fill.hide()
+        self._hide_extras()
+        w.show()
+
+    def _hide_extras(self) -> None:
+        for w in self._extras:
+            w.hide()
+        self.hint.show()
 
     def show_multi(self, designators: list[str], setups: list[PartSetup],
                    n_sinks_mode: int = 0) -> None:
@@ -567,6 +599,7 @@ class PartPanel(_ClickAbsorbingPanel):
         from fyta.viewer.fypa_copies.editor_multiselect import MIXED, merge_values
         self.heading.setText(_EDITOR_HEADING)
         self.hide_view()
+        self._hide_extras()
         n = len(designators)
         self.m_title.setText(f"<b>{n} parts selected</b>")
         self.m_roll.setText(html.escape(", ".join(designators)))
@@ -694,6 +727,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.hint.setText(_DEFAULT_HINT)
         self.hide_view()
         self.hide_multi()
+        self._hide_extras()
         self.form_host.hide()
         self.board_box.show()
         self._idle_fill.show()
@@ -717,6 +751,7 @@ class PartPanel(_ClickAbsorbingPanel):
         kind = "Placed part" if placed is not None else "Component"
         self.heading.setText(_EDITOR_HEADING)
         self.hide_view()
+        self._hide_extras()
         self.title.setText(f"{kind} <b>{html.escape(designator)}</b>")
         self.hint.setText("Placed by hand: its pads are the copper under it. Drag it to "
                           "move it." if placed is not None else
@@ -1147,6 +1182,10 @@ class PartEditor(QObject):
         v.editorDragReleased.connect(self._on_drag_end)
         v.set_editor_drag_hit_test(self._hit_placed)
         window.view.redrawn.connect(self.position)
+        # The air region round the board: selected and dragged by its walls,
+        # its form in this panel (fyta.viewer.region_editor).
+        from fyta.viewer.region_editor import RegionEditor
+        self.region = RegionEditor(window, self)
         self.position()
 
     # --- layout ---------------------------------------------------------------------
@@ -1239,8 +1278,11 @@ class PartEditor(QObject):
             self.place_btn.setChecked(False)
             self.contact_btn.setChecked(False)
             self.select(None)
+            self.region.select(False)
+            self.viewer.editor_snap_mm = None
         else:
             self.panel.clear()
+            self.region.apply_grid()
             if carry is not None and carry in self.win.view.part_bodies:
                 self.select(carry)
         self.position()
@@ -1442,6 +1484,9 @@ class PartEditor(QObject):
         if (designator != self.selected or self.multi) and not self.confirm_leave():
             self._restore_view_selection()
             return
+        region = getattr(self, "region", None)
+        if designator is not None and region is not None and region.selected:
+            region.select(False)
         if self.multi:
             self.multi = []
             self.panel.hide_multi()
@@ -1473,6 +1518,9 @@ class PartEditor(QObject):
         it away (FYPA's)."""
         if not self.active:
             return False
+        # A wall of the air region round the board selects the region.
+        if self.region.click(x, y):
+            return True
         des = self.win.view.part_at(x, y)
         mods = QApplication.keyboardModifiers()
         additive = bool(mods & Qt.KeyboardModifier.ShiftModifier)
@@ -1613,20 +1661,22 @@ class PartEditor(QObject):
     def _hit_placed(self, x: float, y: float) -> bool:
         if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked():
             return False
-        return any(_inside(p, x, y) for p in self._placed())
+        return any(_inside(p, x, y) for p in self._placed()) or self.region.hit(x, y)
 
     def _on_drag_start(self, x: float, y: float) -> None:
         p = next((p for p in self._placed() if _inside(p, x, y)), None)
         self._drag = (p.designator, x - p.x_mm, y - p.y_mm) if p is not None else None
+        if p is None:
+            self.region.drag_start(x, y)
 
     def _on_drag_move(self, x: float, y: float) -> None:
-        if self._drag is None:
+        if self.region.drag_move(x, y) or self._drag is None:
             return
         des, dx, dy = self._drag
         self._move(des, x - dx, y - dy, commit=False)
 
     def _on_drag_end(self, x: float, y: float) -> None:
-        if self._drag is None:
+        if self.region.drag_end(x, y) or self._drag is None:
             return
         des, dx, dy = self._drag
         self._drag = None

@@ -116,6 +116,17 @@ active layer first. In 3D they sit just off the board's outer faces, and the via
 holes are the tubes (coloured by temperature in the Temperature and Change views). The relief
 view keeps only the vias, holes and board outline. These settings are kept in the project
 file.</p>
+<p><b>Surroundings</b>: what is round the board rather than on it. The <i>Air region</i> is
+the box of air round the board: with an enclosure (Conditions tab) the air inside its walls,
+in open air how far round the board the air will be solved. It is placed by its clearances
+from the board, never by a second origin, so it moves with the board; the enclosure's
+length, width and height and the board's standoff on the Conditions tab are this same box
+seen from outside, and typing them there moves it. In 2D it is drawn as its outline, in 3D
+as its twelve edges and, when its row is solid, faint faces. <i>Gravity</i> is an arrow
+beside it pointing down: in 3D always, in 2D only for a vertical board (a flat board's down
+points into the screen). Each row has an eye, a colour, transparency, and (the region)
+wire or solid. Edit the region in editor mode (below). These settings are kept in the
+project file.</p>
 <table>
 <tr><th>Mode</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>The board's temperature at the layer (°C), the copper and the
@@ -248,6 +259,19 @@ takes them away. The panel shows the values they share (power, package, θ value
 body height and standoff), with <b>*</b> in a field where they differ. <i>Apply to N</i>
 writes only the fields you edit to every selected part, so typing one power gives each of
 them that power; fields left on <b>*</b> are not touched.</li>
+<li><b>The air region</b> (the box of air round the board, see <i>Surroundings</i>): click
+one of its walls in the 2D view to select it (it turns yellow) and open its panel: its six
+<b>clearances</b> from the board (left and right from the board's lowest and highest x,
+front and back from its lowest and highest y, above from the top face, below from the bottom
+face), its <b>size</b> along x, y and z (typing a size keeps the two clearances on that axis
+in their ratio), each <b>face</b> (a wall, open to the room, or air coming in; for the solved
+air, which is still being built: the correlations' box has walls all round) and the
+<b>snap</b> step. Drag a wall in 2D to move it; in 3D each face has a square handle at its
+centre to drag it along its own axis. Dragged walls land on the snap grid (editor mode draws
+its grid on the step; the sides on multiples of the step from the board's origin, the top
+and floor by their clearance); hold <kbd>Alt</kbd> to place one freely. A wall cannot be
+dragged past the board. <i>Reset</i> forgets the region's own size, so the Conditions tab's
+box places it again.</li>
 </ul>
 <p>Placed parts and every value are kept in the project file, never in the design.</p>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset

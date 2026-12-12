@@ -15,7 +15,7 @@ from fyta.cfd.region import (
 )
 from fyta.settings import ThermalSettings
 
-ENV = Envelope(10.0, 20.0, 110.0, 80.0, 1.6, top_mm=8.0, bottom_mm=2.0)   # 100 x 60 board
+ENV = Envelope(10.0, 20.0, 110.0, 80.0, 1.6)   # a 100 x 60 mm board, 1.6 mm thick
 
 
 def test_bounds_and_size_from_clearances():
@@ -44,13 +44,20 @@ def test_from_box_centres_the_board_and_uses_the_standoff():
     assert r.box_outside_mm(ENV, 2.0, "horizontal") == pytest.approx((124.0, 84.0, 34.0))
 
 
-def test_from_box_without_standoff_splits_the_free_air_over_the_parts():
+def test_from_box_without_standoff_puts_the_board_halfway_up():
     s = ThermalSettings(enclosure=True, box_l_mm=104.0, box_w_mm=64.0, box_h_mm=34.0,
                         box_wall_mm=2.0)
     r = AirRegion.from_box(s, ENV)
-    free = 30.0 - 1.6 - 8.0 - 2.0
-    assert r.clear("above") == pytest.approx(8.0 + free / 2)
-    assert r.clear("below") == pytest.approx(2.0 + free / 2)
+    assert r.clear("above") == pytest.approx((30.0 - 1.6) / 2)
+    assert r.clear("below") == pytest.approx((30.0 - 1.6) / 2)
+
+
+def test_from_box_vertical_board_stands_along_the_height():
+    s = ThermalSettings(enclosure=True, orientation="vertical", box_l_mm=124.0,
+                        box_w_mm=34.0, box_h_mm=84.0, box_wall_mm=2.0, box_standoff_mm=6.0)
+    r = AirRegion.from_box(s, ENV)
+    assert r.clear_mm == pytest.approx((10.0, 10.0, 10.0, 10.0, 30.0 - 1.6 - 6.0, 6.0))
+    assert r.box_outside_mm(ENV, 2.0, "vertical") == pytest.approx((124.0, 34.0, 84.0))
 
 
 def test_from_box_too_small_gives_no_negative_gap():
@@ -92,10 +99,13 @@ def test_with_size_keeps_the_clearances_ratio():
     assert r2.size(ENV)[0] == pytest.approx(180.0)
 
 
-def test_open_air_defaults_clear_the_parts():
+def test_open_air_defaults_scale_with_the_board():
     r = AirRegion.open_air(ENV)
-    assert r.clear("above") > ENV.top_mm and r.clear("below") > ENV.bottom_mm
     assert r.clear("left") == pytest.approx(50.0)                 # half the 100 mm side
+    assert r.clear("above") == pytest.approx(100.0)               # the plume rises
+    assert r.clear("below") == pytest.approx(50.0)
+    tiny = AirRegion.open_air(Envelope(0, 0, 4, 4, 0.8))
+    assert min(tiny.clear_mm) >= 5.0
 
 
 def test_gravity():

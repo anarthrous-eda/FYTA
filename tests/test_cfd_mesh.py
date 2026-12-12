@@ -67,6 +67,48 @@ def test_cells_are_marked_by_the_solid_holding_their_centre():
     assert q["min_mm"] > 0 and q["growth"] < 1.5
 
 
+def test_a_footprint_marks_only_the_cells_inside_it():
+    import shapely
+    # An L-shaped board: its notch stays air, its straight edges are lines.
+    ell = shapely.Polygon([(0, 0), (100, 0), (100, 40), (40, 40), (40, 60), (0, 60)])
+    board = Solid("board", (0.0, 0.0, -1.6), (100.0, 60.0, 0.0), "board", ell)
+    g = mesh.build((-10.0, -10.0, -10.0), (110.0, 70.0, 10.0), [board])
+    for x, edge in ((40.0, g.xf), (40.0, g.yf)):
+        assert np.min(np.abs(edge - x)) < 1e-9
+    xc = 0.5 * (g.xf[1:] + g.xf[:-1])
+    yc = 0.5 * (g.yf[1:] + g.yf[:-1])
+    zc = 0.5 * (g.zf[1:] + g.zf[:-1])
+    k = int(np.argmin(np.abs(zc + 0.8)))
+    i, j = int(np.argmin(np.abs(xc - 70))), int(np.argmin(np.abs(yc - 50)))
+    assert g.owner[i, j, k] == -1                      # in the notch
+    j2 = int(np.argmin(np.abs(yc - 20)))
+    assert g.owner[i, j2, k] == 0
+    vol = np.einsum("i,j,k->ijk", np.diff(g.xf), np.diff(g.yf), np.diff(g.zf))
+    assert vol[g.owner == 0].sum() == pytest.approx(ell.area * 1.6)
+
+
+def test_board_solids_from_bodies_and_sinks():
+    import shapely
+
+    from fyta.bodies import BodyShape
+    from fyta.cfd.geometry import board_solids
+    from fyta.heatsinks import SinkPlacement
+    outline = shapely.box(0, 0, 80, 50)
+    top = BodyShape("U1", shapely.box(10, 10, 20, 20), 0.1, 2.0, 100, 80, 100, "test")
+    bot = BodyShape("U2", shapely.box(30, 10, 40, 20), 0.0, 1.0, 100, 40, 100, "test",
+                    bottom=True)
+    tri = np.array([[10, 10, 2.0], [20, 10, 2.0], [20, 20, 12.0]], float)
+    sink = SinkPlacement("U1", 15, 15, 0, False, 2.0, shapely.box(9, 9, 21, 21), tri)
+    s = board_solids(outline, 1.6, {"U1": top, "U2": bot}, {"U1": sink})
+    assert [x.name for x in s] == ["board", "body:U1", "body:U2", "sink:U1"]
+    assert s[0].lo[2] == -1.6 and s[0].hi[2] == 0.0
+    assert (s[1].lo[2], s[1].hi[2]) == (0.1, 2.0)
+    assert (s[2].lo[2], s[2].hi[2]) == pytest.approx((-2.6, -1.6))
+    assert (s[3].lo[2], s[3].hi[2]) == (2.0, 12.0)
+    g = mesh.build((-10, -10, -10), (90, 60, 20), s)
+    assert set(np.unique(g.owner)) == {-1, 0, 1, 2, 3}
+
+
 def test_solids_outside_the_region_are_left_out():
     far = Solid("far", (500.0, 0.0, 0.0), (510.0, 10.0, 10.0))
     g = mesh.build((0.0, 0.0, 0.0), (100.0, 100.0, 100.0), [far])

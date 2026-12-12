@@ -538,6 +538,18 @@ class BoardView(QWidget):
         self.selected_solid: str | None = None
         #: Parts the design replaces, drawn anyway (ghosted) when asked.
         self.shown_replaced: set[str] = set()
+        #: The air region round the board (fyta.cfd.region): its (lo, hi)
+        #: corners in the board's frame (mm, z up from the top face), or
+        #: None; gravity there (a unit vector); the Surroundings panel's
+        #: styles; and in editor mode whether it is selected and the wall
+        #: under the cursor or being dragged.
+        self.air_region: tuple[tuple[float, float, float],
+                               tuple[float, float, float]] | None = None
+        self.gravity_dir: tuple[float, float, float] = (0.0, 0.0, -1.0)
+        from fyta.viewer.surroundings_panel import default_styles as _surround_defaults
+        self.surround_styles = _surround_defaults()
+        self.region_selected = False
+        self.region_active_side: str | None = None
         #: Shift measure: the board point (mm) Shift was pressed over, while
         #: it is held (else None); and the viewer's last hover, to refresh the
         #: readout when Shift goes down or up without a mouse move.
@@ -1410,6 +1422,134 @@ class BoardView(QWidget):
             return np.zeros((0, 3), np.float32), np.zeros(0, np.int64)
         return np.concatenate(pos).astype(np.float32), np.concatenate(owner)
 
+    # --- the air region round the board (fyta.cfd.region) -----------------------------
+
+    def set_air_region(self, bounds, gravity: tuple[float, float, float]) -> None:
+        """The region's (lo, hi) corners (board frame, mm), or None; and
+        gravity's direction in the board's frame."""
+        self.air_region = bounds
+        gx, gy, gz = (float(v) for v in gravity)
+        self.gravity_dir = (gx, gy, gz)
+        self.redraw()
+
+    def refresh_region(self, bounds) -> None:
+        """The region moved (a wall dragged): redraw only what shows it -
+        the outlines, the see-through fills and the markers (its handles) -
+        not the board's mesh."""
+        self.air_region = bounds
+        if self.outline is None:
+            return
+        dz = self._z_spacing()
+        z = -self.layer_index * dz if self.three_d else 0.0
+        copper = (self.analysis is None or self.mode == MODE_COPPER or self.copper_only)
+        self._draw_outlines(z, copper=copper)
+        self._draw_bodies(dz)
+        self.push_markers()
+        self.viewer.update()
+
+    def set_surround_styles(self, styles: dict) -> None:
+        """The Surroundings panel changed: draw by its new styles."""
+        self.surround_styles = dict(styles)
+        self.redraw()
+
+    def region_drawn(self) -> tuple[tuple[float, float, float],
+                                    tuple[float, float, float]] | None:
+        """The region's corners as drawn: in 3D with z on the drawn
+        (pulled-apart) stack, in 2D flat on the board's plane."""
+        if self.air_region is None or self.board is None:
+            return None
+        lo, hi = self.air_region
+        if not self.three_d:
+            return (lo[0], lo[1], 0.0), (hi[0], hi[1], 0.0)
+        z = self._model_z(np.array([lo[2], hi[2]], float), self._z_spacing())
+        return (lo[0], lo[1], float(z[0])), (hi[0], hi[1], float(z[1]))
+
+    def region_line_groups(self) -> list[tuple[np.ndarray, tuple[float, ...]]]:
+        """``(segments (2k, 3), RGBA)``: the region's edges (yellow when
+        selected in editor mode, the wall under the cursor brighter) and the
+        gravity arrow, as the Surroundings panel shows them."""
+        from fyta.viewer import air_region_view as arv
+        b = self.region_drawn()
+        if b is None or self.relief_active():
+            return []
+        lo, hi = b
+        out: list[tuple[np.ndarray, tuple[float, ...]]] = []
+        st = self.surround_styles.get("air_region")
+        if st is not None and st.shown:
+            if self.three_d:
+                segs = arv.box_edges(lo, hi)
+            else:
+                plan = arv.plan_edges(lo, hi)
+                segs = np.column_stack([plan, np.zeros(len(plan))])
+            rgba = ((*_SELECTED_RGB, 1.0) if self.region_selected
+                    else (*st.rgb, st.alpha))
+            out.append((segs, rgba))
+            side = self.region_active_side
+            if side is not None and self.editing:
+                if self.three_d:
+                    hl = arv.face_edges(lo, hi, side)
+                else:
+                    plan = arv.plan_edges(lo, hi)
+                    k = arv.PLAN_EDGE_ORDER.get(side)
+                    hl = (np.column_stack([plan[2 * k:2 * k + 2], np.zeros(2)])
+                          if k is not None else np.zeros((0, 3)))
+                if len(hl):
+                    out.append((hl, (1.0, 1.0, 1.0, 1.0)))
+        g = self.surround_styles.get("gravity")
+        # In the plan view "down" only shows for a vertical board.
+        if g is not None and g.shown and (self.three_d or abs(self.gravity_dir[2]) < 0.5):
+            out.append((arv.gravity_arrow(lo, hi, self.gravity_dir), (*g.rgb, g.alpha)))
+        return out
+
+    def _region_fills(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """The region's faces, faintly, in 3D when its row is solid."""
+        st = self.surround_styles.get("air_region")
+        b = self.region_drawn()
+        if (b is None or not self.three_d or st is None or not st.shown or not st.solid
+                or self.relief_active()):
+            return [], []
+        from fyta.viewer import air_region_view as arv
+        tri = arv.box_faces(*b).astype(np.float32)
+        col = np.tile(np.array([*st.rgb, 0.10 * st.alpha], np.float32), (len(tri), 1))
+        return [tri], [col]
+
+    def region_handles(self) -> dict[str, tuple[float, float, float]]:
+        """3D editor mode: the region's six handles (each face's centre, as
+        drawn), while the region is shown; else none."""
+        st = self.surround_styles.get("air_region")
+        b = self.region_drawn()
+        if (not (self.editing and self.three_d) or b is None or st is None or not st.shown
+                or self.relief_active()):
+            return {}
+        from fyta.viewer import air_region_view as arv
+        return arv.face_centres(*b)
+
+    def _region_handle_markers(self) -> list[MarkerGroup]:
+        handles = self.region_handles()
+        if not handles:
+            return []
+        sides = list(handles)
+        pts = np.array([handles[s] for s in sides], float)
+        active = self.region_active_side
+        cols = ["#ffd040" if s == active else "#ffffff" for s in sides]
+        groups = []
+        for colour in sorted(set(cols)):
+            k = np.array([c == colour for c in cols])
+            groups.append(MarkerGroup(xs=pts[k, 0], ys=pts[k, 1], zs=pts[k, 2], color=colour,
+                                      symbol="s", size=11, edge_color="#202020",
+                                      occludable=False))
+        return groups
+
+    def region_side_at(self, x: float, y: float) -> str | None:
+        """Editor mode, plan view: the region's wall under (x, y) mm (within
+        a few pixels), or None."""
+        if self.air_region is None or self.three_d:
+            return None
+        from fyta.viewer import air_region_view as arv
+        tol = 6.0 * max(float(getattr(self.viewer, "_mm_per_pixel", 0.1)), 1e-6)
+        lo, hi = self.air_region
+        return arv.plan_side_at(lo, hi, x, y, tol)
+
     # --- the 3D model around the board (fyta.chassis) ---------------------------------
 
     def set_models(self, parts: list) -> None:
@@ -1479,17 +1619,21 @@ class BoardView(QWidget):
         see-through ones."""
         fp, fc = self._feature_fills(dz)
         bp, bc = self._body_fills(dz)
+        rp, rc = self._region_fills()
         solid = [i for i, c in enumerate(fc) if float(c[:, 3].min()) >= 0.999]
         clear = [i for i in range(len(fc)) if i not in solid]
-        parts_p = [fp[i] for i in solid] + bp + [fp[i] for i in clear]
-        parts_c = [fc[i] for i in solid] + bc + [fc[i] for i in clear]
+        # The air region's faint faces last, as the viewer's veil: drawn
+        # after the copper and writing no depth, so they hide nothing.
+        parts_p = [fp[i] for i in solid] + bp + [fp[i] for i in clear] + rp
+        parts_c = [fc[i] for i in solid] + bc + [fc[i] for i in clear] + rc
         parts_p = [q for q in parts_p if len(q)]
         parts_c = [q for q in parts_c if len(q)]
         if not parts_p:
             self.viewer.clear_overlay_fills()
             return
         self.viewer.set_overlay_fills(np.concatenate(parts_p).astype(np.float32),
-                                      np.concatenate(parts_c).astype(np.float32))
+                                      np.concatenate(parts_c).astype(np.float32),
+                                      veil_count=sum(len(q) for q in rp))
 
     def _body_fills(self, dz: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
         """``(positions, RGBA colours)`` triangle runs of the parts' bodies,
@@ -1724,6 +1868,7 @@ class BoardView(QWidget):
                 color=POWER_RGB if key == LEGEND_POWER else HEATSINK_RGB,
                 symbol="tri_up" if key == LEGEND_POWER else "tri_down",
                 size=ROLE_MARKER_PX, zs=np.full(len(pts), z_parts), occludable=False))
+        groups += self._region_handle_markers()
         if (st is None or self.mode == MODE_COPPER or self.analysis is None
                 or LEGEND_STAR in self.hidden_legend):
             self.viewer.set_markers(groups)
@@ -2303,14 +2448,18 @@ class BoardView(QWidget):
         groups = [(g[0], g[1], g[2], True, g[3] if len(g) > 3 else None)
                   for g in lifted if len(g[0])]
         groups += [(p, c, z, False, None) for p, c, z in flat if len(p)]
-        if not groups:
+        # The air region and gravity: whole 3D segments, never lifted.
+        lines3d = [(p, c) for p, c in self.region_line_groups() if len(p)]
+        if not groups and not lines3d:
             self.viewer.clear_outlines()
             return
-        xy = np.concatenate([g[0] for g in groups])
-        zs = np.concatenate([np.full(len(g[0]), g[2], np.float32) for g in groups])
-        xyz = np.concatenate([xy, zs[:, None]], axis=1)
+        parts_xyz = [np.concatenate([g[0], np.full((len(g[0]), 1), g[2])], axis=1)
+                     for g in groups] + [p for p, _c in lines3d]
+        xyz = np.concatenate(parts_xyz).astype(np.float32)
         col = np.concatenate([np.tile(np.asarray(_rgba(g[1]), np.float32), (len(g[0]), 1))
-                              for g in groups])
+                              for g in groups]
+                             + [np.tile(np.asarray(_rgba(c), np.float32), (len(p), 1))
+                                for p, c in lines3d])
         relief = None
         if relief_on:
             # Each vertex carries the value under it, so the shader lifts
@@ -2320,7 +2469,7 @@ class BoardView(QWidget):
                 np.asarray(g[4], float) if g[4] is not None
                 else self._sample(g[0][:, 0], g[0][:, 1]) if g[3]
                 else np.full(len(g[0]), np.nan)
-                for g in groups])
+                for g in groups] + [np.full(len(p), np.nan) for p, _c in lines3d])
             ok = np.isfinite(vals)
             relief = np.stack([np.where(ok, vals, 0.0), ok.astype(float)],
                               axis=1).astype(np.float32)

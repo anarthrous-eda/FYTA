@@ -48,6 +48,25 @@ For the numbers behind what exists, see [validation.md](validation.md).*
 * **More library data**: more heatsink series with their fin geometry, more
   interface materials, each from its data sheet.
 
+## Solved air (in progress, `feature/cfd`)
+
+A second air model beside the correlations: the air round the board solved
+by FYTA's own Cartesian finite-volume conjugate solver. Chosen and first
+checked in [cfd-engine-study.md](cfd-engine-study.md). Phases:
+
+0. Engine study (done): own solver; OpenFOAM as the reference.
+1. The air region (done): one object with the enclosure, placed by
+   clearances, drawn in 2D and 3D, edited in editor mode; the Cartesian
+   grid round the board, bodies and heatsinks.
+2. Laminar natural convection in 3D, coupled to the board model.
+3. Fans, inlets, vents; turbulence (an LVEL-type model), validated
+   against Meinders' heated cubes.
+4. Radiation with view factors; heatsink fins resolved; STEP enclosures.
+5. Speed (multithreading, multigrid, local refinement).
+
+It would answer most of "Still open" above: blockage, the stratified box,
+and the wake and mixing factors would come out of the solve.
+
 ## Beyond steady state
 
 * **Transients.** Heat capacity of the board, the parts and the sinks, and a

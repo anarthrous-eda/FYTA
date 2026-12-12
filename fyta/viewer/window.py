@@ -817,6 +817,21 @@ class FytaWindow(TitledWindow):
 
         side.addSpacing(8)
         side.addLayout(self._section_header(
+            "Surroundings",
+            "What is round the board rather than on it. The air region is the box of air "
+            "round the board: the enclosure's inside (Conditions: Enclosure), or in open "
+            "air how far round the board the air is solved. In editor mode click one of its "
+            "walls to select it and set its clearances, size and faces, or drag a wall "
+            "(snapping to the grid; Alt drags freely). Gravity shows which way is down. The "
+            "eye shows or hides a row; the swatch, transparency and wire / solid buttons "
+            "style it."))
+        from fyta.viewer.surroundings_panel import SurroundingsPanel
+        self.surroundings_panel = SurroundingsPanel()
+        self.surroundings_panel.changed.connect(self._on_surroundings_changed)
+        side.addWidget(self.surroundings_panel)
+
+        side.addSpacing(8)
+        side.addLayout(self._section_header(
             "3D models",
             "Every solid drawn in 3D: an imported model's parts (Import 3D Model…), the "
             "parts' bodies and the heatsinks. The eye shows or hides one (Shift+click: only "
@@ -1557,8 +1572,16 @@ class FytaWindow(TitledWindow):
                      if self.project is not None else None)
         self.view.features = self.features
         self.view.feature_styles = fp.styles()
+        from fyta.viewer.surroundings_panel import SURROUNDINGS_KEY
+        sp = self.surroundings_panel
+        sp.reset_state()
+        sp.set_state(self.project.viewer_settings.get(SURROUNDINGS_KEY)
+                     if self.project is not None else None)
+        self.view.surround_styles = sp.styles()
+        self.view.air_region = None
         self.view.set_board(board, copper.shapes, self.outline, layers,
                             meshes=copper.layers, barrels=self._design_barrels())
+        self.editor.region.sync_on_open()
         self.temps_tab.clear()
         self._update_scale(reset=True)
         self._resolve_parts()
@@ -1907,6 +1930,9 @@ class FytaWindow(TitledWindow):
         self._mark_stale()
 
     def _on_conditions_changed(self) -> None:
+        # A box size or standoff typed in moves the air region (and the
+        # orientation turns its gravity) before the project is saved.
+        self.editor.region.follow_conditions()
         self._save_project()
         self.stackup_tab.fill()     # the default dielectric and copper show there
         self.view.set_barrels(self._design_barrels())   # their plating and fill
@@ -2502,6 +2528,15 @@ class FytaWindow(TitledWindow):
         state = copy.deepcopy(self.features_panel.state())
         if self.project.viewer_settings.get(FEATURES_KEY) != state:
             self.project.viewer_settings[FEATURES_KEY] = state
+            self._layers_save_timer.start()
+
+    def _on_surroundings_changed(self) -> None:
+        from fyta.viewer.surroundings_panel import SURROUNDINGS_KEY
+        state = self.surroundings_panel.state()
+        self.view.set_surround_styles(self.surroundings_panel.styles())
+        if self.project is not None and self.project.viewer_settings.get(SURROUNDINGS_KEY) \
+                != state:
+            self.project.viewer_settings[SURROUNDINGS_KEY] = state
             self._layers_save_timer.start()
 
     def _flush_layers_save(self) -> None:

@@ -81,6 +81,31 @@ def _save(key: str, value) -> None:
         log.debug("Could not persist preference %s (%s); ignoring.", key, e)
 
 
+_EDITOR_SNAP_ON_QS_KEY = "editor/snap_on"
+_EDITOR_SNAP_MM_QS_KEY = "editor/snap_mm"
+#: Editor mode's snap step by default (mm).
+DEFAULT_SNAP_MM = 1.0
+
+
+def load_editor_snap() -> tuple[bool, float]:
+    """Editor mode's snapping: ``(on, step mm)``. Dragging the air region's
+    walls (and later anything dragged) lands on multiples of the step from
+    the board's origin; holding Alt drags freely. Default: on, 1 mm."""
+    on = _load_bool(_EDITOR_SNAP_ON_QS_KEY, True)
+    try:
+        step = float(_settings().value(_EDITOR_SNAP_MM_QS_KEY, DEFAULT_SNAP_MM))
+    except Exception:  # noqa: BLE001 - a bad setting must not stop the app
+        step = DEFAULT_SNAP_MM
+    if not 1e-3 <= step <= 1e4:
+        step = DEFAULT_SNAP_MM
+    return on, step
+
+
+def save_editor_snap(on: bool, step_mm: float) -> None:
+    _save(_EDITOR_SNAP_ON_QS_KEY, bool(on))
+    _save(_EDITOR_SNAP_MM_QS_KEY, float(step_mm))
+
+
 def load_table_export_plain_numbers() -> bool:
     """Whether table exports write plain numbers (default: as shown)."""
     return _load_bool(_TABLE_EXPORT_PLAIN_QS_KEY, False)

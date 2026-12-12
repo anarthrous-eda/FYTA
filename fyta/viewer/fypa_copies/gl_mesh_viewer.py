@@ -3,7 +3,10 @@
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
 # marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
 # RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
-# fade their lines). AGPL-3.0-or-later; see NOTICE.
+# fade their lines); the editor grid can follow a snap step (editor_snap_mm), 3D
+# editor handles can be dragged (set_editor_handle_hit_test, editorHandleDrag*) and
+# overlay fills can end in a veil drawn without depth (set_overlay_fills veil_count),
+# all for FYTA's air region. AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -891,6 +894,11 @@ class GLMeshViewer(OffscreenGLWidget):
     editorDragStarted = Signal(float, float)
     editorDragMoved = Signal(float, float)
     editorDragReleased = Signal(float, float)
+    # FYTA: a 3D editor handle dragged (the air region's walls), in widget
+    # pixels: pressed on a handle (set_editor_handle_hit_test), moved, released.
+    editorHandleDragStarted = Signal(float, float)
+    editorHandleDragMoved = Signal(float, float)
+    editorHandleDragReleased = Signal(float, float)
     # Editor-mode marquee (rubber-band) selection. A left drag that starts
     # on empty space - not on a draggable marker - sweeps a dashed box;
     # the release fires this with the box in world mm plus the modifier
@@ -1102,6 +1110,10 @@ class GLMeshViewer(OffscreenGLWidget):
         # rest after, on top.
         self._n_ovl_vertices: int = 0
         self._n_ovl_under_vertices: int = 0
+        # FYTA: the trailing ``_n_ovl_veil_vertices`` are a veil - drawn last,
+        # blended, without writing depth, so they never hide what is behind
+        # them (the air region's faint faces).
+        self._n_ovl_veil_vertices: int = 0
         self._pending_ovl_positions: np.ndarray | None = None
         self._pending_ovl_colors: np.ndarray | None = None
         # Per-layer all-copper buffers (see CopperDraw). ``_copper_bufs`` maps
@@ -1290,6 +1302,9 @@ class GLMeshViewer(OffscreenGLWidget):
         # world (0 mm, 0 mm) - the board's user origin, since every
         # coordinate is already relative to it.
         self._show_board_origin: bool = False
+        # FYTA: editor mode's snap step (mm), or None. Set, the editor grid's
+        # lines fall on its multiples (see _draw_editor_grid).
+        self.editor_snap_mm: float | None = None
 
         # --- Background (clear) colour - dark theme to match the rest ---
         self._bg_r = 0x1f / 255.0
@@ -1347,6 +1362,10 @@ class GLMeshViewer(OffscreenGLWidget):
         # marker (constrained to copper) without rebuilding the mesh.
         self._editor_drag_hit_test = None
         self._editor_drag_active: bool = False
+        # FYTA: 3D editor handles - a ``(x_px, y_px) -> bool`` hit test and
+        # whether one is being dragged.
+        self._editor_handle_hit_test = None
+        self._editor_handle_drag: bool = False
         self._editor_cursor_state: str = "default"
         # Armed free-marker drop - ``(role, colour)`` while the host's
         # SOURCE / SINK button (or S / L hotkey) waits for a copper click,
@@ -2273,7 +2292,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_overlay_fills(self, positions: np.ndarray,
                           colors: np.ndarray,
-                          under_mesh_count: int = 0) -> None:
+                          under_mesh_count: int = 0,
+                          veil_count: int = 0) -> None:
         """Push a batch of solid-fill overlay triangles to the GPU.
 
         Used by the Board tab's Overlays control for overlays set to
@@ -2289,6 +2309,10 @@ class GLMeshViewer(OffscreenGLWidget):
         leading vertices are drawn BEFORE the heatmap mesh - used in 2D
         mode to push bottom-side board features behind the bottom copper.
         The remaining vertices are drawn after the mesh, on top.
+
+        FYTA: ``veil_count`` (a multiple of 3) trailing vertices are a veil,
+        drawn after everything else that fills, blended and without writing
+        depth: see-through surfaces that must not hide what lies behind.
         """
         pos = np.ascontiguousarray(positions, dtype=np.float32)
         col = np.ascontiguousarray(colors, dtype=np.float32)
@@ -2305,15 +2329,20 @@ class GLMeshViewer(OffscreenGLWidget):
             col = rgba
         if not (0 <= under_mesh_count <= pos.shape[0]) or under_mesh_count % 3 != 0:
             raise ValueError("under_mesh_count must be a multiple of 3 in [0, N]")
+        if (veil_count % 3 != 0 or veil_count < 0
+                or under_mesh_count + veil_count > pos.shape[0]):
+            raise ValueError("veil_count must be a multiple of 3 after the under-mesh ones")
         self._pending_ovl_positions = pos
         self._pending_ovl_colors = col
         self._n_ovl_vertices = pos.shape[0]
         self._n_ovl_under_vertices = int(under_mesh_count)
+        self._n_ovl_veil_vertices = int(veil_count)
         self.update()
 
     def clear_overlay_fills(self) -> None:
         self._n_ovl_vertices = 0
         self._n_ovl_under_vertices = 0
+        self._n_ovl_veil_vertices = 0
         self._pending_ovl_positions = None
         self._pending_ovl_colors = None
         self.update()
@@ -3026,6 +3055,7 @@ class GLMeshViewer(OffscreenGLWidget):
         # Leaving editor mode cancels any in-progress free-marker drag.
         if not on:
             self._editor_drag_active = False
+            self._editor_handle_drag = False
         self._apply_editor_cursor("default")
         self.update()
 
@@ -3079,6 +3109,22 @@ class GLMeshViewer(OffscreenGLWidget):
         free marker sits under the point. Pass ``None`` to disable
         editor-mode marker dragging."""
         self._editor_drag_hit_test = hit_test
+
+    def set_editor_handle_hit_test(self, hit_test) -> None:
+        """FYTA: register the 3D editor handles' hit test, a callable
+        ``(x_px, y_px) -> bool`` (widget pixels). In 3D editor mode a left
+        press it claims becomes a handle drag (the editorHandleDrag*
+        signals, in pixels) instead of a click."""
+        self._editor_handle_hit_test = hit_test
+
+    def _on_editor_handle(self, pos) -> bool:
+        if not (self._editor_mode and self._view_mode == "3d"
+                and self._editor_handle_hit_test is not None):
+            return False
+        try:
+            return bool(self._editor_handle_hit_test(float(pos.x()), float(pos.y())))
+        except Exception:
+            return False
 
     def _apply_editor_cursor(self, state: str) -> None:
         """Set the viewport cursor. Used for both editor-mode marker
@@ -3760,6 +3806,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._pending_ovl_positions is None:
             self._n_ovl_vertices = 0
             self._n_ovl_under_vertices = 0
+            self._n_ovl_veil_vertices = 0
         # Copper buffers died with the old context. Forget the uploaded ones
         # so the host (which asks has_copper_geometry before each refresh)
         # hands them over again; ones still pending upload just need a VBO.
@@ -4453,7 +4500,8 @@ class GLMeshViewer(OffscreenGLWidget):
         # Overlay solid fills before the line batch so wire-mesh overlay
         # outlines (and the pad / layer outlines) sit crisply on top.
         ovl_over_first = self._n_ovl_under_vertices
-        ovl_over_count = self._n_ovl_vertices - ovl_over_first
+        ovl_veil = self._n_ovl_veil_vertices            # FYTA: drawn last
+        ovl_over_count = self._n_ovl_vertices - ovl_over_first - ovl_veil
         # After-mesh per-layer copper (transparent layers in 2D; every layer
         # in 3D). In 2D nothing here is depth-tested, so it must come before
         # the overlay batch for the board features and markers to paint over
@@ -4467,6 +4515,15 @@ class GLMeshViewer(OffscreenGLWidget):
             self._draw_overlay_fills(ovl_over_first, ovl_over_count)
         if self._copper_draws and not in_2d:
             self._draw_copper(under=False)
+        # FYTA: the veil, over everything that fills, writing no depth (and
+        # not at all in the depth-only pass the markers' occlusion uses).
+        if (ovl_veil > 0 and self._line_program is not None
+                and not getattr(self, "_opaque_depth_only", False)):
+            GL.glDepthMask(GL.GL_FALSE)
+            try:
+                self._draw_overlay_fills(self._n_ovl_vertices - ovl_veil, ovl_veil)
+            finally:
+                GL.glDepthMask(GL.GL_TRUE)
         if (self._n_line_vertices > 0
                 and self._line_program is not None):
             # In 2D, test AND write depth so the outlines sort correctly
@@ -5239,6 +5296,14 @@ class GLMeshViewer(OffscreenGLWidget):
             step_mm = base * mult
             if step_mm / mpp >= 70.0:
                 break
+        snap_mm = self.editor_snap_mm
+        if snap_mm is not None and snap_mm > 0:
+            # FYTA: on the snap step, or the least 1-2-5 multiple of it that
+            # keeps the lines at least 12 px apart.
+            k = 1.0
+            while snap_mm * k / mpp < 12.0:
+                k *= 2.5 if str(k).startswith("2") else 2.0
+            step_mm = snap_mm * k
         x_min, x_max, y_min, y_max = self.view_range()
         major_every = 5
         bg = np.asarray(self._bg_editor, dtype=np.float32)
@@ -6139,6 +6204,16 @@ class GLMeshViewer(OffscreenGLWidget):
                     self.editorDragStarted.emit(wx, wy)
                     ev.accept()
                     return
+            # FYTA: a 3D editor handle under the press is dragged.
+            if self._on_editor_handle(ev.position()):
+                self._editor_handle_drag = True
+                self._press_origin = None
+                self._is_panning = False
+                self._apply_editor_cursor("closed")
+                self.editorHandleDragStarted.emit(float(ev.position().x()),
+                                                  float(ev.position().y()))
+                ev.accept()
+                return
             self._press_origin = QPointF(ev.position())
             self._press_center = (self._view_center_x, self._view_center_y)
             self._is_panning = False
@@ -6193,6 +6268,9 @@ class GLMeshViewer(OffscreenGLWidget):
             self._last_hover_pixel = (float(pos.x()), float(pos.y()))
             self.editorDragMoved.emit(wx, wy)
             return
+        if self._editor_handle_drag:                # FYTA: a 3D handle
+            self.editorHandleDragMoved.emit(float(pos.x()), float(pos.y()))
+            return
         # Hover cursor (priority: ongoing gesture > legend chip hover >
         # editor free-marker hover > default). Skip entirely while a
         # press is in flight so a pan/drag doesn't fight the cursor
@@ -6211,6 +6289,8 @@ class GLMeshViewer(OffscreenGLWidget):
                 except Exception:
                     over = False
                 self._apply_editor_cursor("open" if over else "default")
+            elif self._on_editor_handle(pos):        # FYTA: over a 3D handle
+                self._apply_editor_cursor("open")
             else:
                 self._apply_editor_cursor("default")
         # Left-button drag is no longer wired to pan. We only track its
@@ -6339,6 +6419,13 @@ class GLMeshViewer(OffscreenGLWidget):
                                               ev.position().y())
                 self._apply_editor_cursor("open")
                 self.editorDragReleased.emit(wx, wy)
+                ev.accept()
+                return
+            if self._editor_handle_drag:            # FYTA: a 3D handle
+                self._editor_handle_drag = False
+                self._apply_editor_cursor("open")
+                self.editorHandleDragReleased.emit(float(ev.position().x()),
+                                                   float(ev.position().y()))
                 ev.accept()
                 return
             was_panning = self._is_panning

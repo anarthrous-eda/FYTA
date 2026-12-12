@@ -26,8 +26,12 @@ the correlations take a vertical board's height to be its y extent.
 
 **Projects saved before the region existed** hold only the box's outside
 size and the standoff: :meth:`AirRegion.from_box` places the board in the
-middle of the box in plan, on its standoff when one is given, else with the
-free air split evenly over and under its parts.
+middle of the box in plan, on its standoff when one is given, else in the
+middle of the box's height.
+
+The region is placed against the board alone (its outline and thickness),
+never its parts, so it is the same in the 2D and 3D views and in a run;
+whether the parts fit in it is the Checklist's question.
 """
 from __future__ import annotations
 
@@ -64,15 +68,12 @@ MIN_CLEAR_MM = 5.0
 @dataclass(frozen=True)
 class Envelope:
     """What of the board the region is placed against (mm, board frame):
-    its outline's bounds, thickness, and its tallest parts over the top face
-    and under the bottom face (bodies and heatsinks)."""
+    its outline's bounds and its thickness."""
     x0: float
     y0: float
     x1: float
     y1: float
     thickness: float
-    top_mm: float = 0.0
-    bottom_mm: float = 0.0
 
     @property
     def size(self) -> tuple[float, float, float]:
@@ -128,17 +129,17 @@ class AirRegion:
         """Open air: the room's air round the board, every face open."""
         s = max(env.span, 1.0)
         side = max(OPEN_SIDE_SHARE * s, MIN_CLEAR_MM)
-        above = max(OPEN_ABOVE_SHARE * s, env.top_mm + MIN_CLEAR_MM)
-        below = max(OPEN_BELOW_SHARE * s, env.bottom_mm + MIN_CLEAR_MM)
+        above = max(OPEN_ABOVE_SHARE * s, MIN_CLEAR_MM)
+        below = max(OPEN_BELOW_SHARE * s, MIN_CLEAR_MM)
         return cls((side, side, side, side, above, below), (OPENING,) * 6)
 
     @classmethod
     def from_box(cls, settings, env: Envelope) -> AirRegion:
         """The enclosure as the settings give it (outside length x width x
         height, wall, standoff), with the board in it: the middle in plan; on
-        its standoff when given, else the free air split evenly over and
-        under its parts. A board that does not fit gets no negative gap: the
-        region is then larger than the box (the Checklist says so)."""
+        its standoff when given, else in the middle of the height. A board
+        that does not fit gets no negative gap: the region is then larger
+        than the box (the Checklist says so)."""
         wall = max(settings.box_wall_mm, 0.0)
         li, wi, hi = (max(d - 2 * wall, 0.0) for d in
                       (settings.box_l_mm, settings.box_w_mm, settings.box_h_mm))
@@ -153,9 +154,7 @@ class AirRegion:
             below = standoff
             above = max(an - t - standoff, 0.0)
         else:
-            free = an - t - env.top_mm - env.bottom_mm
-            below = max(env.bottom_mm + 0.5 * free, 0.0)
-            above = max(env.top_mm + 0.5 * free, 0.0)
+            below = above = max(0.5 * (an - t), 0.0)
         return cls((left, right, front, back, above, below), (WALL,) * 6)
 
     # --- geometry ---------------------------------------------------------------------
@@ -240,19 +239,34 @@ def sync_box(settings, region: AirRegion, env: Envelope) -> None:
     settings.box_standoff_mm = round(region.clear("below"), 4)
 
 
-def envelope_of(board, settings=None, bodies: Mapping | None = None) -> Envelope:
-    """The board's envelope: its outline's bounds and the stack-up's
-    thickness; with *bodies* (designator -> a body with ``z_top_mm`` and
-    ``bottom``), its tallest parts over and under it."""
-    from fyta.thermal.build import board_outline
-    outline = board_outline(board)
+def follow_box(settings, region: AirRegion, env: Envelope) -> AirRegion:
+    """*region* after the box's outside length, width or height, its wall
+    or the standoff were typed in on the Conditions tab: a size changed
+    resizes the region along it (both clearances keeping their ratio, the
+    outside size the one typed), a standoff given moves the board up or
+    down in the box (the height kept)."""
+    wall2 = 2 * max(settings.box_wall_mm, 0.0)
+    want = (settings.box_l_mm, settings.box_w_mm, settings.box_h_mm)
+    have = region.box_outside_mm(env, settings.box_wall_mm, settings.orientation)
+    # The box's length, width and height along the region's axes.
+    axes = (0, 2, 1) if settings.orientation == "vertical" else (0, 1, 2)
+    r = region
+    for dim, axis in enumerate(axes):
+        if abs(want[dim] - have[dim]) > 1e-6:
+            r = r.with_size(env, axis, max(want[dim] - wall2, env.size[axis]))
+    standoff = settings.box_standoff_mm
+    if standoff > 0 and abs(standoff - r.clear("below")) > 1e-6:
+        inside = r.size(env)[2]
+        r = r.with_clear("below", standoff).with_clear(
+            "above", max(inside - env.thickness - standoff, 0.0))
+    return r
+
+
+def envelope_of(board, outline=None) -> Envelope:
+    """The board's envelope: its outline's bounds (*outline*, else read from
+    the board) and the stack-up's thickness."""
+    if outline is None:
+        from fyta.thermal.build import board_outline
+        outline = board_outline(board)
     x0, y0, x1, y1 = outline.bounds
-    t = float(board.stackup.total_thickness_mm)
-    top = bottom = 0.0
-    for b in (bodies or {}).values():
-        h = float(getattr(b, "z_top_mm", 0.0) or 0.0)
-        if getattr(b, "bottom", False):
-            bottom = max(bottom, h)
-        else:
-            top = max(top, h)
-    return Envelope(x0, y0, x1, y1, t, top, bottom)
+    return Envelope(x0, y0, x1, y1, float(board.stackup.total_thickness_mm))
