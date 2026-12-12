@@ -6,8 +6,7 @@
 # fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar). The mesh
 # wireframe is drawn after the after-mesh copper, can be lifted
 # (set_mesh_edges_lift) and is depth-tested with LEQUAL in 3D. FYTA adds the
-# editor's snap grid: the editor grid in multiples of its pitch and its points
-# over the board (set_snap_grid), a snapped rubber band (set_marquee_snap,
+# editor's snap grid: its lines over the board while placing (set_snap_grid), a snapped rubber band (set_marquee_snap,
 # editorMarqueeMoved) and a readout beside the cursor (set_cursor_readout).
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
@@ -1394,13 +1393,12 @@ class GLMeshViewer(OffscreenGLWidget):
         # else ``None``. Swaps the idle cursor for an arrow badged with the
         # role's triangle so the armed state is visible at the pointer.
         self._armed_marker: tuple[str, str] | None = None
-        # FYTA's snap grid (set_snap_grid): its pitch in mm (None: off) and
-        # whether its points are drawn over the board; the host's callable
+        # FYTA's snap grid (set_snap_grid): its pitch in mm while its lines
+        # are drawn over the board (None: not drawn); the host's callable
         # snapping the rubber band's corners (set_marquee_snap); the text
         # and snapped point beside the cursor (set_cursor_readout), hidden
         # while the cursor is outside the view.
         self._snap_pitch_mm: float | None = None
-        self._snap_points: bool = False
         self._marquee_snap = None
         self._cursor_readout: tuple[str, tuple[float, float] | None] | None = None
         self._cursor_inside: bool = True
@@ -3137,37 +3135,30 @@ class GLMeshViewer(OffscreenGLWidget):
         self._apply_editor_cursor("default")
         self.update()
 
-    # FYTA: the snap grid's points are at least this far apart on screen,
-    # and never more than this many are drawn (a coarser multiple of the
-    # pitch is shown instead).
-    _SNAP_POINT_MIN_PX: float = 10.0
-    _SNAP_POINT_MAX: int = 20000
+    # FYTA: the snap grid's lines over the board are at least this far
+    # apart on screen (a coarser multiple of the pitch is drawn instead).
+    _SNAP_LINE_MIN_PX: float = 12.0
 
-    def set_snap_grid(self, pitch_mm: float | None, *, points: bool = False) -> None:
-        """FYTA: the editor's snap grid, on world (0 mm, 0 mm). The faint
-        editor-mode grid is drawn in whole multiples of *pitch_mm* (None:
-        in its own round 1, 2, 5 steps), and with *points* the grid's
-        points are drawn over the board (2D editor mode only) at the pitch,
-        or a multiple of it when zoomed out (:meth:`snap_point_step`)."""
+    def set_snap_grid(self, pitch_mm: float | None) -> None:
+        """FYTA: draw the editor's snap grid, on world (0 mm, 0 mm), over
+        the board in thin white lines every *pitch_mm* (or a multiple of it
+        when zoomed out, :meth:`snap_line_step`); None draws none. 2D editor
+        mode only. The editor-mode background grid is not changed."""
         pitch = float(pitch_mm) if pitch_mm and pitch_mm > 0 else None
-        points = bool(points) and pitch is not None
-        if (pitch, points) == (self._snap_pitch_mm, self._snap_points):
+        if pitch == self._snap_pitch_mm:
             return
-        self._snap_pitch_mm, self._snap_points = pitch, points
+        self._snap_pitch_mm = pitch
         self.update()
 
-    def snap_point_step(self) -> float | None:
-        """FYTA: the spacing (mm) the snap grid's points are drawn at now:
-        the pitch, or the smallest of 5, 10, 50, 100 ... times it that keeps
-        them apart and few enough. None when no points are drawn."""
+    def snap_line_step(self) -> float | None:
+        """FYTA: the spacing (mm) the snap grid's lines over the board are
+        drawn at now: the pitch, or the smallest of 5, 10, 50, 100 ... times
+        it that keeps them apart. None when they are not drawn."""
         pitch = self._snap_pitch_mm
-        if (not self._snap_points or pitch is None or not self._editor_mode
-                or self._view_mode != "2d"):
+        if pitch is None or not self._editor_mode or self._view_mode != "2d":
             return None
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        area = max(1, self.width()) * max(1, self.height())
-        min_px = max(self._SNAP_POINT_MIN_PX, math.sqrt(area / self._SNAP_POINT_MAX))
-        return grid_multiple(pitch, min_px * mpp)
+        return grid_multiple(pitch, self._SNAP_LINE_MIN_PX * mpp)
 
     def set_marquee_snap(self, snap) -> None:
         """FYTA: a callable ``(world_x, world_y) -> (world_x, world_y)``
@@ -4683,12 +4674,12 @@ class GLMeshViewer(OffscreenGLWidget):
         if (self._n_bdrl_vertices > 0
                 and self._line_program is not None):
             self._draw_board_outline()
-        # FYTA: the snap grid's points over everything, so they show on the
+        # FYTA: the snap grid's lines over everything, so they show on the
         # copper a part is drawn over (2D editor mode, while placing).
-        if in_2d and self._line_program is not None:
-            step = self.snap_point_step()
+        if in_2d and self._overlay_program is not None:
+            step = self.snap_line_step()
             if step:
-                self._draw_snap_points(step)
+                self._draw_snap_lines(step)
 
     # ------------------------------------------------------------------
     # GL upload / draw helpers
@@ -5437,22 +5428,15 @@ class GLMeshViewer(OffscreenGLWidget):
         Lines are thin world-space quads (1 screen px wide) rather than
         GL_LINES, so they keep the same weight under supersampling. The
         line shader is opaque, so the faint colours are pre-blended with
-        the editor background they are drawn onto.
-
-        FYTA: with a snap grid (:meth:`set_snap_grid`) the spacing is the
-        smallest whole multiple of its pitch (1, 5, 10, 50 ...) at least
-        40 px apart, so every line falls on snap points."""
+        the editor background they are drawn onto."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        if self._snap_pitch_mm:
-            step_mm = grid_multiple(self._snap_pitch_mm, 40.0 * mpp)
-        else:
-            raw_mm = 70.0 * mpp
-            base = 10.0 ** math.floor(math.log10(raw_mm))
-            step_mm = base
-            for mult in (1.0, 2.0, 5.0, 10.0):
-                step_mm = base * mult
-                if step_mm / mpp >= 70.0:
-                    break
+        raw_mm = 70.0 * mpp
+        base = 10.0 ** math.floor(math.log10(raw_mm))
+        step_mm = base
+        for mult in (1.0, 2.0, 5.0, 10.0):
+            step_mm = base * mult
+            if step_mm / mpp >= 70.0:
+                break
         x_min, x_max, y_min, y_max = self.view_range()
         major_every = 5
         bg = np.asarray(self._bg_editor, dtype=np.float32)
@@ -5494,36 +5478,58 @@ class GLMeshViewer(OffscreenGLWidget):
                 (ys % major_every == 0)[:, None, None], thick_c, thin_c)
         self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 3))
 
-    def _draw_snap_points(self, step_mm: float) -> None:
-        """FYTA: the snap grid's points every *step_mm* across the view, as
-        small light squares (2 px) drawn over the board, so they show on
-        the copper the part is drawn over. 2D only."""
+    # FYTA: the snap grid's lines over the board, white and near solid so
+    # they read on any copper colour; every 5th line fully solid.
+    _SNAP_LINE_RGBA = (1.0, 1.0, 1.0, 0.55)
+    _SNAP_LINE_MAJOR_RGBA = (1.0, 1.0, 1.0, 0.9)
+
+    def _draw_snap_lines(self, step_mm: float) -> None:
+        """FYTA: the snap grid every *step_mm* across the view as thin
+        white lines (1 px) drawn over the board, so they show on the copper
+        the part is drawn over. 2D only."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
         x_min, x_max, y_min, y_max = self.view_range()
-        xs = np.arange(math.ceil(x_min / step_mm),
-                       math.floor(x_max / step_mm) + 1) * step_mm
-        ys = np.arange(math.ceil(y_min / step_mm),
-                       math.floor(y_max / step_mm) + 1) * step_mm
-        if not len(xs) or not len(ys):
+        xs = np.arange(math.ceil(x_min / step_mm), math.floor(x_max / step_mm) + 1)
+        ys = np.arange(math.ceil(y_min / step_mm), math.floor(y_max / step_mm) + 1)
+        n = len(xs) + len(ys)
+        if n == 0:
             return
-        gx, gy = np.meshgrid(xs, ys)
-        gx, gy = gx.ravel(), gy.ravel()
-        h = mpp            # half the square: 1 px
-        pos = np.zeros((gx.size, 6, 3), dtype=np.float32)
-        pos[:, :, 0] = gx[:, None] + h * np.array([-1, 1, 1, -1, 1, -1])
-        pos[:, :, 1] = gy[:, None] + h * np.array([-1, -1, 1, -1, 1, 1])
-        col = np.empty_like(pos)
-        col[:] = (0.92, 0.95, 1.0)
-        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 3))
+        hw = 0.5 * mpp     # half a screen pixel, in mm
+        pos = np.zeros((n, 6, 3), dtype=np.float32)
+        col = np.empty((n, 6, 4), dtype=np.float32)
+        minor = np.asarray(self._SNAP_LINE_RGBA, dtype=np.float32)
+        major = np.asarray(self._SNAP_LINE_MAJOR_RGBA, dtype=np.float32)
+        if len(xs):
+            x = xs * step_mm
+            pos[:len(xs), :, 0] = np.stack([x - hw, x + hw, x + hw, x - hw, x + hw, x - hw],
+                                           axis=1)
+            pos[:len(xs), :, 1] = np.array([y_min, y_min, y_max, y_min, y_max, y_max])
+            col[:len(xs)] = np.where((xs % 5 == 0)[:, None, None], major, minor)
+        if len(ys):
+            y = ys * step_mm
+            pos[len(xs):, :, 0] = np.array([x_min, x_max, x_max, x_min, x_max, x_min])
+            pos[len(xs):, :, 1] = np.stack([y - hw, y - hw, y + hw, y - hw, y + hw, y + hw],
+                                           axis=1)
+            col[len(xs):] = np.where((ys % 5 == 0)[:, None, None], major, minor)
+        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 4))
 
     def _draw_grid_quads(self, pos: np.ndarray, col: np.ndarray) -> None:
-        """Draw world-space triangles (*pos*, opaque *col* per vertex)
-        through the line shader, in the grid's own buffers."""
+        """Draw world-space triangles (*pos*, a colour per vertex) in the
+        grid's own buffers: RGB through the opaque line shader, RGBA
+        through the overlay shader, blended."""
         pos = np.ascontiguousarray(pos, dtype=np.float32)
         col = np.ascontiguousarray(col, dtype=np.float32)
-        prog = self._line_program
-        prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+        rgba = col.shape[1] == 4
+        if rgba:
+            prog = self._overlay_program
+            prog.bind()
+            prog.setUniformValue(self._overlay_u_mvp_loc, self._current_mvp())
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        else:
+            prog = self._line_program
+            prog.bind()
+            prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
         self._grid_vao.bind()
         self._grid_pos_vbo.bind()
         self._grid_pos_vbo.allocate(pos.tobytes(), pos.nbytes)
@@ -5533,12 +5539,14 @@ class GLMeshViewer(OffscreenGLWidget):
         self._grid_col_vbo.bind()
         self._grid_col_vbo.allocate(col.tobytes(), col.nbytes)
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        GL.glVertexAttribPointer(1, col.shape[1], GL.GL_FLOAT, GL.GL_FALSE, 0, None)
         self._grid_col_vbo.release()
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, pos.shape[0])
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         self._grid_vao.release()
+        if rgba:
+            GL.glDisable(GL.GL_BLEND)
         prog.release()
 
     def _draw_editor_selection(self, painter: QPainter) -> None:

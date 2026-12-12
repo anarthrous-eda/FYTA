@@ -650,8 +650,9 @@ class FytaWindow(TitledWindow):
         # Editor mode only (PartEditor.set_active enables it).
         self.grid_act = QAction("Placement &Grid…", self)
         self.grid_act.setShortcut("Ctrl+G")
-        self.grid_act.setToolTip("Editor mode: snap to grid on or off, and its spacing. Parts "
-                                 "drawn and moved by hand go to the grid from the board origin.")
+        self.grid_act.setToolTip("Editor mode: snap to grid on or off (or G), and its spacing. "
+                                 "Parts drawn and moved by hand go to the grid from the board "
+                                 "origin.")
         self.grid_act.triggered.connect(lambda: self.editor.open_grid_menu())
         self.grid_act.setEnabled(False)
         v.addAction(self.grid_act)
@@ -1540,6 +1541,7 @@ class FytaWindow(TitledWindow):
                           ("3", lambda: self.view3d_act.setChecked(True)),
                           ("Z", self._hotkey_toggle_relief),
                           ("P", lambda: self.editor.arm_place()),
+                          ("G", lambda: self.editor.toggle_grid()),
                           ("Shift+B", lambda: self.editor.toggle_panel()),
                           ("M", lambda: self._cycle_mode(+1)),
                           ("Shift+M", lambda: self._cycle_mode(-1)),

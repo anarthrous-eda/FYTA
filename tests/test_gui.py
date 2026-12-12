@@ -1594,15 +1594,19 @@ def test_editor_snap_grid(window, monkeypatch):
     assert w.grid_act.isEnabled() and w.grid_act.shortcut().toString() == "Ctrl+G"
     assert ed.grid_btn.isVisible() and ed.grid_btn.isChecked()
     assert ed.grid.on and ed.grid.pitch_mm == pytest.approx(1.0)
-    # Not placing: the editor grid follows the spacing, no points, no readout.
-    assert gl._snap_pitch_mm == pytest.approx(1.0) and gl.snap_point_step() is None
+    # Not placing: nothing of the grid shows (the editor's background grid
+    # is its own), and toggling it changes nothing on the view.
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
+    ed.grid_btn.click()
+    ed.grid_btn.click()
+    assert ed.grid.on and gl._snap_pitch_mm is None and gl.cursor_readout() is None
     x, y = (float(round(v)) for v in _top_copper_point(w.board))     # a grid point
     ed.place_btn.setChecked(True)
-    assert gl.snap_point_step() is not None and gl._marquee_snap is not None
+    assert gl.snap_line_step() is not None and gl._marquee_snap is not None
     # The step drawn is a 1, 5, 10 ... multiple of the spacing, never too dense.
-    step = gl.snap_point_step()
+    step = gl.snap_line_step()
     assert any(math.isclose(step, k) for k in (1, 5, 10, 50, 100, 500, 1000))
-    assert step / gl._mm_per_pixel >= gl._SNAP_POINT_MIN_PX - 1e-6
+    assert step / gl._mm_per_pixel >= gl._SNAP_LINE_MIN_PX - 1e-6
     # Hover: the snapped point and the grid beside the cursor.
     gl.mouseHoveredAt.emit(x + 0.3, y - 0.2, True)
     text = gl.cursor_readout()
@@ -1617,11 +1621,11 @@ def test_editor_snap_grid(window, monkeypatch):
     assert (pp["w_mm"], pp["h_mm"]) == pytest.approx((4.0, 3.0))
     for c, half in ((pp["x_mm"], 2.0), (pp["y_mm"], 1.5)):
         assert (c - half) == pytest.approx(round(c - half))       # corners on the grid
-    assert gl.cursor_readout() is None and gl.snap_point_step() is None
+    assert gl.cursor_readout() is None and gl.snap_line_step() is None
     # Moved in whole steps: 1.4 mm of travel is one step, 1.6 two.
     cx, cy = pp["x_mm"], pp["y_mm"]
     gl.editorDragStarted.emit(cx, cy)
-    assert gl.snap_point_step() is not None
+    assert gl.snap_line_step() is not None
     gl.editorDragMoved.emit(cx + 1.4, cy + 0.2)
     assert gl.cursor_readout().startswith(des)
     gl.editorDragReleased.emit(cx + 1.4, cy + 1.6)
@@ -1649,7 +1653,7 @@ def test_editor_snap_grid(window, monkeypatch):
     # The button turns snapping off (remembered): drawn as dragged.
     ed.grid_btn.click()
     assert not ed.grid.on and not prefs.load_snap_grid()
-    assert gl._snap_pitch_mm is None and gl.snap_point_step() is None
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
     assert ed.grid.snap(x + 0.3, y + 0.3) == (x + 0.3, y + 0.3)
     gl.mouseHoveredAt.emit(x, y, True)
     assert "Grid off" in gl.cursor_readout()
@@ -1674,6 +1678,16 @@ def test_editor_snap_grid(window, monkeypatch):
     field.setText("500")
     field.returnPressed.emit()
     assert ed.grid.pitch_mm == pytest.approx(0.508) and "e05050" in field.styleSheet()
+    # G turns snapping off and on again, with a short note.
+    keys = {sc.key().toString(): sc for sc in w._shortcuts}
+    assert "G" in keys
+    notes = []
+    monkeypatch.setattr(w, "notify", lambda text, *a, **k: notes.append(text))
+    keys["G"].activated.emit()
+    assert not ed.grid.on and not ed.grid_btn.isChecked() and notes[-1] == "Snap to grid off"
+    keys["G"].activated.emit()
+    assert ed.grid.on and ed.grid_btn.isChecked() and notes[-1].startswith("Snap to grid on")
+    monkeypatch.undo()
     # Imperial: presets in mil.
     with du.using(distance=du.IMPERIAL):
         names = [a.text() for a in ed.grid.menu().actions() if a.isCheckable()]
@@ -1696,6 +1710,8 @@ def test_editor_snap_grid(window, monkeypatch):
     w.editor_act.setChecked(False)
     assert not ed.grid_btn.isVisible() and not w.grid_act.isEnabled()
     assert gl.cursor_readout() is None
+    ed.toggle_grid()                                     # G does nothing out of editor mode
+    assert ed.grid.on
 
 
 def test_editor_marquee_selects_parts_and_sets_them_together(window, monkeypatch):

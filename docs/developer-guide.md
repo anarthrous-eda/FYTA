@@ -475,9 +475,11 @@ suspend through `snap_suspended`, the Ctrl+G menu, a `changed` signal). The
 spacing is kept in mm; only the presets and texts follow the units. The
 editor snaps in the host: `_on_marquee` snaps the corners before `place`, and
 `_dragged_to` rounds the cursor's travel. The GL viewer only draws:
-`set_snap_grid` makes the editor grid lines whole multiples of the spacing
-(`grid_multiple`: 1, 5, 10, 50 ... times) and, with `points`, draws the
-grid's points over the scene in 2D at `snap_point_step`;
+`set_snap_grid` draws the grid over the scene in 2D as thin white lines
+(the RGBA overlay shader, blended) at `snap_line_step`, the spacing or the
+smallest whole multiple of it (`grid_multiple`: 1, 5, 10, 50 ... times) that
+keeps them apart, and only while the editor is placing or dragging with the
+grid on (the editor-mode background grid never changes);
 `set_marquee_snap` draws the band through the host's snap;
 `editorMarqueeMoved` reports the band while it is dragged; and
 `set_cursor_readout` draws the chip and crosshair beside the cursor. A later

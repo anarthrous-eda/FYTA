@@ -10,8 +10,8 @@ floating on the view's right edge.
   height and standoff, and a STEP model for its body (offset and rotation in
   the part's own frame). A design part's position is the design's; a placed
   part's position and size can be edited too, or the part deleted.
-* **Snap grid** (:mod:`fyta.viewer.snap_grid`; the dotted button, Ctrl+G
-  for its menu): a part drawn has its corners on the grid, a placed part
+* **Snap grid** (:mod:`fyta.viewer.snap_grid`; the grid button or G turns
+  it on or off, Ctrl+G opens its menu): a part drawn has its corners on the grid, a placed part
   dragged moves in whole grid steps; Ctrl held draws and moves freely.
 * **Select several parts** (drag a box on bare board, as FYPA's marquee:
   dragged upward, parts wholly inside are taken; dragged downward, every
@@ -178,18 +178,17 @@ def _contact_icon() -> QIcon:
 
 
 def _grid_icon() -> QIcon:
-    """A 4 x 4 array of dots: snap to the grid."""
+    """A square ruled into 3 x 3 cells: snap to the grid."""
     icon = QIcon()
     for tint, state in (("#d8dee9", QIcon.State.Off), ("#1d2128", QIcon.State.On)):
         pm = QPixmap(40, 40)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(tint))
+        p.setPen(QPen(QColor(tint), 2.0))
         for i in range(4):
-            for j in range(4):
-                p.drawEllipse(QPointF(8 + 8 * i, 8 + 8 * j), 2.4, 2.4)
+            v = 7.0 + 9.0 * i
+            p.drawLine(QPointF(v, 7), QPointF(v, 34))
+            p.drawLine(QPointF(7, v), QPointF(34, v))
         p.end()
         icon.addPixmap(pm, QIcon.Mode.Normal, state)
     return icon
@@ -1364,14 +1363,13 @@ class PartEditor(QObject):
         return self.active and self.place_btn.isChecked()
 
     def _sync_snap(self) -> None:
-        """Show the grid on the view as the state asks: the editor grid in
-        multiples of the spacing while snapping is on; its points, and the
-        rubber band on them, while a part is drawn or a placed part dragged;
-        the readout beside the cursor only then."""
+        """Show the grid on the view as the state asks: its lines over the
+        board, and the rubber band on them, only while snapping is on and a
+        part is drawn or a placed part dragged; the readout beside the
+        cursor only then. Otherwise the view is as without a grid."""
         v = self.viewer
-        on = self.grid.on
         busy = self._placing() or self._drag is not None
-        v.set_snap_grid(self.grid.pitch_mm if on else None, points=on and busy)
+        v.set_snap_grid(self.grid.pitch_mm if self.grid.on and busy else None)
         v.set_marquee_snap(self.grid.snap if self._placing() else None)
         if not busy:
             v.set_cursor_readout(None)
@@ -1392,8 +1390,17 @@ class PartEditor(QObject):
         self.grid_btn.setToolTip(
             f"Snap to Grid ({state}, {describe_pitch(self.grid.pitch_mm)} from the board "
             "origin): a part drawn has its corners on the grid, and a placed part moves in "
-            "whole grid steps. Hold Ctrl to place freely. Right-click or Ctrl+G for the "
-            "spacing.")
+            "whole grid steps. Hold Ctrl to place freely. G turns it on or off; "
+            "right-click or Ctrl+G for the spacing.")
+
+    def toggle_grid(self) -> None:
+        """G: snap to the grid on or off. Editor mode only."""
+        if not self.active:
+            return
+        from fyta.viewer.snap_grid import describe_pitch
+        self.grid.set_on(not self.grid.on)
+        self.win.notify(f"Snap to grid on ({describe_pitch(self.grid.pitch_mm)})"
+                        if self.grid.on else "Snap to grid off", 2500)
 
     def open_grid_menu(self) -> None:
         """Ctrl+G: the grid's menu at the cursor when it is over the board,
@@ -1412,14 +1419,14 @@ class PartEditor(QObject):
                 f"{du.unit(du.LENGTH)}")
 
     def _grid_line(self) -> str:
-        """The readout's grid line, with the spacing the points are drawn
+        """The readout's grid line, with the spacing the lines are drawn
         at when coarser than the grid's own."""
         from fyta.viewer.snap_grid import describe_pitch
         text = self.grid.status()
-        step = self.viewer.snap_point_step()
+        step = self.viewer.snap_line_step()
         if (self.grid.active() and step is not None
                 and step > self.grid.pitch_mm * (1 + 1e-9)):
-            text += f" (dots every {describe_pitch(step)})"
+            text += f" (lines every {describe_pitch(step)})"
         return text
 
     def _on_hover(self, x: float, y: float, inside: bool) -> None:
