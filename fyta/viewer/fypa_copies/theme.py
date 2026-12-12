@@ -265,12 +265,18 @@ def _build_app_stylesheet(mode: str) -> str:
         f"                         border-top: 2px solid {t['tab_bar_setup']};"
         f"                         padding-top: 5px; }}"
         f"QTabBar::tab:hover {{ background-color: {t['bg_hover']}; }}"
+        # combobox-popup: 0 opens the list as a plain drop-down below the box.
+        # Fusion otherwise lays the selected item over the box, so the list
+        # jumps upward when a later item is selected.
         f"QComboBox {{ background-color: {t['bg_input']}; color: {t['fg']};"
-        f"             border: 1px solid {t['border']}; padding: 3px 6px; }}"
+        f"             border: 1px solid {t['border']}; padding: 3px 6px;"
+        f"             combobox-popup: 0; }}"
         f"QComboBox QAbstractItemView {{ background-color: {t['bg_input']};"
         f"                               color: {t['fg']};"
         f"                               selection-background-color: {t['bg_selection']};"
         f"                               selection-color: {t['fg_strong']}; }}"
+        # The view's colour covers every item; a greyed-out one needs its own.
+        f"QComboBox QAbstractItemView::item:disabled {{ color: {t['fg_dim']}; }}"
         f"QCheckBox {{ color: {t['fg']}; }}"
         f"QGroupBox {{ color: {t['fg']}; }}"
         f"QSlider::groove:horizontal {{ background: {t['bg_input']};"

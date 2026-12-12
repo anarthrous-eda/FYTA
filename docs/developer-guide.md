@@ -252,7 +252,13 @@ in 3D, the relief: each vertex is raised by its place on the colour scale.
 The CPU side mirrors that lift wherever it must agree with the drawn surface:
 the star (`relief_surface_z`), the outlines (mesh edges with the node values,
 part bodies cut short and sampled) and the hover pick (a ray march, FYPA's
-`_relief_ray_hit`). The colour strip is the sidebar's `ScaleController`'s
+`_relief_ray_hit`). Without the relief, the 3D hover pick first casts the
+cursor's ray (`_cursor_ray`, from the inverted MVP) at the part bodies and
+heatsinks as drawn: `_body_fills` keeps their triangles and per-solid boxes
+(`_pick_index`), and `_solid_hit` tests the boxes the ray crosses, nearest
+first, then their triangles (Moller-Trumbore). A hit counts only in front of
+the shown layer's plane where the ray meets it inside the board outline
+(`_body_pick`), so the board hides what is behind it. The colour strip is the sidebar's `ScaleController`'s
 own bar, moved onto the view's corner as FYPA does. The 2D scale bar
 (*View > Scale bar*) is FYTA's addition to the copied viewer
 (`scale_bar_layout`, `_draw_scale_bar`); `viewer/scale_bar.py` picks its

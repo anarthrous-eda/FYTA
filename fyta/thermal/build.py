@@ -1261,6 +1261,37 @@ def place_sinks(board, parts: list[ResolvedPart],
     return {s.rp.designator: s.place for s in spots}, skipped
 
 
+@dataclass(frozen=True)
+class _SinkAir:
+    """A sink's ``SinkNode.air``: ``(g_conv, g_rad, r_base, how)`` at the
+    sink, air and surround temperatures. A class, not a closure, so the
+    model pickles (:mod:`fyta.solve_cache`)."""
+    hs: Any
+    air: Any
+
+    def __call__(self, t_s: float, t_a: float, t_sur: float
+                 ) -> tuple[float, float, float, str]:
+        from fyta import heatsinks as hsm
+        r = hsm.sink_conductance(self.hs, t_s, t_a, t_sur, self.air)
+        return r.g_conv, r.g_rad, r.r_base, r.how
+
+
+@dataclass(frozen=True)
+class _SinkLinkR:
+    """A sink's ``SinkLink.link``: interface and spreading resistance (C/W)
+    at air conductance *g_air*. A class for pickling, as :class:`_SinkAir`."""
+    hs: Any
+    contact: float
+    base_a: float
+    k_base: float
+
+    def __call__(self, g_air: float) -> float:
+        from fyta import heatsinks as hsm
+        return (hsm.interface_resistance(self.hs, self.contact)
+                + hsm.spreading_resistance(self.contact, self.base_a, self.hs.base_mm,
+                                           self.k_base, g_air))
+
+
 def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
            settings: ThermalSettings, model_bodies: dict[str, PartBody], two_r: set[str],
            top_open: np.ndarray, bottom_open: np.ndarray,
@@ -1288,13 +1319,8 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
             return None
         return "board", spread[0], spread[1], contact
 
-    def link_fn_for(hs, contact: float, base_a: float):
-        k_base = hs.k_base()
-
-        def link_fn(g_air, hs=hs, contact=contact, base_a=base_a, k=k_base):
-            return (hsm.interface_resistance(hs, contact)
-                    + hsm.spreading_resistance(contact, base_a, hs.base_mm, k, g_air))
-        return link_fn
+    def link_fn_for(hs, contact: float, base_a: float) -> _SinkLinkR:
+        return _SinkLinkR(hs, contact, base_a, hs.k_base())
 
     for spot in sink_spots(board, parts, layer_ids, bodies, info.sinks_skipped):
         rp, li, pad_geom, body, others, place = (spot.rp, spot.li, spot.pad_geom, spot.body,
@@ -1330,11 +1356,7 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
             info.sinks_skipped.append(f"{rp.designator} (nothing under it on the mesh)")
             continue
 
-        def air_fn(t_s, t_a, t_sur, hs=hs, air=air):
-            r = hsm.sink_conductance(hs, t_s, t_a, t_sur, air)
-            return r.g_conv, r.g_rad, r.r_base, r.how
-
-        sn = SinkNode(rp.designator, li, air_fn, link_fn_for(hs, contact, base_a),
+        sn = SinkNode(rp.designator, li, _SinkAir(hs, air), link_fn_for(hs, contact, base_a),
                       attach=attach, board_nodes=nodes, board_weights=weights,
                       air_node=nearest_node(mesh, place.cx, place.cy), label=hs.label)
         for orp, obody in others:

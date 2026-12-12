@@ -91,6 +91,17 @@ _VIS_CODE = {None: 0, ON: 1}
 #: How far the board features stand off the outer faces in 3D, as a share of
 #: the layer spacing (FYPA lifts them just clear of the copper).
 FEATURE_LIFT = 0.08
+#: 2D: the depth (mm of z) between one layer's plane and the next, counted
+#: from the active layer, so the depth test hides the outlines behind an
+#: opaque surface (:meth:`BoardView._plane_z_2d`). The 2D projection spans
+#: +/-1e6 mm of z in 24 bits, about 0.12 mm a step.
+WIRE_DZ_2D = 1.0
+#: 3D: a part body or heatsink at least this opaque (the 3D models panel's
+#: opacity) stops the hover pick; one fainter is read through.
+PICK_MIN_ALPHA = 0.5
+#: About how many triangles one cell of a large solid holds for the pick
+#: (:meth:`BoardView._solid_cells`).
+PICK_CELL_TRIANGLES = 128
 
 MODE_TEMPERATURE = "temperature"
 MODE_HEAT_FLOW = "heat_flow"
@@ -479,6 +490,11 @@ class BoardView(QWidget):
         #: The layer the flame (or star) is on: (index, name).
         self._peak_layer: tuple[int, str] | None = None
         self._last_pick: tuple[float, float] | None = None
+        #: 3D: the drawn part bodies and heatsinks the hover pick tests
+        #: (:meth:`_pick_index`), set as they are drawn; None when none are.
+        self._pick_solids: dict[str, Any] | None = None
+        #: The solid the last pick landed on, ``(kind, designator)``, or None.
+        self._hit_solid: tuple[str, str] | None = None
         self._fields: dict[str, np.ndarray] = {}
         #: The shown mesh's triangle finder (mesh_locator), once needed.
         self._locator = None
@@ -1068,6 +1084,62 @@ class BoardView(QWidget):
     def _layer_alpha(self, k: int) -> float:
         return self.layer_alpha[k] if k < len(self.layer_alpha) else 1.0
 
+    def _plane_z_2d(self, k: int) -> float:
+        """2D: the plane layer *k* is drawn on, behind the active layer by
+        its distance from it, nearer layers in front (:data:`WIRE_DZ_2D`):
+        as seen looking through the board from the active layer. An opaque
+        layer writes its depth there, hiding the outlines behind it; a
+        see-through one does not, so they show over it."""
+        return -WIRE_DZ_2D * abs(k - self.layer_index)
+
+    def _far_first_2d(self) -> list[int]:
+        """2D: the layers in draw order, farthest from the active one first
+        and the active one last."""
+        li = self.layer_index
+        return sorted(range(len(self.layers)), key=lambda k: -abs(k - li))
+
+    def _wire_z(self, k: int) -> float:
+        """The plane layer *k*'s wire outlines are drawn on: its own in 3D;
+        in 2D :meth:`_plane_z_2d`."""
+        if self.three_d:
+            return -k * self._z_spacing()
+        return self._plane_z_2d(k)
+
+    def _hides_behind(self, k: int) -> bool:
+        """2D, a field view: layer *k* is solid and opaque, so no solid layer
+        behind it is drawn (with Copper only too: through its gaps the other
+        layers' fields would read as its own)."""
+        return self._layer_filled(k) and self._layer_alpha(k) >= 0.999
+
+    def _behind_2d(self) -> list[int]:
+        """2D, a field view after a run: the solid layers whose surfaces are
+        drawn behind the active one's, farthest first. Those it does not
+        hide (it is hidden, wire or see-through), nearest first, down to the
+        first opaque one."""
+        if self.three_d or self.analysis is None or self.mode == MODE_COPPER:
+            return []
+        li = self.layer_index
+        if self._hides_behind(li):
+            return []
+        out = []
+        for k in reversed(self._far_first_2d()):
+            if k == li or not self._layer_filled(k):
+                continue
+            out.append(k)
+            if self._hides_behind(k):
+                break
+        return out[::-1]
+
+    def _drawn_2d(self) -> list[int]:
+        """2D: the layers whose surfaces the field is drawn on, farthest
+        first, the active one last."""
+        return self._behind_2d() + [self.layer_index]
+
+    def _board_z_2d(self) -> float:
+        """2D: the plain board's plane in the Copper view, behind every wire
+        layer so it hides none of them."""
+        return -WIRE_DZ_2D * (len(self.layers) + 1)
+
     def _layer_rgb(self, k: int, *, faded: bool = False) -> tuple[float, float, float]:
         """The layer's colour; *faded* mixes it toward the background by its
         transparency (outlines carry no alpha)."""
@@ -1108,18 +1180,22 @@ class BoardView(QWidget):
         # is drawn first at the same depth.
         dz = self._z_spacing()
         lift = 0.01 if solved else 0.0
-        order = list(range(len(self.layers) - 1, -1, -1))     # bottom first
-        if not self.three_d and self.layer_index in order:
-            order.remove(self.layer_index)
-            order.append(self.layer_index)
+        # In 2D the farthest from the active layer first, the active one
+        # last, on top; an opaque layer's copper writes its depth, hiding
+        # the outlines behind it (drawn later, depth-tested).
+        order = (list(range(len(self.layers) - 1, -1, -1)) if self.three_d   # bottom first
+                 else self._far_first_2d())
         draws = []
         for k in order:
             if k in self._copper_keys and self._layer_filled(k):
                 r, g, b = self._layer_rgb(k)
-                draws.append(CopperDraw(key=k, z=(-k + lift) * dz if self.three_d else 0.0,
+                draws.append(CopperDraw(key=k, z=(-k + lift) * dz if self.three_d
+                                        else self._plane_z_2d(k),
                                         under=False,
                                         passes=[((r, g, b, self._copper_alpha(k)),
-                                                 None, None)]))
+                                                 None, None)],
+                                        depth=not self.three_d
+                                        and self._layer_alpha(k) >= 0.999))
         v.set_copper_draws(draws)
 
     def _layer_surface(self, k: int, values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1205,7 +1281,10 @@ class BoardView(QWidget):
                 v.clear_mesh()
             else:
                 xy, tris = pm
-                v.set_mesh(xy[:, 0], xy[:, 1], tris, data_bounds=bounds)
+                # In 2D the board lies behind every wire layer's outlines.
+                v.set_mesh(xy[:, 0], xy[:, 1], tris, data_bounds=bounds,
+                           zs=None if self.three_d
+                           else np.full(len(xy), self._board_z_2d()))
                 v.set_values(np.zeros(len(xy), np.float32))
                 v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
                 v.set_levels(0.0, 1.0)
@@ -1218,7 +1297,7 @@ class BoardView(QWidget):
             v.set_relief_height(0.0)
             v.clear_relief_axis()
             v.set_overlay_top_right_legend(self.legend_rows())
-            v.set_overlay_top_left(f"<b>{name}</b><br>Copper. Not run yet: F5 runs.")
+            v.set_overlay_top_left(f"<b>{name}</b><br>Copper.")
             self._draw_outlines(-li * dz if self.three_d else 0.0, copper=True)
             self._draw_bodies(dz)
             self._draw_barrels(dz)
@@ -1260,14 +1339,38 @@ class BoardView(QWidget):
             shown = np.concatenate(vals)
             z_here = -li * dz
         else:
-            xy_k, t, shown = self._layer_surface(li, values)
-            v.set_mesh(xy_k[:, 0], xy_k[:, 1], t, data_bounds=bounds)
-            # The active layer's eye, wire and transparency apply in 2D too.
-            if not self._layer_filled(li):
-                v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
-            a_li = self._layer_alpha(li)
-            v.set_vertex_alpha(np.full(len(xy_k), a_li, np.float32) if a_li < 0.999
+            # The Copper view's plain board lies behind every wire layer's
+            # outlines. A field: the active layer's surface, over the solid
+            # layers it does not hide (:meth:`_behind_2d`), each on its own
+            # plane (:meth:`_plane_z_2d`). The layers' eyes, wire and
+            # transparency apply in 2D too; a see-through surface writes no
+            # depth, so the outlines behind it show.
+            xs, ys, zs, tris, vals, alpha = [], [], [], [], [], []
+            firsts, counts, writes, first, n0 = [], [], [], 0, 0
+            for k in self._drawn_2d():
+                xy_k, t, val_k = self._layer_surface(k, values)
+                xs.append(xy_k[:, 0])
+                ys.append(xy_k[:, 1])
+                zs.append(np.full(len(xy_k), self._board_z_2d() if self.mode == MODE_COPPER
+                                  else self._plane_z_2d(k)))
+                tris.append(t + n0)
+                vals.append(val_k)
+                alpha.append(np.full(len(xy_k), self._layer_alpha(k), np.float32))
+                n0 += len(xy_k)
+                if self._layer_filled(k):
+                    firsts.append(first)
+                    counts.append(3 * len(t))
+                    writes.append(self._layer_alpha(k) >= 0.999)
+                first += 3 * len(t)
+            v.set_mesh(np.concatenate(xs), np.concatenate(ys), np.concatenate(tris),
+                       data_bounds=bounds, zs=np.concatenate(zs))
+            if len(writes) < len(zs) or not all(writes):
+                v.set_mesh_draw_ranges(np.array(firsts, np.int64), np.array(counts, np.int64),
+                                       depth_write=writes)
+            all_alpha = np.concatenate(alpha)
+            v.set_vertex_alpha(all_alpha if all_alpha.size and float(all_alpha.min()) < 0.999
                                else None)
+            shown = np.concatenate(vals)
             z_here = 0.0
         self._shown_values = values[li]
         v.set_values(shown.astype(np.float32))
@@ -1496,6 +1599,7 @@ class BoardView(QWidget):
         """``(positions, RGBA colours)`` triangle runs of the parts' bodies,
         heatsinks and the imported model's parts in 3D, in draw order."""
         a = self.analysis
+        old_pick, self._pick_solids = self._pick_solids, None
         models = [m for m in getattr(self, "models", []) if m.key not in self.hidden_solids]
         if not (self.three_d and self.show_bodies and not self.relief_active()
                 and (self.drawn_solids() or models)):
@@ -1535,6 +1639,11 @@ class BoardView(QWidget):
         keep = shown[owner]
         pos = pos.reshape(-1, 3, 3)[keep].reshape(-1, 3)
         owner = owner[keep]
+        # What the hover pick tests: the solids drawn, but not those made
+        # see-through, which the cursor reads through.
+        firm = rgba[owner, 3] >= PICK_MIN_ALPHA
+        self._pick_solids = self._pick_index(
+            pos.reshape(-1, 3, 3)[firm].astype(np.float64), owner[firm], solids, old_pick)
         # Shade by facing, so a box reads as a box.
         tri = pos.reshape(-1, 3, 3).astype(np.float64)
         n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -1873,7 +1982,9 @@ class BoardView(QWidget):
         values = self.field(self.mode)
         if values is None:
             return 0.0, 1.0
-        row = values if self.three_d else values[self.layer_index]
+        # Every layer in 3D; in 2D those drawn (the active one, and any
+        # shown through it).
+        row = values if self.three_d else values[self._drawn_2d()]
         if self.mode == MODE_CHANGE:
             # Symmetric about 0 K, so the diverging scheme's middle is "no change".
             m = max(float(np.abs(row).max()), 1e-6)
@@ -1885,7 +1996,7 @@ class BoardView(QWidget):
         values = self.field(self.mode)
         if values is None or self.analysis is None:
             return 1.0
-        row = values.ravel() if self.three_d else values[self.layer_index]
+        row = values.ravel() if self.three_d else values[self._drawn_2d()].ravel()
         return float(np.percentile(row, q))
 
     def _mesh_edges(self, li: int) -> tuple[np.ndarray, np.ndarray]:
@@ -2278,22 +2389,23 @@ class BoardView(QWidget):
 
     def _layer_outlines(self) -> list[tuple[np.ndarray, tuple[float, ...], float]]:
         """Copper outlines in the layers' colours, each on its own plane (not
-        lifted by the relief): every shown layer set to wire, faded by its
-        transparency.
+        lifted by the relief): every shown layer set to wire, and in 2D each
+        solid layer drawn behind the active one (:meth:`_behind_2d`), faded
+        by its transparency.
 
         In 2D they are painted in order, so the layers farthest from the
         active one come first and the nearest last, on top: as seen looking
-        through the board from the active layer."""
-        dz = self._z_spacing()
-        li = self.layer_index
-        order = sorted(range(len(self.layers)), key=lambda k: -abs(k - li))
+        through the board from the active layer. They lie behind the active
+        layer too, hidden where an opaque surface nearer covers them
+        (:meth:`_plane_z_2d`)."""
+        behind = set(self._behind_2d())
         out = []
-        for k in order:
+        for k in self._far_first_2d():
             if not self.layer_shown(k):
                 continue
-            if not self._layer_filled(k):
+            if not self._layer_filled(k) or k in behind:
                 out.append((self._copper_segments(k), self._layer_rgb(k, faded=True),
-                            -k * dz if self.three_d else 0.0))
+                            self._wire_z(k)))
         return out
 
     def _push_outlines(self, lifted, flat, relief_on: bool) -> None:
@@ -2404,15 +2516,160 @@ class BoardView(QWidget):
                 lo_s = mid
         return best
 
+    # --- 3D pick of the part bodies and heatsinks -----------------------------------
+
+    @staticmethod
+    def _pick_index(tris: np.ndarray, owner: np.ndarray, solids: list[tuple[str, str]],
+                    old: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """The drawn solids' triangles *tris* (k, 3, 3), each solid's run
+        (*owner*, its index into *solids*, in order) and bounding box, for
+        :meth:`_solid_hit`. None when there are none. The cells of a solid
+        whose triangles are as in the *old* index (a redraw that moved
+        nothing) are kept, so they are not built again."""
+        if not len(tris):
+            return None
+        ks, start = np.unique(owner, return_index=True)
+        new = {"tris": tris, "solids": [solids[int(k)] for k in ks], "start": start,
+               "end": np.append(start[1:], len(tris)),
+               "lo": np.minimum.reduceat(tris.min(axis=1), start, axis=0),
+               "hi": np.maximum.reduceat(tris.max(axis=1), start, axis=0)}
+        cells = (old or {}).get("cells") or {}
+        if old is not None and cells:
+            at = {s: j for j, s in enumerate(old["solids"])}
+            kept = {}
+            for j, s in enumerate(new["solids"]):
+                jo = at.get(s)
+                if jo is not None and jo in cells and np.array_equal(
+                        tris[new["start"][j]:new["end"][j]],
+                        old["tris"][old["start"][jo]:old["end"][jo]]):
+                    kept[j] = cells[jo]
+            if kept:
+                new["cells"] = kept
+        return new
+
+    def _cursor_ray(self, x_px: float, y_px: float) -> tuple[np.ndarray, np.ndarray] | None:
+        """3D: the cursor's ray ``(near point, far point - near point)`` in
+        board mm, the stack's true z (the viewer's stretch divided out), as
+        :meth:`GLMeshViewer.screen_to_world_at_z` builds it."""
+        v = self.viewer
+        inv, ok = v._current_mvp().inverted()
+        if not ok:
+            return None
+        m = np.array([[r.x(), r.y(), r.z(), r.w()] for r in (inv.row(i) for i in range(4))])
+        nx = 2.0 * float(x_px) / max(1, v.width()) - 1.0
+        ny = 1.0 - 2.0 * float(y_px) / max(1, v.height())
+        ends = []
+        for nz in (-1.0, 1.0):
+            p = m @ np.array([nx, ny, nz, 1.0])
+            if abs(p[3]) < 1e-12:
+                return None
+            ends.append(p[:3] / p[3])
+        d = ends[1] - ends[0]
+        if not (np.isfinite(ends[0]).all() and np.isfinite(d).all()) or not d.any():
+            return None
+        return ends[0], d
+
+    def _solid_hit(self, o: np.ndarray, d: np.ndarray
+                   ) -> tuple[float, tuple[str, str], np.ndarray] | None:
+        """The first drawn part body or heatsink the ray ``o + t d`` (t >= 0)
+        meets: ``(t, (kind, designator), the point)``, or None."""
+        idx = self._pick_solids
+        if idx is None:
+            return None
+        # The solids whose box the ray passes through, nearest first; in
+        # each, its cells' boxes the same way, then their triangles.
+        best: tuple[float, int] | None = None
+        t_in, near = _ray_boxes(o, d, idx["lo"], idx["hi"])
+        for j in near:
+            if best is not None and t_in[j] > best[0]:
+                break
+            tris, start, end, lo, hi = self._solid_cells(int(j))
+            c_in, cells = _ray_boxes(o, d, lo, hi)
+            for k in cells:
+                if best is not None and c_in[k] > best[0]:
+                    break
+                t = _ray_triangles(o, d, tris[start[k]:end[k]])
+                if t is not None and (best is None or t < best[0]):
+                    best = (t, int(j))
+        if best is None:
+            return None
+        return best[0], idx["solids"][best[1]], o + best[0] * d
+
+    def _solid_cells(self, j: int) -> tuple[np.ndarray, np.ndarray, np.ndarray,
+                                            np.ndarray, np.ndarray]:
+        """Solid *j* of the pick index as cells of a few triangles each:
+        ``(its triangles grouped by cell, each cell's start, end, box low,
+        box high)``. A large STEP model's triangles go into a grid of cells
+        by their centres, so a pick tests only the cells the ray crosses;
+        built at the first pick after a redraw."""
+        idx = self._pick_solids
+        assert idx is not None
+        cache = idx.setdefault("cells", {})
+        if j not in cache:
+            tris = idx["tris"][idx["start"][j]:idx["end"][j]]
+            n = len(tris)
+            if n <= 4 * PICK_CELL_TRIANGLES:
+                cache[j] = (tris, np.array([0]), np.array([n]),
+                            idx["lo"][j:j + 1], idx["hi"][j:j + 1])
+            else:
+                c = tris.mean(axis=1)
+                lo, hi = c.min(axis=0), c.max(axis=0)
+                g = max(2, int(round((n / PICK_CELL_TRIANGLES) ** (1.0 / 3.0))))
+                cell = np.clip(((c - lo) / np.maximum(hi - lo, 1e-12) * g).astype(np.int64),
+                               0, g - 1)
+                key = (cell[:, 0] * g + cell[:, 1]) * g + cell[:, 2]
+                order = np.argsort(key, kind="stable")
+                tris, key = tris[order], key[order]
+                start = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+                cache[j] = (tris, start, np.append(start[1:], n),
+                            np.minimum.reduceat(tris.min(axis=1), start, axis=0),
+                            np.maximum.reduceat(tris.max(axis=1), start, axis=0))
+        return cache[j]
+
+    def _body_pick(self, x_px: float, y_px: float, z_here: float
+                   ) -> tuple[tuple[str, str], tuple[float, float]] | None:
+        """3D: the part body or heatsink under the cursor, when it is in
+        front of the shown layer's plane where the cursor meets it (else
+        the board hides it, or it is behind the layer the readout reads) or
+        that point is off the board: ``((kind, designator), (x, y))``."""
+        if self._pick_solids is None:
+            return None
+        ray = self._cursor_ray(x_px, y_px)
+        if ray is None:
+            return None
+        o, d = ray
+        hit = self._solid_hit(o, d)
+        if hit is None:
+            return None
+        t, solid, p = hit
+        if abs(d[2]) > 1e-12:
+            t_plane = (z_here - o[2]) / d[2]
+            if 0.0 <= t_plane < t and self.outline is not None:
+                import shapely
+                q = o + t_plane * d
+                if self.outline.covers(shapely.Point(float(q[0]), float(q[1]))):
+                    return None
+        return solid, (float(p[0]), float(p[1]))
+
     def pick(self, x: float, y: float) -> tuple[float, float]:
         """The board point under the cursor. *x*, *y* are the viewer's own
         guess (its z = 0 plane); in 3D the ray is cast at the shown layer's
-        plane, or onto its relief surface."""
+        plane, or onto its relief surface. In 3D a part body or heatsink
+        drawn in front of that takes the pick (:attr:`_hit_solid`), and the
+        point is where the cursor meets it."""
+        self._hit_solid = None
         v = self.viewer
         px = getattr(v, "_last_hover_pixel", None)
-        if not self.three_d or px is None or self.analysis is None:
+        if not self.three_d or px is None:
             return x, y
         z_here = -self.layer_index * self._z_spacing()
+        # The bodies are not drawn on the relief, so there is nothing to hit.
+        body = self._body_pick(px[0], px[1], z_here)
+        if body is not None:
+            self._hit_solid = body[0]
+            return body[1]
+        if self.analysis is None:
+            return x, y
         span = v.relief_z_span()
         if span > 0.0:
             hit = self._relief_ray_hit(px[0], px[1], v.relief_layer_z(z_here), span)
@@ -2461,27 +2718,97 @@ class BoardView(QWidget):
         """The readout's heat words at (x, y): what *part* dissipates and,
         after a run, what it gives its heatsink and what that sink takes to
         the air; what a chassis contact under the cursor takes out."""
+        return self.part_heat(part) + self.contact_at(x, y)
+
+    def part_heat(self, part: str | None) -> list[str]:
+        """What *part* dissipates and, after a run, what it gives its
+        heatsink and what that sink takes in all (a sink on several parts)."""
         out: list[str] = []
+        if not part:
+            return out
         r = getattr(self.analysis, "result", None)
-        if part:
-            if part in self.part_power:
-                out.append(f"dissipates {self.part_power[part]:.3g} W")
-            into = (getattr(r, "sink_parts", None) or {}).get(part)
-            if into is not None:
-                out.append(f"to heatsink {into[1]:.3g} W")
-            sink = (getattr(r, "sinks", None) or {}).get(part)
-            if sink is not None and len(sink.per_part) > 1:
-                out.append(f"heatsink takes {sink.heat_w:.3g} W in all")
-        if r is not None and LEGEND_CONTACT not in self.hidden_legend:
+        if part in self.part_power:
+            out.append(f"dissipates {self.part_power[part]:.3g} W")
+        into = (getattr(r, "sink_parts", None) or {}).get(part)
+        if into is not None:
+            out.append(f"to heatsink {into[1]:.3g} W")
+        sink = (getattr(r, "sinks", None) or {}).get(part)
+        if sink is not None and len(sink.per_part) > 1:
+            out.append(f"heatsink takes {sink.heat_w:.3g} W in all")
+        return out
+
+    def contact_at(self, x: float, y: float) -> list[str]:
+        """After a run, what the chassis contact under (x, y) takes out."""
+        r = getattr(self.analysis, "result", None)
+        if r is None or LEGEND_CONTACT in self.hidden_legend:
+            return []
+        import shapely
+        pt = shapely.Point(x, y)
+        taken = getattr(r, "contacts_w", None) or {}
+        for name, cli, region in self._contact_regions():
+            if cli == self.layer_index and region.covers(pt):
+                w = taken.get(name)
+                return [f"chassis contact {name}"
+                        + (f" takes {w:.3g} W" if w is not None else "")]
+        return []
+
+    def temps_at(self, x: float, y: float, part: str | None,
+                 sink: str | None = None) -> list[str]:
+        """The readout's lumped temperatures at (x, y), after a run: *part*'s
+        junction and case (a two-resistor part's; any other has only the
+        board under it, which the field reads) and the heatsink there: the
+        part's own, else *sink* (the one the 3D pick hit), else the one
+        whose plan outline is under the cursor, named by the part it is on;
+        a sink the 3D pick tests is read only when it is hit. Each is one
+        value over the whole part or sink. In the temperature view; the
+        change view reads each one's change from the design; the other
+        views read none."""
+        r = getattr(self.analysis, "result", None)
+        if r is None or self.mode not in (MODE_TEMPERATURE, MODE_CHANGE):
+            return []
+        change = self.mode == MODE_CHANGE
+        b = getattr(self.base, "result", None) if change else None
+        if change and b is None:
+            return []
+
+        def words(name: str, t: float | None, t_base: float | None) -> list[str]:
+            if t is None:
+                return []
+            if not change:
+                return [f"{name} {du.number(t, du.TEMP, '.4g')} {du.unit(du.TEMP)}"]
+            if t_base is None:          # not in the design: no change to read
+                return []
+            return [f"{name} {du.number(t - t_base, du.DTEMP, '+.3g')} {du.unit(du.DTEMP)}"]
+
+        out: list[str] = []
+        pr = (getattr(r, "parts", None) or {}).get(part) if part else None
+        if pr is not None and pr.t_case_c is not None:
+            pb = (getattr(b, "parts", None) or {}).get(part) if b is not None else None
+            if pb is not None and pb.t_case_c is None:
+                pb = None               # no junction model in the design
+            out += words("junction", pr.t_junction_c, getattr(pb, "t_junction_c", None))
+            out += words("case", pr.t_case_c, getattr(pb, "t_case_c", None))
+        sinks = getattr(r, "sinks", None) or {}
+        into = (getattr(r, "sink_parts", None) or {}).get(part) if part else None
+        host, name = (into[0], "heatsink") if into is not None else (None, "")
+        if host is None and sink is not None:
+            host, name = sink, f"heatsink on {sink}"
+        if host is None and LEGEND_HEATSINK not in self.hidden_legend:
             import shapely
             pt = shapely.Point(x, y)
-            taken = getattr(r, "contacts_w", None) or {}
-            for name, cli, region in self._contact_regions():
-                if cli == self.layer_index and region.covers(pt):
-                    w = taken.get(name)
-                    out.append(f"chassis contact {name}"
-                               + (f" takes {w:.3g} W" if w is not None else ""))
+            pl, n_l = self.parts_layer(), len(self.layers)
+            picked = ({des for kind, des in self._pick_solids["solids"] if kind == "sink"}
+                      if self.three_d and self._pick_solids is not None else set())
+            for des, sp in self.sink_places().items():
+                if (des in sinks and des not in picked
+                        and (n_l - 1 if sp.bottom else 0) == pl
+                        and sp.outline.covers(pt)):
+                    host, name = des, f"heatsink on {des}"
                     break
+        sr = sinks.get(host) if host is not None else None
+        if sr is not None:
+            sb = (getattr(b, "sinks", None) or {}).get(host) if b is not None else None
+            out += words(name, sr.t_c, getattr(sb, "t_c", None))
         return out
 
     def part_at(self, x: float, y: float) -> str | None:
@@ -2587,16 +2914,28 @@ class BoardView(QWidget):
             title, unit = _MODE_LABEL[self.mode]
             bits.append(f"{title} {val:+.3g} {unit}" if self.mode == MODE_CHANGE
                         else f"{title} {val:.4g} {unit}")
-        net = self.net_at(x, y)
+        # In 3D the body or heatsink the cursor is on, else the part whose
+        # outline the board point is in. On a solid the board's own features
+        # (copper, contacts, barrels) are hidden under it, so none is read.
+        hit = self._hit_solid
+        net = self.net_at(x, y) if hit is None else None
         if net:
             bits.append(f"net {net}")
-        part = self.part_at(x, y)
+        sink = hit[1] if hit is not None and hit[0] == "sink" else None
+        part = (hit[1] if hit[0] == "body" else None) if hit is not None else self.part_at(x, y)
+        # The part's own values go in brackets after its name, closer set,
+        # so a long readout keeps them together and fits.
+        temps = self.temps_at(x, y, part, sink)
         if part:
-            bits.append(f"part {part}")
-        bits += self.heat_at(x, y, part)
-        barrel = self.barrel_at(x, y)
-        if barrel is not None:
-            bits.append(barrel.describe())
+            own = temps + self.part_heat(part)
+            bits.append(f"part {part} [{' · '.join(own)}]" if own else f"part {part}")
+        else:
+            bits += temps
+        if hit is None:
+            bits += self.contact_at(x, y)
+            barrel = self.barrel_at(x, y)
+            if barrel is not None:
+                bits.append(barrel.describe())
         bits += self.measure_bits(x, y, val)
         self.readout.setText("   ·   ".join(bits))
 
@@ -2618,6 +2957,43 @@ __all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
            "MODE_AIR", "MODE_HEAT_FLOW", "MODE_HTC", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "prepare_view", "ring_segments"]
+
+
+def _ray_boxes(o: np.ndarray, d: np.ndarray, lo: np.ndarray, hi: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """``(t where the ray o + t d enters each box, the boxes it passes
+    through at t >= 0, nearest first)``; boxes (k, 3) low and high
+    corners, padded a little so a flat one is still hit (slabs)."""
+    safe = np.where(np.abs(d) < 1e-30, 1e-30, d)
+    t1 = (lo - 1e-6 - o) / safe
+    t2 = (hi + 1e-6 - o) / safe
+    t_in = np.minimum(t1, t2).max(axis=1)
+    t_out = np.maximum(t1, t2).min(axis=1)
+    near = np.flatnonzero(t_out >= np.maximum(t_in, 0.0))
+    return t_in, near[np.argsort(t_in[near], kind="stable")]
+
+
+def _ray_triangles(o: np.ndarray, d: np.ndarray, tris: np.ndarray) -> float | None:
+    """The smallest t >= 0 at which the ray ``o + t d`` meets one of
+    *tris* (k, 3, 3), either face (Moller-Trumbore), or None."""
+    v0 = tris[:, 0]
+    e1 = tris[:, 1] - v0
+    e2 = tris[:, 2] - v0
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12 * np.maximum(
+        np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1) * np.linalg.norm(d), 1e-300)
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = o - v0
+    u = np.einsum("ij,ij->i", s, p) * inv
+    q = np.cross(s, e1)
+    w = (q @ d) * inv
+    t = np.einsum("ij,ij->i", e2, q) * inv
+    eps = 1e-9
+    hit = ok & (u >= -eps) & (w >= -eps) & (u + w <= 1.0 + eps) & (t >= 0.0)
+    if not hit.any():
+        return None
+    return float(t[hit].min())
 
 
 def _extrude(outline, z0: float, z1: float) -> np.ndarray:

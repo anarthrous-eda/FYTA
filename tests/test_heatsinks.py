@@ -404,6 +404,22 @@ def test_end_to_end_case_sink(d2pak):
     assert "U1" in sunk.info.sink_places
 
 
+def test_solve_with_a_sink_pickles(d2pak):
+    """A solve with a heatsink saves for next time (its sink functions were
+    closures once, which pickle can't write)."""
+    import pickle
+
+    from fyta.solve_cache import _lean
+    sunk = _run(d2pak, {"heatsink": Heatsink(theta_sa=4.0, length_mm=20, width_mm=20,
+                                             tim_r_c_w=0.2).to_dict()},
+                h_mode="forced", air_speed_m_s=1.0)
+    back = pickle.loads(pickle.dumps(_lean(sunk), protocol=pickle.HIGHEST_PROTOCOL))
+    (sn,), (sb,) = sunk.model.sinks, back.model.sinks
+    assert sb.air(60.0, 25.0, 25.0) == sn.air(60.0, 25.0, 25.0)
+    assert sb.link(0.5) == pytest.approx(sn.link(0.5))
+    assert back.part_rows[0].t_junction_c == pytest.approx(sunk.part_rows[0].t_junction_c)
+
+
 def test_end_to_end_conditions(d2pak):
     base = _run(d2pak, {})
     hot_room = _run(d2pak, {}, surround_same=False, surround_c=45.0)

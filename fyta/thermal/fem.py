@@ -605,6 +605,50 @@ class Extra(Protocol):
                t_sur: float) -> tuple[dict[str, float], Any]: ...
 
 
+#: Anderson acceleration of the coefficient iteration: how many earlier
+#: steps it mixes (0: off; :class:`_Anderson`).
+ANDERSON_DEPTH = 3
+
+
+class _Anderson:
+    """Anderson acceleration (Walker and Ni, "Anderson acceleration for
+    fixed-point iterations", SIAM J. Numer. Anal. 49, 2011, type II) of the
+    coefficient iteration ``x -> G(x)``: the next iterate is the
+    combination of the last few ``G`` values whose step ``G(x) - x`` is
+    smallest in the least-squares sense. The iteration's fixed point and
+    its stopping test are unchanged (a plain step's size); only the path to
+    it is shorter: the coefficients lag the temperatures by a nearly
+    constant factor each step (about 0.16 in still air), which is what it
+    removes. It starts again from a plain step whenever the step grows."""
+
+    def __init__(self, depth: int) -> None:
+        self.depth = depth
+        self._g: list[np.ndarray] = []
+        self._f: list[np.ndarray] = []
+        self._last = np.inf
+        self.restarts = 0
+
+    def next(self, x: np.ndarray, g: np.ndarray) -> np.ndarray:
+        f = g - x
+        size = float(np.max(np.abs(f))) if len(f) else 0.0
+        if size > self._last:
+            self._g.clear()
+            self._f.clear()
+            self.restarts += 1
+        self._last = size
+        self._g.append(g.copy())
+        self._f.append(f)
+        if len(self._f) > self.depth + 1:
+            self._g.pop(0)
+            self._f.pop(0)
+        if len(self._f) < 2:
+            return g
+        d_f = np.column_stack([b - a for a, b in zip(self._f[:-1], self._f[1:], strict=True)])
+        d_g = np.column_stack([b - a for a, b in zip(self._g[:-1], self._g[1:], strict=True)])
+        gamma, *_ = np.linalg.lstsq(d_f, f, rcond=1e-10)
+        return g - d_g @ gamma
+
+
 #: The coefficient iteration factorises its matrix on this many first
 #: iterations, then reuses the last factorisation as the preconditioner of
 #: a conjugate-gradient solve (:meth:`ThermalModel._solve_step`).
@@ -614,13 +658,106 @@ CG_RTOL_MAX = 1e-8
 
 
 #: PARDISO's settings (1-based ``iparm`` numbers, as MKL's manual): MKL's
-#: own defaults except the reordering, METIS on all cores (2 = 3), and no
-#: iterative refinement after each back-substitution (8 = 0). The
-#: refinement doubled every solve's time for a residual already ~1e-10,
-#: and the conjugate-gradient solve that reuses the factorisation refines
-#: its answer anyway. Measured on a 1.4 million unknown board: factorise
-#: 5.0 s either way, each solve 0.41 s -> 0.17 s.
-PARDISO_IPARM = {1: 1, 2: 3, 8: 0, 10: 8, 11: 0, 13: 0, 21: 1, 24: 0, 25: 0, 27: 0}
+#: own defaults except the reordering, METIS on all cores (2 = 3), no
+#: iterative refinement after each back-substitution (8 = 0), and the
+#: improved two-level parallel factorisation (24 = 10). The refinement
+#: doubled every solve's time for a residual already ~1e-10, and the
+#: conjugate-gradient solve that reuses the factorisation refines its
+#: answer anyway. Measured on a 1.4 million unknown board: factorise 5.0 s
+#: either way, each solve 0.41 s -> 0.17 s. The two-level factorisation
+#: (12 Dec 2026, 20-core hybrid CPU): numeric factorisation 0.65 -> 0.29 s
+#: at 0.4 million unknowns, 0.92 -> 0.67 s at 1.4 million, the residual
+#: unchanged (~1e-13); it also stopped the factorisation slowing down when
+#: MKL takes the efficiency cores as well as the performance cores.
+PARDISO_IPARM = {1: 1, 2: 3, 8: 0, 10: 8, 11: 0, 13: 0, 21: 1, 24: 10, 25: 0, 27: 0}
+
+
+class _Pardiso:
+    """One PARDISO handle for a whole coefficient iteration, for an SPD
+    matrix given whole (its upper triangle is what PARDISO reads).
+
+    The reordering and symbolic analysis (phase 11, about half of a
+    factorisation) depend only on where the matrix's nonzeros are, which
+    the iteration does not change: it is done once, and each new matrix
+    with the same pattern is factorised numerically only (phase 22). The
+    1-based index arrays PARDISO wants are made once per pattern, not on
+    every back-substitution as pypardiso's own ``solve`` does."""
+
+    def __init__(self) -> None:
+        self.ps = _new_pardiso(2)
+        self._indptr: np.ndarray | None = None
+        self._indices: np.ndarray | None = None
+        self._ia = self._ja = None
+        self._data: np.ndarray | None = None
+        #: Which of the whole matrix's entries are its upper triangle's.
+        self._upper = np.zeros(0, dtype=np.int64)
+        self.n = 0
+        self.analyses = 0
+        self.factorisations = 0
+
+    def _call(self, phase: int, b: np.ndarray | None = None) -> np.ndarray:
+        import ctypes
+        ps = self.ps
+        assert self._ia is not None and self._ja is not None and self._data is not None
+        if b is None:
+            b = np.zeros(self.n)
+        b = np.ascontiguousarray(b, dtype=np.float64)
+        x = np.zeros_like(b)
+        err = ctypes.c_int32(0)
+        i32 = ctypes.POINTER(ctypes.c_int32)
+        f64 = ctypes.POINTER(ctypes.c_double)
+        ps._mkl_pardiso(ps.pt.ctypes.data_as(ctypes.POINTER(ps._pt_type[0])),
+                        ctypes.byref(ctypes.c_int32(1)), ctypes.byref(ctypes.c_int32(1)),
+                        ctypes.byref(ctypes.c_int32(ps.mtype)),
+                        ctypes.byref(ctypes.c_int32(phase)),
+                        ctypes.byref(ctypes.c_int32(self.n)),
+                        self._data.ctypes.data_as(f64), self._ia.ctypes.data_as(i32),
+                        self._ja.ctypes.data_as(i32), ps.perm.ctypes.data_as(i32),
+                        ctypes.byref(ctypes.c_int32(1)), ps.iparm.ctypes.data_as(i32),
+                        ctypes.byref(ctypes.c_int32(0)), b.ctypes.data_as(f64),
+                        x.ctypes.data_as(f64), ctypes.byref(err))
+        if err.value != 0:
+            from pypardiso.pardiso_wrapper import PyPardisoError
+            raise PyPardisoError(err.value)
+        return x
+
+    def factorize(self, a: sp.csr_matrix) -> None:
+        if not a.has_sorted_indices:
+            a.sort_indices()
+        same = (self._indptr is not None and self._indices is not None
+                and np.array_equal(a.indptr, self._indptr)
+                and np.array_equal(a.indices, self._indices))
+        if same:
+            # The upper triangle's entries are where they were last time.
+            self._data = a.data[self._upper]
+            self._call(22)
+        else:
+            if self._indptr is not None:
+                self.release()
+            row = np.repeat(np.arange(a.shape[0]), np.diff(a.indptr))
+            self._upper = np.nonzero(a.indices >= row)[0]
+            counts = np.bincount(row[self._upper], minlength=a.shape[0])
+            if not counts.all():
+                raise ValueError("singular matrix: an empty row")
+            self.n = a.shape[0]
+            self._indptr, self._indices = a.indptr.copy(), a.indices.copy()
+            self._data = a.data[self._upper]
+            self._ia = np.concatenate(([1], 1 + np.cumsum(counts))).astype(np.int32)
+            self._ja = (a.indices[self._upper] + 1).astype(np.int32)
+            self._call(12)
+            self.analyses += 1
+        self.factorisations += 1
+
+    def solve(self, b) -> np.ndarray:
+        return self._call(33, np.asarray(b, dtype=np.float64))
+
+    def release(self) -> None:
+        """Phase -1, all of this handle's memory: phase 0 frees only the
+        factor and leaves the ordering and symbolic analysis."""
+        if self._indptr is None:
+            return
+        self._call(-1)
+        self._indptr = self._indices = None
 
 
 def _new_pardiso(mtype: int):
@@ -642,26 +779,64 @@ def _new_pardiso(mtype: int):
     return ps
 
 
-def _solver(a: sp.csr_matrix):
-    """``(solve(b), method)`` for the SPD matrix *a*: MKL PARDISO when it is
-    installed, as FYPA, else SuperLU."""
-    try:
-        upper = sp.triu(a, format="csr")
-        upper.sort_indices()
-        ps = _new_pardiso(2)
-        ps.factorize(upper)
+def _diagonal_positions(k: sp.csr_matrix) -> np.ndarray | None:
+    """Where each row's diagonal entry is in ``k.data`` (sorted indices),
+    or None when some row has none stored."""
+    if not k.has_sorted_indices:
+        k.sort_indices()
+    n = k.shape[0]
+    row = np.repeat(np.arange(n), np.diff(k.indptr))
+    pos = np.nonzero(k.indices == row)[0]
+    return pos if len(pos) == n else None
 
-        def solve(b):
-            x = ps.solve(upper, np.asarray(b, dtype=np.float64))
-            return np.asarray(x)
-        # Phase -1, all of this handle's memory: phase 0 (the default) frees
-        # only the factor and leaves the ordering and symbolic analysis,
-        # tens of MB a factorisation that nothing frees later.
-        return solve, "pardiso", lambda: ps.free_memory(everything=True)
+
+def _add_diagonal(k: sp.csr_matrix, pos: np.ndarray | None, diag: np.ndarray
+                  ) -> sp.csr_matrix:
+    """``k + diag(diag)`` as a new matrix with *k*'s pattern: the values
+    added in place of a copy at *pos* (:func:`_diagonal_positions`), where a
+    sparse sum would merge the two patterns every time."""
+    if pos is None:
+        return (k + sp.diags(diag)).tocsr()
+    data = k.data.copy()
+    data[pos] += diag
+    out = sp.csr_matrix((data, k.indices, k.indptr), shape=k.shape)
+    out.has_sorted_indices = True
+    return out
+
+
+def _sum_sparse(mats: list, n: int) -> sp.csr_matrix | None:
+    """The sum of the sparse matrices in *mats* (None skipped) as one
+    matrix, from their entries together: one merge into the big matrix
+    instead of one each."""
+    mats = [m.tocoo() for m in mats if m is not None]
+    if not mats:
+        return None
+    if len(mats) == 1:
+        return mats[0].tocsr()
+    return sp.coo_matrix((np.concatenate([m.data for m in mats]),
+                          (np.concatenate([m.row for m in mats]),
+                           np.concatenate([m.col for m in mats]))), shape=(n, n)).tocsr()
+
+
+def _solver(a: sp.csr_matrix, handle: _Pardiso | None = None):
+    """``(solve(b), method, release, handle)`` for the SPD matrix *a*: MKL
+    PARDISO when it is installed, as FYPA, else SuperLU. *handle*: the
+    PARDISO handle of an earlier factorisation in the same solve, whose
+    analysis is reused when *a* has its pattern (:class:`_Pardiso`)."""
+    try:
+        if handle is None:
+            handle = _Pardiso()
+        handle.factorize(a)
+        return handle.solve, "pardiso", handle.release, handle
     except Exception:  # noqa: BLE001 - optional accelerator
+        if handle is not None:
+            try:
+                handle.release()
+            except Exception:  # noqa: BLE001
+                pass
         import scipy.sparse.linalg as spla
         f = spla.factorized(a.tocsc())
-        return f, "superlu", None
+        return f, "superlu", None, None
 
 
 @dataclass
@@ -958,6 +1133,12 @@ class ThermalModel:
             rows.extend(r_)
             cols.extend(c_)
             vals.extend(v_)
+        # Every diagonal entry stored, zero or not: the solve adds each
+        # iteration's coefficients straight onto them (:func:`_add_diagonal`),
+        # and PARDISO wants a symmetric matrix's diagonal stored anyway.
+        rows.append(np.arange(n))
+        cols.append(np.arange(n))
+        vals.append(np.zeros(n))
         k_mat = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows),
                                                        np.concatenate(cols))),
                               shape=(n, n)).tocsr()
@@ -1088,6 +1269,7 @@ class ThermalModel:
         nn = m.n_nodes
         n = self.n_unknowns
         k_mat = self.conduction_matrix()
+        k_diag = _diagonal_positions(k_mat)
         q = self.heat_vector()
         a_top, a_bot = self.face_areas()
         top_layer, bot_layer = 0, self.n_layers - 1
@@ -1192,6 +1374,10 @@ class ThermalModel:
             air_u, rad_u, g_vent = box
             g_air_acc, g_rad_acc = np.zeros(n), np.zeros(n)
             max_iter = max(max_iter, 300)
+        # Not with a warming stream: its air marches between iterations
+        # (with an acceleration of its own), so the temperatures alone are
+        # not the iteration's state.
+        accel = _Anderson(ANDERSON_DEPTH) if ANDERSON_DEPTH > 0 and not streamed else None
 
         for iterations in range(1, max_iter + 1):  # noqa: B007 - read after the loop
             diag[:] = 0.0
@@ -1284,9 +1470,6 @@ class ThermalModel:
                 ex.iterate(self, base, rise, ambient_c, t_sur, diag, extra,
                            box=(g_air_acc, g_rad_acc) if box is not None else None)
             air_mat = self._air_terms(faces, streamed, g_face, on_air, air_in, diag, extra)
-            a_full = (k_mat + sp.diags(diag)).tocsr()
-            if air_mat is not None:
-                a_full = (a_full + air_mat).tocsr()
             if box is not None:
                 # The box's nodes at their last values as each surface's
                 # reference (the conductances are already on the diagonal);
@@ -1295,19 +1478,27 @@ class ThermalModel:
                 extra += g_air_acc * rise[air_u] + g_rad_acc * rise[rad_u]
                 extra[air_u] = rise[air_u]
                 extra[rad_u] = rise[rad_u]
-                a_full = (a_full + sp.coo_matrix(
-                    ([1.0, 1.0], ([air_u, rad_u], [air_u, rad_u])), shape=(n, n))).tocsr()
+                diag[air_u] += 1.0
+                diag[rad_u] += 1.0
+            # The conduction matrix with this iteration's coefficients on its
+            # diagonal, then the couplings that change with the temperatures
+            # (air, gaps under bodies, heatsinks) merged in at once.
+            a_full = _add_diagonal(k_mat, k_diag, diag)
             gap = self._gap_matrix(rise, ambient_c, bodies)
-            if gap is not None:
-                a_full = (a_full + gap).tocsr()
             smat = self._sink_matrix(links)
-            if smat is not None:
-                a_full = (a_full + smat).tocsr()
-            a_ff = a_full[free][:, free]
+            more = _sum_sparse([air_mat, gap, smat], n)
+            if more is not None:
+                a_full = (a_full + more).tocsr()
             rhs_full = q + sun + extra
-            rhs = rhs_full[free]
             if len(fixed_u):
-                rhs = rhs - a_full[free][:, fixed_u] @ fixed_t
+                a_free = a_full[free]
+                a_ff = a_free[:, free]
+                rhs = rhs_full[free] - a_free[:, fixed_u] @ fixed_t
+            else:
+                # Nothing held: the whole matrix (row and column slicing
+                # would copy it twice for nothing).
+                a_ff = a_full
+                rhs = rhs_full
             new = np.empty(n)
             # The inner solve to a thousandth of the tolerance on the largest
             # rise: far inside the iteration's own test, without the dozen
@@ -1324,7 +1515,8 @@ class ThermalModel:
                 new[air_u] = float(g_air_acc @ new) / max(float(g_air_acc.sum()) + g_vent,
                                                          1e-30)
                 new[rad_u] = float(g_rad_acc @ new) / max(float(g_rad_acc.sum()), 1e-30)
-                box_hist.append(np.array([new[air_u], new[rad_u]]))
+                if accel is None:
+                    box_hist.append(np.array([new[air_u], new[rad_u]]))
                 if len(box_hist) == 3:
                     x0, x1, x2 = box_hist
                     d1, d2 = x1 - x0, x2 - x1
@@ -1335,7 +1527,13 @@ class ThermalModel:
                         new[air_u], new[rad_u] = float(x[0]), float(x[1])
                     box_hist.clear()
             change = float(np.max(np.abs(new - rise))) if n else 0.0
-            rise = new
+            if accel is not None and change >= tol_k and iterations < max_iter:
+                # The coefficients for the next iteration taken at the
+                # accelerated temperatures; the last iteration's answer is
+                # always a plain step (the exact solution of its system).
+                rise = accel.next(rise, new)
+            else:
+                rise = new
             # The air for the next iteration, marched down the flow over the
             # temperatures just solved (the coefficients this iteration used).
             for name, face, layer, _area in faces:
@@ -1554,7 +1752,9 @@ class ThermalModel:
         and less each time, so the matrix is factorised on the first two
         iterations and then reused as the preconditioner of a conjugate-
         gradient solve, which then takes a few back-substitutions instead of a
-        new factorisation. Falls back to a fresh factorisation if CG stalls."""
+        new factorisation. Falls back to a fresh factorisation if CG stalls.
+        A new factorisation keeps the PARDISO handle of the last, so its
+        analysis is reused (:class:`_Pardiso`)."""
         import scipy.sparse.linalg as spla
 
         if iteration > FACTOR_ITERATIONS and factor.get("solve") is not None:
@@ -1572,11 +1772,20 @@ class ThermalModel:
             if status == 0:
                 factor["cg"] = factor.get("cg", 0) + 1
                 return np.asarray(x)
-        if factor.get("release") is not None:
+        handle = factor.get("pardiso")
+        if handle is None and factor.get("release") is not None:
             factor["release"]()
-        solve, method, release = _solver(a)
-        factor.update(solve=solve, method=method, release=release)
-        return np.asarray(solve(b))
+        solve, method, release, handle = _solver(a, handle)
+        factor.update(solve=solve, method=method, release=release, pardiso=handle)
+        x = np.asarray(solve(b))
+        if method == "pardiso":
+            # One step of iterative refinement, here only (PARDISO's own,
+            # iparm 8, would add a back-substitution to every CG step too):
+            # the two-level factorisation's rounding left the routes' sum off
+            # the power by 2e-9 of it on a badly conditioned plate (layers
+            # joined through 1e-9 m^2 K/W); one step takes it to ~4e-11.
+            x = x + np.asarray(solve(b - a @ x))
+        return x
 
     # --- a part's heat routes -------------------------------------------------
 

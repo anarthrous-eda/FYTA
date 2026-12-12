@@ -3,6 +3,7 @@ load, enter a part's power, run, the results tabs, stale marking, the board
 view's readout and the report."""
 from __future__ import annotations
 
+import math
 import os
 import shutil
 
@@ -115,6 +116,19 @@ def test_load_and_before_run(window):
     assert w.checklist.open_count() >= 1           # no part has a power yet
     assert w.temps_tab.parts.rowCount() == 0
     assert not w.scale.isVisible()
+    # Before a run the Mode is Copper, the only one with anything to show:
+    # the others stay listed, greyed out, and M / Shift+M stay put.
+    from PySide6.QtCore import Qt
+    from fyta.viewer.board_view import MODE_COPPER
+    c = w.mode_combo
+    assert c.currentData() == MODE_COPPER and w.view.mode == MODE_COPPER
+    assert c.count() > 1
+    assert [w._mode_enabled(i) for i in range(c.count())] == \
+        [c.itemData(i) == MODE_COPPER for i in range(c.count())]
+    assert "Run first" in c.itemData(0, Qt.ItemDataRole.ToolTipRole)
+    w._cycle_mode(+1)
+    w._cycle_mode(-1)
+    assert c.currentData() == MODE_COPPER
 
 
 def test_part_bodies_in_3d_before_a_run(window):
@@ -263,7 +277,11 @@ def test_enter_power_and_run(window, design):
     assert not bar.isVisible()          # Copper (the last mode) has no scale
     w.mode_combo.setCurrentIndex(0)
     assert bar.isVisible()
-    # M / Shift+M cycle the Mode, wrapping, as FYPA's do.
+    # M / Shift+M cycle the Mode, wrapping, as FYPA's do; after a run every
+    # mode can be picked.
+    from PySide6.QtCore import Qt
+    assert all(w._mode_enabled(i) for i in range(w.mode_combo.count()))
+    assert w.mode_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) is None
     assert w._mode_label.text() == "<b>Mode</b>"
     assert w.source_box.isHidden()       # no scenario solved yet
     w._cycle_mode(-1)
@@ -629,6 +647,35 @@ def test_view_cube(window):
     _wait_view_animation(gl)
     assert gl.view_angles() == pytest.approx(gl.STANDARD_VIEWS["isometric"])
     assert {f[0][0] for f in cube.visible_faces()} == {"top", "front", "right"}
+    # The X axis, the thick edge from the origin corner along the front
+    # bottom, paints red.
+    right, up, _back = vc.camera_basis(*gl.view_angles())
+    mid = cube._project((0, -1, -1), right, up)
+    img = cube.grab().toImage()
+    dpr = img.devicePixelRatio()
+    px = img.pixelColor(round(mid.x() * dpr), round(mid.y() * dpr))
+    assert px.red() > 180 and px.green() < 130 and px.blue() < 130
+    # The axis marks pass behind the cube rather than vanishing: from Top
+    # Front Right the Y corner is hidden by the nearer faces, X is not.
+    right, up, back = vc.camera_basis(*gl.view_angles())
+    faces = cube.visible_faces()
+    for q, hidden in (((-1, 1, -1), True), ((1, -1, -1), False)):
+        cover = cube._nearer_than(faces, right, up, vc._dot(q, back), skip=q)
+        assert cover.contains(cube._project(q, right, up)) == hidden
+    # A letter is a fixed point turning with the cube, so a small turn
+    # moves it a little: it never jumps.
+    corner = {0: (1, -1, -1), 1: (-1, 1, -1), 2: (-1, -1, 1)}
+    for axis in range(3):
+        last = None
+        for yaw in range(0, 360, 2):
+            r, u, _b = vc.camera_basis(yaw, 30.0)
+            at = cube.letter_spot(axis, r, u)
+            if last is not None:
+                assert abs(at.x() - last.x()) + abs(at.y() - last.y()) < 4.0
+            last = at
+            # ... and stays close to its corner.
+            c = cube._project(corner[axis], r, u)
+            assert math.hypot(at.x() - c.x(), at.y() - c.y()) <= vc._LETTER_GAP + 0.01
     # An edge: the front-top diagonal.
     cube.activate((0, -1, 1))
     _wait_view_animation(gl)
@@ -714,6 +761,39 @@ def test_physical_layers_panel(window):
     assert gl._copper_draws == []
     # Only the active layer's copper in 2D: no other layer is drawn over it.
     assert v._layer_outlines() == []
+    # A wire layer lies behind the active one in 2D, not over it: its
+    # outlines a step back, so the active layer's surface hides them.
+    from fyta.viewer.board_view import WIRE_DZ_2D
+    p.fills[1].setSolid(False)
+    [(_segs, _rgb, z)] = v._layer_outlines()
+    assert z == -WIRE_DZ_2D
+    # The Copper view: the active copper writes its depth; the plain board
+    # lies behind every wire layer.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
+    assert [d.key for d in gl._copper_draws if d.depth] == [0]
+    assert gl._data_z_max == v._board_z_2d() < z
+    # A see-through active layer hides nothing: its copper writes no depth,
+    # so the wire layer, still on its own plane, shows over it.
+    p.transp[0].setStep(2)
+    assert not any(d.depth for d in gl._copper_draws)
+    assert v._layer_outlines()[0][2] == -WIRE_DZ_2D
+    p.fills[1].setSolid(True)
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+    # A field view: a solid layer behind a see-through active one is drawn
+    # under it, its surface on its own plane writing depth and its copper
+    # outlined; the active surface last, writing none.
+    n_nodes = w.analysis.model.mesh.n_nodes
+    assert v._behind_2d() == [1]
+    assert gl._n_vertices == 2 * n_nodes
+    assert gl._mesh_range_depth == [True, False]
+    assert gl._pending_positions[0, 2] == -WIRE_DZ_2D
+    assert gl._pending_positions[-1, 2] == 0.0
+    [(_segs, _rgb, z)] = v._layer_outlines()
+    assert z == -WIRE_DZ_2D
+    # An opaque active layer hides it.
+    p.transp[0].setStep(0)
+    assert v._behind_2d() == [] and gl._n_vertices == n_nodes
+    assert gl._mesh_ranges is None and v._layer_outlines() == []
 
 
 def test_physical_layers_saved_in_project(window, design):
@@ -824,6 +904,20 @@ def test_package_gives_junction(window):
     assert row.t_junction_c is not None and row.t_junction_c > row.t_board_c
     assert row.status in ("pass", "warn", "fail")
     assert not w._stale
+    # Hovering the part reads its junction and case, after the board's.
+    v = w.view
+    pr = w.analysis.result.parts["U1"]
+    u1 = v.part_bodies["U1"][1].centroid
+    own = [f"junction {pr.t_junction_c:.4g} °C", f"case {pr.t_case_c:.4g} °C"]
+    assert v.temps_at(u1.x, u1.y, "U1") == own
+    assert v.temps_at(u1.x, u1.y, None) == []            # no part, no heatsink
+    assert v.part_at(u1.x, u1.y) == "U1"
+    v._on_hover(u1.x, u1.y, True)
+    text = v.readout.text()
+    at = [text.index(s) for s in ("Board temperature ", "part U1", *own, "dissipates ")]
+    assert at == sorted(at)
+    # The part's own values in brackets after its name.
+    assert f"part U1 [{own[0]} · {own[1]} · dissipates " in text
 
 
 def test_report_from_window(window, tmp_path):
@@ -957,6 +1051,13 @@ def test_scenarios_tab(window, design):
     x, y = res.analysis.model.mesh.xy.mean(axis=0)
     assert v.value_at(float(x), float(y)) is not None
     assert "Scenario: Hot day" in v.source_label and v.cmap == "RdBu_r"
+    # Hovering U1 reads its junction's and case's change from the design.
+    pa, pb = res.analysis.result.parts["U1"], res.base.result.parts["U1"]
+    assert pa.t_case_c is not None and pb.t_case_c is not None
+    u1 = v.part_bodies["U1"][1].centroid
+    assert v.temps_at(u1.x, u1.y, "U1") == [
+        f"junction {pa.t_junction_c - pb.t_junction_c:+.3g} K",
+        f"case {pa.t_case_c - pb.t_case_c:+.3g} K"]
     # Back to the design: no change view, the absolute scheme again.
     w.source_combo.setCurrentIndex(0)
     assert v.base is None and v.mode == MODE_TEMPERATURE
@@ -1854,6 +1955,96 @@ def test_heatsink_and_air_conditions(window):
     assert LEGEND_HEATSINK in [r.key for r in w.view.legend_rows()]
     u1 = w.view.part_bodies["U1"][1].centroid
     assert any(s.startswith("to heatsink ") for s in w.view.heat_at(u1.x, u1.y, "U1"))
+    # Hovering also reads the lumped temperatures, after the board's: U1's
+    # junction and case, and its heatsink's.
+    from fyta import display_units as du
+    from fyta.viewer.board_view import MODE_HEAT_FLOW, MODE_TEMPERATURE
+    v = w.view
+    assert v.mode == MODE_TEMPERATURE
+    pr, sr = a.result.parts["U1"], a.result.sinks["U1"]
+    t_sink = f"{sr.t_c:.4g} °C"
+    # (U1 has a junction model when test_package_gives_junction ran first.)
+    own = ([f"junction {pr.t_junction_c:.4g} °C", f"case {pr.t_case_c:.4g} °C"]
+           if pr.t_case_c is not None else [])
+    assert v.temps_at(u1.x, u1.y, "U1") == [*own, f"heatsink {t_sink}"]
+    assert v.part_at(u1.x, u1.y) == "U1"
+    v._on_hover(u1.x, u1.y, True)
+    text = v.readout.text()
+    at = [text.index(s) for s in ("Board temperature ", "part U1", *own,
+                                  f"heatsink {t_sink}", "dissipates ")]
+    assert at == sorted(at)
+    # Off the part, anywhere inside the sink's outline: the sink's, named by
+    # its part; not outside the outline, nor with the Heatsink row hidden.
+    assert v.temps_at(u1.x, u1.y, None) == [f"heatsink on U1 {t_sink}"]
+    _sx0, _sy0, sx1, sy1 = sp.outline.bounds
+    assert v.temps_at(sx1 + 1.0, sy1 + 1.0, None) == []
+    v.hidden_legend.add(LEGEND_HEATSINK)
+    assert v.temps_at(u1.x, u1.y, None) == []
+    assert v.temps_at(u1.x, u1.y, "U1")[-1] == f"heatsink {t_sink}"   # the part's own
+    v.hidden_legend.discard(LEGEND_HEATSINK)
+    # In the chosen temperature unit, and only in the temperature views.
+    with du.using(temperature=du.FAHRENHEIT):
+        assert v.temps_at(u1.x, u1.y, None) == [
+            f"heatsink on U1 {sr.t_c * 1.8 + 32.0:.4g} °F"]
+    v.mode = MODE_HEAT_FLOW
+    assert v.temps_at(u1.x, u1.y, "U1") == []
+    v.mode = MODE_TEMPERATURE
+
+    # 3D: the hover reads the body or heatsink the cursor is on, seen at the
+    # tilted default, not the board point behind it.
+    import numpy as np
+    w.view3d_act.setChecked(True)
+    gl = v.viewer
+    v.show_bodies = True
+    v.redraw()
+    assert v.three_d and not v.relief_active()
+    idx = v._pick_solids
+    assert idx is not None and ("sink", "U1") in idx["solids"]
+
+    def top_of(solid):
+        """The middle of the highest triangle of *solid* (nothing above it)."""
+        j = v._pick_solids["solids"].index(solid)
+        tris = v._pick_solids["tris"][v._pick_solids["start"][j]:v._pick_solids["end"][j]]
+        return tris[int(np.argmax(tris[:, :, 2].min(axis=1)))].mean(axis=0)
+
+    def hover_at(p):
+        gl.set_last_hover_pixel(*gl.world_to_screen(float(p[0]), float(p[1]), float(p[2])))
+        v._on_hover(0.0, 0.0, True)
+        return v.readout.text()
+
+    top = top_of(("sink", "U1"))
+    text = hover_at(top)
+    assert v._hit_solid == ("sink", "U1") and v._last_pick == pytest.approx(
+        (top[0], top[1]), abs=1e-3)
+    assert f"heatsink on U1 {t_sink}" in text and "part U1" not in text
+    assert "Board temperature " in text
+    # The copper under the sink is hidden by it: no net is read there.
+    assert "·   net " not in text
+    # The board point the plane pick would have read lies elsewhere: parallax.
+    px, py = gl.last_hover_pixel()
+    assert np.hypot(*(np.subtract(gl.screen_to_world_at_z(px, py, 0.0), top[:2]))) > 0.5
+    # Another part's body reads that part.
+    for kind, des in idx["solids"]:
+        if kind == "body" and des != "U1":
+            text = hover_at(top_of((kind, des)))
+            assert v._hit_solid == (kind, des) and f"part {des}" in text
+            break
+    # Bare board, far from the sink: no solid.
+    corners = np.asarray(v.outline.exterior.coords)[:-1]
+    far = corners[int(np.argmax(np.hypot(*(corners - [sp.cx, sp.cy]).T)))]
+    far = far + 0.5 * np.sign(np.subtract(v.outline.centroid.coords[0], far))
+    hover_at([far[0], far[1], 0.0])
+    assert v._hit_solid is None
+    # A sink made see-through, or its row hidden, lets the cursor through.
+    v.set_solid_style(set(), {"sink:U1": 0.3}, None)
+    assert "heatsink on U1" not in hover_at(top) and v._hit_solid != ("sink", "U1")
+    v.set_solid_style(set(), {}, None)
+    v._on_legend_row(LEGEND_HEATSINK)
+    assert "heatsink on U1" not in hover_at(top) and v._hit_solid != ("sink", "U1")
+    v._on_legend_row(LEGEND_HEATSINK)
+    assert hover_at(top) and v._hit_solid == ("sink", "U1")
+    w.view3d_act.setChecked(False)
+    assert v._hit_solid is None or not v.three_d
 
     # The air temperature view and the flow arrows.
     import numpy as np
@@ -2642,6 +2833,8 @@ def test_last_solve_reopens(qapp, tmp_path):
     # Opened again: the run is back, as it was, and Run is grey.
     w = opened(clean=False)
     assert w.analysis is not None and w.analysis.result.t_max_c == t_max
+    assert w.mode_combo.currentData() == "temperature"
+    assert all(w._mode_enabled(i) for i in range(w.mode_combo.count()))
     assert not w._stale and w.run_btn.up_to_date
     assert "Restored the run of" in w.run_btn.toolTip()
     assert w.temps_tab.parts.rowCount() == 1

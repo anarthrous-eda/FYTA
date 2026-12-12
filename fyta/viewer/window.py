@@ -32,7 +32,8 @@ import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut,
+                           QStandardItemModel)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -884,6 +885,7 @@ class FytaWindow(TitledWindow):
         self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
         for key, label, _title, _unit in MODES:
             self.mode_combo.addItem(label, key)
+        self._set_modes_available(False)     # before the signal: nothing to redraw yet
         self.mode_combo.currentIndexChanged.connect(self._on_mode)
         side.addWidget(self.mode_combo)
         self.copper_only = QCheckBox("Copper only")
@@ -1274,10 +1276,18 @@ class FytaWindow(TitledWindow):
             self._shortcuts.append(sc)
 
     def _cycle_mode(self, step: int) -> None:
-        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's)."""
-        count = self.mode_combo.count()
-        if count and self.mode_combo.isEnabled():
-            self.mode_combo.setCurrentIndex((self.mode_combo.currentIndex() + step) % count)
+        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's),
+        passing over the greyed-out ones."""
+        c = self.mode_combo
+        count = c.count()
+        if not count or not c.isEnabled():
+            return
+        i = c.currentIndex()
+        for _ in range(count - 1):
+            i = (i + step) % count
+            if self._mode_enabled(i):
+                c.setCurrentIndex(i)
+                return
 
     # --- sidebar collapse / resize (FYPA's) -------------------------------------------
 
@@ -1550,6 +1560,7 @@ class FytaWindow(TitledWindow):
         self._preview_body_cache = {}
         self._preview_sink_cache = {}
         self._set_change_mode_offered(False)
+        self._set_modes_available(False)
         self._stale = False
         self._refresh_title()
         self.reload_act.setEnabled(True)
@@ -2100,8 +2111,10 @@ class FytaWindow(TitledWindow):
         # dialog (closed by hide(), which doesn't come through here).
         dlg.installEventFilter(_CloseIsCancel(dlg))
         # Size for two lines (stage + "Currently:") before fixing the size,
-        # so the second line is not clipped once it appears.
-        dlg.setLabelText(f"{text}\n{text}")
+        # so the second line is not clipped once it appears. The second line
+        # is blank: the dialog paints during processEvents, and a copy of the
+        # text there would show the message twice.
+        dlg.setLabelText(f"{text}\n ")
         dlg.show()
         QApplication.processEvents()
         size = dlg.sizeHint().expandedTo(dlg.size())
@@ -2223,6 +2236,7 @@ class FytaWindow(TitledWindow):
         self._refresh_sources()
         self.view.set_analysis(a)
         self._set_change_mode_offered(False)
+        self._set_modes_available(True)
         self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
         self._update_scale(reset=True)
         self.temps_tab.show_analysis(a)
@@ -2360,6 +2374,33 @@ class FytaWindow(TitledWindow):
             if was:
                 c.setCurrentIndex(max(c.findData(MODE_TEMPERATURE), 0))
             c.blockSignals(False)
+
+    def _set_modes_available(self, solved: bool) -> None:
+        """Before a run only Copper has anything to show: the other modes stay
+        listed but greyed out, and the combo is put on Copper. Signals are
+        held: the caller redraws (on load, set_board does)."""
+        c = self.mode_combo
+        model = c.model()
+        assert isinstance(model, QStandardItemModel)
+        for i in range(c.count()):
+            on = solved or c.itemData(i) == MODE_COPPER
+            item = model.item(i)
+            if item is not None:
+                item.setEnabled(on)
+            c.setItemData(i, None if on else "Run first (F5): nothing to show until then",
+                          Qt.ItemDataRole.ToolTipRole)
+        if not solved:
+            c.blockSignals(True)
+            c.setCurrentIndex(max(c.findData(MODE_COPPER), 0))
+            c.blockSignals(False)
+            # No _sync_cmap: Copper draws flat, and the first result's switch
+            # to Temperature fires _on_mode, which syncs it.
+            self.view.mode = MODE_COPPER
+            self.view.levels = None
+
+    def _mode_enabled(self, i: int) -> bool:
+        model = self.mode_combo.model()
+        return bool(model.flags(model.index(i, 0)) & Qt.ItemFlag.ItemIsEnabled)
 
     def _sync_cmap(self) -> None:
         name = self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"]

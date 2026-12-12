@@ -862,11 +862,16 @@ class CopperDraw:
     ``None`` draws the whole buffer). ``under`` routes the layer to the
     depth-sorted pass drawn before the heatmap mesh (2D, opaque copper);
     otherwise it draws after the mesh.
+
+    FYTA: ``depth`` (2D, after the mesh) also writes the layer's ``z`` to
+    the depth buffer, so the outline pass, depth-tested, is hidden where
+    it lies behind this copper.
     """
     key: object
     z: float
     under: bool
     passes: list = field(default_factory=list)
+    depth: bool = False
 
 
 class GLMeshViewer(OffscreenGLWidget):
@@ -1040,6 +1045,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_vertices: int = 0
         # Index-buffer runs to draw (see set_mesh_draw_ranges); None = all.
         self._mesh_ranges: tuple[list[int], list[int]] | None = None
+        # FYTA: per run of _mesh_ranges, whether it writes depth in 2D
+        # (see set_mesh_draw_ranges); None = every run does.
+        self._mesh_range_depth: list[bool] | None = None
         self._pending_positions: np.ndarray | None = None
         self._pending_indices: np.ndarray | None = None
         self._pending_values: np.ndarray | None = None
@@ -1409,6 +1417,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_indices = indices.size
         # A new mesh draws whole until the host narrows it again.
         self._mesh_ranges = None
+        self._mesh_range_depth = None
         # A new mesh invalidates any per-vertex alpha (vertex count and
         # ordering changed); the host re-pushes it via set_vertex_alpha.
         self._pending_alpha = None
@@ -1428,7 +1437,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = np.zeros(self._n_vertices, dtype=np.float32)
         self.update()
 
-    def set_mesh_draw_ranges(self, firsts, counts) -> None:
+    def set_mesh_draw_ranges(self, firsts, counts, depth_write=None) -> None:
         """Draw only these runs of the uploaded mesh's index buffer.
 
         ``firsts`` / ``counts`` are in indices (three per triangle). The
@@ -1436,14 +1445,22 @@ class GLMeshViewer(OffscreenGLWidget):
         hides a layer by leaving its run in or out of this list, so a layer
         toggle moves no vertex data. ``None`` for ``firsts`` draws the whole
         buffer; empty arrays draw nothing while keeping the mesh uploaded.
+
+        FYTA: ``depth_write`` (one bool per run) lets a run draw in 2D
+        without writing its depth, so a see-through layer's surface does not
+        hide the outlines drawn behind it later; ``None``: every run writes.
         """
         if firsts is None:
             self._mesh_ranges = None
+            self._mesh_range_depth = None
         else:
             self._mesh_ranges = (
                 [int(f) for f in np.asarray(firsts).ravel()],
                 [int(c) for c in np.asarray(counts).ravel()],
             )
+            self._mesh_range_depth = (
+                None if depth_write is None
+                else [bool(w) for w in np.asarray(depth_write).ravel()])
         self.update()
 
     def set_mesh_extent(self, data_bounds, z_max: float) -> None:
@@ -1461,20 +1478,28 @@ class GLMeshViewer(OffscreenGLWidget):
             return False
         return self._mesh_ranges is None or bool(self._mesh_ranges[0])
 
-    def _draw_mesh_elements(self) -> None:
+    def _draw_mesh_elements(self, *, per_run_depth: bool = False) -> None:
         """Issue the indexed draw for the mesh (the index buffer is bound):
-        the whole buffer, or just the runs the host left visible."""
+        the whole buffer, or just the runs the host left visible.
+        *per_run_depth* applies the runs' own depth writes (2D, the main
+        pass); the depth mask is left on after."""
         if self._mesh_ranges is None:
             GL.glDrawElements(GL.GL_TRIANGLES, self._n_indices,
                               GL.GL_UNSIGNED_INT, None)
             return
         n = self._n_indices
-        for first, count in zip(*self._mesh_ranges):
+        writes = self._mesh_range_depth if per_run_depth else None
+        for j, (first, count) in enumerate(zip(*self._mesh_ranges)):
             if first < 0 or count <= 0 or first + count > n:
                 continue
+            if writes is not None:
+                GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
+                               else GL.GL_FALSE)
             # The offset is in bytes into the uint32 index buffer.
             GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
                               ctypes.c_void_p(first * 4))
+        if writes is not None:
+            GL.glDepthMask(GL.GL_TRUE)
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between ``"2d"`` (orthographic top-down) and ``"3d"``
@@ -4802,7 +4827,8 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glDisableVertexAttribArray(3)
             GL.glVertexAttrib1f(3, 0.0)
         self._ibo.bind()
-        self._draw_mesh_elements()
+        self._draw_mesh_elements(per_run_depth=(
+            alpha_pass == 0 and self._view_mode != "3d"))
         self._ibo.release()
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
@@ -5056,6 +5082,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if not cover:
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        in_2d = self._view_mode != "3d"
         for d in draws:
             if cover or opaque_only:
                 passes = [p for p in d.passes
@@ -5074,6 +5101,14 @@ class GLMeshViewer(OffscreenGLWidget):
             # Raw glUniform*: PySide6's scalar setUniformValue overload
             # resolves to the int path (see _draw_lines).
             GL.glUniform1f(self._copper_u_z_loc, float(d.z))
+            # In 2D the after-mesh pass is not depth-tested; a ``depth``
+            # layer writes its z there anyway (GL_ALWAYS needs the test on).
+            write_z = (in_2d and d.depth and not d.under
+                       and not cover and not opaque_only)
+            if write_z:
+                GL.glEnable(GL.GL_DEPTH_TEST)
+                GL.glDepthFunc(GL.GL_ALWAYS)
+                GL.glDepthMask(GL.GL_TRUE)
             for rgba, firsts, counts in passes:
                 a = float(rgba[3])
                 k = a if cover else 1.0      # cover: premultiplied
@@ -5087,6 +5122,9 @@ class GLMeshViewer(OffscreenGLWidget):
                 elif len(firsts):
                     GL.glMultiDrawArrays(GL.GL_TRIANGLES, firsts, counts,
                                          len(firsts))
+            if write_z:
+                GL.glDisable(GL.GL_DEPTH_TEST)
+                GL.glDepthFunc(GL.GL_LESS)
         if not cover:
             GL.glDisable(GL.GL_BLEND)
         GL.glDisableVertexAttribArray(0)

@@ -8,7 +8,10 @@ the isometric view). The house at its top right is the default view (as 0). Show
 in 3D only.
 
 The cube is drawn with the camera's own rotation, orthographic, so its
-faces line up with the board's: +Z is Top, -Y Front, +X Right.
+faces line up with the board's: +Z is Top, -Y Front, +X Right. Its edges
+show the axes: each in its axis's colour (X red, Y green, Z blue), the
+three from the origin corner (left, front, bottom, ringed) thick and
+ending at a corner lettered X, Y or Z.
 """
 
 from __future__ import annotations
@@ -21,8 +24,9 @@ from PySide6.QtWidgets import QWidget
 
 from fyta.viewer.fypa_copies.theme import _T
 
-#: The widget's size, px, and the gap above the readout box.
-SIZE = 120
+#: The widget's size, px, and the gap above the readout box: room round
+#: the cube for the X, Y and Z letters.
+SIZE = 136
 _GAP = 6
 _MARGIN = 8
 #: The cube's half-size on screen, px: its corner-to-corner span is at
@@ -39,6 +43,22 @@ _EDGE = QColor(125, 133, 148)
 _HOVER = QColor(143, 184, 248)
 _HOVER_EDGE = QColor(61, 123, 224)
 _HOVER_TEXT = QColor(13, 42, 92)
+#: Axis colours, X red, Y green, Z blue: each edge takes its axis's colour.
+_AXIS = (QColor(229, 83, 75), QColor(87, 171, 90), QColor(83, 155, 245))
+#: The origin corner (left, front, bottom), ringed; its three edges are
+#: drawn thick, as the axes, to the X, Y and Z corners, which are lettered.
+_ORIGIN = (-1, -1, -1)
+_AXIS_ENDS = {(1, -1, -1): 0, (-1, 1, -1): 1, (-1, -1, 1): 2}
+_ORIGIN_RING = QColor(230, 231, 234)
+_ORIGIN_FILL = QColor(21, 22, 24)
+#: Where an axis's letter sits: off its corner by this much along the axis
+#: and this much out from the cube's centre, in cube half-sizes. A fixed 3D
+#: point, so the letter turns with the cube and never jumps.
+_LETTER_ALONG = 0.3
+_LETTER_OUT = 0.35
+#: The letter's gap from its corner's centre on screen, px: its direction
+#: comes from the 3D point above, its length is held at this.
+_LETTER_GAP = 9.0
 
 # (name, label, normal, a, c): a face's local u runs along a, v along c, so
 # its label reads upright when the face is seen in its own standard view.
@@ -81,6 +101,31 @@ def direction_angles(d) -> tuple[float, float]:
     return math.degrees(math.atan2(x, -y)), pitch
 
 
+def _clip_half_plane(poly, nx: float, ny: float, limit: float):
+    """The part of convex polygon *poly* ((x, y) pairs) where
+    x * nx + y * ny < limit."""
+    out = []
+    for i, p in enumerate(poly):
+        q = poly[(i + 1) % len(poly)]
+        fp = p[0] * nx + p[1] * ny - limit
+        fq = q[0] * nx + q[1] * ny - limit
+        if fp < 0:
+            out.append(p)
+        if (fp < 0) != (fq < 0):
+            t = fp / (fp - fq)
+            out.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+    return out
+
+
+def letter_point(axis: int):
+    """Where the letter of *axis* (0, 1, 2 for X, Y, Z) sits, in cube
+    coordinates: off the axis's corner, along the axis and out from the
+    centre."""
+    q = next(k for k, v in _AXIS_ENDS.items() if v == axis)
+    return tuple(q[i] * (1.0 + _LETTER_OUT / math.sqrt(3.0))
+                 + (_LETTER_ALONG if i == axis else 0.0) for i in range(3))
+
+
 def _cell(t: float) -> int:
     return 0 if t < _BAND else 2 if t > 1.0 - _BAND else 1
 
@@ -104,7 +149,7 @@ class ViewCube(QWidget):
     # --- geometry -------------------------------------------------------------
 
     def _centre(self) -> QPointF:
-        return QPointF(SIZE * 0.5 - 4, SIZE * 0.5 + 6)
+        return QPointF(SIZE * 0.5 - 2, SIZE * 0.5 + 4)
 
     def _project(self, p, right, up) -> QPointF:
         c = self._centre()
@@ -247,26 +292,55 @@ class ViewCube(QWidget):
             p.setPen(pen)
             p.setBrush(fill)
             p.drawRect(QRectF(0, 0, 100, 100))
-            if facing > 0.25:
-                # As a path: text drawn through a skewing transform gets
-                # ClearType colour fringes.
-                path = QPainterPath()
-                path.addText(0, 0, font, label)
-                box = path.boundingRect()
-                path.translate(50 - box.center().x(), 50 - box.center().y())
-                p.fillPath(path, text)
+            # Every face in sight keeps its label, however steeply it is
+            # seen. As a path: text drawn through a skewing transform gets
+            # ClearType colour fringes.
+            path = QPainterPath()
+            path.addText(0, 0, font, label)
+            box = path.boundingRect()
+            path.translate(50 - box.center().x(), 50 - box.center().y())
+            p.fillPath(path, text)
             p.restore()
         self._paint_edges_and_vertices(p, faces, hover)
         p.end()
 
     def _paint_edges_and_vertices(self, p: QPainter, faces, hover) -> None:
-        """A dot on every corner in sight, and the hovered edge or corner
-        in the hover colour."""
-        right, up, _back = camera_basis(*self.viewer.view_angles())
+        """Every edge in sight in its axis's colour, the three from the
+        origin corner thick; a dot on every corner in sight, the origin
+        ringed and the X, Y and Z ends coloured and lettered; and the
+        hovered face, edge or corner in the hover colour."""
+        right, up, back = camera_basis(*self.viewer.view_angles())
         corners = set()
+        edges = set()
         for (_name, _label, n, a, c), _facing, _t in faces:
-            for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-                corners.add(tuple(n[i] + su * a[i] + sv * c[i] for i in range(3)))
+            quad = [tuple(n[i] + su * a[i] + sv * c[i] for i in range(3))
+                    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            corners.update(quad)
+            edges.update(frozenset((quad[i], quad[(i + 1) % 4])) for i in range(4))
+        thin, thick = [], []
+        for edge in edges:
+            q0, q1 = tuple(edge)
+            axis = next(i for i in range(3) if q0[i] != q1[i])
+            (thick if _ORIGIN in edge else thin).append((axis, q0, q1))
+        for group, width, alpha in ((thin, 1.4, 140), (thick, 2.8, 255)):
+            for axis, q0, q1 in group:
+                colour = QColor(_AXIS[axis])
+                colour.setAlpha(alpha)
+                pen = QPen(colour, width)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                p.drawLine(self._project(q0, right, up), self._project(q1, right, up))
+        face = _FACE_BY_NORMAL.get(hover) if isinstance(hover, tuple) else None
+        if face is not None:
+            # The hovered face's outline, over the axis colours.
+            _name, _label, n, a, c = face
+            pen = QPen(_HOVER_EDGE, 1.6)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolygon(QPolygonF([
+                self._project(tuple(n[i] + su * a[i] + sv * c[i] for i in range(3)), right, up)
+                for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
         if hover is not None and sum(1 for v in hover if v) == 2:
             # An edge: its two ends are the hover vector with the free axis
             # at -1 and +1.
@@ -280,15 +354,109 @@ class ViewCube(QWidget):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawLine(ends[0], ends[1])
-        p.setPen(Qt.PenStyle.NoPen)
         for q in corners:
+            if q == _ORIGIN or q in _AXIS_ENDS:
+                continue                  # with the axes, below
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_HOVER_EDGE if q == hover else _EDGE)
+            r = 4.5 if q == hover else 2.5
+            p.drawEllipse(self._project(q, right, up), r, r)
+        self._paint_axis_marks(p, faces, hover, right, up, back)
+
+    def _screen(self, x: float, y: float) -> QPointF:
+        """Widget px of a point *x* along the camera's right and *y* up."""
+        c = self._centre()
+        return QPointF(c.x() + _HALF * x, c.y() - _HALF * y)
+
+    def _nearer_than(self, faces, right, up, depth: float, skip=None) -> QPainterPath:
+        """The parts of *faces* (as visible_faces gives them) nearer the
+        camera than *depth* (along the camera's back vector), leaving out
+        the faces through corner *skip*: what hides a point at that depth.
+
+        On a face (n . w = 1), a point x right and y up is at depth
+        (1 - x n.right - y n.up) / n.back, so it is nearer where
+        x n.right + y n.up < 1 - depth n.back: a half-plane."""
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for (_name, _label, n, a, c), facing, _t in faces:
+            if skip is not None and _dot(n, skip) == 1:
+                continue                  # a face never hides its own corner
+            quad = [tuple(n[i] + su * a[i] + sv * c[i] for i in range(3))
+                    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            poly = _clip_half_plane([(_dot(q, right), _dot(q, up)) for q in quad],
+                                    _dot(n, right), _dot(n, up), 1.0 - depth * facing)
+            if len(poly) >= 3:
+                path.addPolygon(QPolygonF([self._screen(x, y) for x, y in poly]))
+                path.closeSubpath()
+        return path
+
+    def letter_spot(self, axis: int, right, up) -> QPointF:
+        """Widget px of the letter of *axis*: _LETTER_GAP from its corner,
+        towards letter_point as the camera sees it. The gap shrinks only
+        when that way points almost straight at the camera, so the letter
+        moves smoothly at every angle and never jumps."""
+        q = next(k for k, v in _AXIS_ENDS.items() if v == axis)
+        at = self._project(q, right, up)
+        off = tuple(a - b for a, b in zip(letter_point(axis), q, strict=True))
+        dx, dy = _HALF * _dot(off, right), -_HALF * _dot(off, up)
+        full = _HALF * math.sqrt(_dot(off, off))
+        k = _LETTER_GAP / max(math.hypot(dx, dy), 0.5 * full)
+        x = min(max(at.x() + dx * k, 6.0), SIZE - 6.0)
+        y = min(max(at.y() + dy * k, 6.0), SIZE - 6.0)
+        return QPointF(x, y)
+
+    def _paint_axis_marks(self, p: QPainter, faces, hover, right, up, back) -> None:
+        """The origin ring, the X, Y and Z dots and their letters. All are
+        drawn at every angle, each cut where a nearer face covers it, so
+        they pass behind the cube smoothly instead of popping out.
+
+        A letter sits at a fixed 3D point off its corner (along the axis
+        and out from the cube's centre), so it turns with the cube."""
+        whole = QPainterPath()
+        whole.addRect(QRectF(self.rect()))
+        everything = self._nearer_than(faces, right, up, -10.0)   # the cube's outline
+        font = QFont("Segoe UI")
+        font.setPixelSize(10)
+        font.setBold(True)
+        halo = QPen(_FACE_FILL, 3.0)
+        halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        for q, axis in ((_ORIGIN, None), *_AXIS_ENDS.items()):
             at = self._project(q, right, up)
+            p.save()
+            p.setClipPath(whole.subtracted(
+                self._nearer_than(faces, right, up, _dot(q, back), skip=q)))
+            p.setPen(Qt.PenStyle.NoPen)
             if q == hover:
                 p.setBrush(_HOVER_EDGE)
                 p.drawEllipse(at, 4.5, 4.5)
+            elif axis is None:
+                p.setPen(QPen(_ORIGIN_RING, 1.5))
+                p.setBrush(_ORIGIN_FILL)
+                p.drawEllipse(at, 3.2, 3.2)
             else:
-                p.setBrush(_EDGE)
-                p.drawEllipse(at, 2.5, 2.5)
+                p.setBrush(_AXIS[axis])
+                p.drawEllipse(at, 3.5, 3.5)
+            p.restore()
+            if axis is None:
+                continue
+            spot3 = letter_point(axis)
+            spot = self.letter_spot(axis, right, up)
+            x, y = spot.x(), spot.y()
+            path = QPainterPath()
+            path.addText(0, 0, font, "XYZ"[axis])
+            box = path.boundingRect()
+            path.translate(x - box.center().x(), y - box.center().y())
+            p.save()
+            p.setClipPath(whole.subtracted(
+                self._nearer_than(faces, right, up, _dot(spot3, back))))
+            # Where the letter is over the cube, a halo in the face colour
+            # keeps it clear of the edges and labels.
+            p.save()
+            p.setClipPath(everything, Qt.ClipOperation.IntersectClip)
+            p.strokePath(path, halo)
+            p.restore()
+            p.fillPath(path, _AXIS[axis])
+            p.restore()
 
     def _paint_home(self, p: QPainter) -> None:
         r = _HOME

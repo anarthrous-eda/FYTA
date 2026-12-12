@@ -90,7 +90,11 @@ outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
 (Shift+click: only this layer; again: the rest), the transparency button fades it a
 quarter at a click, and the wire-mesh / solid button draws it as its copper outline
-instead of filled. Click a row to make that layer the active one (a hidden layer is
+instead of filled. In 2D the other layers lie behind the active layer, as seen from
+it, nearest in front: an outlined layer shows where the active layer has no surface (its
+gaps, with <b>Copper only</b>), and once the active layer is faded every shown layer shows
+through it, a solid one with its own colouring and its copper outlined in its colour, down
+to the first that is not faded. Click a row to make that layer the active one (a hidden layer is
 shown as well); click the active row
 again, or hide it, to clear it, and the view follows the topmost shown layer. Before a run every
 shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
@@ -160,6 +164,18 @@ load</i>) sits on each part that dissipates power, and a blue down triangle
 of the active layer (in editor mode, of the side being edited). Hovering a part reads what
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
 parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
+After a run, in the Temperature view, hovering a part also reads its <b>junction</b> and
+<b>case</b> temperatures after the board temperature under the cursor, when the part has a
+junction model, and hovering a heatsink, anywhere inside its outline, reads the
+<b>heatsink</b>'s temperature (named by the part it is on where the cursor is off that
+part). Each is one value for the whole part or sink, so only the board temperature
+changes as the cursor moves across it. In the change view they read their change from
+the design. A part's own values sit in square brackets after its name, as in
+<i>part U1 [junction … · case … · dissipates …]</i>. In 3D, with the part bodies shown, the readout reads the body or heatsink the
+cursor is actually on, seen from any angle: a tall heatsink in front of the board takes
+the hover, and the position and board temperature are read below the point on it under
+the cursor. A body or heatsink hidden by the board, or made fainter than half opacity
+in the 3D models panel, lets the cursor through to the board.
 Hold <kbd>Shift</kbd> over the board (2D, outside editor mode; as in FYPA) to anchor a
 thin white line at the cursor: while Shift is held the readout adds the cursor's offset
 from there (dx, dy) and the difference (Δ) of the Mode quantity at the cursor from its value
@@ -223,7 +239,9 @@ angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch
 first). The bottom view turns the board over left to right, as Altium and KiCad do.
 The <b>view cube</b> above the readout box in 3D turns with the board: click a face for
 that view, near an edge to look along it, near a corner to look from it (top front right
-is the isometric view), or the house for the default view (as <kbd>0</kbd>).
+is the isometric view), or the house for the default view (as <kbd>0</kbd>). Its edges
+show the board's axes, X red, Y green and Z blue: the three thick ones leave the ringed
+origin corner (left, front, bottom) and end at the corners lettered X, Y and Z.
 <b>View &gt; Orthographic 3D</b> draws 3D without perspective, so near and far parts are
 the same size and a side view reads as a true elevation of the stack. Remembered.</p>
 <p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
