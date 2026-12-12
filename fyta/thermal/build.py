@@ -252,22 +252,122 @@ def layer_copper(shapes: Mapping[tuple[int, str], BaseGeometry],
     The same shape objects give the same union (shapely geometries do not
     change), so the last call's is kept and handed back for the same
     objects; they are kept alive with it, so their ids stay theirs."""
-    by: dict[int, list[BaseGeometry]] = {lid: [] for lid in layer_ids}
-    for (l_, _n), g in shapes.items():
-        if l_ in by and g is not None and not g.is_empty:
-            by[l_].append(g)
-    key = (tuple(layer_ids), tuple(tuple(map(id, by[lid])) for lid in layer_ids))
+    by, key = _copper_by_layer(shapes, layer_ids)
     if REUSE_MESH:
         with _REUSE_LOCK:
             last = _REUSE.get("copper")
         if last is not None and last[0] == key:
             return list(last[1])
-    out = each_layer(lambda parts: shapely.union_all(parts, grid_size=1e-4) if parts
-                     else shapely.Polygon(), [by[lid] for lid in layer_ids])
+    out = _prefetched_copper(key)
+    if out is None:
+        out = each_layer(lambda parts: shapely.union_all(parts, grid_size=COPPER_GRID_MM)
+                         if parts else shapely.Polygon(), [by[lid] for lid in layer_ids])
     if REUSE_MESH:
         with _REUSE_LOCK:
             _REUSE["copper"] = (key, list(out), [by[lid] for lid in layer_ids])
     return out
+
+
+#: The grid the nets' copper is unioned on (mm).
+COPPER_GRID_MM = 1e-4
+#: Copper unioned and cleaned ahead in worker processes when the design's
+#: copper has at least this many vertices (on the layers meshed).
+PREFETCH_MIN_VERTICES = 100_000
+_PREFETCH: dict[str, Any] = {}
+
+
+def _copper_by_layer(shapes: Mapping[tuple[int, str], BaseGeometry], layer_ids: list[int]
+                     ) -> tuple[dict[int, list[BaseGeometry]], tuple]:
+    by: dict[int, list[BaseGeometry]] = {lid: [] for lid in layer_ids}
+    for (l_, _n), g in shapes.items():
+        if l_ in by and g is not None and not g.is_empty:
+            by[l_].append(g)
+    return by, (tuple(layer_ids), tuple(tuple(map(id, by[lid])) for lid in layer_ids))
+
+
+def prefetch_copper(board, shapes: Mapping[tuple[int, str], BaseGeometry],
+                    settings: ThermalSettings) -> None:
+    """Start each copper layer's union, and its cleaning for the mesh, in
+    worker processes, so it runs while the part bodies are read
+    (:func:`fyta.analysis.run_analysis`). :func:`layer_copper` and the
+    mesher take what it made, the same values they would have made; the
+    pool then does the mesh's copper shares. Nothing for a small design,
+    where processes are not used (:func:`fyta.thermal.mesh._share_workers`),
+    or when the last run's union is kept already. Each worker has its own
+    copy of the geometry, so nothing is shared between threads."""
+    from fyta.thermal import mesh as tm
+    drop_prefetch()
+    if not shapes or not getattr(board, "stackup", None):
+        return
+    layer_ids = [c.layer_id for c in board.stackup.copper]
+    by, key = _copper_by_layer(shapes, layer_ids)
+    with _REUSE_LOCK:
+        last = _REUSE.get("copper")
+    if REUSE_MESH and last is not None and last[0] == key:
+        return
+    lists = [by[lid] for lid in layer_ids]
+    if sum(int(shapely.get_num_coordinates(np.array(p, dtype=object)).sum()) if p else 0
+           for p in lists) < PREFETCH_MIN_VERTICES:
+        return
+    workers = tm._share_workers(len(layer_ids))
+    if workers <= 1:
+        return
+    try:
+        outline = tm.mesh_outline(board_outline(board))
+    except Exception:  # noqa: BLE001 - the build reports it
+        return
+    pool = tm.start_pool(workers)
+    if pool is None:
+        return
+    try:
+        o_wkb = shapely.to_wkb(outline)
+        simplify = float(settings.mesh_simplify_mm)
+        order = sorted(range(len(lists)), key=lambda i: -len(lists[i]))
+        futures = {i: pool.submit(tm._union_clean_task, [shapely.to_wkb(g) for g in lists[i]],
+                                  COPPER_GRID_MM, o_wkb, simplify) for i in order}
+    except Exception as e:  # noqa: BLE001 - the build does it itself
+        log.info("Copper ahead in worker processes not started (%s).", e)
+        pool.shutdown(wait=False, cancel_futures=True)
+        return
+    _PREFETCH["copper"] = (key, futures, pool, outline, simplify, lists)
+    log.info("Copper: unioning and cleaning %d layers on %d worker processes.",
+             len(lists), workers)
+
+
+def _prefetched_copper(key) -> list[BaseGeometry] | None:
+    """The unions :func:`prefetch_copper` made for *key* (their cleaned copper
+    handed to the mesher, the pool to the copper shares), or None."""
+    from fyta.thermal import mesh as tm
+    got = _PREFETCH.pop("copper", None)
+    if got is None:
+        return None
+    k, futures, pool, outline, simplify, _lists = got
+    if k != key:
+        pool.shutdown(wait=False, cancel_futures=True)
+        return None
+    try:
+        out: list[BaseGeometry] = [shapely.Polygon()] * len(futures)
+        for i, fut in futures.items():
+            union_wkb, clean_wkb = fut.result()
+            out[i] = shapely.from_wkb(union_wkb)
+            tm.keep_cleaned(out[i], outline, simplify, shapely.from_wkb(clean_wkb))
+    except Exception as e:  # noqa: BLE001 - done here instead
+        log.warning("Copper from worker processes failed (%s: %s); unioning here.",
+                    type(e).__name__, e)
+        pool.shutdown(wait=False, cancel_futures=True)
+        return None
+    tm.hand_over_pool(pool)
+    return out
+
+
+def drop_prefetch() -> None:
+    """Stop copper work started ahead and not taken (a run stopped early)."""
+    from fyta.thermal import mesh as tm
+    got = _PREFETCH.pop("copper", None)
+    if got is not None:
+        got[2].shutdown(wait=False, cancel_futures=True)
+    tm.drop_handed_pool()
+    tm._CLEANED.clear()
 
 
 def _geom_token(g: BaseGeometry | None, known: set[int]) -> bytes:
@@ -794,7 +894,12 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
     if not covered.any():
         return pb
     np.minimum(open_share, 1.0 - covered, out=open_share)
-    shade = mesh.node_area(covered)
+    # The shaded area of each node: a third of each covered triangle's
+    # covered area (as mesh.node_area(covered), over the covered ones only).
+    tri = np.nonzero(covered > 0)[0]
+    shade = np.bincount(mesh.tris[tri].ravel(),
+                        weights=np.repeat(mesh.tri_area[tri] / 3.0 * covered[tri], 3),
+                        minlength=mesh.n_nodes)
     nodes = np.nonzero(shade > 0)[0]
     pb.shade_nodes = nodes
     pb.shade_area_mm2 = shade[nodes]

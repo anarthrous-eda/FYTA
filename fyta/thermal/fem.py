@@ -655,6 +655,23 @@ class _Anderson:
         return out
 
 
+#: Radiation linearised by its tangent, 4 eps sigma T^3, rather than its
+#: secant, eps sigma (T + T_s)(T^2 + T_s^2): Newton's step for the radiation
+#: terms. Both are exact at the converged temperatures; the secant lags
+#: behind the answer wherever a surface runs far hotter than its
+#: surroundings (over twice the tangent's slope short at 390 deg C).
+NEWTON_RADIATION = True
+
+
+def _rad_tangent_ratio(t_c, t_sur_c):
+    """Radiation's tangent over its secant at surface temperature *t_c*
+    (deg C, scalar or array) and surroundings *t_sur_c*."""
+    from fyta.thermal.convection import KELVIN
+    t = np.asarray(t_c, dtype=np.float64) + KELVIN
+    ts = float(t_sur_c) + KELVIN
+    return 4.0 * t ** 3 / ((t + ts) * (t * t + ts * ts))
+
+
 #: Start the coefficient iteration from a uniform first guess at the rise
 #: (:meth:`ThermalModel._start_rise`) rather than from the ambient, on a
 #: board with no add-ons (a chassis) and nothing held at a temperature.
@@ -670,12 +687,20 @@ START_GUESS_MAX_K = 200.0
 #: (:meth:`ThermalModel._solve_step`) ...
 FACTOR_ITERATIONS = 2
 FACTOR_ITERATIONS_GUESSED = 1
-#: ... and factorises again when one CG solve's back-substitutions took
-#: longer than this share of a numeric factorisation (at 0.5, the chassis
-#: test boards factorised once or twice more for no gain).
-REFACTOR_SHARE = 1.0
-#: The loosest relative residual the conjugate-gradient solve stops at.
+#: ... and factorises again after a CG solve that needed more than this many
+#: back-substitutions (the factorisation has grown stale). A count, not the
+#: times measured, so the same model always takes the same path to the same
+#: answer: a factorisation costs about 9 back-substitutions at 0.4 million
+#: unknowns and 20 at a million, and a CG solve on a fresh one takes 1 to 3.
+REFACTOR_CG_STEPS = 8
+#: The conjugate-gradient solve aims at this share of the tolerance on the
+#: largest rise ...
+CG_TOL_SHARE = 1e-3
+#: ... and stops at a relative residual no looser than this ...
 CG_RTOL_MAX = 1e-8
+#: ... except in the early iterations, while the temperatures still move by
+#: much more than the tolerance (:meth:`ThermalModel.solve`).
+CG_RTOL_EARLY = 1e-5
 
 
 #: PARDISO's settings (1-based ``iparm`` numbers, as MKL's manual): MKL's
@@ -766,21 +791,11 @@ class _Pardiso:
             self._ja = (a.indices[self._upper] + 1).astype(np.int32)
             self._call(11)
             self.analyses += 1
-        t0 = time.perf_counter()
         self._call(22)
-        self.factor_s = time.perf_counter() - t0
         self.factorisations += 1
 
-    #: The last numeric factorisation's time and the latest back-
-    #: substitution's (s): what a solve weighs refactorising against.
-    factor_s = 0.0
-    solve_s = 0.0
-
     def solve(self, b) -> np.ndarray:
-        t0 = time.perf_counter()
-        x = self._call(33, np.asarray(b, dtype=np.float64))
-        self.solve_s = time.perf_counter() - t0
-        return x
+        return self._call(33, np.asarray(b, dtype=np.float64))
 
     def release(self) -> None:
         """Phase -1, all of this handle's memory: phase 0 frees only the
@@ -869,6 +884,53 @@ class _SheetPattern:
         out = sp.csr_matrix((data, indices, indptr), shape=(n, n))
         out.has_sorted_indices = True
         return out
+
+
+#: Matrices with at least this many rows are multiplied by a vector on
+#: threads, a block of rows each (:func:`_parallel_matvec`).
+PARALLEL_MATVEC_ROWS = 200_000
+_MATVEC_POOL = None
+
+
+def _parallel_matvec(a: sp.csr_matrix):
+    """``(a @ x)`` on threads for a large CSR matrix: each thread multiplies
+    a block of its rows (scipy's kernel lets go of the GIL), the same sums
+    in the same order as one thread, 4x faster at a million unknowns. A
+    small matrix gets its own ``a @ x``."""
+    import os
+    n = a.shape[0]
+    workers = min(max((os.cpu_count() or 1) - 1, 1), 12)
+    if n < PARALLEL_MATVEC_ROWS or workers < 2:
+        return lambda x: a @ x
+    global _MATVEC_POOL
+    if _MATVEC_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _MATVEC_POOL = ThreadPoolExecutor(workers, thread_name_prefix="fyta-matvec")
+    try:
+        import importlib
+        csr_matvec = importlib.import_module("scipy.sparse._sparsetools").csr_matvec
+    except (ImportError, AttributeError):
+        return lambda x: a @ x
+    pool = _MATVEC_POOL
+    cuts = np.linspace(0, n, workers + 1).astype(np.int64)
+    blocks = []
+    for i in range(workers):
+        s, e = int(cuts[i]), int(cuts[i + 1])
+        p0, p1 = int(a.indptr[s]), int(a.indptr[e])
+        # Slices of a's own arrays (views), its row pointers rebased.
+        blocks.append((s, e, a.indptr[s:e + 1] - a.indptr[s], a.indices[p0:p1], a.data[p0:p1]))
+    n_col = a.shape[1]
+
+    def matvec(x):
+        x = np.ascontiguousarray(x, dtype=np.float64).ravel()
+        out = np.zeros(n)
+
+        def one(block):
+            s, e, ptr, idx, val = block
+            csr_matvec(e - s, n_col, ptr, idx, val, x, out[s:e])
+        list(pool.map(one, blocks))
+        return out
+    return matvec
 
 
 def _with_diagonal(k: sp.csr_matrix) -> sp.csr_matrix:
@@ -1190,6 +1252,48 @@ class ThermalModel:
         and the parts' resistors."""
         if self._k is not None:
             return self._k
+        # The same mesh and everything else the matrix is made of: the last
+        # one, kept with the mesh (a run after editing a power or a
+        # condition). Not with add-ons (a chassis), which add their own.
+        key = None if self.extras else self._conduction_key()
+        last = self.mesh._cache.get("conduction")
+        if key is not None and last is not None and last[0] == key:
+            self._k = last[1]
+            return self._k
+        k_mat = self._assemble_conduction()
+        if key is not None:
+            self.mesh._cache["conduction"] = (key, k_mat)
+        self._k = k_mat
+        return k_mat
+
+    def _conduction_key(self) -> bytes:
+        """A digest of everything :meth:`_assemble_conduction` reads besides
+        the mesh: the sheets, the laminate between them, the barrels and the
+        two-resistor parts, and the unknowns' layout."""
+        import hashlib
+        h = hashlib.blake2b(digest_size=20)
+
+        def put(*xs) -> None:
+            for x in xs:
+                if isinstance(x, np.ndarray):
+                    h.update(str(x.dtype).encode() + str(x.shape).encode())
+                    h.update(np.ascontiguousarray(x).tobytes())
+                else:
+                    h.update(repr(x).encode())
+        put(self.n_unknowns, self.n_board, self._n_before_sinks(), self._inner_base(),
+            self.sheet_conductance(),
+            list(self.r_between), list(self.inner_sheets), list(self.inner_kt),
+            list(self.pitch_mm), self.k_copper_barrel,
+            [(lay.copper_t_mm, lay.k_copper) for lay in self.layers])
+        for br in self.barrels:
+            bn, bw = br.spread()
+            put(br.node, br.top, br.bottom, br.area_mm2, np.asarray(bn), np.asarray(bw))
+        for part in self.two_r_parts():
+            put(part.layer, part.theta_jb, part.theta_jc, np.asarray(part.nodes),
+                np.asarray(part.weights))
+        return h.digest()
+
+    def _assemble_conduction(self) -> sp.csr_matrix:
         m = self.mesh
         n = self.n_unknowns
         nn = m.n_nodes
@@ -1266,9 +1370,7 @@ class ThermalModel:
         # Every diagonal entry stored, zero or not: the solve adds each
         # iteration's coefficients straight onto them (:func:`_add_diagonal`),
         # and PARDISO wants a symmetric matrix's diagonal stored anyway.
-        k_mat = _with_diagonal(k_mat)
-        self._k = k_mat
-        return k_mat
+        return _with_diagonal(k_mat)
 
     #: ``pitch_mm[l]``: centre-to-centre distance of copper layers l, l+1,
     #: set by the builder (used for barrels).
@@ -1514,9 +1616,22 @@ class ThermalModel:
         # not the iteration's state.
         accel = _Anderson(ANDERSON_DEPTH) if ANDERSON_DEPTH > 0 and not streamed else None
 
+        # Radiation's tangent correction on each unknown (:data:`NEWTON_RADIATION`),
+        # and by where it came from, with the rises its coefficients were
+        # taken at: the routes add c (T - T0), so they hold what the solved
+        # system says leaves, and the balance closes as tightly as before.
+        newton = np.zeros(n)
+        newt_face: dict[str, np.ndarray] = {}
+        newt_edge = np.zeros(0)
+        newt_body: dict[int, float] = {}
+        newt_sink: dict[int, float] = {}
+        rise_coef = rise
+        last_change: float | None = None
         for iterations in range(1, max_iter + 1):  # noqa: B007 - read after the loop
             diag[:] = 0.0
             extra[:] = 0.0
+            newton[:] = 0.0
+            rise_coef = rise
             if box is not None:
                 g_air_acc[:] = 0.0
                 g_rad_acc[:] = 0.0
@@ -1540,6 +1655,9 @@ class ThermalModel:
                 gc = np.broadcast_to(np.asarray(h_n, dtype=np.float64), (nn,)) * area * 1e-6
                 gr = hr * area * 1e-6
                 g_face[name] = (gc, gr)
+                newt_face[name] = (gr * (_rad_tangent_ratio(t_face, sur_of[name]) - 1.0)
+                                   if NEWTON_RADIATION and face.radiation else np.zeros(nn))
+                newton[idx] += newt_face[name]
                 np.add.at(diag, idx, gr)
                 np.add.at(extra, idx, gr * rise_of[name])
                 if name not in streamed:
@@ -1552,6 +1670,10 @@ class ThermalModel:
                 g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
                 extra[edge_u] += g_edge[1] * edge_rise
+                newt_edge = (g_edge[1] * (_rad_tangent_ratio(ambient_c + rise[edge_u],
+                                                             t_sur_edge) - 1.0)
+                             if NEWTON_RADIATION else np.zeros(len(edge_u)))
+                np.add.at(newton, edge_u, newt_edge)
                 if box is not None:
                     np.add.at(g_air_acc, edge_u, g_edge[0])
                     np.add.at(g_rad_acc, edge_u, g_edge[1])
@@ -1566,6 +1688,10 @@ class ThermalModel:
                 body_g[u] = (g_conv, g_rad, ar)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_body[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_body[u]
                 if fn in streamed and b.air_node >= 0:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
@@ -1584,6 +1710,10 @@ class ThermalModel:
                 sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_sink[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_sink[u]
                 if fn in streamed:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
@@ -1605,6 +1735,10 @@ class ThermalModel:
                 ex.iterate(self, base, rise, ambient_c, t_sur, diag, extra,
                            box=(g_air_acc, g_rad_acc) if box is not None else None)
             air_mat = self._air_terms(faces, streamed, g_face, on_air, air_in, diag, extra)
+            # Radiation's tangent in place of its secant (:data:`NEWTON_RADIATION`):
+            # g (T - T_s) at T0 becomes itself plus c (T - T0), c = tangent - g.
+            diag += newton
+            extra += newton * rise
             if box is not None:
                 # The box's nodes at their last values as each surface's
                 # reference (the conductances are already on the diagonal);
@@ -1639,7 +1773,13 @@ class ThermalModel:
             # rise: far inside the iteration's own test, without the dozen
             # digits a tighter one would cost in back-substitutions.
             peak = float(np.max(np.abs(rise))) if n else 0.0
-            rtol = min(CG_RTOL_MAX, max(1e-12, 1e-3 * tol_k / max(peak, 1.0)))
+            rtol = min(CG_RTOL_MAX, max(1e-12, CG_TOL_SHARE * tol_k / max(peak, 1.0)))
+            if last_change is not None:
+                # While the temperatures still move by more, an inner solve to
+                # a thousandth of the last step is as good as a tighter one
+                # (the next iteration moves them anyway); it tightens to the
+                # above as the steps shrink, so the last solves are as before.
+                rtol = max(rtol, min(CG_RTOL_EARLY, 1e-3 * last_change / max(peak, 1.0)))
             new[free] = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol)
             method = factor["method"]
             new[fixed_u] = fixed_t
@@ -1710,6 +1850,7 @@ class ThermalModel:
                     if factor.get("release") is not None:
                         factor["release"]()
                     raise
+            last_change = change
             if change < tol_k:
                 converged = True
                 break
@@ -1736,15 +1877,20 @@ class ThermalModel:
         for name, _face, _layer, area in faces:
             gc = g_face[name][0]
             h_nodes_out[name] = np.where(area > 0, gc / np.maximum(area * 1e-6, 1e-30), 0.0)
+        moved = rise - rise_coef          # since the coefficients were taken
         for name, _face, layer, _area in faces:
-            r = rise[self.uid(layer, np.arange(nn))]
+            ids = self.uid(layer, np.arange(nn))
+            r = rise[ids]
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
-            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum())
+            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum()
+                                                + (newt_face.get(name, 0.0) * moved[ids]).sum())
         if edge_u is not None:
             r = rise[edge_u]
             routes["board edge convection"] = float((g_edge[0] * (r - edge_air)).sum())
-            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum())
+            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum()
+                                                   + ((newt_edge * moved[edge_u]).sum()
+                                                      if len(newt_edge) else 0.0))
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
         bodies_c: dict[str, float] = {}
@@ -1755,7 +1901,8 @@ class ThermalModel:
             tb = ambient_c + float(rise[u])
             g_conv, g_rad, ar = body_g.get(u, (0.0, 0.0, 0.0))
             case_conv += g_conv * (rise[u] - ar)
-            case_rad += g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+            case_rad += (g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+                         + newt_body.get(u, 0.0) * moved[u])
             bodies_c[b.designator] = tb
             # Heat into the body across the gap: minus the body row's flow.
             gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
@@ -1775,7 +1922,8 @@ class ThermalModel:
             g_conv, g_rad, ar, _g, how = sink_state[u]
             ts = float(rise[u])
             heat_c = g_conv * (ts - ar)
-            heat_r = g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+            heat_r = (g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+                      + newt_sink.get(u, 0.0) * float(moved[u]))
             sink_conv += heat_c
             sink_rad += heat_r
             heat = heat_c + heat_r
@@ -1916,11 +2064,9 @@ class ThermalModel:
         ``factor["first"]`` iterations (default :data:`FACTOR_ITERATIONS`)
         and then reused as the preconditioner of a conjugate-gradient solve,
         which then takes a few back-substitutions instead of a new
-        factorisation. When one CG solve's back-substitutions took longer
-        than :data:`REFACTOR_SHARE` of a numeric factorisation (both timed as
-        they run, so a
-        small board and a large one each find their own balance), the next
-        iteration factorises afresh. Falls back to a fresh factorisation if
+        factorisation. After a CG solve that needed more than
+        :data:`REFACTOR_CG_STEPS` back-substitutions, the next iteration
+        factorises afresh. Falls back to a fresh factorisation if
         CG stalls. A new factorisation keeps the PARDISO handle of the last,
         so its analysis is reused (:class:`_Pardiso`)."""
         import scipy.sparse.linalg as spla
@@ -1939,13 +2085,20 @@ class ThermalModel:
                     used[0] += 1
                     return solve(x)
 
+            mv = _parallel_matvec(a)
+
+            class _Matrix(spla.LinearOperator):
+                def __init__(self) -> None:
+                    super().__init__(np.dtype(np.float64), a.shape)
+
+                def _matvec(self, x):
+                    return mv(x)
+
             prec = _Factor()
-            x, status = spla.cg(a, b, x0=x0, M=prec, rtol=rtol, atol=0.0, maxiter=50)
+            x, status = spla.cg(_Matrix(), b, x0=x0, M=prec, rtol=rtol, atol=0.0, maxiter=50)
             if status == 0:
                 factor["cg"] = factor.get("cg", 0) + 1
-                handle = factor.get("pardiso")
-                if (handle is not None and handle.factor_s > 0
-                        and used[0] * handle.solve_s > REFACTOR_SHARE * handle.factor_s):
+                if factor.get("pardiso") is not None and used[0] > REFACTOR_CG_STEPS:
                     factor["refactor"] = True
                 return np.asarray(x)
         handle = factor.get("pardiso")

@@ -22,6 +22,7 @@ dominate its real accuracy and are not quantified here.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -416,46 +417,49 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         if settings.spread_power_w > 0:
             settings = replace(settings, spread_power_w=settings.spread_power_w * power_scale)
     check()
-    bodies: dict[str, Any] = {}
-    body_notes: list[str] = []
-    if settings.part_bodies:
-        from fyta.bodies import part_bodies
-        if progress is not None:
-            progress("Reading part bodies…")
-        project_dir = (Path(project.design_path).parent
-                       if project is not None and project.design_path else None)
-        bodies, body_notes = part_bodies(
-            board, [p for p in parts if p.fitted and not p.excluded],
-            project_dir=project_dir)
-    check()
-    box = None
-    solve_settings = settings
-    design_dir = (Path(project.design_path).parent if project is not None
-                  and project.design_path else Path(board.path).parent)
-    chassis_box = False
-    if settings.chassis:
-        from fyta.chassis.run import setup_of
-        cs = setup_of(settings, design_dir)
-        chassis_box = cs is not None and cs.enclosure
-    if settings.enclosure and not chassis_box:
-        from fyta.enclosure import box_air
-        power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)             + settings.spread_power_w
-        vent = settings.box_vent_m3_h
-        if settings.h_mode == "forced" and settings.flow_m3_h is not None:
-            vent += settings.flow_m3_h       # a fan's flow goes through the box
-        box = box_air(settings, power, vent)
-        # Inside, the board sees only the walls: the sky, the ground, the
-        # hot object and the sun act on the box (enclosure stays on, so the
-        # board's own sun is off).
-        solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
-                                 surround_c=box.t_wall_in_c, surround_split=False,
-                                 hot_object=False)
-        if detail is not None:
-            detail(box.describe())
-    model, info = build_model(board, shapes, parts, solve_settings, ply_materials,
-                              progress=progress, edits=edits, bodies=bodies, detail=detail,
-                              chassis_c=box.t_wall_in_c if box is not None else None,
-                              check=check)
+    with _copper_ahead(board, shapes, settings):
+        bodies: dict[str, Any] = {}
+        body_notes: list[str] = []
+        if settings.part_bodies:
+            from fyta.bodies import part_bodies
+            if progress is not None:
+                progress("Reading part bodies…")
+            project_dir = (Path(project.design_path).parent
+                           if project is not None and project.design_path else None)
+            bodies, body_notes = part_bodies(
+                board, [p for p in parts if p.fitted and not p.excluded],
+                project_dir=project_dir)
+        check()
+        box = None
+        solve_settings = settings
+        design_dir = (Path(project.design_path).parent if project is not None
+                      and project.design_path else Path(board.path).parent)
+        chassis_box = False
+        if settings.chassis:
+            from fyta.chassis.run import setup_of
+            cs = setup_of(settings, design_dir)
+            chassis_box = cs is not None and cs.enclosure
+        if settings.enclosure and not chassis_box:
+            from fyta.enclosure import box_air
+            power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates) \
+                + settings.spread_power_w
+            vent = settings.box_vent_m3_h
+            if settings.h_mode == "forced" and settings.flow_m3_h is not None:
+                vent += settings.flow_m3_h       # a fan's flow goes through the box
+            box = box_air(settings, power, vent)
+            # Inside, the board sees only the walls: the sky, the ground, the
+            # hot object and the sun act on the box (enclosure stays on, so the
+            # board's own sun is off).
+            solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
+                                     surround_c=box.t_wall_in_c, surround_split=False,
+                                     hot_object=False)
+            if detail is not None:
+                detail(box.describe())
+        model, info = build_model(board, shapes, parts, solve_settings, ply_materials,
+                                  progress=progress, edits=edits, bodies=bodies,
+                                  detail=detail,
+                                  chassis_c=box.t_wall_in_c if box is not None else None,
+                                  check=check)
     if box is not None:
         info.notes.append(box.describe())
     info.notes.extend(body_notes)
@@ -505,6 +509,20 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
     out.stage_times = timer.times
     return out
+
+
+@contextlib.contextmanager
+def _copper_ahead(board, shapes, settings):
+    """A large board's copper unioned and cleaned in worker processes while
+    the part bodies are read (:func:`fyta.thermal.build.prefetch_copper`;
+    the build takes it, the same values it would make itself). Whatever the
+    build did not take is stopped on the way out (a run stopped early)."""
+    from fyta.thermal.build import drop_prefetch, prefetch_copper
+    prefetch_copper(board, shapes, settings)
+    try:
+        yield
+    finally:
+        drop_prefetch()
 
 
 class StageTimer:

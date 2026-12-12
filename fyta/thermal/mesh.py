@@ -250,14 +250,19 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     clock = _Clock(timing)
     if outline is None or outline.is_empty or outline.area <= 0:
         raise ValueError("the board outline is empty")
-    outline = shapely.set_precision(
-        outline if outline.is_valid else shapely.make_valid(outline), GRID_MM)
-    outline = shapely.union_all([p for p in shapely.get_parts(outline)
-                                 if p.geom_type in ("Polygon", "MultiPolygon")])
+    outline = mesh_outline(outline)
+    # Copper cleaned ahead in worker processes, where there is some.
+    o_key = outline_key(outline)
+    ahead = [_CLEANED.get((id(g), o_key, float(simplify_mm))) for g in layer_copper]
+    ahead = [a[1] if a is not None and a[0] is g else None
+             for a, g in zip(ahead, layer_copper, strict=True)]
     # Each thread its own geometry objects: GEOS caches on a geometry as it
     # works, so one shared between threads is not safe.
-    jobs = [(g, shapely.set_precision(outline, GRID_MM)) for g in layer_copper]
-    copper = each_layer(lambda j: _clean(j[0], j[1], simplify_mm), jobs)
+    jobs = [(g, shapely.set_precision(outline, GRID_MM)) for g, a in zip(layer_copper, ahead,
+                                                                          strict=True)
+            if a is None]
+    done = iter(each_layer(lambda j: _clean(j[0], j[1], simplify_mm), jobs))
+    copper = [a if a is not None else next(done) for a in ahead]
     clock.lap("copper cleaned")
     n_vertices = int(sum(shapely.get_num_coordinates(c) for c in copper))
     pts = np.asarray(points if points else np.zeros((0, 2)), dtype=np.float64).reshape(-1, 2)
@@ -280,16 +285,26 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                    f"{MAX_CONFORMING_TRIANGLES}")
             log.info("Thermal mesh: %s; meshing by copper coverage instead.", why)
             conform = False
+    pool = None
     if not conform:
         area = (max_area_mm2 if max_area_mm2 is not None
                 else default_max_area(outline, DENSE_TARGET_TRIANGLES))
+        # A large job's copper shares go to worker processes, started now so
+        # they are ready by the time the mesh is.
+        n_est = outline.area / max(area, 1e-12)
+        pool = _share_pool(sum(1 for g in copper if not g.is_empty), n_est)
         edges = [shapely.boundary(outline)]
-        for g in keep or []:
-            g = _clean(g, outline, simplify_mm)
-            if not g.is_empty:
-                edges.append(shapely.boundary(g))
-        xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg, clock,
-                                           refine, refine_area_mm2)
+        try:
+            for g in keep or []:
+                g = _clean(g, outline, simplify_mm)
+                if not g.is_empty:
+                    edges.append(shapely.boundary(g))
+            xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg,
+                                               clock, refine, refine_area_mm2)
+        except BaseException:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
     assert xy is not None and tris is not None and extra_idx is not None
     mesh = ThermalMesh(xy=xy, tris=tris, copper=np.zeros((len(copper), len(tris))),
                        layer_ids=list(layer_ids), points=extra_idx)
@@ -301,8 +316,10 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     else:
         corners = xy[tris]
         a = mesh.tri_area
-        shares = each_layer(lambda g: None if g.is_empty else
-                            coverage(shapely.polygons(corners), a, g), copper)
+        shares = _shares_in_processes(pool, xy, tris, a, copper) if pool is not None else None
+        if shares is None:
+            shares = each_layer(lambda g: None if g.is_empty else
+                                coverage(shapely.polygons(corners), a, g), copper)
         for li, share in enumerate(shares):
             if share is not None:
                 mesh.copper[li] = share
@@ -317,6 +334,8 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                                      for i in range(len(copper))]}
     log.info("Thermal mesh (%s): %d nodes, %d triangles (max area %.3g mm^2, "
              "smallest edge %.3g mm)", mesh.info["mode"], len(xy), len(tris), area, min_edge)
+    drop_handed_pool()                # a conforming mesh had no use for it
+    _CLEANED.clear()
     return mesh
 
 
@@ -328,6 +347,154 @@ def each_layer(fn: Callable, items: list) -> list:
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(len(items), os.cpu_count() or 1)) as ex:
         return list(ex.map(fn, items))
+
+
+#: A coverage mesh's copper shares go to worker processes when there are
+#: at least this many (triangle, layer) pairs, counting the triangles the
+#: size alone asks for (refinement near the heat adds more): about 1.3 s a
+#: layer on a 160 000 triangle mesh, and GEOS's intersections scale poorly
+#: over threads (about 4.5x on 12), over processes nearly fully (12 layers:
+#: 5.1 s on threads, 2.7 s on processes, the same values).
+#: ``$FYTA_MESH_WORKERS`` 0 or 1 keeps them on threads.
+PROCESS_SHARES_MIN = 300_000
+
+
+def _share_workers(n_layers: int) -> int:
+    """How many worker processes: ``$FYTA_MESH_WORKERS`` when set; else, in
+    FYTA itself (``FYTA.py``, the CLI and the viewer, or the frozen build),
+    one a layer up to the cores less one. A script using FYTA as a library
+    gets threads unless it asks: spawned workers import its main module
+    again, which runs whatever it does outside ``if __name__ == "__main__"``."""
+    import sys
+    env = os.environ.get("FYTA_MESH_WORKERS")
+    if env is not None:
+        try:
+            return max(0, min(int(env), n_layers))
+        except ValueError:
+            return 0
+    main = getattr(sys.modules.get("__main__"), "__file__", "") or ""
+    if not (getattr(sys, "frozen", False) or os.path.basename(main).lower() == "fyta.py"):
+        return 0
+    return min(n_layers, max((os.cpu_count() or 1) - 1, 1), 16)
+
+
+def _warm() -> bool:
+    return True
+
+
+def start_pool(workers: int):
+    """A spawn process pool of *workers*, each starting at once; None when it
+    cannot be made."""
+    try:
+        import concurrent.futures
+        import multiprocessing
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
+        for _ in range(workers):
+            pool.submit(_warm)
+        return pool
+    except Exception as e:  # noqa: BLE001 - threads do it instead
+        log.info("Thermal mesh: no worker processes (%s).", e)
+        return None
+
+
+#: A pool already started for this run (:func:`hand_over_pool`), which the
+#: copper shares take instead of starting their own.
+_HANDED_POOL: list = []
+
+
+def hand_over_pool(pool) -> None:
+    """Give the copper shares a pool already running (and warm)."""
+    drop_handed_pool()
+    _HANDED_POOL.append(pool)
+
+
+def drop_handed_pool() -> None:
+    while _HANDED_POOL:
+        _HANDED_POOL.pop().shutdown(wait=False, cancel_futures=True)
+
+
+def outline_key(outline: BaseGeometry) -> bytes:
+    import hashlib
+    return hashlib.blake2b(shapely.to_wkb(outline, include_srid=False),
+                           digest_size=20).digest()
+
+
+#: Copper cleaned ahead (in worker processes, :func:`fyta.thermal.build.
+#: prefetch_copper`): ``(id of the layer's copper, outline key, simplify)``
+#: -> ``(that copper, kept alive so its id stays its own, the cleaned)``.
+_CLEANED: dict = {}
+
+
+def keep_cleaned(raw: BaseGeometry, outline: BaseGeometry, simplify_mm: float,
+                 cleaned: BaseGeometry) -> None:
+    _CLEANED[(id(raw), outline_key(outline), float(simplify_mm))] = (raw, cleaned)
+
+
+def mesh_outline(outline: BaseGeometry) -> BaseGeometry:
+    """The outline as :func:`build_mesh` uses it: valid, on the grid, its
+    areas only."""
+    outline = shapely.set_precision(
+        outline if outline.is_valid else shapely.make_valid(outline), GRID_MM)
+    return shapely.union_all([p for p in shapely.get_parts(outline)
+                              if p.geom_type in ("Polygon", "MultiPolygon")])
+
+
+def _union_clean_task(wkbs: list[bytes], grid: float, outline_wkb: bytes,
+                      simplify_mm: float) -> tuple[bytes, bytes]:
+    """One layer's nets unioned, then cleaned for the mesh, in a worker
+    process: the same calls as :func:`fyta.thermal.build.layer_copper` and
+    :func:`build_mesh` make (WKB both ways)."""
+    parts = [shapely.from_wkb(w) for w in wkbs]
+    union = shapely.union_all(parts, grid_size=grid) if parts else shapely.Polygon()
+    outline = shapely.set_precision(shapely.from_wkb(outline_wkb), GRID_MM)
+    # The union through WKB first, as the parent will have it.
+    union = shapely.from_wkb(shapely.to_wkb(union))
+    return shapely.to_wkb(union), shapely.to_wkb(_clean(union, outline, simplify_mm))
+
+
+def _share_pool(n_layers: int, n_tris_est: float):
+    """A spawn process pool for :func:`_shares_in_processes`, its workers
+    starting at once, or None (a small job, or one worker)."""
+    handed = _HANDED_POOL.pop() if _HANDED_POOL else None
+    workers = _share_workers(n_layers)
+    if workers <= 1 or n_layers * n_tris_est < PROCESS_SHARES_MIN:
+        if handed is not None:
+            handed.shutdown(wait=False, cancel_futures=True)
+        return None
+    pool = handed if handed is not None else start_pool(workers)
+    if pool is not None:
+        log.info("Thermal mesh: copper shares on worker processes (%s).",
+                 "the run's, already started" if handed is not None else f"{workers}")
+    return pool
+
+
+def _share_task(xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
+                wkb: bytes) -> np.ndarray:
+    """One layer's copper share of each triangle, in a worker process: the
+    same :func:`coverage` on the same values as the threads' (bit for bit)."""
+    return coverage(shapely.polygons(xy[tris]), tri_area, shapely.from_wkb(wkb))
+
+
+def _shares_in_processes(pool, xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
+                         copper: list[BaseGeometry]) -> list | None:
+    """Each layer's copper shares from *pool* (largest layers first), or None
+    when the pool fails (the caller then uses threads)."""
+    try:
+        order = sorted(range(len(copper)),
+                       key=lambda i: -int(shapely.get_num_coordinates(copper[i])))
+        futures = {i: pool.submit(_share_task, xy, tris, tri_area, shapely.to_wkb(copper[i]))
+                   for i in order if not copper[i].is_empty}
+        out: list = [None] * len(copper)
+        for i, fut in futures.items():
+            out[i] = fut.result()
+        return out
+    except Exception as e:  # noqa: BLE001 - any pool failure: threads
+        log.warning("Thermal mesh: worker processes failed (%s: %s); using threads.",
+                    type(e).__name__, e)
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 class _Clock:

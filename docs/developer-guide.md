@@ -210,7 +210,9 @@ dense for that (more than 40 000 copper edge vertices: many layers with
 thousands of vias make millions of triangles) is meshed by coverage instead:
 the mesh follows the outline, the vias and the hot parts' pads and bodies,
 and each triangle carries the exact share of its area that is copper on each
-layer (`mesh.coverage`, threaded per layer). Each barrel joins the layers over
+layer (`mesh.coverage`; per layer on worker processes for a large board when
+FYTA itself is running, `mesh.PROCESS_SHARES_MIN`, `$FYTA_MESH_WORKERS`, else on
+threads; the same values either way). Each barrel joins the layers over
 the nodes inside its drilled hole (`build.disc_weights`): a barrel at one node
 is a point contact, whose resistance grows as the mesh is refined. A barrel's
 conductance is `k_Cu A / dz` with `A` from `thermal/barrels.py`: the plated
@@ -233,16 +235,30 @@ heatsinks', chained through the gap's resistance in equal steps, each with
 a slab's in-plane conductance; they are not layers, and only
 `ThermalResult.t_hidden` and `part_routes` see them. The board's edges
 (`ThermalModel.edge_height_mm`, each layer's share of the thickness) lose
-heat on the mesh's boundary nodes. The convection and radiation coefficients depend on the face
-temperature, so the solve repeats: the first two steps factorise the matrix
-(MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
-conjugate gradients preconditioned by that factorisation, to a relative
-residual of a thousandth of the tolerance on the largest rise (at most 1e-8).
-PARDISO runs with parallel METIS reordering and without iterative refinement
-(`fem.PARDISO_IPARM`), which halves each back-substitution. The tolerance is
-1 mK. Each stage's time goes to the log (`analysis.StageTimer`), and STEP
-bodies are cached on disk by content (`.cache/step-meshes`). `docs/validation.md`
-has the checks.
+heat on the mesh's boundary nodes. The convection and radiation coefficients
+depend on the face temperature, so the solve repeats until no unknown moves by more than the
+tolerance (1 mK). It starts from the uniform rise at which the faces would shed
+the power (`fem.START_GUESS`; not with a chassis or held regions), linearises
+radiation by its tangent (`fem.NEWTON_RADIATION`; the routes add the tangent's
+part, so the balance still closes), and mixes the last few steps (Anderson
+acceleration, `fem._Anderson`); none of these moves the converged answer. The
+first step factorises the matrix (MKL PARDISO through pypardiso, SciPy's
+SuperLU otherwise; two steps when starting from the ambient), and later steps
+run conjugate gradients preconditioned by it, factorising again only after a CG
+solve of more than `fem.REFACTOR_CG_STEPS` back-substitutions. The pattern does
+not change between steps, so PARDISO's reordering is done once (`fem._Pardiso`).
+CG stops at a thousandth of the tolerance on the largest rise (at most 1e-8),
+looser while the steps are still large (`fem.CG_RTOL_EARLY`). PARDISO runs with
+parallel METIS reordering, the two-level parallel factorisation and no
+iterative refinement (`fem.PARDISO_IPARM`); a direct solve is refined once.
+A run after editing a power or a condition reuses the last run's copper union,
+mesh, conduction matrix, triangle shares and body metrics, kept in memory by
+what they are made from (`build.REUSE_MESH`); on a large board's first run the
+copper is unioned and cleaned on worker processes while the part bodies are
+read (`build.prefetch_copper`). Each stage's time goes to the log
+(`analysis.StageTimer`), and STEP bodies are cached on disk by content
+(`.cache/step-meshes`). `docs/validation.md` has the checks;
+`tests/test_solver_speed.py` checks that the speed-ups give the same answers.
 
 **Scenarios.** A scenario never edits the design. `fyta/scenarios.py` turns
 one into the same inputs `run_analysis` already takes: merged
