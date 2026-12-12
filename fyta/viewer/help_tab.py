@@ -87,10 +87,17 @@ it anywhere, open the <kbd>.fyta</kbd> and press Run (the last run is not in the
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
 outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
 <kbd>Shift+M</kbd> step through them):</p>
+<p>The sidebar's <b>Physical layers</b>, <b>Board Features</b> and <b>3D models</b> sections
+collapse and expand when their title is clicked (the arrow beside it shows which); each is
+remembered across launches.</p>
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
 (Shift+click: only this layer; again: the rest), the transparency button fades it a
 quarter at a click, and the wire-mesh / solid button draws it as its copper outline
-instead of filled. Click a row to make that layer the active one (a hidden layer is
+instead of filled. In 2D the other layers lie behind the active layer, as seen from
+it, nearest in front: an outlined layer shows where the active layer has no surface (its
+gaps, with <b>Copper only</b>), and once the active layer is faded every shown layer shows
+through it, a solid one with its own colouring and its copper outlined in its colour, down
+to the first that is not faded. Click a row to make that layer the active one (a hidden layer is
 shown as well); click the active row
 again, or hide it, to clear it, and the view follows the topmost shown layer. Before a run every
 shown layer's copper is drawn in its colour, the active one on top. After a run the 2D
@@ -173,10 +180,22 @@ load</i>) sits on each part that dissipates power, and a blue down triangle
 of the active layer (in editor mode, of the side being edited). Hovering a part reads what
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
 parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
+After a run, in the Temperature view, hovering a part also reads its <b>junction</b> and
+<b>case</b> temperatures after the board temperature under the cursor, when the part has a
+junction model, and hovering a heatsink, anywhere inside its outline, reads the
+<b>heatsink</b>'s temperature (named by the part it is on where the cursor is off that
+part). Each is one value for the whole part or sink, so only the board temperature
+changes as the cursor moves across it. In the change view they read their change from
+the design. A part's own values sit in square brackets after its name, as in
+<i>part U1 [junction … · case … · dissipates …]</i>. In 3D, with the part bodies shown, the readout reads the body or heatsink the
+cursor is actually on, seen from any angle: a tall heatsink in front of the board takes
+the hover, and the position and board temperature are read below the point on it under
+the cursor. A body or heatsink hidden by the board, or made fainter than half opacity
+in the 3D models panel, lets the cursor through to the board.
 Hold <kbd>Shift</kbd> over the board (2D, outside editor mode; as in FYPA) to anchor a
-thin white line at the cursor: while Shift is held the readout adds the difference of
-the Mode quantity at the cursor from its value there, temperatures in the unit chosen in
-the settings. Release Shift to clear it.
+thin white line at the cursor: while Shift is held the readout adds the cursor's offset
+from there (dx, dy) and the difference (Δ) of the Mode quantity at the cursor from its value
+there, temperatures in the unit chosen in the settings. Release Shift to clear it.
 The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
@@ -203,7 +222,19 @@ moving the camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</
 <p><i>View &gt; Board origin</i> marks the board origin (0 mm, 0 mm), the design's user
 origin that every coordinate shown is measured from, with a circle and cross. It is
 remembered for the next launch.</p>
-<p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
+<p><i>View &gt; Scale bar</i> shows a bar at the bottom of the 2D board view with its
+length above it, to judge the size of things by. The length is always a round 1, 2 or 5
+(0.5 mm, 1 mm, 2 mm, 5 mm, 10 mm and so on; µm below 0.1 mm; mil, then inches, in
+imperial units) and changes as you zoom. It is not drawn in 3D, where a tilted board
+has no single scale. It is on by default and remembered.</p>
+<p><i>View &gt; Show Mesh</i> draws the thermal mesh, the triangles the board is solved
+on, over the picture as a fine dark wireframe, as FYPA does, so you can judge how finely
+each place is meshed: the triangles follow the copper's edges (on a dense board only
+those of the hot parts) and are kept small round the hot parts. It is there after a run (greyed out
+before one, when there is no mesh yet) and not in relief, and it is not remembered; click
+<i>Hide Mesh</i> to take it away again. With <i>Copper only</i> the Copper view draws no
+board, so no mesh, and the other views show the triangles cut to the copper's edges.</p>
+<p><b>Relief</b> (3D only, after a run; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
 each point of the board is raised by its value on the colour scale, so a hotspot is a
 peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
 its own plane; <i>Ignoring layers</i> raises every layer from one base, so height is the
@@ -211,7 +242,9 @@ value alone, and <i>Show relief axis</i> stands a ruler beside the board that re
 height as a value. The height follows the colour scale (narrowing Min / Max clips the
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
 board's larger side. In the change view no change is half way up. Hovering reads the
-surface under the cursor. As in FYPA, which the relief view comes from.</p>
+surface under the cursor. Before a run there is no heatmap to raise, so the Relief list
+and the toolbar's relief button are hidden and <kbd>Z</kbd> does nothing. As in FYPA,
+which the relief view comes from.</p>
 <p>With <b>moving air</b>, cyan arrows inside the board's leading edge show the way it
 flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
@@ -220,18 +253,27 @@ coloured by the air's temperature. Chassis contacts are outlined in green.</p>
 in 3D, or the box button above the board), coloured by their temperature in the
 Temperature view (grey before a run, or in the other views): a STEP model's own shape,
 else the body extruded to its height. Heatsinks appear after a run. They are hidden in
-the relief.</p>
-<p>The <b>buttons along the top of the board</b> switch the view: the cube toggles 2D /
-3D; in 3D the peak cycles the relief (as <kbd>Z</kbd>), the box shows or hides the part
-bodies (as <kbd>Shift+Z</kbd>) and the parallel lines switch Orthographic 3D on and
-off.</p>
+the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its file
+gives it (a black package, silver leads) wherever the body is not coloured by its
+temperature; off, bodies are plain grey. A model whose file has no colours stays grey.
+Remembered.</p>
+<p>The <b>buttons along the top of the board</b> switch the view. Each shows its current
+mode: the icon changes with the mode, and the dots under it (one per mode) have the
+current one lit. The first switches 2D (a flat sheet) and 3D (a cube); in 3D the next
+cycles the relief (as <kbd>Z</kbd>: flat lines for off, a peak on each layer for
+<i>Per layer</i>, one tall peak for <i>Ignoring layers</i>), the box shows or hides the
+part bodies (as <kbd>Shift+Z</kbd>; dashed when hidden) and the last switches between
+perspective (lines fanning out) and Orthographic 3D (parallel lines). The relief button
+appears once a run has given the board a heatmap to raise.</p>
 <p><b>Standard 3D views</b> (View &gt; Standard 3D Views) turn the board to face you from
 the top, bottom, front, back, left or right, or from the front right at an isometric
 angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch to 3D
 first). The bottom view turns the board over left to right, as Altium and KiCad do.
 The <b>view cube</b> above the readout box in 3D turns with the board: click a face for
 that view, near an edge to look along it, near a corner to look from it (top front right
-is the isometric view), or the house for the default view (as <kbd>0</kbd>).
+is the isometric view), or the house for the default view (as <kbd>0</kbd>). Its edges
+show the board's axes, X red, Y green and Z blue: the three thick ones leave the ringed
+origin corner (left, front, bottom) and end at the corners lettered X, Y and Z.
 <b>View &gt; Orthographic 3D</b> draws 3D without perspective, so near and far parts are
 the same size and a side view reads as a true elevation of the stack. Remembered.</p>
 <p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
@@ -243,6 +285,18 @@ It becomes a part (PP1, PP2, …) on the side shown (the bottom layer shown: the
 otherwise the top). Its pads are the copper under it, and the largest piece of that
 copper is its exposed pad when it is clearly the largest, so a part placed over a
 thermal pad works like a QFN. Drag a placed part to move it.</li>
+<li><b>Snap to grid</b> (the grid button under the editor's tools, or <kbd>G</kbd>; on
+at start): while you draw a part its corners go to grid points 1 mm apart (at first)
+measured from the board origin, and dragging a placed part moves it in whole grid
+steps, so a part on the grid stays on it. The grid is drawn over the board in thin lines
+while you place or drag, every fifth a little brighter, with coarser multiples shown
+when zoomed out, and a box beside the cursor gives the point, the size being drawn or
+the part's new centre. Hold <kbd>Ctrl</kbd> to draw or move freely for as long as it is
+held. <kbd>G</kbd> turns snapping on or off. <kbd>Ctrl+G</kbd> (or
+<b>View &gt; Placement Grid…</b>, or a right-click on the button) turns the grid on or
+off and sets its spacing: round values in the units shown (0.1 to 5 mm, or 5 to 100
+mil), or any other typed, with a unit if you like (<i>20mil</i>). Remembered, and in
+exported settings. Typed positions in the panel are never rounded to the grid.</li>
 <li><b>Click a part</b> (any part, placed or from the design) to open its panel on the
 right: power, package, θ values, Tj max, its body's height and standoff, and a
 <b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
@@ -279,7 +333,8 @@ box places it again.</li>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
 3D, <kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd> top, bottom, front, back, left, right,
 isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
-<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
+<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>G</kbd> snap to grid on / off, <kbd>Ctrl+G</kbd> placement grid,
+<kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D the layers are pulled apart for legibility,
@@ -355,7 +410,7 @@ its share by its area, which puts the heat where those parts are. <i>Side</i> sp
 between the top and the bottom by the area of the parts with no power on each (the
 default), half each, or puts it all on one side. The summary beside the buttons adds it
 to the parts' total. A row named OTHER, MISC or REST in an imported sheet sets it (the
-names are in Settings &gt; Spread power rows); a scenario can change it, and its power
+names are in Settings &gt; Part import); a scenario can change it, and its power
 multiplier scales it with the parts. A spread is a smear: the hot spots of the parts it
 stands for do not show, so the Checklist suggests entering the warmest of them when the
 spread is more than 30 % of the board's power.</p>
@@ -398,43 +453,86 @@ package or enter θJC and θJB); without one it takes heat from the part's body,
 the board under the part (the Checklist says so). <b>Board-mounted</b>: the part itself is
 the heatsink (a clip-on or board-level extrusion), joined to the copper under its pads;
 give it no power.</p>
-<p>How it reaches the air: <b>Rated</b> takes the data sheet's θSA, and its curve against
-air speed when you give one (used in moving air; the single θSA otherwise). <b>Plate
-fins</b> and <b>pin fins</b> are computed from the shape: Teertstra et al.'s channel model
-for plate fins in moving air, Bar-Cohen and Rohsenow's in still air, cylinders for pins,
-with fin efficiency and radiation from the sink's envelope. Against a manufacturer's
-ratings (docs/validation.md) the plate-fin model came within 8 % ducted and within 6 %
-in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
-some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
-use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
-<p>The <b>library</b> holds manufacturers' rated sinks with their sources. <i>Browse
-Library…</i> opens it as a table you can sort on any column and narrow by a word (a part
-number, maker, style or the package it is made for; * and ? are wildcards), by
-manufacturer and style, by length,
-width and height (<i>Either way round</i> also finds a sink that fits turned 90°), and by
-the most θSA you can accept, in still air or at an air speed (from each sink's curve; it
-starts at the Conditions tab's speed). <i>Near the part's size</i> fills the size limits
-from the part the sink is for. Each column's header also has a funnel, as in the Parts
-tab: click it (or right-click the header) to keep only some of that column's values, or a
-range of its numbers; <i>Clear Filters</i> clears these as well. The pane beside the table
-sketches the picked sink and
+<p><b>Choosing the sink.</b> The dialog's <b>Heatsink</b> box says which sink it is, where it
+came from and whether its θSA is <b>rated</b> (a data sheet's figure, and its curve
+against air speed: used in moving air, the single θSA otherwise) or <b>computed</b> from
+its shape. The sink is not typed in here: <i>Browse Library…</i> picks one,
+<i>Create…</i> designs one, and <i>Edit…</i> changes the one chosen in the form it was
+made in (the generator for a computed sink, the data-sheet form for a rated one). The
+rest of the dialog is about this part: how the sink is mounted, <i>Turned</i> (0° lays
+its fins along the part's X; the words beside it say which way they run), its offset,
+the parts it is <i>Also on</i>, its name in the report, the air and base, the interface,
+and the model it is drawn with.</p>
+<p>Computed sinks: Teertstra et al.'s channel model for plate fins in moving air,
+Bar-Cohen and Rohsenow's in still air, cylinders for pins, with fin efficiency and
+radiation from the sink's envelope. Against a manufacturer's ratings (docs/validation.md)
+the plate-fin model came within 8 % ducted and within 6 % in still air; an open
+(unducted) sink in moving air comes out 10 - 30 % conservative, as some air goes round
+it. Pin fins are not validated; elliptical pins and cross-cut fins are approximated
+(below). A rated sink whose plate fins are described can be computed instead (<i>Compute
+θSA from its fins instead of its rating</i>), to check one against the other. The dialog
+previews the θSA it will use. Tick <i>Ducted</i> when all the air is forced between the
+fins (it and the still-air factor apply only to a computed sink: a rating already
+includes the air it was measured in).</p>
+<p>The <b>library</b> holds manufacturers' rated sinks with their sources, and your own.
+<i>Browse Library…</i> opens it as a table you can sort on any column and narrow by a
+word (a part number, maker, style or the package it is made for; * and ? are wildcards),
+by manufacturer and style, by length, width and height (<i>Either way round</i> also
+finds a sink that fits turned 90°), and by the most θSA you can accept, in still air or
+at an air speed (from each sink's curve; it starts at the Conditions tab's speed).
+<i>Near the part's size</i> fills the size limits from the part the sink is for. Each
+column's header also has a funnel, as in the Parts tab: click it (or right-click the
+header) to keep only some of that column's values, or a range of its numbers; <i>Clear
+Filters</i> clears these as well. The pane beside the table sketches the picked sink and
 gives its rating, where the figures came from, and links to its data sheet and 3D model
-where its maker publishes them. <i>Use This Heatsink</i> (or a double-click) fills the
-dialog; what you then change is yours. Each entry's note says what its maker leaves
-unstated (a rating's test condition, for one); the dialog repeats it under the preview.
-A sink rated only in moving air has no still-air figure: used in still air it is
-over-credited, and the Checklist says so.</p>
+where its maker publishes them. <i>Use This Heatsink</i> (or a double-click) chooses it.
+Each entry's note says what its maker leaves unstated (a rating's test condition, for
+one); the dialog repeats it under the preview. A sink rated only in moving air has no
+still-air figure: used in still air it is over-credited, and the Checklist says so.</p>
+<p><b>Your own sinks.</b> <i>Add Rated Heatsink…</i> in the library enters a sink from its
+maker's data sheet: maker and part number, size (and its fins, for drawing), material
+and finish, θSA and its curve, what it is made for, how it is attached and links to its
+data sheet and model (<i>Read Size from STEP…</i> takes the size and fins from the maker's
+model). It is listed under its maker's name, marked as yours. <i>Edit…</i> and
+<i>Delete</i> change or remove one of yours; FYTA's own entries cannot be changed (keep an
+edited copy under another part number). Your sinks are kept in
+<i>custom_heatsinks.json</i> in FYTA's folder of your application data, not in the
+project: a project keeps its own copy of every sink it uses.</p>
+<p><b>Create…</b> opens the <b>heatsink generator</b>: the properties on the left, a 3D
+preview on the right that follows them as you type. The preview's mouse works as on the
+board's 3D view: <i>right-drag</i> moves it, <i>Shift + right-drag</i> turns it, the wheel
+or <i>middle-drag</i> zooms, a double-click fits it; <i>Iso</i>, <i>Top</i>, <i>Front</i>
+and <i>Side</i> are above it. Give the base's <b>Length</b> (along the part's X),
+<b>Width</b> (its Y), the overall <b>Height</b> and the <b>Base thickness</b> (<i>Match</i>
+takes the part's size; a new sink starts at 30 x 30 x 30 mm on a 5 mm base with 5 fins),
+the material and finish, and the fins: <b>plate fins</b>, <b>round pins</b>,
+<b>elliptical pins</b> or <b>cross-cut fins</b> (plate fins cut across by evenly spaced
+slots), the fins (or an elliptical pin's long axis) running along the Length or the
+Width. Plate fins are set by two of count, thickness and gap, the third following (the
+outer fins sit flush with the base's sides); pins by their counts, or by their size and
+the gap between them (an even grid, half a gap in from the edges). <i>Import Shape from
+STEP…</i> starts from a maker's model (its size, base and plate fins or round pins).
+Under the preview: the gaps and pitch these make, the surface in the air and the θSA FYTA
+will compute. <i>Export STEP…</i> writes the sink as one solid, as the preview shows it
+(mm, X along the Length, the base centred on the origin). <i>Create</i>
+chooses it, turned on the part as designed. With <i>Keep in the heatsink library</i>
+ticked it is listed in <i>Browse Library…</i> under its <b>Manufacturer</b>:
+<b>Custom</b> for a sink of your own, or the maker of one you found and modelled here
+(pick a maker the library knows or type a new one; <i>Link</i> keeps where you found
+it). Its θSA in the library is computed. Elliptical pins and cross-cut fins are
+<b>approximated</b> for now (elliptical pins as round pins of the same perimeter,
+cross-cut fins as plate fins on the area the cuts leave): the dialog and the Checklist
+say so.</p>
 <p><b>3D models.</b> The library does not hold the makers' STEP models (they are theirs to
 give out); where a maker publishes one, the dialog's <i>Get the maker's STEP model</i>
 opens it, and you choose the saved file as the sink's <i>Model</i>. Makers draw their models
 about any origin with any axis up, so FYTA <b>fits</b> a chosen model to the sink: stood on
-its base, centred, its longer side along the sink's. It goes by the size entered, so pick
-the library sink (or enter the size) first; <i>Fit Model to Sink</i> does it again. The
-model is for drawing only: the rating is what is solved.</p>
-<p><b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
-sink's model. <b>Also on</b> lists other parts the same sink sits on (a bar along a row of
-TO-220s), each joined through its own interface. The interface can come from the library
-of materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
+its base, centred, its longer side along the sink's (<i>Fit Model to Sink</i> does it
+again). The model is for drawing only: the sink's size, fins and rating are what is
+solved.</p>
+<p><b>Also on</b> lists other parts the same sink sits on (a bar along a row of TO-220s),
+each joined through its own interface. The interface can come from the library of
+materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
 its maker's effective value; <i>Still-air factor</i> corrects the still-air coefficient if
 you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
@@ -472,7 +570,7 @@ and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the
 Parts are matched by designator (a cell may list several: <kbd>U1, U3-U5</kbd>). Nothing
 changes until you press Apply.</p>
 <p><b>Spread power rows.</b> A row whose designator is OTHER, MISC, REST, REMAINING (and a
-few more: Settings &gt; Spread power rows) is not a part: its power, or its rails' sum,
+few more: Settings &gt; Part import) is not a part: its power, or its rails' sum,
 is the spread power. Several such rows are added up. The review shows them as one line,
 <i>Spread power</i>, against the spread there is now, to edit or untick like a part.</p>
 <p><b>Columns.</b> The first step shows what each column was taken to hold, by its
@@ -493,7 +591,7 @@ chosen in Settings.</p>
 from the sheet, else from the rail the part already has, else from the net's name; type
 it where the name carries none.</p>
 <p><b>Heading names.</b> Each value has a list of the headings its column may go by
-(<i>Heading Names…</i>, also on the Settings tab). Case, spaces and punctuation are
+(<i>Heading Names…</i>, also on Settings &gt; Part import). Case, spaces and punctuation are
 ignored. A heading can belong to one value only. A column you point at a value by hand
 has its heading added to that value's list on Apply, unless you untick <i>Remember</i>,
 so the same sheet is read by itself next time. The <i>Part number</i> list is also the
@@ -533,8 +631,25 @@ another; double-click a thickness to type a new one. An edited thickness is mark
 inwards): a different kind, a thickness more than 1 % apart or a different material is
 shown in amber in the table, with an amber mark beside both plies in the cross-section,
 and counted in the Symmetry figure. An unbalanced stack warps as it heats and cools.</p>
+<p><b>Several plies at once.</b> The key below the table also selects: click
+<i>Copper</i>, <i>Dielectric</i> or <i>Soldermask</i> for every ply of that kind, or
+<i>Differs from its mirror</i> for the plies flagged amber. Click the same entry again to
+clear the selection; Ctrl-click an entry to add its plies or take them out. Ctrl- and
+Shift-click in the table, or Ctrl-click in the cross-section, pick plies one by one. With
+several plies selected, a thickness typed, a material chosen or a ↺ on any one of them is
+made to all of them (copper plies keep the Conditions tab's conductor).</p>
+<p><b>Auto mirror</b>, the switch beside <i>Reset thicknesses</i> (green while on), makes
+each such change to the ply's mirror too, so a symmetric stack stays symmetric. A mirror of another kind is left
+as it is (the status bar says so), and the middle ply of an odd stack has none. Turning
+it on changes nothing by itself: it applies to the changes that follow. It is kept with
+the project.</p>
 """),
     ("Conditions", """
+<p>The tab is in pages, listed on the left: <b>Surroundings</b>, <b>Radiation</b> (with the
+sun and hot objects), <b>Convection</b> (with the moving air), <b>Enclosure</b>,
+<b>Contacts</b>, <b>Materials and vias</b> and <b>Mesh</b>. Beside each name is a word on
+how it is set (the ambient, on or off, the mode, how many contacts), so a page need not be
+opened to see what it holds.</p>
 <p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
 (Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
 hot-face-up and hot-face-down plate correlations with the length scale area / perimeter,
@@ -622,7 +737,7 @@ to the room's air, as the correlations' is), and in 3D the Surroundings panel's 
 slice</i> shows the air's temperature on a level plane at the height you set. The report
 lists it among the assumptions. Still to come: a 3D model's enclosure with solved air (the
 3D model's own solve runs instead), and validation against a measured board.</p>
-<p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
+<p><b>Contacts</b> are regions of a board face that touch a chassis, a cold plate
 or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
 standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
 gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The face there
@@ -665,10 +780,14 @@ fitted through-hole parts are taken as full of solder (their leads soldered in) 
 you switch it off. On the board each barrel's drilled hole is a ring on the layers it
 reaches, and in 3D a tube between them, coloured by its ends' temperature after a run;
 hover one to read its kind, drill, wall and fill. The <b>mesh</b> follows every copper edge and is fine near
-the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
+the hot parts; a smaller largest triangle refines it. Its <i>Quality</i> sizes both: Draft
+for quick runs while you set a design up (the Checklist says so while it is on), Standard
+for the figures you keep, Fine to check that they no longer move with the mesh. On a dense board (many layers of fine
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
-the mesh</i> chooses. Messages lists how long each stage of a run took.</p>
+the mesh</i> chooses. Either way a part's pads, bodies, heatsinks and contacts are laid on
+the board by the area they cover, so each pad gets its own area's share of the heat.
+Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
 <p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
@@ -719,6 +838,17 @@ there already); they are empty unless you give them a fill, and are drawn pink o
 board.</p>
 """),
     ("Units", """
+<p>The Settings tab is in pages, listed on the left as on the Conditions tab:
+<b>Appearance</b> (the theme), <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
+<b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
+designators, spread power rows and import heading names) and <b>Share settings</b> (export
+and import them). Beside each name is a word on how it is set.</p>
+<p>Help tips are the cards under an amber <b>TIP</b> strip, with notes on how to use FYTA
+as you reach each part of it. <b>Got it</b> or the &times; closes one; <b>Don't show
+again</b> hides that tip for good (the card offers <b>Undo</b> for a few seconds); <b>Hide
+all tips</b> turns them all off, after asking. Settings &gt; Help tips turns them back on,
+and lists the hidden tips, each with <b>Show again</b>. A tip stays while the mouse is over
+it. Status messages and errors are never tips, and always show.</p>
 <p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
 project files keep SI values (mm, °C) whatever is chosen, so a project opens the same for
 everyone.</p>
@@ -743,7 +873,11 @@ joined through the laminate and the vias. On closed-form cases (a slab, a fin, a
 annular fin, a convecting and radiating plate, spreading from a small source in a thin
 plate) it agrees to better than 0.2 %, and with FYPA's thermal solver to 0.04 % on a
 shared case. Spreading through a thick slab needs the slab cut into several sheets: with
-eight it matches the exact answer to 0.1 %. On a JEDEC 2s2p test board its θJA came
+eight it matches the exact answer to 0.1 %. FYTA cuts laminate thicker than 0.4 mm between
+two copper layers by up to three hidden sheets (<i>Heat spreads through thick laminate</i>
+in Conditions): without them a small hot pad on a 2-layer board ran 20-30 % cool, with
+them a few per cent. The board's edges lose heat too (<i>Board edges lose heat</i>).
+On a JEDEC 2s2p test board its θJA came
 within about 20 % of the data sheets for most packages checked; see
 <kbd>docs/validation.md</kbd>.</p>
 <p>The answer is only as good as its inputs: the convection coefficients (empirical

@@ -3,6 +3,7 @@ load, enter a part's power, run, the results tabs, stale marking, the board
 view's readout and the report."""
 from __future__ import annotations
 
+import math
 import os
 import shutil
 
@@ -115,6 +116,21 @@ def test_load_and_before_run(window):
     assert w.checklist.open_count() >= 1           # no part has a power yet
     assert w.temps_tab.parts.rowCount() == 0
     assert not w.scale.isVisible()
+    # Before a run the Mode is Copper, the only one with anything to show:
+    # the others stay listed, greyed out, and M / Shift+M stay put.
+    from PySide6.QtCore import Qt
+    from fyta.viewer.board_view import MODE_COPPER
+    c = w.mode_combo
+    assert c.currentData() == MODE_COPPER and w.view.mode == MODE_COPPER
+    assert c.count() > 1
+    assert [w._mode_enabled(i) for i in range(c.count())] == \
+        [c.itemData(i) == MODE_COPPER for i in range(c.count())]
+    assert "Run first" in c.itemData(0, Qt.ItemDataRole.ToolTipRole)
+    w._cycle_mode(+1)
+    w._cycle_mode(-1)
+    assert c.currentData() == MODE_COPPER
+    # No thermal mesh before a run: View > Show Mesh is greyed.
+    assert not w.show_mesh_act.isEnabled()
 
 
 def test_part_bodies_in_3d_before_a_run(window):
@@ -145,6 +161,90 @@ def test_part_bodies_in_3d_before_a_run(window):
         w.analysis, w._shown = saved_a, saved_shown
         w.view.set_analysis(saved_a)
     assert not w.view.preview_bodies
+
+
+def test_model_colours_toggle(window):
+    """View > Model Colours: a STEP model's own colours on its body in 3D,
+    plain grey when off; remembered."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from fyta.viewer.prefs import load_model_colours
+    w = window
+    step = Path(__file__).parent / "data" / "step" / "box_coloured.step"
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+
+    def colours():
+        cols = w.view._body_fills(1.0)[1]
+        return np.concatenate(cols) if cols else np.zeros((0, 4))
+
+    try:
+        w.project.parts.setdefault("U1", {})["step_model"] = str(step)
+        w._on_parts_changed()
+        w.view3d_act.setChecked(True)
+        assert w.model_colours_act.isChecked() and w.view.model_colours
+        c = colours()
+        assert len(c)
+        assert (c[:, 0] - c[:, 2] > 0.3).any()           # the red body
+        assert (c[:, 2] - c[:, 0] > 0.3).any()           # its blue top
+        w.model_colours_act.setChecked(False)
+        assert not w.view.model_colours and not load_model_colours()
+        c = colours()
+        assert np.abs(c[:, 0] - c[:, 2]).max() < 0.1     # all grey
+        # The selection tint still shows over a model's colours.
+        w.model_colours_act.setChecked(True)
+        w.view.set_solid_style(set(), {}, "body:U1")
+        assert (colours()[:, :3] != c[:, :3]).any()
+    finally:
+        w.view.set_solid_style(set(), {}, None)
+        w.model_colours_act.setChecked(True)
+        w.view3d_act.setChecked(False)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
+    assert load_model_colours()
+
+
+def test_3d_bodies_kept_between_switches(window):
+    """The bodies' triangles and hover pick index are built once and kept
+    over a switch to 2D and back; a selection recolours without rebuilding
+    them; a part's new body rebuilds them."""
+    w = window
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+    try:
+        w.project.parts.setdefault("U1", {})["body_height_mm"] = 1.5
+        w._on_parts_changed()
+        w.view3d_act.setChecked(True)
+        geo, pick = w.view._body_geo, w.view._pick_solids
+        assert geo is not None and pick is not None and geo["fills"] is not None
+        w.view3d_act.setChecked(False)
+        assert w.view._pick_solids is None                 # no pick in 2D
+        w.view3d_act.setChecked(True)
+        assert w.view._body_geo is geo and w.view._pick_solids is pick
+        fills = geo["fills"]
+        w.view.set_solid_style(set(), {}, "body:U1")
+        assert w.view._body_geo is geo and geo["fills"] is not fills
+        assert w.view._pick_solids is pick
+        w.project.parts["U1"]["body_height_mm"] = 2.5          # a new body
+        w._on_parts_changed()
+        assert w.view._body_geo is not geo
+        pos, _owner = w.view.body_triangles(w.view._z_spacing())
+        assert float(pos[:, 2].max()) == pytest.approx(2.5, abs=1e-6)
+    finally:
+        w.view.set_solid_style(set(), {}, None)
+        w.view3d_act.setChecked(False)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
 
 
 def test_enter_power_and_run(window, design):
@@ -263,7 +363,11 @@ def test_enter_power_and_run(window, design):
     assert not bar.isVisible()          # Copper (the last mode) has no scale
     w.mode_combo.setCurrentIndex(0)
     assert bar.isVisible()
-    # M / Shift+M cycle the Mode, wrapping, as FYPA's do.
+    # M / Shift+M cycle the Mode, wrapping, as FYPA's do; after a run every
+    # mode can be picked.
+    from PySide6.QtCore import Qt
+    assert all(w._mode_enabled(i) for i in range(w.mode_combo.count()))
+    assert w.mode_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) is None
     assert w._mode_label.text() == "<b>Mode</b>"
     assert w.source_box.isHidden()       # no scenario solved yet
     w._cycle_mode(-1)
@@ -385,17 +489,22 @@ def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
     v._on_hover(bx, by, True)
     text = v.readout.text()
     assert "from Shift point" not in text and "distance" not in text
+    assert "dx +3.00  dy +4.00 mm" in text
     va, vb = v.value_at(ax, ay), v.value_at(bx, by)
     assert va is not None and vb is not None
-    assert f"difference {vb - va:+.4g} °C" in text
+    assert f"Δ {vb - va:+.4g} °C" in text
     # In the settings' temperature unit: °F reads the difference in °F.
     from fyta import display_units as du
     with du.using(temperature=du.FAHRENHEIT):
         v.units_changed()
         v._on_hover(bx, by, True)
         fa, fb = v.value_at(ax, ay), v.value_at(bx, by)
-        assert f"difference {fb - fa:+.4g} °F" in v.readout.text()
+        assert f"Δ {fb - fa:+.4g} °F" in v.readout.text()
         assert fb - fa == pytest.approx(1.8 * (vb - va), rel=1e-6)
+    # In the settings' length unit: imperial reads mil.
+    with du.using(distance=du.IMPERIAL):
+        v._on_hover(bx, by, True)
+        assert "dx +118  dy +157 mil" in v.readout.text()
     v.units_changed()
     v._on_hover(bx, by, True)
     assert gl._measurement_line == (ax, ay, bx, by)
@@ -403,7 +512,8 @@ def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
     v.eventFilter(w, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift,
                                Qt.KeyboardModifier.NoModifier))
     assert v._measure_anchor is None and gl._measurement_line is None
-    assert "difference" not in v.readout.text() and v.readout.text()
+    assert "Δ" not in v.readout.text() and "dx " not in v.readout.text()
+    assert v.readout.text()
     # Not in 3D, nor in editor mode (Shift adds parts there).
     v.editing = True
     v.begin_measure(ax, ay)
@@ -433,6 +543,78 @@ def test_board_origin_menu(window):
     assert act.text() == "Board origin (0, 0) [hidden]"
 
 
+def test_scale_bar_menu(window):
+    """View > Scale bar: on by default, 2D only, a round length whose bracket
+    matches the zoom, mil in imperial, clear of the colour strip, says its
+    state and is remembered."""
+    from fyta import display_units as du
+    from fyta.viewer.prefs import load_show_scale_bar
+    w, gl, act = window, window.view.viewer, window.scale_bar_act
+    w.view3d_act.setChecked(False)
+    assert gl.show_scale_bar() and load_show_scale_bar()
+    assert act.text() == "Scale bar [shown]"
+    rect, bar_px, label = gl.scale_bar_layout()
+    assert label.endswith((" mm", " µm"))
+    value = float(label.split()[0]) * (0.001 if label.endswith("µm") else 1.0)
+    assert bar_px == pytest.approx(value / gl._mm_per_pixel)
+    assert 0 <= rect.left() and rect.right() <= gl.width()
+    assert rect.bottom() <= gl.height()
+    gl.grabFramebuffer()                    # paints the bar without error
+    # Clear of a wide bottom-left widget.
+    gl.set_bottom_left_inset(gl.width() / 2)
+    rect2, _, _ = gl.scale_bar_layout()
+    assert rect2.left() >= gl.width() / 2 or rect2.bottom() < rect.top()
+    w._position_scale_overlay()             # the window puts back the real inset
+    # Imperial.
+    with du.using(distance=du.IMPERIAL):
+        assert gl.scale_bar_layout()[2].split()[1] in ("mil", "in")
+    assert gl.scale_bar_layout()[2].split()[1] in ("mm", "µm")
+    # Not in 3D, orthographic or not.
+    w.view3d_act.setChecked(True)
+    assert gl.scale_bar_layout() is None
+    w.view3d_act.setChecked(False)
+    assert gl.scale_bar_layout() is not None
+    act.trigger()
+    assert not gl.show_scale_bar() and not load_show_scale_bar()
+    assert act.text() == "Scale bar [hidden]" and gl.scale_bar_layout() is None
+    act.trigger()
+    assert gl.show_scale_bar() and load_show_scale_bar()
+
+
+def test_show_mesh_menu(window):
+    """View > Show Mesh, as FYPA's: after a run the thermal mesh's triangles
+    drawn over the picture as a wireframe, the item saying what a click does.
+    In the Copper view it shows over the copper (drawn after it), and in 3D
+    it is lifted onto the lifted copper."""
+    from fyta.viewer.board_view import MODE_COPPER
+    w, gl, act = window, window.view.viewer, window.show_mesh_act
+    assert w.analysis is not None and act.isEnabled()
+    assert act.text() == "Show Mesh" and not w.view.show_mesh and not gl.show_mesh_edges()
+    mode = w.mode_combo.currentIndex()
+    w.view3d_act.setChecked(False)
+    try:
+        for m in (w.mode_combo.currentData(), MODE_COPPER):
+            w.mode_combo.setCurrentIndex(w.mode_combo.findData(m))
+            act.trigger()
+            assert act.text() == "Hide Mesh" and gl.show_mesh_edges()
+            gl.grabFramebuffer()                # paints the wireframe without error
+            assert gl._mesh_edges_lift == 0.0
+            act.trigger()
+            assert act.text() == "Show Mesh" and not gl.show_mesh_edges()
+        act.trigger()
+        w.view3d_act.setChecked(True)               # Copper view, 3D
+        assert gl.show_mesh_edges() and gl._mesh_edges_lift > 0.0
+        gl.grabFramebuffer()
+        w.view3d_act.setChecked(False)
+        assert gl._mesh_edges_lift == 0.0
+    finally:
+        if w.view.show_mesh:
+            act.trigger()
+        w.view3d_act.setChecked(False)
+        w.mode_combo.setCurrentIndex(mode)
+    assert not gl.show_mesh_edges()
+
+
 def test_view_menu_order(window):
     """The View menu follows FYPA's: its display entries, a separator, then
     Fit and Find; FYTA's camera and window entries in groups below."""
@@ -441,11 +623,12 @@ def test_view_menu_order(window):
     texts = ["---" if a.isSeparator() else a.text().split(" [")[0].replace("&", "")
              for a in menu.actions()]
     assert texts == [
-        "3D View", "Relief View", "Relief axis", "Part Bodies in 3D", "Animate Air Flow",
-        "Board origin (0, 0)", "---",
+        "3D View", "Relief View", "Relief axis", "Show Mesh", "Part Bodies in 3D", "Model Colours",
+        "Animate Air Flow",
+        "Board origin (0, 0)", "Scale bar", "---",
         "Fit to board", "Find part…", "---",
         "Reset 3D View", "Standard 3D Views", "Orthographic 3D", "---",
-        "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode"]
+        "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode", "Placement Grid…"]
 
 
 def _wait_view_animation(gl, timeout_ms: int = 3000) -> None:
@@ -585,6 +768,35 @@ def test_view_cube(window):
     _wait_view_animation(gl)
     assert gl.view_angles() == pytest.approx(gl.STANDARD_VIEWS["isometric"])
     assert {f[0][0] for f in cube.visible_faces()} == {"top", "front", "right"}
+    # The X axis, the thick edge from the origin corner along the front
+    # bottom, paints red.
+    right, up, _back = vc.camera_basis(*gl.view_angles())
+    mid = cube._project((0, -1, -1), right, up)
+    img = cube.grab().toImage()
+    dpr = img.devicePixelRatio()
+    px = img.pixelColor(round(mid.x() * dpr), round(mid.y() * dpr))
+    assert px.red() > 180 and px.green() < 130 and px.blue() < 130
+    # The axis marks pass behind the cube rather than vanishing: from Top
+    # Front Right the Y corner is hidden by the nearer faces, X is not.
+    right, up, back = vc.camera_basis(*gl.view_angles())
+    faces = cube.visible_faces()
+    for q, hidden in (((-1, 1, -1), True), ((1, -1, -1), False)):
+        cover = cube._nearer_than(faces, right, up, vc._dot(q, back), skip=q)
+        assert cover.contains(cube._project(q, right, up)) == hidden
+    # A letter is a fixed point turning with the cube, so a small turn
+    # moves it a little: it never jumps.
+    corner = {0: (1, -1, -1), 1: (-1, 1, -1), 2: (-1, -1, 1)}
+    for axis in range(3):
+        last = None
+        for yaw in range(0, 360, 2):
+            r, u, _b = vc.camera_basis(yaw, 30.0)
+            at = cube.letter_spot(axis, r, u)
+            if last is not None:
+                assert abs(at.x() - last.x()) + abs(at.y() - last.y()) < 4.0
+            last = at
+            # ... and stays close to its corner.
+            c = cube._project(corner[axis], r, u)
+            assert math.hypot(at.x() - c.x(), at.y() - c.y()) <= vc._LETTER_GAP + 0.01
     # An edge: the front-top diagonal.
     cube.activate((0, -1, 1))
     _wait_view_animation(gl)
@@ -598,6 +810,25 @@ def test_view_cube(window):
     cube._set_hover(None)
     w.view3d_act.setChecked(False)
     assert not cube.isVisible()
+
+
+def test_sidebar_sections_collapse(window):
+    """The Physical layers, Board Features and 3D models titles collapse and
+    expand their panels on a click, remembered across launches."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from fyta.viewer.prefs import load_sidebar_section_collapsed
+    w = window
+    for key, title, panel in (("layers", w.layers_section, w.layers_panel),
+                              ("features", w.features_section, w.features_panel),
+                              ("models", w.models_section, w.chassis.panel)):
+        assert title.is_expanded() and panel.isVisible()
+        QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+        assert not title.is_expanded() and not panel.isVisible()
+        assert title.arrow.text() == "▸" and load_sidebar_section_collapsed(key)
+        QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+        assert title.is_expanded() and panel.isVisible()
+        assert title.arrow.text() == "▾" and not load_sidebar_section_collapsed(key)
 
 
 def test_physical_layers_panel(window):
@@ -670,6 +901,39 @@ def test_physical_layers_panel(window):
     assert gl._copper_draws == []
     # Only the active layer's copper in 2D: no other layer is drawn over it.
     assert v._layer_outlines() == []
+    # A wire layer lies behind the active one in 2D, not over it: its
+    # outlines a step back, so the active layer's surface hides them.
+    from fyta.viewer.board_view import WIRE_DZ_2D
+    p.fills[1].setSolid(False)
+    [(_segs, _rgb, z)] = v._layer_outlines()
+    assert z == -WIRE_DZ_2D
+    # The Copper view: the active copper writes its depth; the plain board
+    # lies behind every wire layer.
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
+    assert [d.key for d in gl._copper_draws if d.depth] == [0]
+    assert gl._data_z_max == v._board_z_2d() < z
+    # A see-through active layer hides nothing: its copper writes no depth,
+    # so the wire layer, still on its own plane, shows over it.
+    p.transp[0].setStep(2)
+    assert not any(d.depth for d in gl._copper_draws)
+    assert v._layer_outlines()[0][2] == -WIRE_DZ_2D
+    p.fills[1].setSolid(True)
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+    # A field view: a solid layer behind a see-through active one is drawn
+    # under it, its surface on its own plane writing depth and its copper
+    # outlined; the active surface last, writing none.
+    n_nodes = w.analysis.model.mesh.n_nodes
+    assert v._behind_2d() == [1]
+    assert gl._n_vertices == 2 * n_nodes
+    assert gl._mesh_range_depth == [True, False]
+    assert gl._pending_positions[0, 2] == -WIRE_DZ_2D
+    assert gl._pending_positions[-1, 2] == 0.0
+    [(_segs, _rgb, z)] = v._layer_outlines()
+    assert z == -WIRE_DZ_2D
+    # An opaque active layer hides it.
+    p.transp[0].setStep(0)
+    assert v._behind_2d() == [] and gl._n_vertices == n_nodes
+    assert gl._mesh_ranges is None and v._layer_outlines() == []
 
 
 def test_physical_layers_saved_in_project(window, design):
@@ -780,6 +1044,20 @@ def test_package_gives_junction(window):
     assert row.t_junction_c is not None and row.t_junction_c > row.t_board_c
     assert row.status in ("pass", "warn", "fail")
     assert not w._stale
+    # Hovering the part reads its junction and case, after the board's.
+    v = w.view
+    pr = w.analysis.result.parts["U1"]
+    u1 = v.part_bodies["U1"][1].centroid
+    own = [f"junction {pr.t_junction_c:.4g} °C", f"case {pr.t_case_c:.4g} °C"]
+    assert v.temps_at(u1.x, u1.y, "U1") == own
+    assert v.temps_at(u1.x, u1.y, None) == []            # no part, no heatsink
+    assert v.part_at(u1.x, u1.y) == "U1"
+    v._on_hover(u1.x, u1.y, True)
+    text = v.readout.text()
+    at = [text.index(s) for s in ("Board temperature ", "part U1", *own, "dissipates ")]
+    assert at == sorted(at)
+    # The part's own values in brackets after its name.
+    assert f"part U1 [{own[0]} · {own[1]} · dissipates " in text
 
 
 def test_report_from_window(window, tmp_path):
@@ -913,6 +1191,13 @@ def test_scenarios_tab(window, design):
     x, y = res.analysis.model.mesh.xy.mean(axis=0)
     assert v.value_at(float(x), float(y)) is not None
     assert "Scenario: Hot day" in v.source_label and v.cmap == "RdBu_r"
+    # Hovering U1 reads its junction's and case's change from the design.
+    pa, pb = res.analysis.result.parts["U1"], res.base.result.parts["U1"]
+    assert pa.t_case_c is not None and pb.t_case_c is not None
+    u1 = v.part_bodies["U1"][1].centroid
+    assert v.temps_at(u1.x, u1.y, "U1") == [
+        f"junction {pa.t_junction_c - pb.t_junction_c:+.3g} K",
+        f"case {pa.t_case_c - pb.t_case_c:+.3g} K"]
     # Back to the design: no change view, the absolute scheme again.
     w.source_combo.setCurrentIndex(0)
     assert v.base is None and v.mode == MODE_TEMPERATURE
@@ -1197,12 +1482,13 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert w.project.parts["PP1"]["body_height_mm"] == pytest.approx(1.5)
     saved = ProjectFile.load(design.with_suffix(".fyta"))
     assert saved.placed_parts[0]["designator"] == "PP1"
-    # Drag it: placed parts move.
+    # Drag it: placed parts move (a whole grid step here: the snap grid is on).
     assert ed._hit_placed(x, y)
+    x_was = w.project.placed_parts[0]["x_mm"]
     gl.editorDragStarted.emit(x, y)
     gl.editorDragMoved.emit(x + 0.5, y)
     gl.editorDragReleased.emit(x + 1.0, y)
-    assert w.project.placed_parts[0]["x_mm"] == pytest.approx(x + 1.0)
+    assert w.project.placed_parts[0]["x_mm"] == pytest.approx(x_was + 1.0)
     # A design part: its position is the design's; a STEP model for its body.
     step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     ed.select("U1")
@@ -1245,28 +1531,44 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     tb = w.view_toolbar
     assert w.bodies_act.shortcut().toString() == "Shift+Z"
     assert tb.bodies_btn.isVisible() and tb.relief_btn.isVisible()
-    assert tb.view3d_btn.isChecked() and tb.bodies_btn.isChecked()
+    # A button's state is its mode's index: which icon it draws and which pip is lit.
+    assert tb.view3d_btn.state == 1 and tb.bodies_btn.state == 1
+    assert not tb.view3d_btn.isCheckable()          # a mode, not an on / off
     tb.bodies_btn.click()
     assert not w.bodies_act.isChecked() and gl._n_ovl_vertices == gl._n_ovl_veil_vertices
+    assert tb.bodies_btn.state == 0 and "hidden" in tb.bodies_btn.toolTip()
     w.bodies_act.setChecked(True)
-    assert tb.bodies_btn.isChecked() and gl._n_ovl_vertices > 0
+    assert tb.bodies_btn.state == 1 and gl._n_ovl_vertices > 0
     tb.relief_btn.click()
-    assert w.relief_combo.currentIndex() == 1 and tb.relief_btn.isChecked()
+    assert w.relief_combo.currentIndex() == 1 and tb.relief_btn.state == 1
     tb.relief_btn.click()
+    assert w.relief_combo.currentIndex() == 2 and tb.relief_btn.state == 2
+    assert "ignoring layers" in tb.relief_btn.toolTip()
     tb.relief_btn.click()
-    assert w.relief_combo.currentIndex() == 0 and not tb.relief_btn.isChecked()
+    assert w.relief_combo.currentIndex() == 0 and tb.relief_btn.state == 0
+    # Every mode has its own picture, and the lit pip moves with it.
+    def picture(button, state):
+        button.set_state(state)
+        return button.grab().toImage()
+    for button, modes in ((tb.view3d_btn, 2), (tb.relief_btn, 3), (tb.bodies_btn, 2),
+                          (tb.ortho_btn, 2)):
+        was = button.state
+        shots = [picture(button, s) for s in range(modes)]
+        assert all(a != b for i, a in enumerate(shots) for b in shots[i + 1:])
+        button.set_state(was)
     # Orthographic: the button and View > Orthographic 3D follow each other.
-    assert tb.ortho_btn.isVisible() and not tb.ortho_btn.isChecked()
+    assert tb.ortho_btn.isVisible() and tb.ortho_btn.state == 0
     tb.ortho_btn.click()
     assert w.ortho_act.isChecked() and gl.projection() == "orthographic"
+    assert tb.ortho_btn.state == 1
     w.ortho_act.setChecked(False)
-    assert not tb.ortho_btn.isChecked() and gl.projection() == "perspective"
+    assert tb.ortho_btn.state == 0 and gl.projection() == "perspective"
     tb.view3d_btn.click()
-    assert not w.view3d_act.isChecked()
+    assert not w.view3d_act.isChecked() and tb.view3d_btn.state == 0
     assert tb.view3d_btn.isVisible() and not tb.bodies_btn.isVisible()
     assert not tb.relief_btn.isVisible() and not tb.ortho_btn.isVisible()
     tb.view3d_btn.click()
-    assert w.view3d_act.isChecked()
+    assert w.view3d_act.isChecked() and tb.view3d_btn.state == 1
     w.view3d_act.setChecked(False)
     # Delete the placed part; leave editor mode.
     ed.select("PP1")
@@ -1275,6 +1577,142 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert not any(c.designator == "PP1" for c in w.board.components)
     w.editor_act.setChecked(False)
     assert not ed.active and not ed.place_btn.isVisible() and not gl._editor_mode
+
+
+def test_editor_snap_grid(window, monkeypatch):
+    """The snap grid in editor mode: a part drawn has its corners on the grid
+    from the board origin, a placed part moves in whole steps, Ctrl held
+    (or the grid off) places freely, and Ctrl+G's menu sets the spacing in
+    the shown units. Remembered, and in exported settings."""
+    from fyta import display_units as du
+    from fyta.viewer import prefs
+    from fyta.viewer import settings_file as sf
+    from fyta.viewer import snap_grid as sg
+    w = window
+    ed, gl = w.editor, w.view.viewer
+    assert not w.grid_act.isEnabled()                    # editor mode only
+    w.editor_act.setChecked(True)
+    assert w.grid_act.isEnabled() and w.grid_act.shortcut().toString() == "Ctrl+G"
+    assert ed.grid_btn.isVisible() and ed.grid_btn.isChecked()
+    assert ed.grid.on and ed.grid.pitch_mm == pytest.approx(1.0)
+    # Not placing: nothing of the grid shows (the editor's background grid
+    # is its own), and toggling it changes nothing on the view.
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
+    ed.grid_btn.click()
+    ed.grid_btn.click()
+    assert ed.grid.on and gl._snap_pitch_mm is None and gl.cursor_readout() is None
+    x, y = (float(round(v)) for v in _top_copper_point(w.board))     # a grid point
+    ed.place_btn.setChecked(True)
+    assert gl.snap_line_step() is not None and gl._marquee_snap is not None
+    # The step drawn is a 1, 5, 10 ... multiple of the spacing, never too dense.
+    step = gl.snap_line_step()
+    assert any(math.isclose(step, k) for k in (1, 5, 10, 50, 100, 500, 1000))
+    assert step / gl._mm_per_pixel >= gl._SNAP_LINE_MIN_PX - 1e-6
+    # Hover: the snapped point and the grid beside the cursor.
+    gl.mouseHoveredAt.emit(x + 0.3, y - 0.2, True)
+    text = gl.cursor_readout()
+    assert text is not None and "Grid 1 mm" in text
+    assert gl._cursor_readout[1] == pytest.approx((x, y))
+    # Dragging the band: its size on the grid.
+    gl.editorMarqueeMoved.emit(x - 2.2, y - 1.4, x + 2.1, y + 1.6)
+    assert gl.cursor_readout().startswith("4.00 × 3.00 mm")
+    gl.editorMarqueeSelected.emit(x - 2.2, y - 1.4, x + 2.1, y + 1.6, False, False)
+    des = ed.selected
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert (pp["w_mm"], pp["h_mm"]) == pytest.approx((4.0, 3.0))
+    for c, half in ((pp["x_mm"], 2.0), (pp["y_mm"], 1.5)):
+        assert (c - half) == pytest.approx(round(c - half))       # corners on the grid
+    assert gl.cursor_readout() is None and gl.snap_line_step() is None
+    # Moved in whole steps: 1.4 mm of travel is one step, 1.6 two.
+    cx, cy = pp["x_mm"], pp["y_mm"]
+    gl.editorDragStarted.emit(cx, cy)
+    assert gl.snap_line_step() is not None
+    gl.editorDragMoved.emit(cx + 1.4, cy + 0.2)
+    assert gl.cursor_readout().startswith(des)
+    gl.editorDragReleased.emit(cx + 1.4, cy + 1.6)
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert (pp["x_mm"], pp["y_mm"]) == pytest.approx((cx + 1.0, cy + 2.0))
+    assert gl.cursor_readout() is None
+    # Ctrl held: free.
+    monkeypatch.setattr(sg, "snap_suspended", lambda: True)
+    assert "free while Ctrl is held" in ed.grid.status()
+    gl.editorDragStarted.emit(cx + 1.0, cy + 2.0)
+    gl.editorDragReleased.emit(cx + 1.3, cy + 2.0)
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert pp["x_mm"] == pytest.approx(cx + 1.3)
+    monkeypatch.undo()
+    ed.select(des)
+    ed.delete()
+    # Too small for the grid: nothing placed, and said why.
+    notes = []
+    monkeypatch.setattr(w, "notify", lambda text, *a, **k: notes.append(text))
+    n = len(w.project.placed_parts)
+    ed.place_btn.setChecked(True)
+    gl.editorMarqueeSelected.emit(x + 0.1, y + 0.1, x + 0.3, y + 0.3, False, False)
+    assert len(w.project.placed_parts) == n and notes and "grid step" in notes[0]
+    monkeypatch.undo()
+    # The button turns snapping off (remembered): drawn as dragged.
+    ed.grid_btn.click()
+    assert not ed.grid.on and not prefs.load_snap_grid()
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
+    assert ed.grid.snap(x + 0.3, y + 0.3) == (x + 0.3, y + 0.3)
+    gl.mouseHoveredAt.emit(x, y, True)
+    assert "Grid off" in gl.cursor_readout()
+    # Ctrl+G's menu: a preset turns it back on with that spacing.
+    m = ed.grid.menu()
+    names = [a.text() for a in m.actions() if a.isCheckable()]
+    assert names[0] == "Snap to Grid" and "0.25 mm" in names and "2.5 mm" in names
+    next(a for a in m.actions() if a.text() == "0.5 mm").trigger()
+    assert ed.grid.on and ed.grid_btn.isChecked() and ed.grid.pitch_mm == pytest.approx(0.5)
+    assert prefs.load_grid_pitch_mm() == pytest.approx(0.5)
+    assert "0.5 mm" in ed.grid_btn.toolTip()
+    # Any other spacing, typed with a unit; out of range is refused.
+    from PySide6.QtWidgets import QLineEdit
+    m = ed.grid.menu()
+    field = m.findChild(QLineEdit, "snapGridOther")
+    field.setText("20mil")
+    field.returnPressed.emit()
+    assert ed.grid.pitch_mm == pytest.approx(0.508)
+    m = ed.grid.menu()
+    field = m.findChild(QLineEdit, "snapGridOther")
+    assert field.text() == "0.508"                       # not a preset: shown
+    field.setText("500")
+    field.returnPressed.emit()
+    assert ed.grid.pitch_mm == pytest.approx(0.508) and "e05050" in field.styleSheet()
+    # G turns snapping off and on again, with a short note.
+    keys = {sc.key().toString(): sc for sc in w._shortcuts}
+    assert "G" in keys
+    notes = []
+    monkeypatch.setattr(w, "notify", lambda text, *a, **k: notes.append(text))
+    keys["G"].activated.emit()
+    assert not ed.grid.on and not ed.grid_btn.isChecked() and notes[-1] == "Snap to grid off"
+    keys["G"].activated.emit()
+    assert ed.grid.on and ed.grid_btn.isChecked() and notes[-1].startswith("Snap to grid on")
+    monkeypatch.undo()
+    # Imperial: presets in mil.
+    with du.using(distance=du.IMPERIAL):
+        names = [a.text() for a in ed.grid.menu().actions() if a.isCheckable()]
+        assert "50 mil" in names and "100 mil" in names
+    # Exported settings carry it; an imported change reaches the editor.
+    assert sf.current_settings()["editor"] == {"snap_grid": True,
+                                               "grid_pitch_mm": pytest.approx(0.508)}
+    prefs.save_grid_pitch_mm(2.5)
+    w.apply_saved_prefs()
+    assert ed.grid.pitch_mm == pytest.approx(2.5) and gl._snap_pitch_mm == pytest.approx(2.5)
+    ed.grid.set_pitch(1.0)
+    # Ctrl+G opens the menu at once (not modal).
+    from PySide6.QtWidgets import QMenu
+    w.grid_act.trigger()
+    menus = [m for m in gl.findChildren(QMenu, "snapGridMenu") if m.isVisible()]
+    assert menus
+    for m in menus:
+        m.close()
+    ed.place_btn.setChecked(False)
+    w.editor_act.setChecked(False)
+    assert not ed.grid_btn.isVisible() and not w.grid_act.isEnabled()
+    assert gl.cursor_readout() is None
+    ed.toggle_grid()                                     # G does nothing out of editor mode
+    assert ed.grid.on
 
 
 def test_editor_marquee_selects_parts_and_sets_them_together(window, monkeypatch):
@@ -1734,10 +2172,16 @@ def test_heatsink_and_air_conditions(window):
     w = window
     saved = dict(w.project.thermal_settings)
     dlg = HeatsinkDialog("U1", None)
-    dlg.kind.setCurrentIndex(dlg.kind.findData(hsm.KIND_PLATE))
-    dlg.fin_count.setValue(6)
+    # Nothing chosen yet: nothing to confirm, nothing to edit.
+    assert not dlg.ok_btn.isEnabled() and not dlg.edit_btn.isEnabled()
+    assert "No heatsink chosen" in dlg.summary.text()
+    dlg.use_generated(Heatsink(kind=hsm.KIND_PLATE, fin_count=6), "P6")
     assert dlg.heatsink().kind == hsm.KIND_PLATE and not dlg.heatsink().problems()
-    assert "θSA" in dlg.preview.text() and not dlg.rated_box.isVisible() or True
+    assert dlg.ok_btn.isEnabled() and dlg.label.text() == "P6"
+    assert "θSA" in dlg.preview.text() and "computed" in dlg.summary.text()
+    assert dlg.ducted.isEnabled() and "fins along the part's X" in dlg.turn_hint.text()
+    dlg.rotation.setValue(90.0)
+    assert "along the part's Y" in dlg.turn_hint.text()
     dlg.close()
 
     w.project.parts.setdefault("U1", {})["power_w"] = 0.75
@@ -1805,6 +2249,96 @@ def test_heatsink_and_air_conditions(window):
     assert LEGEND_HEATSINK in [r.key for r in w.view.legend_rows()]
     u1 = w.view.part_bodies["U1"][1].centroid
     assert any(s.startswith("to heatsink ") for s in w.view.heat_at(u1.x, u1.y, "U1"))
+    # Hovering also reads the lumped temperatures, after the board's: U1's
+    # junction and case, and its heatsink's.
+    from fyta import display_units as du
+    from fyta.viewer.board_view import MODE_HEAT_FLOW, MODE_TEMPERATURE
+    v = w.view
+    assert v.mode == MODE_TEMPERATURE
+    pr, sr = a.result.parts["U1"], a.result.sinks["U1"]
+    t_sink = f"{sr.t_c:.4g} °C"
+    # (U1 has a junction model when test_package_gives_junction ran first.)
+    own = ([f"junction {pr.t_junction_c:.4g} °C", f"case {pr.t_case_c:.4g} °C"]
+           if pr.t_case_c is not None else [])
+    assert v.temps_at(u1.x, u1.y, "U1") == [*own, f"heatsink {t_sink}"]
+    assert v.part_at(u1.x, u1.y) == "U1"
+    v._on_hover(u1.x, u1.y, True)
+    text = v.readout.text()
+    at = [text.index(s) for s in ("Board temperature ", "part U1", *own,
+                                  f"heatsink {t_sink}", "dissipates ")]
+    assert at == sorted(at)
+    # Off the part, anywhere inside the sink's outline: the sink's, named by
+    # its part; not outside the outline, nor with the Heatsink row hidden.
+    assert v.temps_at(u1.x, u1.y, None) == [f"heatsink on U1 {t_sink}"]
+    _sx0, _sy0, sx1, sy1 = sp.outline.bounds
+    assert v.temps_at(sx1 + 1.0, sy1 + 1.0, None) == []
+    v.hidden_legend.add(LEGEND_HEATSINK)
+    assert v.temps_at(u1.x, u1.y, None) == []
+    assert v.temps_at(u1.x, u1.y, "U1")[-1] == f"heatsink {t_sink}"   # the part's own
+    v.hidden_legend.discard(LEGEND_HEATSINK)
+    # In the chosen temperature unit, and only in the temperature views.
+    with du.using(temperature=du.FAHRENHEIT):
+        assert v.temps_at(u1.x, u1.y, None) == [
+            f"heatsink on U1 {sr.t_c * 1.8 + 32.0:.4g} °F"]
+    v.mode = MODE_HEAT_FLOW
+    assert v.temps_at(u1.x, u1.y, "U1") == []
+    v.mode = MODE_TEMPERATURE
+
+    # 3D: the hover reads the body or heatsink the cursor is on, seen at the
+    # tilted default, not the board point behind it.
+    import numpy as np
+    w.view3d_act.setChecked(True)
+    gl = v.viewer
+    v.show_bodies = True
+    v.redraw()
+    assert v.three_d and not v.relief_active()
+    idx = v._pick_solids
+    assert idx is not None and ("sink", "U1") in idx["solids"]
+
+    def top_of(solid):
+        """The middle of the highest triangle of *solid* (nothing above it)."""
+        j = v._pick_solids["solids"].index(solid)
+        tris = v._pick_solids["tris"][v._pick_solids["start"][j]:v._pick_solids["end"][j]]
+        return tris[int(np.argmax(tris[:, :, 2].min(axis=1)))].mean(axis=0)
+
+    def hover_at(p):
+        gl.set_last_hover_pixel(*gl.world_to_screen(float(p[0]), float(p[1]), float(p[2])))
+        v._on_hover(0.0, 0.0, True)
+        return v.readout.text()
+
+    top = top_of(("sink", "U1"))
+    text = hover_at(top)
+    assert v._hit_solid == ("sink", "U1") and v._last_pick == pytest.approx(
+        (top[0], top[1]), abs=1e-3)
+    assert f"heatsink on U1 {t_sink}" in text and "part U1" not in text
+    assert "Board temperature " in text
+    # The copper under the sink is hidden by it: no net is read there.
+    assert "·   net " not in text
+    # The board point the plane pick would have read lies elsewhere: parallax.
+    px, py = gl.last_hover_pixel()
+    assert np.hypot(*(np.subtract(gl.screen_to_world_at_z(px, py, 0.0), top[:2]))) > 0.5
+    # Another part's body reads that part.
+    for kind, des in idx["solids"]:
+        if kind == "body" and des != "U1":
+            text = hover_at(top_of((kind, des)))
+            assert v._hit_solid == (kind, des) and f"part {des}" in text
+            break
+    # Bare board, far from the sink: no solid.
+    corners = np.asarray(v.outline.exterior.coords)[:-1]
+    far = corners[int(np.argmax(np.hypot(*(corners - [sp.cx, sp.cy]).T)))]
+    far = far + 0.5 * np.sign(np.subtract(v.outline.centroid.coords[0], far))
+    hover_at([far[0], far[1], 0.0])
+    assert v._hit_solid is None
+    # A sink made see-through, or its row hidden, lets the cursor through.
+    v.set_solid_style(set(), {"sink:U1": 0.3}, None)
+    assert "heatsink on U1" not in hover_at(top) and v._hit_solid != ("sink", "U1")
+    v.set_solid_style(set(), {}, None)
+    v._on_legend_row(LEGEND_HEATSINK)
+    assert "heatsink on U1" not in hover_at(top) and v._hit_solid != ("sink", "U1")
+    v._on_legend_row(LEGEND_HEATSINK)
+    assert hover_at(top) and v._hit_solid == ("sink", "U1")
+    w.view3d_act.setChecked(False)
+    assert v._hit_solid is None or not v.three_d
 
     # The air temperature view and the flow arrows.
     import numpy as np
@@ -1906,7 +2440,14 @@ def test_coefficient_view_contacts_particles_and_box(window):
     # The sink dialog's library and interface pickers.
     dlg = HeatsinkDialog("U1", None)
     assert dlg.use_library("MyHeatSinks S819-220-18-100") and not dlg.use_library("no such")
-    assert dlg.lib_label.text() == "MyHeatSinks S819-220-18-100" == dlg.label.text()
+    assert dlg.label.text() == "MyHeatSinks S819-220-18-100" in dlg.summary.text()
+    assert "from FYTA's library" in dlg.summary.text() and "rated" in dlg.summary.text()
+    # Rated, its plate fins described: computed instead to check one against the other.
+    assert dlg.compute_box.isVisibleTo(dlg) and not dlg.ducted.isEnabled()
+    dlg.compute_box.setChecked(True)
+    assert dlg.heatsink().kind == hsm.KIND_PLATE and dlg.heatsink().theta_sa == 2.98
+    assert dlg.ducted.isEnabled() and "computed" in dlg.summary.text()
+    dlg.compute_box.setChecked(False)
     hs = dlg.heatsink()
     assert hs.library == "MyHeatSinks S819-220-18-100" and hs.theta_sa == 2.98
     assert hs.curve[0] == [1.0, 0.43] and hs.length_mm == 100
@@ -1981,9 +2522,9 @@ def test_coefficient_view_contacts_particles_and_box(window):
     assert dlg.heatsink().curve[0] == [1.016, 4.95] and not dlg.fit_model()
     from pathlib import Path
     model = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
-    dlg.size_l.setValue(10.0)
-    dlg.size_w.setValue(6.0)
-    dlg.size_h.setValue(2.0)
+    from dataclasses import replace
+    dlg.set_sink(replace(dlg.heatsink(), length_mm=10.0, width_mm=6.0, height_mm=2.0),
+                 dlg.library_name)
     dlg.step.setText(str(model))
     dlg._on_step_edited()
     assert dlg.fit_btn.isEnabled() and "10 x 6 x 2" in dlg.fit_note.text()
@@ -2415,10 +2956,6 @@ def test_spread_power_from_every_entry(window, tmp_path):
     f.power.setText("lots")
     f.power.editingFinished.emit()
     assert spread().spread_power_w == 2.5 and "Not a power" in f.status.text()
-    # The Conditions tab does not count it as conditions set.
-    w.conditions_tab.fill()
-    if not [k for k in w.project.thermal_settings if not k.startswith("spread_")]:
-        assert w.conditions_tab.note.text()
     # The board editor: the same values with no part selected, and edits go back.
     w.editor.set_active(True)
     try:
@@ -2580,16 +3117,40 @@ def test_last_solve_reopens(qapp, tmp_path):
 
     w = opened(clean=True)
     assert w.analysis is None
+    # Before a run the board has no heatmap to raise: no relief button in 3D.
+    tb = w.view_toolbar
+    w.view3d_act.setChecked(True)
+    assert tb.bodies_btn.isVisible() and tb.ortho_btn.isVisible()
+    assert not tb.relief_btn.isVisible()
+    # Nor the sidebar's Relief list (the layer spacing stays); the View menu's
+    # entry is off and Z does nothing, from 3D or from 2D.
+    assert not w.relief_row.isVisible() and w.layer_spacing_slider.isVisible()
+    assert not w.relief_act.isEnabled()
+    w._hotkey_toggle_relief()
+    assert w.relief_combo.currentIndex() == 0
+    w.view3d_act.setChecked(False)
+    w._hotkey_toggle_relief()
+    assert not w.view3d_act.isChecked() and w.relief_combo.currentIndex() == 0
+    w.view3d_act.setChecked(True)
     t = w.parts_tab.table
     t.item(_row(t, "U1"), w.parts_tab.C_P).setText("750mW")
     w.run()
     assert w.wait_solved(120000)
+    assert tb.relief_btn.isVisible() and w.relief_row.isVisible()
+    assert w.relief_act.isEnabled()
+    w._hotkey_toggle_relief()
+    assert w.relief_combo.currentIndex() == 1 and w.view.relief_active()
+    w._hotkey_toggle_relief()
+    w._hotkey_toggle_relief()
+    w.view3d_act.setChecked(False)
     t_max = w.analysis.result.t_max_c
     closed(w)
 
     # Opened again: the run is back, as it was, and Run is grey.
     w = opened(clean=False)
     assert w.analysis is not None and w.analysis.result.t_max_c == t_max
+    assert w.mode_combo.currentData() == "temperature"
+    assert all(w._mode_enabled(i) for i in range(w.mode_combo.count()))
     assert not w._stale and w.run_btn.up_to_date
     assert "Restored the run of" in w.run_btn.toolTip()
     assert w.temps_tab.parts.rowCount() == 1
@@ -2647,7 +3208,7 @@ def test_stackup_tab(window):
     assert st.t_copper.value.text().startswith(str(len(w.board.stackup.copper)))
     # The cross-section follows the table's selection, and a click on it selects.
     st.table_select(d)
-    assert st.section._selected == d
+    assert st.section._selected == {d}
     st.section.plyClicked.emit(0)
     assert t.currentRow() == 0
     # A material picked from the drop-down is saved; back to the default clears it.
@@ -2680,3 +3241,288 @@ def test_stackup_tab(window):
     # The export keeps the kind and the full source.
     csv = st.export.csv_text(full=True)
     assert f"{name} (dielectric)" in csv and "Azar and Graebner, " in csv
+
+
+def test_heatsink_generator(qapp, tmp_path, monkeypatch):
+    """The generator from the heatsink dialog's Create…: its defaults, the
+    preview and readout following the entries, the mouse as on the board's
+    3D view, a STEP export, the sink kept in the library under a maker of the
+    user's choosing, the dialog filled from it and reopened as made; a rated
+    sink entered from its data sheet; the user's own edited and deleted in
+    the browser, FYTA's not."""
+    import math
+
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from fyta import heatsink_shape as hshape
+    from fyta import heatsinks as hsm
+    from fyta.geometry.step_model import read_step
+    from fyta.viewer import heatsink_generator as hg
+    from fyta.viewer.heatsink_dialog import HeatsinkDialog
+    from fyta.viewer.heatsink_library import HeatsinkLibraryDialog
+    from fyta.viewer.heatsink_rated import RatedHeatsinkDialog
+    monkeypatch.setenv(hsm.USER_LIBRARY_ENV, str(tmp_path / "mine.json"))
+    dlg = HeatsinkDialog("U1", None, part_size=(27.0, 25.0))
+    assert dlg.create_btn.text() == "Create…"
+    gen = hg.HeatsinkGeneratorDialog(dlg.heatsink(), dlg.settings, dlg, fresh=True,
+                                     part_size=(27.0, 25.0), part_name="U1")
+    # A new sink starts small: 30 x 30 x 30 mm on a 5 mm base, 5 fins.
+    d = gen.design()
+    assert (d.kind, d.length, d.width, d.height, d.base, d.fin_count) == (
+        hsm.KIND_PLATE, 30.0, 30.0, 30.0, 5.0, 5)
+    assert gen.view.triangle_count() == 12 * (1 + 5)
+    assert "5</b> fins" in gen.readout.text() and "θSA" in gen.readout.text()
+    gen.match_part()
+    gen.refresh()
+    assert (gen.length_box.value(), gen.width_box.value()) == (27.0, 25.0)
+    # Set by thickness and gap: the count follows and is shown, not typed.
+    gen.fin_mode.setCurrentIndex(gen.fin_mode.findData(hg.FINS_THICK_GAP))
+    gen.fin_gap.setValue(2.0)
+    gen.refresh()
+    assert not gen.fin_count.isEnabled()
+    t = gen.fin_t.value()
+    assert gen.fin_count.value() == math.floor((25 + 2.0) / (t + 2.0))
+    # Elliptical pins, long axis along Y.
+    gen.style_box.setCurrentIndex(gen.style_box.findData(hsm.KIND_ELLIPTIC))
+    gen.along.setCurrentIndex(gen.along.findData(hg.ALONG_WIDTH))
+    gen.pins_x.setValue(6)
+    gen.pins_y.setValue(5)
+    gen.pin_long.setValue(3.0)
+    gen.pin_short.setValue(1.5)
+    gen.refresh()
+    assert gen.pin_long.isVisibleTo(gen) and not gen.fin_count.isVisibleTo(gen)
+    assert gen.along_label.text() == "Long axis along"
+    assert gen.view.triangle_count() == 12 + 30 * 24 * 3
+    assert "6 x 5</b> = 30 pins" in gen.readout.text()
+    assert "Approximation" in gen.readout.text() and gen.use_btn.isEnabled()
+    gen.pin_mode.setCurrentIndex(gen.pin_mode.findData(hg.PINS_GAP))
+    gen.pin_gap.setValue(2.0)
+    gen.refresh()
+    assert not gen.pins_x.isEnabled()
+    assert (gen.pins_x.value(), gen.pins_y.value()) == (math.floor(27 / 3.5), 25 // 5)
+    # Something impossible: said, and nothing to use or export.
+    gen.base_box.setValue(40.0)
+    gen.refresh()
+    assert "Not complete" in gen.readout.text() and not gen.use_btn.isEnabled()
+    gen.base_box.setValue(5.0)
+    gen.refresh()
+    # The preview draws (OpenGL, or the sketch without it), and the mouse
+    # works as on the board's 3D view.
+    gen.show()
+    qapp.processEvents()
+    v = gen.view
+    assert not v.grab().isNull()
+
+    def drag(button, dx, dy, shift=False):
+        mods = (Qt.KeyboardModifier.ShiftModifier if shift
+                else Qt.KeyboardModifier.NoModifier)
+        p0 = QPointF(120.0, 120.0)
+        p1 = p0 + QPointF(dx, dy)
+        for kind, pos, b, held in (
+                (QEvent.Type.MouseButtonPress, p0, button, button),
+                (QEvent.Type.MouseMove, p1, Qt.MouseButton.NoButton, button),
+                (QEvent.Type.MouseButtonRelease, p1, button, Qt.MouseButton.NoButton)):
+            QApplication.sendEvent(v, QMouseEvent(kind, pos, v.mapToGlobal(pos), b, held, mods))
+
+    yaw, pitch, target, dist = v.yaw, v.pitch, v.target.copy(), v.distance
+    drag(Qt.MouseButton.LeftButton, 40, 20)                 # nothing, as on the board
+    assert (v.yaw, v.pitch, v.distance) == (yaw, pitch, dist)
+    drag(Qt.MouseButton.RightButton, 40, 20, shift=True)    # turns
+    assert v.yaw == pytest.approx((yaw - 40 / hg.ROTATE_PX_PER_DEG) % 360)
+    assert v.pitch == pytest.approx(pitch + 20 / hg.ROTATE_PX_PER_DEG)
+    assert v.target == pytest.approx(target)
+    drag(Qt.MouseButton.RightButton, 40, 20)                # moves
+    assert v.target != pytest.approx(target) and v.distance == dist
+    drag(Qt.MouseButton.MiddleButton, 0, -hg.MIDDLE_ZOOM_PX)    # up: zooms in
+    assert v.distance == pytest.approx(dist / 2)
+    v.set_view("Top")
+    assert v.pitch == hg.VIEWS["Top"][1]
+    # STEP, as the preview shows it: X along the Length.
+    step = tmp_path / "gen.step"
+    gen.export_step(step)
+    lo, hi = read_step(step).bounds
+    assert hi - lo == pytest.approx([27.0, 25.0, 30.0], abs=1e-6)
+    # Kept in the library under the maker it came from, with where it was found.
+    assert gen.maker.currentText() == hsm.CUSTOM_MAKER and gen.maker.isVisibleTo(gen)
+    gen.keep.setChecked(False)
+    assert not gen.maker.isVisibleTo(gen) and not gen.link.isVisibleTo(gen)
+    gen.keep.setChecked(True)
+    assert gen.maker.findText("MyHeatSinks") >= 0          # the library's makers offered
+    gen.maker.setCurrentText("Acme Thermal")
+    gen.link.setText("https://example.com/acme-u1")
+    gen.name.setText("U1 elliptic")
+    gen.accept()
+    name = "Acme Thermal U1 elliptic"
+    assert gen.library_name == name and name in hsm.library()
+    assert hsm.library_meta(name)["product_url"] == "https://example.com/acme-u1"
+    assert "Acme Thermal" in hsm.manufacturers()
+    dlg.use_generated(gen.heatsink(), gen.part_number, gen.library_name)
+    hs = dlg.heatsink()
+    assert hs.kind == hsm.KIND_ELLIPTIC and hs.rotation_deg == 90.0
+    assert (hs.length_mm, hs.width_mm, hs.pins_x, hs.pins_y) == (25.0, 27.0, 5, 7)
+    assert (hs.pin_diameter_mm, hs.pin_minor_mm) == (3.0, 1.5)
+    assert dlg.label.text() == "U1 elliptic" and name in dlg.summary.text()
+    assert "from your library" in dlg.summary.text() and "computed" in dlg.summary.text()
+    assert "long axis along the part's Y" in dlg.turn_hint.text()
+    assert "Approximation" in dlg.preview.text() and not dlg.compute_box.isVisibleTo(dlg)
+    # Reopened for Edit…: as it was made, under its maker.
+    again = hg.HeatsinkGeneratorDialog(hs, dlg.settings, dlg, name=name, keep=True)
+    d = again.design()
+    assert (d.kind, d.along, d.length, d.width) == (hsm.KIND_ELLIPTIC, hg.ALONG_WIDTH, 27, 25)
+    assert (d.pins_x, d.pins_y) == (7, 5)
+    assert again.maker.currentText() == "Acme Thermal" and again.name.text() == "U1 elliptic"
+    again.reject()
+    # A rated sink from its data sheet, its size and fins read from the maker's model.
+    plate = tmp_path / "plate.step"
+    hshape.write_step(hshape.shape_of(hsm.Heatsink(
+        kind=hsm.KIND_PLATE, length_mm=40, width_mm=30, height_mm=12, base_mm=3,
+        fin_count=7, fin_thickness_mm=1.3)), plate)
+    rd = RatedHeatsinkDialog(None, dlg, keep=True)
+    assert not rd.ok_btn.isEnabled()                        # no rating yet
+    rd.maker.setCurrentText("Acme Thermal")
+    rd.part_number.setText("AT-40")
+    rd.read_step(plate)
+    assert rd.fin_count.value() == 7 and rd.length_box.value() == pytest.approx(40)
+    rd.theta.setText("6.5")
+    rd.set_curve([[1.0, 3.2], [2.0, 2.4]])
+    rd.datasheet.setText("https://example.com/at-40.pdf")
+    assert rd.ok_btn.isEnabled()
+    rd.accept()
+    assert rd.library_name == "Acme Thermal AT-40"
+    entry = hsm.from_library("Acme Thermal AT-40")
+    assert entry.kind == hsm.KIND_RATED and entry.theta_sa == 6.5 and len(entry.curve) == 2
+    assert hsm.library_meta("Acme Thermal AT-40")["datasheet"].endswith("at-40.pdf")
+    dlg.use_rated(rd.heatsink(), rd.library_name)
+    assert "rated" in dlg.summary.text() and dlg.compute_box.isVisibleTo(dlg)
+    # The browser: the user's own can be edited and deleted, FYTA's cannot.
+    lib = HeatsinkLibraryDialog(None, dlg, current=name)
+    assert lib.current_name() == name
+    assert lib.edit_btn.isEnabled() and lib.delete_btn.isEnabled()
+    assert "made in the heatsink generator" in lib.details.toPlainText()
+    assert "computed by FYTA" in lib.details.toPlainText()
+    assert lib.maker.findData("Acme Thermal") >= 0
+    assert lib.select("MyHeatSinks S819-220-18-100")
+    assert not lib.edit_btn.isEnabled() and not lib.delete_btn.isEnabled()
+    assert lib.delete_user(name) and not lib.delete_user("MyHeatSinks S819-220-18-100")
+    assert name not in lib.shown() and name not in hsm.library()
+    assert lib.delete_user("Acme Thermal AT-40")
+    assert lib.maker.findData("Acme Thermal") < 0           # gone with its last sink
+    lib.reject()
+    gen.close()
+    dlg.close()
+
+
+
+def test_conditions_pages(window):
+    """The Conditions tab's pages: the list opens them, each row says how its
+    page is set, and the Checklist's links land on a page."""
+    from fyta.checklist import Gap
+    from fyta.viewer.setup_tabs import PAGE_ROLE, STATUS_ROLE
+    w = window
+    tab = w.conditions_tab
+    saved = dict(w.project.thermal_settings)
+    keys = [tab.pages.item(i).data(PAGE_ROLE) for i in range(tab.pages.count())]
+    assert keys == ["surroundings", "radiation", "air", "convection", "enclosure",
+                    "contacts", "materials", "mesh"]
+    assert tab.stack.count() == len(keys)
+    tab.show_page("mesh")
+    assert tab.pages.currentRow() == keys.index("mesh")
+    assert tab.stack.currentIndex() == tab.pages.currentRow()
+
+    def status(key: str) -> str:
+        return tab.pages.item(keys.index(key)).data(STATUS_ROLE)
+
+    w.project.thermal_settings = {**saved, "h_mode": "forced", "enclosure": True,
+                                  "radiation": False, "ambient_c": 40.0}
+    tab.fill()
+    assert status("convection") == "forced" and status("enclosure") == "in a box"
+    assert status("radiation") == "off" and status("surroundings").startswith("40")
+    assert status("air") == "correlations"
+    tab.air_model.setCurrentIndex(tab.air_model.findData("solved"))
+    assert status("air").startswith("solved, 2") and tab.air_nest.isEnabled()
+    tab.air_model.setCurrentIndex(tab.air_model.findData("correlations"))
+    assert not tab.air_nest.isEnabled()
+    tab.h_mode.setCurrentIndex(tab.h_mode.findData("natural"))
+    assert status("convection") == "natural"
+    n = tab.contacts.rowCount()
+    assert status("contacts") == (str(n) if n else "none")
+    # The mesh's quality: said beside the page's name unless Standard, and saved.
+    assert status("mesh") == "automatic" and tab.mesh_quality.currentData() == "standard"
+    tab.mesh_quality.setCurrentIndex(tab.mesh_quality.findData("draft"))
+    assert status("mesh") == "automatic, draft"
+    assert tab.settings().mesh_quality == "draft"
+    tab.mesh_quality.setCurrentIndex(tab.mesh_quality.findData("standard"))
+    # Links into the tab land on a page.
+    w._go_to_tab("Conditions", "contacts")
+    assert w.tabs.currentWidget() is tab and tab.pages.currentRow() == keys.index("contacts")
+    assert Gap("no-fan-curve", "high", "", "", (), "Conditions", "").page == "convection"
+    assert Gap("no-power", "high", "", "", (), "Parts", "").page == ""
+    w.project.thermal_settings = saved
+    tab.fill()
+
+
+def test_settings_pages(window):
+    """The Settings tab's pages, as the Conditions tab's: the list opens them
+    and each row says how its page is set."""
+    from fyta import display_units as du
+    from fyta.viewer.page_list import STATUS_ROLE
+    w = window
+    tab = w.settings_tab
+    keys = tab.page_keys()
+    assert keys == ["appearance", "units", "startup", "tips", "variant", "import", "share"]
+    assert tab.stack.count() == len(keys)
+    tab.show_page("import")
+    assert tab.pages.currentRow() == keys.index("import")
+    assert tab.stack.currentIndex() == tab.pages.currentRow()
+    # Every setting is still on the window, now on its page.
+    page = tab.stack.widget(keys.index("import"))
+    for wdg in (w.ic_designators_editor, w.spread_names_editor, w.import_headings_editor):
+        assert page.isAncestorOf(wdg)
+    assert tab.stack.widget(keys.index("units")).isAncestorOf(w.distance_units)
+    assert tab.stack.widget(keys.index("variant")).isAncestorOf(w.variant_combo)
+    assert tab.stack.widget(keys.index("tips")).isAncestorOf(w.help_tips_switch)
+
+    def status(key: str) -> str:
+        return tab.pages.item(keys.index(key)).data(STATUS_ROLE)
+
+    assert status("appearance") in ("dark", "light")
+    assert status("share") is None
+    was = w.setup_chooser_check.isChecked()
+    w.setup_chooser_check.setChecked(True)
+    assert status("startup") == "chooser on"
+    w.setup_chooser_check.setChecked(False)
+    assert status("startup") == "chooser off"
+    w.setup_chooser_check.setChecked(was)
+    assert status("variant") == {None: "design default", "": "none"}.get(
+        w.project.variant, w.project.variant)
+    u = du.current()
+    try:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(du.IMPERIAL))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.FAHRENHEIT))
+        assert status("units") == "imperial, °F"
+    finally:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(u.distance))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(u.temperature))
+    from fyta.viewer import prefs
+    saved = (prefs.load_ic_designators(), prefs.load_spread_names(),
+             prefs.load_import_headings())
+    try:
+        for save in (prefs.save_ic_designators, prefs.save_spread_names,
+                     prefs.save_import_headings):
+            save(None)
+        w.apply_saved_prefs()
+        assert status("import") == "defaults"
+        ed = w.ic_designators_editor
+        ed.set_items(["U?", "Q?"])
+        ed.changed.emit(ed.items())
+        assert status("import") == "edited"
+        ed.set_items(list(prefs.DEFAULT_IC_DESIGNATORS))
+        ed.changed.emit(ed.items())
+        assert status("import") == "defaults"
+    finally:
+        prefs.save_ic_designators(saved[0])
+        prefs.save_spread_names(saved[1])
+        prefs.save_import_headings(saved[2])
+        w.apply_saved_prefs()

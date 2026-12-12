@@ -1,13 +1,20 @@
-"""The heatsink editor: add, change or remove a part's heatsink.
+"""The heatsink dialog: choose a part's heatsink and how it sits there.
 
 Reached from the Parts tab (the Heatsink column, or Heatsink… with a part
-selected) and from editor mode's part panel. The sink is described by its
-data sheet's rating (θSA, optionally against air speed) or by its shape
-(plate or pin fins), and drawn from that shape or a STEP model. The preview
-line gives the sink-to-air resistance FYTA will use at the Conditions tab's
-air, so a computed sink can be checked against a data sheet on the spot.
+selected) and from editor mode's part panel. The sink itself comes from the
+library (*Browse Library…*: FYTA's sinks and the user's own) or from the
+heatsink generator (*Create…*, :mod:`fyta.viewer.heatsink_generator`), and
+*Edit…* changes it in the form it was made in: the generator for a sink whose
+θSA FYTA computes, the data-sheet form (:mod:`fyta.viewer.heatsink_rated`)
+for a rated one. What belongs to the part is set here: the mounting, turn and
+offset, the parts it also sits on, the air and base, the interface, and the
+STEP model it is drawn with. The preview line gives the sink-to-air
+resistance FYTA will use at the Conditions tab's air.
 """
 from __future__ import annotations
+
+import html
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt
@@ -26,8 +33,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSpinBox,
-    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -36,8 +41,7 @@ from fyta import display_units as du
 from fyta import heatsinks as hsm
 from fyta.heatsinks import Heatsink
 from fyta.settings import ThermalSettings
-from fyta.thermal import materials as mt
-from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox, headers, item_si, unit_item
+from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
 
 
 def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = ""
@@ -59,13 +63,6 @@ def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = "
     return s
 
 
-def _opt_item(it, kind: str) -> float | None:
-    try:
-        return item_si(it, kind)
-    except ValueError:
-        return None
-
-
 def _opt(text: str) -> float | None:
     try:
         return float(text.strip()) if text.strip() else None
@@ -82,14 +79,24 @@ class _FitScroll(QScrollArea):
         if w is None:
             return super().sizeHint()
         hint = w.sizeHint()
+        # Wrapped text is taller at the width it gets than its plain hint says.
+        h = w.heightForWidth(hint.width()) if w.hasHeightForWidth() else -1
         f = 2 * self.frameWidth()
         return QSize(hint.width() + f + self.verticalScrollBar().sizeHint().width(),
-                     hint.height() + f)
+                     max(hint.height(), h) + f)
 
 
 class HeatsinkDialog(QDialog):
-    """Edit *heatsink* (None: a new one) of part *designator*. After
-    ``exec()``: ``removed`` when the user removed it, else ``heatsink()``."""
+    """Choose the heatsink on part *designator* (*heatsink*: the one it has,
+    or None) and how it sits there. After ``exec()``: ``removed`` when the
+    user removed it, else :meth:`heatsink`.
+
+    The sink itself is not typed in here: it comes from the library (FYTA's,
+    or the user's own) or from the heatsink generator, and *Edit…* changes it
+    in the form it was made in -- the generator for a computed sink, the
+    data-sheet form for a rated one. This dialog holds what belongs to the
+    part: the mounting, turn and offset, the interface, the air the sink is
+    in, and the model it is drawn with."""
 
     def __init__(self, designator: str, heatsink: Heatsink | None,
                  settings: ThermalSettings | None = None, parent=None,
@@ -97,25 +104,28 @@ class HeatsinkDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Heatsink on {designator}")
         self.designator = designator
-        #: The part's two sides (mm), for the library browser's size filter.
+        #: The part's two sides (mm), for the library browser and the generator.
         self.part_size = part_size
         self.settings = settings or ThermalSettings()
         self.removed = False
         self.start_dir = start_dir
+        #: The sink chosen (its shape, rating and material); None: none yet.
+        self._sink: Heatsink | None = replace(heatsink) if heatsink is not None else None
+        self.library_name = heatsink.library if heatsink is not None else ""
         hs = heatsink or Heatsink()
         lay = QVBoxLayout(self)
         self.setMinimumWidth(min(900, self._screen_width() - 16))
         intro = QLabel(
-            "Describe the heatsink by its data sheet's rating (θSA, and its curve against "
-            "air speed if given) or by its shape, and how it is attached. <b>On its case</b>: "
-            "on the part's top through the interface. <b>Board-mounted</b>: the part itself "
-            "is a heatsink soldered to the board (its pads' copper).")
+            "Choose the heatsink from the library or create one, then say how it sits on "
+            "the part. <b>On its case</b>: on the part's top through the interface. "
+            "<b>Board-mounted</b>: the part itself is a heatsink soldered to the board (its "
+            "pads' copper).")
         intro.setWordWrap(True)
         lay.addWidget(intro)
 
-        # The groups sit in two columns (what the sink is on the left, its
-        # rating or fins and its interface on the right) inside a scroll area,
-        # so the dialog fits a short screen.
+        # Two columns (the sink and where it sits on the left, the air and the
+        # interface on the right) in a scroll area, so the dialog fits a short
+        # screen.
         body = QWidget()
         cols = QHBoxLayout(body)
         cols.setContentsMargins(0, 0, 0, 0)
@@ -130,61 +140,56 @@ class HeatsinkDialog(QDialog):
         self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.form_scroll, 1)
 
-        g = QGroupBox("Kind")
-        f = QFormLayout(g)
-        self.library_name = hs.library
+        # --- the sink ---------------------------------------------------------------
+        g = QGroupBox("Heatsink")
+        v = QVBoxLayout(g)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(self.summary)
         row = QHBoxLayout()
-        self.lib_label = QLabel()
-        self.lib_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lib_btn = QPushButton("Browse Library…")
         self.lib_btn.setToolTip(
-            f"Manufacturers' rated heatsinks ({len(hsm.library())}, each with its source): "
-            "find one by maker, style, size or rating; it fills the size and rating here")
+            f"Heatsinks with their sources ({len(hsm.library())}): find one by maker, style, "
+            "size or rating; add a rated one from its data sheet")
         self.lib_btn.clicked.connect(self.browse_library)
-        row.addWidget(self.lib_label, 1)
-        row.addWidget(self.lib_btn)
-        f.addRow("Library", row)
-        self._show_library()
-        self.kind = QComboBox()
-        for label, k in (("Rated (data sheet θSA)", hsm.KIND_RATED),
-                         ("Plate fins (computed)", hsm.KIND_PLATE),
-                         ("Pin fins (computed)", hsm.KIND_PIN)):
-            self.kind.addItem(label, k)
-        self.kind.setCurrentIndex(max(self.kind.findData(hs.kind), 0))
-        f.addRow("Heatsink", self.kind)
+        self.create_btn = QPushButton("Create…")
+        self.create_btn.setToolTip(
+            "Design a plate, pin, elliptical-pin or cross-cut sink by its size and fins, "
+            "with a 3D preview; export it as STEP and keep it in the library")
+        self.create_btn.clicked.connect(self.create_new)
+        self.edit_btn = QPushButton("Edit…")
+        self.edit_btn.setToolTip("Change this sink: a computed one in the heatsink generator, "
+                                 "a rated one in its data-sheet form")
+        self.edit_btn.clicked.connect(self.edit)
+        for b in (self.lib_btn, self.create_btn, self.edit_btn):
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.compute_box = QCheckBox("Compute θSA from its fins instead of its rating")
+        self.compute_box.setToolTip("To check FYTA's correlations against the maker's rating: "
+                                    "the sink's fins are described, so FYTA can compute it")
+        self.compute_box.setChecked(hs.kind == hsm.KIND_PLATE)
+        v.addWidget(self.compute_box)
+        left.addWidget(g)
+
+        # --- where it sits ----------------------------------------------------------
+        g = QGroupBox(f"Placement on {designator}")
+        f = QFormLayout(g)
         self.mount = QComboBox()
         self.mount.addItem("On the part's case", hsm.MOUNT_CASE)
         self.mount.addItem("Board-mounted (this part is the heatsink)", hsm.MOUNT_BOARD)
         self.mount.setCurrentIndex(max(self.mount.findData(hs.mount), 0))
         f.addRow("Mounted", self.mount)
-        self.label = QLineEdit(hs.label)
-        self.label.setPlaceholderText("e.g. its part number")
-        f.addRow("Name", self.label)
-        self.also_on = QLineEdit(", ".join(hs.also_on))
-        self.also_on.setPlaceholderText("other parts it sits on, e.g. Q2, Q3 (blank: none)")
-        self.also_on.setToolTip("One sink across several parts (a bar along a row of "
-                                "TO-220s): each is joined to it through its own interface; "
-                                "the sink is centred over them all")
-        f.addRow("Also on", self.also_on)
-        left.addWidget(g)
-
-        g = QGroupBox("Size")
-        f = QFormLayout(g)
-        self.size_l = _spin(0.1, 2000, 1, 2, du.LENGTH_BIG, "Along the fins")
-        self.size_w = _spin(0.1, 2000, 1, 2, du.LENGTH_BIG, "Across the fins")
-        self.size_h = _spin(0.1, 500, 1, 2, du.LENGTH_BIG, "Overall, base included")
-        self.base = _spin(0.05, 100, 0.5, 2, du.LENGTH_BIG, "Base plate thickness")
-        for w, v in ((self.size_l, hs.length_mm), (self.size_w, hs.width_mm),
-                     (self.size_h, hs.height_mm), (self.base, hs.base_mm)):
-            w.setValue(v)
-        f.addRow("Length (along fins)", self.size_l)
-        f.addRow("Width", self.size_w)
-        f.addRow("Height", self.size_h)
-        f.addRow("Base thickness", self.base)
-        self.rotation = _spin(-360, 360, 90, 1, " °", "The fins' direction relative to the "
-                              "part's x axis")
+        row = QHBoxLayout()
+        self.rotation = _spin(-360, 360, 90, 1, " °", "The sink turned on the part: 0° lays "
+                              "its fins (its length) along the part's X")
         self.rotation.setValue(hs.rotation_deg)
-        f.addRow("Turned", self.rotation)
+        self.turn_hint = QLabel("")
+        self.turn_hint.setEnabled(False)
+        row.addWidget(self.rotation)
+        row.addWidget(self.turn_hint, 1)
+        f.addRow("Turned", row)
         off = list(hs.offset_mm) + [0.0, 0.0]
         self.off_x = _spin(-1000, 1000, 0.5, 2, du.LENGTH)
         self.off_y = _spin(-1000, 1000, 0.5, 2, du.LENGTH)
@@ -194,62 +199,57 @@ class HeatsinkDialog(QDialog):
         row.addWidget(self.off_x)
         row.addWidget(self.off_y)
         f.addRow("Offset x, y", row)
+        self.also_on = QLineEdit(", ".join(hs.also_on))
+        self.also_on.setPlaceholderText("other parts it sits on, e.g. Q2, Q3 (blank: none)")
+        self.also_on.setToolTip("One sink across several parts (a bar along a row of "
+                                "TO-220s): each is joined to it through its own interface; "
+                                "the sink is centred over them all")
+        f.addRow("Also on", self.also_on)
+        self.label = QLineEdit(hs.label)
+        self.label.setPlaceholderText("as the report names it")
+        f.addRow("Name", self.label)
         left.addWidget(g)
 
-        self.rated_box = QGroupBox("Rating")
-        f = QFormLayout(self.rated_box)
-        self.theta = UnitLineEdit(du.TRES, "{unit} in still air")
-        self.theta.set_si(hs.theta_sa)
-        f.addRow("θSA", self.theta)
-        self.curve = QTableWidget(0, 2)
-        self.curve.setHorizontalHeaderLabels(headers([("Air speed", du.SPEED),
-                                                      ("θSA", du.TRES)]))
-        self.curve.verticalHeader().setVisible(False)
-        self.curve.setMaximumHeight(130)
-        for sp, th in hs.curve:
-            self._curve_row(sp, th)
-        f.addRow("Curve", self.curve)
+        g = QGroupBox("Drawing")
+        f = QFormLayout(g)
         row = QHBoxLayout()
-        b = QPushButton("Add Point")
-        b.clicked.connect(lambda: self._curve_row(None, None))
+        self.step = QLineEdit(hs.step_model or "")
+        self.step.setPlaceholderText("STEP model (blank: drawn from its size and fins)")
+        b = QPushButton("…")
+        b.setFixedWidth(28)
+        b.clicked.connect(self._browse)
+        row.addWidget(self.step, 1)
         row.addWidget(b)
-        b = QPushButton("Remove Point")
-        b.clicked.connect(lambda: self.curve.removeRow(self.curve.currentRow()))
-        row.addWidget(b)
-        row.addStretch(1)
+        f.addRow("Model", row)
+        #: How the model is turned and moved to sit as the sink does.
+        self.step_rotate = list(hs.step_rotate)
+        self.step_offset = list(hs.step_offset)
+        self._fitted_path = self.step.text().strip()
+        self.step.editingFinished.connect(self._on_step_edited)
+        self.step.textChanged.connect(
+            lambda text: self.fit_btn.setEnabled(bool(text.strip())))
+        row = QHBoxLayout()
+        self.fit_btn = QPushButton("Fit Model to Sink")
+        self.fit_btn.setToolTip(
+            "Makers draw their models about any origin with any axis up: stand the model "
+            "on its base, centre it and lay its longer side along the sink's. Done when "
+            "you choose a model")
+        self.fit_btn.clicked.connect(self.fit_model)
+        self.model_link = QLabel("")
+        self.model_link.setOpenExternalLinks(True)
+        self.model_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        row.addWidget(self.fit_btn)
+        row.addWidget(self.model_link, 1)
         f.addRow("", row)
-        right.addWidget(self.rated_box)
+        self.fit_note = QLabel("")
+        self.fit_note.setWordWrap(True)
+        f.addRow("", self.fit_note)
+        left.addWidget(g)
+        left.addStretch(1)
 
-        self.fins_box = QGroupBox("Fins")
-        f = QFormLayout(self.fins_box)
-        self.fin_count = QSpinBox()
-        self.fin_count.setRange(1, 500)
-        self.fin_count.setValue(hs.fin_count)
-        self.fin_t = _spin(0.05, 20, 0.1, 2, du.LENGTH_BIG)
-        self.fin_t.setValue(hs.fin_thickness_mm)
-        self.pins_x = QSpinBox()
-        self.pins_x.setRange(1, 200)
-        self.pins_x.setValue(hs.pins_x)
-        self.pins_y = QSpinBox()
-        self.pins_y.setRange(1, 200)
-        self.pins_y.setValue(hs.pins_y)
-        self.pin_d = _spin(0.1, 50, 0.1, 2, du.LENGTH_BIG)
-        self.pin_d.setValue(hs.pin_diameter_mm)
-        self.fin_rows = [("Fins", self.fin_count), ("Fin thickness", self.fin_t)]
-        self.pin_rows = [("Pins along", self.pins_x), ("Pins across", self.pins_y),
-                         ("Pin diameter", self.pin_d)]
-        for label, w in self.fin_rows + self.pin_rows:
-            f.addRow(label, w)
-        self.material = QComboBox()
-        for name, c in mt.conductors().items():
-            self.material.addItem(f"{name} ({c.k:g} W/m·K)", name)
-        self.material.setCurrentIndex(max(self.material.findData(hs.material), 0))
-        f.addRow("Material", self.material)
-        self.finish = QComboBox()
-        for name, e in mt.emissivities().items():
-            self.finish.addItem(f"{name} ({e.value:g})", name)
-        self.finish.setCurrentIndex(max(self.finish.findData(hs.finish), 0))
-        f.addRow("Finish (emissivity)", self.finish)
+        # --- the air and the interface -------------------------------------------------
+        self.air_box = QGroupBox("Air and base")
+        f = QFormLayout(self.air_box)
         self.ducted = QCheckBox("Ducted: all the air goes between the fins")
         self.ducted.setChecked(hs.ducted)
         f.addRow(self.ducted)
@@ -263,12 +263,7 @@ class HeatsinkDialog(QDialog):
         self.base_k.setToolTip("The base's own conductivity: a heat-pipe or vapour-chamber "
                                "base as its maker's effective in-plane value")
         f.addRow("Base conductivity", self.base_k)
-        b = QPushButton("Read Shape from STEP…")
-        b.setToolTip("Read the size, base and fins (or pins) from the sink's STEP model, z up "
-                     "from its base")
-        b.clicked.connect(self._read_step)
-        f.addRow("", b)
-        right.addWidget(self.fins_box)
+        right.addWidget(self.air_box)
 
         g = QGroupBox("Interface (between the part and the sink)")
         f = QFormLayout(g)
@@ -296,51 +291,13 @@ class HeatsinkDialog(QDialog):
         right.addWidget(g)
         right.addStretch(1)
 
-        g = QGroupBox("Drawing")
-        f = QFormLayout(g)
-        row = QHBoxLayout()
-        self.step = QLineEdit(hs.step_model or "")
-        self.step.setPlaceholderText("STEP model (blank: drawn from the size and fins)")
-        b = QPushButton("…")
-        b.setFixedWidth(28)
-        b.clicked.connect(self._browse)
-        row.addWidget(self.step, 1)
-        row.addWidget(b)
-        f.addRow("Model", row)
-        #: How the model is turned and moved to sit as the sink does.
-        self.step_rotate = list(hs.step_rotate)
-        self.step_offset = list(hs.step_offset)
-        self._fitted_path = self.step.text().strip()
-        self.step.editingFinished.connect(self._on_step_edited)
-        self.step.textChanged.connect(
-            lambda text: self.fit_btn.setEnabled(bool(text.strip())))
-        row = QHBoxLayout()
-        self.fit_btn = QPushButton("Fit Model to Sink")
-        self.fit_btn.setToolTip(
-            "Makers draw their models about any origin with any axis up: stand the model "
-            "on its base, centre it and lay its longer side along the sink's. Done when "
-            "you choose a model; press again after changing the sink's size")
-        self.fit_btn.clicked.connect(self.fit_model)
-        self.model_link = QLabel("")
-        self.model_link.setOpenExternalLinks(True)
-        self.model_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        row.addWidget(self.fit_btn)
-        row.addWidget(self.model_link, 1)
-        f.addRow("", row)
-        self.fit_note = QLabel("")
-        self.fit_note.setWordWrap(True)
-        f.addRow("", self.fit_note)
-        self._show_model_link()
-        self._show_fit()
-        left.addWidget(g)
-        left.addStretch(1)
-
         self.preview = QLabel("")
         self.preview.setWordWrap(True)
         lay.addWidget(self.preview)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
+        self.ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.remove_btn = buttons.addButton("Remove Heatsink",
                                             QDialogButtonBox.ButtonRole.DestructiveRole)
         self.remove_btn.setVisible(heatsink is not None)
@@ -349,33 +306,205 @@ class HeatsinkDialog(QDialog):
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
 
-        for w in (self.kind, self.mount, self.material, self.finish):
-            w.currentIndexChanged.connect(self._update)
-        for w in (self.size_l, self.size_w, self.size_h, self.base, self.fin_t, self.pin_d):
+        self.mount.currentIndexChanged.connect(self._update)
+        for w in (self.rotation, self.nat):
             w.valueChanged.connect(self._update)
-        for w in (self.fin_count, self.pins_x, self.pins_y):
-            w.valueChanged.connect(self._update)
-        for w in (self.theta, self.tim_r, self.tim_t, self.tim_k, self.tim_area, self.base_k):
+        for w in (self.tim_r, self.tim_t, self.tim_k, self.tim_area, self.base_k):
             w.textChanged.connect(self._update)
         self.ducted.toggled.connect(self._update)
-        self.curve.itemChanged.connect(self._update)
-        self.kind.currentIndexChanged.connect(self._fit)
-        # Long library names would otherwise widen the columns past the screen;
-        # the drop-down list still shows them in full.
+        self.compute_box.toggled.connect(self._update)
         for combo in body.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(18)
+        self._show_model_link()
+        self._show_fit()
         self._update()
         self._fit()
 
-    # --- reading the form -----------------------------------------------------------
+    # --- the sink ------------------------------------------------------------------------
 
-    def _curve_row(self, speed: float | None, theta: float | None) -> None:
-        r = self.curve.rowCount()
-        self.curve.insertRow(r)
-        self.curve.setItem(r, 0, unit_item(speed, du.SPEED))
-        self.curve.setItem(r, 1, unit_item(theta, du.TRES))
+    @property
+    def has_sink(self) -> bool:
+        return self._sink is not None
+
+    def _can_compute(self) -> bool:
+        """The chosen sink is rated and its plate fins are described, so FYTA
+        could compute it instead."""
+        s = self._sink
+        return (s is not None and (s.theta_sa is not None or bool(s.curve))
+                and s.kind in (hsm.KIND_RATED, hsm.KIND_PLATE)
+                and s.fin_count >= 2 and hsm.fin_gap_mm(s) > 0)
+
+    def _kind(self) -> str:
+        s = self._sink
+        if s is None:
+            return hsm.KIND_RATED
+        if self._can_compute():
+            return hsm.KIND_PLATE if self.compute_box.isChecked() else hsm.KIND_RATED
+        return s.kind
+
+    def heatsink(self) -> Heatsink:
+        """The sink chosen, as it sits on this part."""
+        return replace(
+            self._sink or Heatsink(), kind=self._kind(), mount=str(self.mount.currentData()),
+            rotation_deg=self.rotation.value(),
+            offset_mm=[self.off_x.value(), self.off_y.value()]
+            if (self.off_x.value() or self.off_y.value()) else [],
+            ducted=self.ducted.isChecked(), natural_factor=self.nat.value(),
+            base_k=_opt(self.base_k.text()), tim_r_c_w=self.tim_r.si_or_none(),
+            tim_thickness_mm=self.tim_t.si_or_none(), tim_k=_opt(self.tim_k.text()),
+            tim_r_k_cm2_w=self.tim_area.si_or_none(),
+            step_model=self.step.text().strip() or None,
+            step_rotate=list(self.step_rotate) if self.step.text().strip() else [],
+            step_offset=list(self.step_offset) if self.step.text().strip() else [],
+            label=self.label.text().strip(),
+            also_on=[x.strip() for x in self.also_on.text().replace(";", ",").split(",")
+                     if x.strip()],
+            library=self.library_name)
+
+    def set_sink(self, hs: Heatsink, library_name: str = "", part_number: str = "") -> None:
+        """Make *hs* (its shape, rating and material) the sink; what belongs
+        to the part (mounting, turn, offset, interface) stays. A STEP model
+        chosen for the sink before is dropped: it drew another sink."""
+        old_names = ("", self.library_name, self._part_number())
+        self._sink = replace(hs)
+        self.library_name = library_name
+        if self.label.text().strip() in old_names:
+            self.label.setText(part_number or library_name)
+        if self.step.text().strip():
+            self.step.setText("")
+            self.step_rotate, self.step_offset, self._fitted_path = [], [], ""
+        self.compute_box.setChecked(hs.kind == hsm.KIND_PLATE and self._can_compute())
+        self._show_model_link()
+        self._show_fit()
+        self._update()
+        self._fit()
+
+    def _part_number(self) -> str:
+        if not self.library_name:
+            return ""
+        return hsm.library_meta(self.library_name).get("part_number", "")
+
+    def browse_library(self) -> None:
+        """Open the library browser and use what is picked."""
+        from fyta.viewer.heatsink_library import HeatsinkLibraryDialog
+        dlg = HeatsinkLibraryDialog(self.settings, self, part_size=self.part_size,
+                                    part_name=self.designator, current=self.library_name)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.picked:
+            self.use_library(dlg.picked)
+
+    def use_library(self, name: str) -> bool:
+        """Use the library's *name*. False when it has none."""
+        hs = hsm.from_library(name)
+        if hs is None:
+            return False
+        self.set_sink(hs, name)
+        return True
+
+    def create_new(self) -> None:
+        """A new sink from the heatsink generator, turned as this part's is."""
+        from fyta.viewer.heatsink_generator import HeatsinkGeneratorDialog
+        dlg = HeatsinkGeneratorDialog(self.heatsink(), self.settings, self,
+                                      part_size=self.part_size, part_name=self.designator,
+                                      start_dir=self.start_dir, fresh=True)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.use_generated(dlg.heatsink(), dlg.part_number, dlg.library_name)
+
+    def edit(self) -> None:
+        """Change the sink in the form it was made in: a rated one in the
+        data-sheet form, a computed one in the generator."""
+        if self._sink is None:
+            return
+        if self._sink.theta_sa is not None or self._sink.curve:
+            from fyta.viewer.heatsink_rated import RatedHeatsinkDialog
+            dlg = RatedHeatsinkDialog(self.heatsink(), self, name=self.library_name,
+                                      settings=self.settings, start_dir=self.start_dir)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self.use_rated(dlg.heatsink(), dlg.library_name)
+            return
+        from fyta.viewer.heatsink_generator import HeatsinkGeneratorDialog
+        mine = self.library_name in hsm.user_library()
+        meta = hsm.library_meta(self.library_name) if mine else {}
+        gen = HeatsinkGeneratorDialog(
+            self.heatsink(), self.settings, self, part_size=self.part_size,
+            part_name=self.designator, start_dir=self.start_dir,
+            name=self.library_name if mine else "", keep=mine,
+            part_number=meta.get("part_number", "") or self.label.text().strip(),
+            manufacturer=meta.get("manufacturer", ""))
+        if gen.exec() == QDialog.DialogCode.Accepted:
+            self.use_generated(gen.heatsink(), gen.part_number, gen.library_name)
+
+    def use_generated(self, hs: Heatsink, part_number: str, library_name: str = "") -> None:
+        """Use a sink from the generator, turned on the part as it was made."""
+        self.set_sink(hs, library_name, part_number)
+        self.rotation.setValue(hs.rotation_deg)
+
+    def use_rated(self, hs: Heatsink, library_name: str = "") -> None:
+        """Use a rated sink from its data-sheet form."""
+        self.set_sink(hs, library_name, hs.label)
+
+    def summary_html(self) -> str:
+        """What the sink is, where it came from and where its θSA comes from."""
+        s = self._sink
+        if s is None:
+            return ("<i>No heatsink chosen yet.</i> Pick one from the library, or create "
+                    "one in the heatsink generator.")
+        hs = self.heatsink()
+        name = self.library_name or s.label or "This heatsink"
+        if self.library_name in hsm.builtin_library():
+            where = "from FYTA's library"
+        elif self.library_name in hsm.user_library():
+            where = "from your library"
+        else:
+            where = "not in the library (this part only)"
+        L = du.LENGTH_BIG  # noqa: N806 - a unit kind
+        size = du.fmt_dims((hs.length_mm, hs.width_mm, hs.height_mm))
+        lines = [f"<b>{html.escape(name)}</b> &nbsp;<i>{where}</i>"]
+        if hs.kind in (hsm.KIND_PLATE, hsm.KIND_CROSSCUT) or (
+                hs.kind == hsm.KIND_RATED and hs.fin_count >= 2):
+            shape = (f"{hs.fin_count} fins {du.fmt_g(hs.fin_thickness_mm, L)} thick"
+                     + (f", cut {hs.cuts} times" if hs.kind == hsm.KIND_CROSSCUT else ""))
+        elif hs.kind == hsm.KIND_PIN:
+            shape = f"{hs.pins_x} x {hs.pins_y} pins ⌀{du.fmt_g(hs.pin_diameter_mm, L)}"
+        elif hs.kind == hsm.KIND_ELLIPTIC:
+            shape = (f"{hs.pins_x} x {hs.pins_y} elliptical pins "
+                     f"{du.fmt_g(hs.pin_diameter_mm, L)} x {du.fmt_g(hs.pin_minor_mm, L)}")
+        else:
+            shape = "fins not described"
+        lines.append(f"{size} (along the fins × across × high), {shape}, on a "
+                     f"{du.fmt_g(hs.base_mm, L)} base; {html.escape(hs.material)}, "
+                     f"{html.escape(hs.finish.lower())}")
+        if hs.kind == hsm.KIND_RATED:
+            rating = (f"{du.fmt(hs.theta_sa, du.TRES, '.3g')} in still air"
+                      if hs.theta_sa is not None else "no still-air figure")
+            if hs.curve:
+                rating += f", a curve of {len(hs.curve)} point{'s' if len(hs.curve) > 1 else ''}"
+            lines.append(f"θSA <b>rated</b>: {rating}")
+        else:
+            lines.append("θSA <b>computed</b> from its shape"
+                         + (" (an approximation for this style)" if hs.approximated else ""))
+        return "<br>".join(lines)
+
+    def _turn_words(self) -> str:
+        """What the turn does, in words."""
+        kind = self._kind()
+        if self._sink is None or kind == hsm.KIND_PIN:
+            return ""
+        if kind == hsm.KIND_ELLIPTIC:
+            what = "the pins' long axis"
+        elif self._sink.fin_count >= 2 or kind != hsm.KIND_RATED:
+            what = "fins"
+        else:
+            what = "its length"
+        a = self.rotation.value() % 180.0
+        if abs(a) < 1e-6:
+            return f"{what} along the part's X"
+        if abs(a - 90.0) < 1e-6:
+            return f"{what} along the part's Y"
+        return f"{what} at {a:g}° to the part's X"
+
+    # --- the drawing model -----------------------------------------------------------------
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
@@ -412,7 +541,7 @@ class HeatsinkDialog(QDialog):
             fit = hsm.fit_step(full, self.heatsink())
         except Exception as e:  # noqa: BLE001 - reported, the form is unchanged
             self.step_rotate, self.step_offset = [], []
-            self.fit_note.setText(f"<b>Could not read the model</b>: {e}")
+            self.fit_note.setText(f"<b>Could not read the model</b>: {html.escape(str(e))}")
             self.fit_note.setVisible(True)
             return False
         self.step_rotate, self.step_offset = fit.rotate, fit.offset
@@ -426,17 +555,16 @@ class HeatsinkDialog(QDialog):
         else:
             text = f"Fitted: the model is {du.fmt_dims(fit.size_mm)}."
             if fit.notes:
-                text += " <i>" + " ".join(fit.notes) + "</i>"
+                text += " <i>" + html.escape(" ".join(fit.notes)) + "</i>"
         self.fit_note.setText(text)
         self.fit_note.setVisible(bool(text))
         self.fit_btn.setEnabled(bool(self.step.text().strip()))
 
     def _show_model_link(self) -> None:
         """Where the library's maker publishes this sink's STEP model."""
-        entry = hsm.library().get(self.library_name) if self.library_name else None
-        url = str((entry or {}).get("model_url") or "")
+        url = (hsm.library_meta(self.library_name).get("model_url", "")
+               if self.library_name else "")
         if url:
-            import html
             self.model_link.setText(
                 f'<a href="{html.escape(url, quote=True)}">Get the maker’s STEP model</a>, '
                 "then choose it above")
@@ -444,89 +572,11 @@ class HeatsinkDialog(QDialog):
         else:
             self.model_link.setText("")
 
+    # --- the rest --------------------------------------------------------------------------
+
     def _remove(self) -> None:
         self.removed = True
         self.accept()
-
-    def heatsink(self) -> Heatsink:
-        curve = []
-        for r in range(self.curve.rowCount()):
-            a, b = self.curve.item(r, 0), self.curve.item(r, 1)
-            sp, th = _opt_item(a, du.SPEED), _opt_item(b, du.TRES)
-            if sp is not None and th is not None and sp >= 0 and th > 0:
-                curve.append([sp, th])
-        hs = Heatsink(
-            kind=str(self.kind.currentData()), mount=str(self.mount.currentData()),
-            theta_sa=self.theta.si_or_none(), curve=sorted(curve),
-            length_mm=self.size_l.value(), width_mm=self.size_w.value(),
-            height_mm=self.size_h.value(), base_mm=self.base.value(),
-            fin_count=self.fin_count.value(), fin_thickness_mm=self.fin_t.value(),
-            pin_diameter_mm=self.pin_d.value(), pins_x=self.pins_x.value(),
-            pins_y=self.pins_y.value(), rotation_deg=self.rotation.value(),
-            offset_mm=[self.off_x.value(), self.off_y.value()]
-            if (self.off_x.value() or self.off_y.value()) else [],
-            material=str(self.material.currentData()), finish=str(self.finish.currentData()),
-            ducted=self.ducted.isChecked(), tim_r_c_w=self.tim_r.si_or_none(),
-            tim_thickness_mm=self.tim_t.si_or_none(), tim_k=_opt(self.tim_k.text()),
-            step_model=self.step.text().strip() or None,
-            step_rotate=list(self.step_rotate) if self.step.text().strip() else [],
-            step_offset=list(self.step_offset) if self.step.text().strip() else [],
-            label=self.label.text().strip(),
-            also_on=[x.strip() for x in self.also_on.text().replace(";", ",").split(",")
-                     if x.strip()],
-            natural_factor=self.nat.value(), base_k=_opt(self.base_k.text()),
-            tim_r_k_cm2_w=self.tim_area.si_or_none(), library=self.library_name)
-        return hs
-
-    def _set_from(self, hs: Heatsink) -> None:
-        """Fill the form from *hs* (a library entry, or a STEP model's shape)."""
-        self.kind.setCurrentIndex(max(self.kind.findData(hs.kind), 0))
-        for w, v in ((self.size_l, hs.length_mm), (self.size_w, hs.width_mm),
-                     (self.size_h, hs.height_mm), (self.base, hs.base_mm),
-                     (self.fin_t, hs.fin_thickness_mm), (self.pin_d, hs.pin_diameter_mm)):
-            w.setValue(v)
-        self.fin_count.setValue(max(hs.fin_count, 1))
-        self.pins_x.setValue(hs.pins_x)
-        self.pins_y.setValue(hs.pins_y)
-        self.theta.set_si(hs.theta_sa)
-        self.curve.setRowCount(0)
-        for sp, th in hs.curve:
-            self._curve_row(sp, th)
-        self.material.setCurrentIndex(max(self.material.findData(hs.material), 0))
-        self.finish.setCurrentIndex(max(self.finish.findData(hs.finish), 0))
-        if hs.step_model:
-            self.step.setText(hs.step_model)
-        self._update()
-
-    def _show_library(self) -> None:
-        name = self.library_name
-        self.lib_label.setText(name if name else "<i>none picked</i>")
-        self.lib_label.setToolTip(
-            f"Filled from the library's {name}; what you change here is yours" if name else "")
-
-    def browse_library(self) -> None:
-        """Open the library browser and fill the form from what is picked."""
-        from fyta.viewer.heatsink_library import HeatsinkLibraryDialog
-        dlg = HeatsinkLibraryDialog(self.settings, self, part_size=self.part_size,
-                                    part_name=self.designator, current=self.library_name)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.picked:
-            self.use_library(dlg.picked)
-
-    def use_library(self, name: str) -> bool:
-        """Fill the form from the library's *name*. False when it has none."""
-        hs = hsm.from_library(name)
-        if hs is None:
-            return False
-        # The name follows the library unless the user gave their own.
-        if self.label.text().strip() in ("", self.library_name):
-            self.label.setText(name)
-        self.library_name = name
-        self._show_library()
-        self._show_model_link()
-        self._set_from(hs)
-        if hs.fin_count < 2:
-            self.fin_count.setValue(1)
-        return True
 
     def _on_tim_library(self, index: int) -> None:
         name = self.tim_lib.itemData(index)
@@ -536,38 +586,24 @@ class HeatsinkDialog(QDialog):
         self.tim_r.set_si(None)
         self.tim_area.set_si(float(entry["r_k_cm2_w"]))
 
-    def _read_step(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
-                                              "STEP models (*.step *.stp *.STEP *.STP)")
-        if not path:
-            return
-        try:
-            got = hsm.from_step(path)
-        except Exception as e:  # noqa: BLE001 - reported, the form is unchanged
-            self.preview.setText(f"<b>Could not read it</b>: {e}")
-            return
-        self._set_from(got.heatsink)
-        self.step.setText(path)
-        self.fit_model()
-        if got.notes:
-            self.preview.setText(self.preview.text() + "<br><i>" + " ".join(got.notes)
-                                 + "</i>")
-
     def _update(self, *_a) -> None:
-        kind = self.kind.currentData()
-        self.rated_box.setVisible(kind == hsm.KIND_RATED)
-        self.fins_box.setVisible(kind != hsm.KIND_RATED)
-        form = self.fins_box.layout()
-        assert isinstance(form, QFormLayout)
-        for _label, w in self.fin_rows:
-            form.setRowVisible(w, kind == hsm.KIND_PLATE)
-        for _label, w in self.pin_rows:
-            form.setRowVisible(w, kind == hsm.KIND_PIN)
+        self.summary.setText(self.summary_html())
+        self.edit_btn.setEnabled(self.has_sink)
+        self.compute_box.setVisible(self._can_compute())
+        computed = self._kind() in hsm.COMPUTED_KINDS
+        for w in (self.ducted, self.nat):
+            w.setEnabled(computed)
+        self.turn_hint.setText(self._turn_words())
+        self.ok_btn.setEnabled(self.has_sink)
         self.preview.setText(self.preview_text())
 
     def _screen_width(self) -> int:
         screen = self.screen() or QGuiApplication.primaryScreen()
         return screen.availableGeometry().width() if screen is not None else 900
+
+    def showEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(ev)
+        self._fit()                     # now the wrapped text has its real width
 
     def _fit(self, *_a) -> None:
         """Size the dialog to its content, but never past the screen's
@@ -577,18 +613,18 @@ class HeatsinkDialog(QDialog):
             self.adjustSize()
             return
         avail = screen.availableGeometry()
-        for w in (self.rated_box, self.fins_box, self.form_scroll.widget()):
-            if w is not None and (lay := w.layout()) is not None:
-                lay.activate()
+        w = self.form_scroll.widget()
+        if w is not None and (lay := w.layout()) is not None:
+            lay.activate()
         self.form_scroll.updateGeometry()     # its hint follows the content's
         if (lay := self.layout()) is not None:
             lay.activate()
         frame_h = (self.frameGeometry().height() - self.geometry().height()
                    if self.isVisible() else 40)
         want = self.sizeHint()
-        w = min(max(want.width(), self.minimumWidth()), avail.width() - 16)
+        width = min(max(want.width(), self.minimumWidth()), avail.width() - 16)
         h = min(want.height(), avail.height() - frame_h - 16)
-        self.resize(w, h)
+        self.resize(width, h)
         if self.isVisible():
             g = self.frameGeometry()
             x = min(max(g.x(), avail.left()), avail.right() - g.width())
@@ -597,10 +633,12 @@ class HeatsinkDialog(QDialog):
 
     def preview_text(self) -> str:
         """θSA at a 40 K rise in still air and in the Conditions tab's air."""
+        if self._sink is None:
+            return ""
         hs = self.heatsink()
         probs = hs.problems()
         if probs:
-            return "<b>Not complete</b>: " + "; ".join(probs) + "."
+            return "<b>Not complete</b>: " + "; ".join(probs) + ". Press <i>Edit…</i>."
         st = self.settings
         from fyta.thermal.convection import pressure_ratio
         p = pressure_ratio(st.altitude_m)
@@ -623,9 +661,10 @@ class HeatsinkDialog(QDialog):
         if hs.kind != hsm.KIND_RATED:
             out += (" Computed from textbook correlations: check against the sink's data "
                     "sheet where there is one.")
-        note = str((hsm.library().get(self.library_name) or {}).get("note") or "")
+        if hs.approximated:
+            out += f"<br><i>Approximation: {html.escape(hs.approximated)}.</i>"
+        note = hsm.library_meta(self.library_name).get("note", "") if self.library_name else ""
         if note:
-            import html
             out += f"<br><i>Library, {html.escape(self.library_name)}: {html.escape(note)}</i>"
         return out
 

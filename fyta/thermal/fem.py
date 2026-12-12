@@ -87,7 +87,9 @@ dependence of conductivities.
 """
 from __future__ import annotations
 
+import atexit
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -637,22 +639,367 @@ class Extra(Protocol):
                t_sur: float) -> tuple[dict[str, float], Any]: ...
 
 
+#: Anderson acceleration of the coefficient iteration: how many earlier
+#: steps it mixes (0: off; :class:`_Anderson`).
+ANDERSON_DEPTH = 3
+#: ... from after this many first steps: the step away from the starting
+#: guess is not one of the pattern the rest settle into, and mixing it in
+#: cost a million-unknown board with a 390 deg C part an iteration (6 for
+#: 5) once radiation was linearised by its tangent; twelve other boards
+#: took the same number either way, and one more when two were left out.
+ANDERSON_SKIP = 1
+
+
+class _Anderson:
+    """Anderson acceleration (Walker and Ni, "Anderson acceleration for
+    fixed-point iterations", SIAM J. Numer. Anal. 49, 2011, type II) of the
+    coefficient iteration ``x -> G(x)``: the next iterate is the
+    combination of the last few ``G`` values whose step ``G(x) - x`` is
+    smallest in the least-squares sense. The iteration's fixed point and
+    its stopping test are unchanged (a plain step's size); only the path to
+    it is shorter: the coefficients lag the temperatures by a nearly
+    constant factor each step (about 0.16 in still air), which is what it
+    removes. It starts again from a plain step whenever the step grows."""
+
+    def __init__(self, depth: int) -> None:
+        self.depth = depth
+        self._g: list[np.ndarray] = []
+        self._f: list[np.ndarray] = []
+        self._last = np.inf
+        self.restarts = 0
+
+    def next(self, x: np.ndarray, g: np.ndarray) -> np.ndarray:
+        f = g - x
+        size = float(np.max(np.abs(f))) if len(f) else 0.0
+        if size > self._last:
+            self._g.clear()
+            self._f.clear()
+            self.restarts += 1
+        self._last = size
+        self._g.append(g.copy())
+        self._f.append(f)
+        if len(self._f) > self.depth + 1:
+            self._g.pop(0)
+            self._f.pop(0)
+        if len(self._f) < 2:
+            return g
+        d_f = [b - a for a, b in zip(self._f[:-1], self._f[1:], strict=True)]
+        # The least-squares mix from the few columns' inner products (a 3 x 3
+        # problem at most) rather than through the million-row matrix.
+        gram = np.array([[float(a @ b) for b in d_f] for a in d_f])
+        rhs = np.array([float(a @ f) for a in d_f])
+        gamma, *_ = np.linalg.lstsq(gram, rhs, rcond=1e-12)
+        out = g.copy()
+        for k, gk in enumerate(gamma):
+            out -= gk * (self._g[k + 1] - self._g[k])
+        return out
+
+
+#: Radiation linearised by its tangent, 4 eps sigma T^3, rather than its
+#: secant, eps sigma (T + T_s)(T^2 + T_s^2): Newton's step for the radiation
+#: terms. Both are exact at the converged temperatures; the secant lags
+#: behind the answer wherever a surface runs far hotter than its
+#: surroundings (over twice the tangent's slope short at 390 deg C).
+NEWTON_RADIATION = True
+
+
+def _rad_tangent_ratio(t_c, t_sur_c):
+    """Radiation's tangent over its secant at surface temperature *t_c*
+    (deg C, scalar or array) and surroundings *t_sur_c* (one, or each
+    node's: solved air's view factors)."""
+    from fyta.thermal.convection import KELVIN
+    t = np.asarray(t_c, dtype=np.float64) + KELVIN
+    ts = np.asarray(t_sur_c, dtype=np.float64) + KELVIN
+    return 4.0 * t ** 3 / ((t + ts) * (t * t + ts * ts))
+
+
+#: Start the coefficient iteration from a uniform first guess at the rise
+#: (:meth:`ThermalModel._start_rise`) rather than from the ambient, on a
+#: board with no add-ons (a chassis) and nothing held at a temperature.
+START_GUESS = True
+#: ... capped at this (K): a guess, not a result.
+START_GUESS_MAX_K = 200.0
+
+
 #: The coefficient iteration factorises its matrix on this many first
-#: iterations, then reuses the last factorisation as the preconditioner of
-#: a conjugate-gradient solve (:meth:`ThermalModel._solve_step`).
+#: iterations (one when it starts from the guess above, whose coefficients
+#: are already close), then reuses the last factorisation as the
+#: preconditioner of a conjugate-gradient solve
+#: (:meth:`ThermalModel._solve_step`) ...
 FACTOR_ITERATIONS = 2
-#: The loosest relative residual the conjugate-gradient solve stops at.
+FACTOR_ITERATIONS_GUESSED = 1
+#: ... and factorises again after a CG solve that needed more than this many
+#: back-substitutions (the factorisation has grown stale). A count, not the
+#: times measured, so the same model always takes the same path to the same
+#: answer: a factorisation costs about 9 back-substitutions at 0.4 million
+#: unknowns and 20 at a million, and a CG solve on a fresh one takes 1 to 3.
+#: A solve that, at the rate of its first few steps, would need over twice
+#: as many stops there and factorises at once (a kept factorisation far
+#: from this matrix, :data:`KEEP_FACTOR`).
+REFACTOR_CG_STEPS = 8
+#: The conjugate-gradient solve aims at this share of the tolerance on the
+#: largest rise ...
+CG_TOL_SHARE = 1e-3
+#: ... and stops at a relative residual no looser than this.
 CG_RTOL_MAX = 1e-8
+#: An iteration that is not the last stops its conjugate-gradient solve
+#: once the residual is this share of what it started at (0: every solve to
+#: the tolerance above). The start is the last iterate, so its residual is
+#: how far the coefficients still are from settled: a solve much tighter
+#: than that is spent on an answer the next iteration replaces. The
+#: iteration that passes the stopping test is then solved on to the full
+#: tolerance and tested again (:meth:`ThermalModel.solve`), so the answer
+#: reported is as exact a solution of its system as before; one expected to
+#: pass it, from how the last two steps shrank, is solved to it outright.
+#: At 0.01 thirteen boards (0.4 to 1.4 million unknowns, still and forced
+#: air, boxed, with a chassis) took the iterations they take at 0.001, with
+#: 13 back-substitutions where 15 were on the largest.
+CG_FORCING = 1e-2
+
+
+#: Keep a solve's factorisation for the next solve in the same process
+#: (:func:`_keep`): a run after editing a power or a condition has the same
+#: mesh and couplings, so the same matrix but for its coefficients, and the
+#: last factorisation preconditions its conjugate-gradient solves from the
+#: first iteration: no reordering and no factorisation (about half of a
+#: million-unknown solve). A matrix with another pattern (another mesh,
+#: other parts) releases it and starts afresh; one whose values have moved
+#: far (another stackup) factorises again on the kept analysis, by the rule
+#: above; one with the very values it was made from (the same model again)
+#: is solved with it directly, as a first solve is, to the same bits. The
+#: answer is each system's own solution either way.
+KEEP_FACTOR = True
+#: ... when it takes no more than this share of the memory free at the end
+#: of the solve (it is 3 GB at a million unknowns), or this many MB where
+#: the free memory cannot be read.
+KEEP_FACTOR_SHARE = 0.25
+KEEP_FACTOR_MB = 1024.0
+_KEPT: list[_Pardiso] = []
+_KEPT_LOCK = threading.Lock()
+
+
+def _free_memory_mb() -> float | None:
+    """The physical memory free now (MB), or None where it cannot be read."""
+    import os
+    import sys
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                            ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64),
+                            ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64),
+                            ("total_virtual", ctypes.c_uint64),
+                            ("avail_virtual", ctypes.c_uint64),
+                            ("avail_extended", ctypes.c_uint64)]
+
+            st = _Status()
+            st.length = ctypes.sizeof(_Status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return None
+            return st.avail_phys / 2 ** 20
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 ** 20
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _take_kept() -> _Pardiso | None:
+    """The kept factorisation, now the caller's to keep again or release."""
+    with _KEPT_LOCK:
+        return _KEPT.pop() if _KEPT else None
+
+
+def _keep(handle: _Pardiso) -> None:
+    """Keep *handle*'s factorisation for the next solve, in place of the
+    one kept; or release it, when keeping is off or it is too large
+    (:data:`KEEP_FACTOR_SHARE`)."""
+    ok = KEEP_FACTOR and handle.factorised
+    if ok:
+        free = _free_memory_mb()
+        limit = KEEP_FACTOR_MB if free is None else KEEP_FACTOR_SHARE * free
+        ok = handle.memory_mb <= limit
+    if not ok:
+        handle.release()
+        return
+    with _KEPT_LOCK:
+        old = _KEPT.pop() if _KEPT else None
+        _KEPT.append(handle)
+    if old is not None and old is not handle:
+        old.release()
+
+
+def release_kept() -> None:
+    """Free the factorisation kept for the next solve (a design closed)."""
+    handle = _take_kept()
+    if handle is not None:
+        handle.release()
+
+
+atexit.register(release_kept)
+
+
+#: Keep the last conduction matrix made on a mesh with the mesh, for a
+#: model on it with the same conduction
+#: (:meth:`ThermalModel.conduction_matrix`).
+REUSE_CONDUCTION = True
 
 
 #: PARDISO's settings (1-based ``iparm`` numbers, as MKL's manual): MKL's
-#: own defaults except the reordering, METIS on all cores (2 = 3), and no
-#: iterative refinement after each back-substitution (8 = 0). The
-#: refinement doubled every solve's time for a residual already ~1e-10,
-#: and the conjugate-gradient solve that reuses the factorisation refines
-#: its answer anyway. Measured on a 1.4 million unknown board: factorise
-#: 5.0 s either way, each solve 0.41 s -> 0.17 s.
-PARDISO_IPARM = {1: 1, 2: 3, 8: 0, 10: 8, 11: 0, 13: 0, 21: 1, 24: 0, 25: 0, 27: 0}
+#: own defaults except the reordering, METIS on all cores (2 = 3), no
+#: iterative refinement after each back-substitution (8 = 0), and the
+#: improved two-level parallel factorisation (24 = 10). The refinement
+#: doubled every solve's time for a residual already ~1e-10, and the
+#: conjugate-gradient solve that reuses the factorisation refines its
+#: answer anyway. Measured on a 1.4 million unknown board: factorise 5.0 s
+#: either way, each solve 0.41 s -> 0.17 s. The two-level factorisation
+#: (12 Dec 2026, 20-core hybrid CPU): numeric factorisation 0.65 -> 0.29 s
+#: at 0.4 million unknowns, 0.92 -> 0.67 s at 1.4 million, the residual
+#: unchanged (~1e-13); it also stopped the factorisation slowing down when
+#: MKL takes the efficiency cores as well as the performance cores.
+PARDISO_IPARM = {1: 1, 2: 3, 8: 0, 10: 8, 11: 0, 13: 0, 21: 1, 24: 10, 25: 0, 27: 0}
+
+
+class _Pardiso:
+    """One PARDISO handle for a whole coefficient iteration, for an SPD
+    matrix given whole (its upper triangle is what PARDISO reads).
+
+    The reordering and symbolic analysis (phase 11, about half of a
+    factorisation) depend only on where the matrix's nonzeros are, which
+    the iteration does not change: it is done once, and each new matrix
+    with the same pattern is factorised numerically only (phase 22). The
+    1-based index arrays PARDISO wants are made once per pattern, not on
+    every back-substitution as pypardiso's own ``solve`` does."""
+
+    def __init__(self) -> None:
+        self.ps = _new_pardiso(2)
+        self._indptr: np.ndarray | None = None
+        self._indices: np.ndarray | None = None
+        self._ia = self._ja = None
+        self._data: np.ndarray | None = None
+        #: Which of the whole matrix's entries are its upper triangle's.
+        self._upper = np.zeros(0, dtype=np.int64)
+        self.n = 0
+        self.analyses = 0
+        self.factorisations = 0
+        #: Whether it holds a numeric factorisation now.
+        self.factorised = False
+
+    def __del__(self) -> None:
+        # MKL's memory is not Python's: a handle dropped on an error path
+        # would leave its factorisation (GBs) allocated. Not while Python is
+        # shutting down (the process's memory goes with it).
+        import sys
+        if sys.is_finalizing():
+            return
+        try:
+            self.release()
+        except Exception:  # noqa: BLE001 - nothing to do about it here
+            pass
+
+    def matches(self, a: sp.csr_matrix) -> bool:
+        """Whether *a* (sorted indices) has the pattern analysed."""
+        return (self._indptr is not None and self._indices is not None
+                and a.shape[0] == self.n and len(a.indices) == len(self._indices)
+                and np.array_equal(a.indptr, self._indptr)
+                and np.array_equal(a.indices, self._indices))
+
+    def made_from(self, a: sp.csr_matrix) -> bool:
+        """Whether the factorisation held is of *a* (which has the pattern
+        analysed, :meth:`matches`), value for value."""
+        return (self.factorised and self._data is not None
+                and np.array_equal(a.data[self._upper], self._data))
+
+    @property
+    def memory_mb(self) -> float:
+        """What the factorisation holds (MB; MKL's ``iparm(17)``)."""
+        return float(self.ps.iparm[16]) / 1024.0
+
+    def _call(self, phase: int, b: np.ndarray | None = None) -> np.ndarray:
+        import ctypes
+        ps = self.ps
+        assert self._ia is not None and self._ja is not None and self._data is not None
+        if b is None:
+            b = np.zeros(self.n)
+        b = np.ascontiguousarray(b, dtype=np.float64)
+        x = np.zeros_like(b)
+        err = ctypes.c_int32(0)
+        i32 = ctypes.POINTER(ctypes.c_int32)
+        f64 = ctypes.POINTER(ctypes.c_double)
+        ps._mkl_pardiso(ps.pt.ctypes.data_as(ctypes.POINTER(ps._pt_type[0])),
+                        ctypes.byref(ctypes.c_int32(1)), ctypes.byref(ctypes.c_int32(1)),
+                        ctypes.byref(ctypes.c_int32(ps.mtype)),
+                        ctypes.byref(ctypes.c_int32(phase)),
+                        ctypes.byref(ctypes.c_int32(self.n)),
+                        self._data.ctypes.data_as(f64), self._ia.ctypes.data_as(i32),
+                        self._ja.ctypes.data_as(i32), ps.perm.ctypes.data_as(i32),
+                        ctypes.byref(ctypes.c_int32(1)), ps.iparm.ctypes.data_as(i32),
+                        ctypes.byref(ctypes.c_int32(0)), b.ctypes.data_as(f64),
+                        x.ctypes.data_as(f64), ctypes.byref(err))
+        if err.value != 0:
+            from pypardiso.pardiso_wrapper import PyPardisoError
+            raise PyPardisoError(err.value)
+        return x
+
+    def factorize(self, a: sp.csr_matrix) -> None:
+        if not a.has_sorted_indices:
+            a.sort_indices()
+        if self.matches(a):
+            # The upper triangle's entries are where they were last time.
+            self._data = a.data[self._upper]
+        else:
+            if self._indptr is not None:
+                self.release()
+            row = np.repeat(np.arange(a.shape[0]), np.diff(a.indptr))
+            self._upper = np.nonzero(a.indices >= row)[0]
+            counts = np.bincount(row[self._upper], minlength=a.shape[0])
+            if not counts.all():
+                raise ValueError("singular matrix: an empty row")
+            self.n = a.shape[0]
+            self._indptr, self._indices = a.indptr.copy(), a.indices.copy()
+            self._data = a.data[self._upper]
+            self._ia = np.concatenate(([1], 1 + np.cumsum(counts))).astype(np.int32)
+            self._ja = (a.indices[self._upper] + 1).astype(np.int32)
+            self._call(11)
+            self.analyses += 1
+        self.factorised = False
+        self._call(22)
+        self.factorisations += 1
+        self.factorised = True
+
+    def solve(self, b) -> np.ndarray:
+        return self._call(33, np.asarray(b, dtype=np.float64))
+
+    def release(self) -> None:
+        """Phase -1, all of this handle's memory: phase 0 frees only the
+        factor and leaves the ordering and symbolic analysis."""
+        if self._indptr is None:
+            return
+        self._indptr = self._indices = None
+        self.factorised = False
+        self._call(-1)
+
+
+def _hint_mkl_rt() -> None:
+    """Point pypardiso at MKL's runtime before it is first imported: its
+    import makes a solver of its own, which (with ``PYPARDISO_MKL_RT``
+    unset) globs the whole Python install for the library, 0.17 s each
+    time. Where the ``mkl`` wheel puts it is checked directly; elsewhere
+    (a frozen build) pypardiso's own search runs as before."""
+    import os
+    import sys
+    if os.environ.get("PYPARDISO_MKL_RT"):
+        return
+    from pathlib import Path
+    for d in (Path(sys.prefix) / "Library" / "bin", Path(sys.prefix) / "lib"):
+        try:
+            found = sorted(d.glob("*mkl_rt*.dll" if sys.platform == "win32" else "libmkl_rt.so*"),
+                           key=lambda p: len(p.name))
+        except OSError:
+            continue
+        if found:
+            os.environ["PYPARDISO_MKL_RT"] = str(found[0])
+            return
 
 
 def _new_pardiso(mtype: int):
@@ -663,6 +1010,7 @@ def _new_pardiso(mtype: int):
     ``pdnsolver.fem.new_pardiso_solver``)."""
     import os
 
+    _hint_mkl_rt()
     import pypardiso
     ps = pypardiso.PyPardisoSolver(mtype=mtype)
     if not os.environ.get("PYPARDISO_MKL_RT"):
@@ -674,26 +1022,379 @@ def _new_pardiso(mtype: int):
     return ps
 
 
-def _solver(a: sp.csr_matrix):
-    """``(solve(b), method)`` for the SPD matrix *a*: MKL PARDISO when it is
-    installed, as FYPA, else SuperLU."""
-    try:
-        upper = sp.triu(a, format="csr")
-        upper.sort_indices()
-        ps = _new_pardiso(2)
-        ps.factorize(upper)
+class _SheetPattern:
+    """The sparse pattern a sheet's triangles make (the mesh's, the same for
+    every sheet), with where each triangle's entries go in it: a sheet's
+    matrix is then its values summed into place (:meth:`values`), and the
+    sheets stack down a matrix's diagonal without sorting (:meth:`stack`)."""
 
-        def solve(b):
-            x = ps.solve(upper, np.asarray(b, dtype=np.float64))
-            return np.asarray(x)
-        # Phase -1, all of this handle's memory: phase 0 (the default) frees
-        # only the factor and leaves the ordering and symbolic analysis,
-        # tens of MB a factorisation that nothing frees later.
-        return solve, "pardiso", lambda: ps.free_memory(everything=True)
+    def __init__(self, rows: np.ndarray, cols: np.ndarray, nn: int) -> None:
+        self.nn = nn
+        rows = np.ascontiguousarray(rows, dtype=np.int64).ravel()
+        cols = np.ascontiguousarray(cols, dtype=np.int64).ravel()
+        found = self._by_rows(rows, cols, nn)
+        if found is None:
+            key = rows * nn + cols
+            uniq, inv = np.unique(key, return_inverse=True)
+            found = (inv.ravel(), uniq % nn, uniq // nn)
+        self._inv, self.indices, self.rows = found
+        self.row_counts = np.bincount(self.rows, minlength=nn)
+
+    @staticmethod
+    def _by_rows(rows: np.ndarray, cols: np.ndarray, nn: int
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """``(place of each entry, columns, rows)`` of the pattern: the
+        entries dealt out to their rows and sorted within each (scipy's
+        kernels), not all sorted together (5x the time at a million
+        triangles). None when those kernels are not to be had."""
+        try:
+            import importlib
+            tools = importlib.import_module("scipy.sparse._sparsetools")
+            to_csr, sort_rows = tools.coo_tocsr, tools.csr_sort_indices
+        except (ImportError, AttributeError):
+            return None
+        count = len(rows)
+        indptr = np.zeros(nn + 1, dtype=np.int64)
+        indices = np.empty(count, dtype=np.int64)
+        entry = np.empty(count, dtype=np.int64)
+        try:
+            to_csr(nn, nn, count, rows, cols, np.arange(count, dtype=np.int64),
+                   indptr, indices, entry)
+            sort_rows(nn, indptr, indices, entry)
+        except (TypeError, ValueError):
+            return None
+        row = np.repeat(np.arange(nn, dtype=np.int64), np.diff(indptr))
+        first = np.ones(count, dtype=bool)
+        first[1:] = (indices[1:] != indices[:-1]) | (row[1:] != row[:-1])
+        inv = np.empty(count, dtype=np.int64)
+        inv[entry] = np.cumsum(first) - 1
+        return inv, indices[first], row[first]
+
+    def values(self, entries: np.ndarray) -> np.ndarray:
+        """A sheet's values in the pattern's order, from its triangles'
+        entries (in the order of the rows and columns given)."""
+        return np.bincount(self._inv, weights=entries.ravel(), minlength=len(self.indices))
+
+    def stack(self, blocks: list[tuple[int, np.ndarray]], n: int) -> sp.csr_matrix:
+        """The n x n matrix with each ``(first unknown, values)`` sheet on
+        its diagonal (the sheets do not overlap)."""
+        blocks = sorted(blocks, key=lambda b: b[0])
+        counts = np.zeros(n, dtype=np.int64)
+        for start, _v in blocks:
+            counts[start:start + self.nn] = self.row_counts
+        indptr = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(counts, out=indptr[1:])
+        if blocks:
+            indices = np.concatenate([self.indices + start for start, _v in blocks])
+            data = np.concatenate([v for _s, v in blocks])
+        else:
+            indices, data = np.zeros(0, dtype=np.int64), np.zeros(0)
+        out = sp.csr_matrix((data, indices, indptr), shape=(n, n))
+        out.has_sorted_indices = True
+        return out
+
+
+#: Matrices with at least this many rows are multiplied by a vector on
+#: threads, a block of rows each (:func:`_parallel_matvec`).
+PARALLEL_MATVEC_ROWS = 200_000
+_MATVEC_POOL = None
+
+
+def _parallel_matvec(a: sp.csr_matrix):
+    """``(a @ x)`` on threads for a large CSR matrix: each thread multiplies
+    a block of its rows (scipy's kernel lets go of the GIL), the same sums
+    in the same order as one thread, 4x faster at a million unknowns. A
+    small matrix gets its own ``a @ x``."""
+    import os
+    n = a.shape[0]
+    workers = min(max((os.cpu_count() or 1) - 1, 1), 12)
+    if n < PARALLEL_MATVEC_ROWS or workers < 2:
+        return lambda x: a @ x
+    global _MATVEC_POOL
+    if _MATVEC_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _MATVEC_POOL = ThreadPoolExecutor(workers, thread_name_prefix="fyta-matvec")
+    try:
+        import importlib
+        csr_matvec = importlib.import_module("scipy.sparse._sparsetools").csr_matvec
+    except (ImportError, AttributeError):
+        return lambda x: a @ x
+    pool = _MATVEC_POOL
+    cuts = np.linspace(0, n, workers + 1).astype(np.int64)
+    blocks = []
+    for i in range(workers):
+        s, e = int(cuts[i]), int(cuts[i + 1])
+        p0, p1 = int(a.indptr[s]), int(a.indptr[e])
+        # Slices of a's own arrays (views), its row pointers rebased.
+        blocks.append((s, e, a.indptr[s:e + 1] - a.indptr[s], a.indices[p0:p1], a.data[p0:p1]))
+    n_col = a.shape[1]
+
+    def matvec(x):
+        x = np.ascontiguousarray(x, dtype=np.float64).ravel()
+        out = np.zeros(n)
+
+        def one(block):
+            s, e, ptr, idx, val = block
+            csr_matvec(e - s, n_col, ptr, idx, val, x, out[s:e])
+        list(pool.map(one, blocks))
+        return out
+    return matvec
+
+
+def _with_diagonal(k: sp.csr_matrix) -> sp.csr_matrix:
+    """*k* (sorted indices) with an explicit zero on every diagonal it has
+    no entry for (an unknown with no conduction of its own: a body
+    standing clear of the board, a box's air), inserted in place."""
+    if not k.has_sorted_indices:
+        k.sort_indices()
+    n = k.shape[0]
+    row = np.repeat(np.arange(n), np.diff(k.indptr))
+    has = np.zeros(n, dtype=bool)
+    has[row[k.indices == row]] = True
+    missing = np.nonzero(~has)[0]
+    if not len(missing):
+        return k
+    at = np.array([k.indptr[r] + np.searchsorted(k.indices[k.indptr[r]:k.indptr[r + 1]], r)
+                   for r in missing], dtype=np.int64)
+    indices = np.insert(k.indices, at, missing)
+    data = np.insert(k.data, at, 0.0)
+    step = np.zeros(n + 1, dtype=np.int64)
+    step[missing + 1] = 1
+    indptr = k.indptr + np.cumsum(step)
+    out = sp.csr_matrix((data, indices, indptr), shape=k.shape)
+    out.has_sorted_indices = True
+    return out
+
+
+def _diagonal_positions(k: sp.csr_matrix) -> np.ndarray | None:
+    """Where each row's diagonal entry is in ``k.data`` (sorted indices),
+    or None when some row has none stored."""
+    if not k.has_sorted_indices:
+        k.sort_indices()
+    n = k.shape[0]
+    row = np.repeat(np.arange(n), np.diff(k.indptr))
+    pos = np.nonzero(k.indices == row)[0]
+    return pos if len(pos) == n else None
+
+
+def _add_diagonal(k: sp.csr_matrix, pos: np.ndarray | None, diag: np.ndarray
+                  ) -> sp.csr_matrix:
+    """``k + diag(diag)`` as a new matrix with *k*'s pattern: the values
+    added in place of a copy at *pos* (:func:`_diagonal_positions`), where a
+    sparse sum would merge the two patterns every time."""
+    if pos is None:
+        return (k + sp.diags(diag)).tocsr()
+    data = k.data.copy()
+    data[pos] += diag
+    out = sp.csr_matrix((data, k.indices, k.indptr), shape=k.shape)
+    out.has_sorted_indices = True
+    return out
+
+
+class _Merged:
+    """The conduction matrix with an iteration's coefficients on its
+    diagonal and its changing couplings (air, gaps, heatsinks) added, in
+    one pattern found once: the couplings join the same unknowns every
+    iteration, so after the first only values are written, where a sparse
+    sum would merge the two patterns (the whole matrix) each time. Couplings
+    with another pattern than the last (none seen) find the pattern again.
+    Each matrix returned shares its values with the next: it is read
+    (factorised, multiplied) before the next is asked for."""
+
+    def __init__(self, k: sp.csr_matrix, k_diag: np.ndarray | None) -> None:
+        self.k = k
+        self.k_diag = k_diag
+        self._more: tuple[np.ndarray, np.ndarray] | None = None
+        self._indptr = self._indices = None
+        self._base = np.zeros(0)
+        self._diag = self._at = np.zeros(0, dtype=np.int64)
+        self._data: np.ndarray | None = None
+        self._wrote = np.zeros(0, dtype=np.int64)
+        self._is_plain = False
+
+    def _find(self, more: sp.csr_matrix) -> None:
+        # Where each coupling entry is in the conduction matrix's pattern (a
+        # bisection of its row, all entries at once), or where it goes in
+        # before; the few that are new are inserted, and everything after
+        # an insertion moves down by one.
+        k = self.k
+        n = k.shape[0]
+        row = np.repeat(np.arange(n), np.diff(more.indptr))
+        col = more.indices
+        lo = k.indptr[row].astype(np.int64)
+        end = k.indptr[row + 1].astype(np.int64)
+        hi = end.copy()
+        last = max(k.nnz - 1, 0)
+        while True:
+            open_ = lo < hi
+            if not open_.any():
+                break
+            mid = (lo + hi) // 2
+            less = k.indices[np.minimum(mid, last)] < col
+            lo = np.where(open_ & less, mid + 1, lo)
+            hi = np.where(open_ & ~less, mid, hi)
+        found = (lo < end) & (k.indices[np.minimum(lo, last)] == col)
+        new = np.nonzero(~found)[0]             # in row, then column order
+        before = lo[new]                        # ascending, so the order holds
+        self._indices = np.insert(k.indices, before, col[new])
+        self._base = np.insert(k.data, before, 0.0)
+        grown = np.zeros(n + 1, dtype=np.int64)
+        np.add.at(grown, row[new] + 1, 1)
+        self._indptr = (k.indptr + np.cumsum(grown)).astype(k.indptr.dtype)
+        at = np.empty(len(col), dtype=np.int64)
+        at[found] = lo[found] + np.searchsorted(before, lo[found], side="right")
+        at[new] = before + np.arange(len(new))
+        self._at = at
+        assert self.k_diag is not None
+        self._diag = self.k_diag + np.searchsorted(before, self.k_diag, side="right")
+        self._more = (more.indptr.copy(), more.indices.copy())
+        self._data = None
+        self._is_plain = False
+
+    def _plain(self) -> None:
+        """No couplings: the conduction matrix's own pattern."""
+        assert self.k_diag is not None
+        self._indptr, self._indices = self.k.indptr, self.k.indices
+        self._base, self._diag = self.k.data, self.k_diag
+        self._at = np.zeros(0, dtype=np.int64)
+        self._more = None
+        self._data = None
+        self._is_plain = True
+
+    def matrix(self, diag: np.ndarray, more: sp.csr_matrix | None) -> sp.csr_matrix:
+        """``k + diag(diag) + more``."""
+        if self.k_diag is None:
+            a = _add_diagonal(self.k, self.k_diag, diag)
+            return a if more is None else (a + more).tocsr()
+        if more is None:
+            if not self._is_plain:
+                self._plain()
+            values = np.zeros(0)
+        else:
+            if not more.has_sorted_indices:
+                more.sort_indices()
+            if (self._more is None or len(self._more[1]) != len(more.indices)
+                    or not np.array_equal(self._more[0], more.indptr)
+                    or not np.array_equal(self._more[1], more.indices)):
+                self._find(more)
+            values = more.data
+        # One array of values for every iteration: the entries the last one
+        # wrote go back to the conduction matrix's, then this one's are
+        # added (a copy of the whole matrix each time otherwise).
+        data = self._data
+        if data is None:
+            data = self._data = self._base.copy()
+        else:
+            data[self._wrote] = self._base[self._wrote]
+        on = np.nonzero(diag)[0]
+        where = self._diag[on]
+        data[where] += diag[on]
+        data[self._at] += values
+        self._wrote = np.concatenate((where, self._at))
+        out = sp.csr_matrix((data, self._indices, self._indptr), shape=self.k.shape)
+        out.has_sorted_indices = True
+        return out
+
+
+def _sum_sparse(mats: list, n: int) -> sp.csr_matrix | None:
+    """The sum of the sparse matrices in *mats* (None skipped) as one
+    matrix, from their entries together: one merge into the big matrix
+    instead of one each."""
+    mats = [m.tocoo() for m in mats if m is not None]
+    if not mats:
+        return None
+    if len(mats) == 1:
+        return mats[0].tocsr()
+    return sp.coo_matrix((np.concatenate([m.data for m in mats]),
+                          (np.concatenate([m.row for m in mats]),
+                           np.concatenate([m.col for m in mats]))), shape=(n, n)).tocsr()
+
+
+def _pcg(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, solve: Callable, rtol: float,
+         forcing: float = 0.0, maxiter: int = 50, patience: int = 0,
+         matvec: Callable | None = None) -> tuple[np.ndarray, int, bool, bool]:
+    """Conjugate gradients on ``a x = b`` from *x0*, *solve* (a
+    factorisation of a matrix near *a*) its preconditioner. Stops when the
+    residual is under ``rtol |b|``, or, with *forcing*, under that share of
+    the residual it started with if that is larger. With *patience*, gives
+    up when, at the rate of its steps so far (four at least), it would need
+    more than that many: the preconditioner is far from *a*.
+    ``(x, back-substitutions, reached, tight)``: *reached* False when it ran
+    out of steps, gave up or broke down, *tight* whether the answer meets
+    ``rtol``."""
+    mv = matvec if matvec is not None else (lambda v: a @ v)
+    x = np.array(x0, dtype=np.float64)
+    r = b - mv(x)
+    tight = rtol * float(np.linalg.norm(b))
+    size = float(np.linalg.norm(r))
+    stop = max(tight, forcing * size) if forcing > 0 else tight
+    used = 0
+    start = size
+    if size <= stop:
+        return x, used, True, size <= tight
+    z = np.asarray(solve(r))
+    used += 1
+    p = z.copy()
+    rz = float(r @ z)
+    for _ in range(maxiter):
+        ap = mv(p)
+        pap = float(p @ ap)
+        if not (pap > 0 and np.isfinite(pap) and np.isfinite(rz)):
+            return x, used, False, False
+        alpha = rz / pap
+        x += alpha * p
+        r -= alpha * ap
+        size = float(np.linalg.norm(r))
+        if size <= stop:
+            return x, used, True, size <= tight
+        if patience > 0 and used >= 4:
+            rate = (size / start) ** (1.0 / used)
+            if rate >= 1 or used + np.log(stop / size) / np.log(rate) > patience:
+                return x, used, False, False
+        z = np.asarray(solve(r))
+        used += 1
+        rz_new = float(r @ z)
+        p *= rz_new / rz
+        p += z
+        rz = rz_new
+    return x, used, False, False
+
+
+def _close_balance(a: sp.csr_matrix, b: np.ndarray, x: np.ndarray,
+                   matvec: Callable | None = None) -> np.ndarray:
+    """*x* moved by the one uniform shift that makes the residual of
+    ``a x = b`` sum to nothing. The sum of the residual is the heat the
+    answer leaves unaccounted for (conduction moves heat between the
+    unknowns and drops out of it): what the routes add up to, less the
+    power. The shift is that over the summed conductance to the
+    surroundings, a billionth of a kelvin for a residual at the solve's
+    tolerance, and is the best correction a uniform one can be (it can only
+    bring the answer nearer the system's own, in the energy norm)."""
+    total = float(a.data.sum())
+    if not (total > 0 and np.isfinite(total)):
+        return x
+    return x + float((b - (matvec(x) if matvec is not None else a @ x)).sum()) / total
+
+
+def _solver(a: sp.csr_matrix, handle: _Pardiso | None = None):
+    """``(solve(b), method, release, handle)`` for the SPD matrix *a*: MKL
+    PARDISO when it is installed, as FYPA, else SuperLU. *handle*: the
+    PARDISO handle of an earlier factorisation in the same solve, whose
+    analysis is reused when *a* has its pattern (:class:`_Pardiso`)."""
+    try:
+        if handle is None:
+            handle = _Pardiso()
+        handle.factorize(a)
+        return handle.solve, "pardiso", handle.release, handle
     except Exception:  # noqa: BLE001 - optional accelerator
+        if handle is not None:
+            try:
+                handle.release()
+            except Exception:  # noqa: BLE001
+                pass
         import scipy.sparse.linalg as spla
         f = spla.factorized(a.tocsc())
-        return f, "superlu", None
+        return f, "superlu", None, None
 
 
 @dataclass
@@ -808,6 +1509,9 @@ class ThermalModel:
         """Each node's share (mm) of the mesh's boundary: half of each
         boundary edge it ends (the outline and its cut-outs)."""
         m = self.mesh
+        kept = m._cache.get("edge_lengths")
+        if kept is not None:
+            return kept.copy()
         tris = np.asarray(m.tris, np.int64)
         e = np.sort(np.concatenate((tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]])), axis=1)
         key = e[:, 0] * (int(tris.max()) + 1) + e[:, 1]
@@ -817,6 +1521,7 @@ class ThermalModel:
         out = np.zeros(m.n_nodes)
         np.add.at(out, b[:, 0], 0.5 * ln)
         np.add.at(out, b[:, 1], 0.5 * ln)
+        m._cache["edge_lengths"] = out.copy()
         return out
 
     def sink_nodes(self) -> list[tuple[SinkNode, int, list[int | None]]]:
@@ -927,28 +1632,21 @@ class ThermalModel:
 
     def conduction_matrix(self) -> sp.csr_matrix:
         """The temperature-independent part: sheets, layer coupling, barrels
-        and the parts' resistors."""
+        and the parts' resistors.
+
+        The last one made on this mesh is kept with it
+        (:data:`REUSE_CONDUCTION`) and handed back when everything it is
+        made from is the same: a run after editing a power or a condition
+        (the mesh itself is then the last run's,
+        :func:`fyta.thermal.build._reused_mesh`). It is shared between the
+        models that get it, and never written to."""
         if self._k is not None:
             return self._k
         m = self.mesh
         n = self.n_unknowns
         nn = m.n_nodes
-        p = m.xy[m.tris]
-        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
-                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
-        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
-                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
-        area = m.tri_area
-        local = (b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :]) \
-            / (4.0 * np.maximum(area, 1e-30))[:, None, None]
         s = self.sheet_conductance()
         rows, cols, vals = [], [], []
-        ri = np.repeat(m.tris, 3, axis=1)
-        ci = np.tile(m.tris, (1, 3))
-        for li in range(self.n_layers):
-            rows.append((ri + li * nn).ravel())
-            cols.append((ci + li * nn).ravel())
-            vals.append((local * s[li][:, None, None]).reshape(len(area), 9).ravel())
 
         def couple(a, bb, g):
             a, bb, g = np.atleast_1d(a), np.atleast_1d(bb), np.atleast_1d(g)
@@ -956,19 +1654,8 @@ class ThermalModel:
             cols.extend((a, bb, bb, a))
             vals.extend((g, g, -g, -g))
 
-        node_a = m.node_area() * 1e-6       # m^2
-        for li in range(self.n_layers - 1):
-            # Through the laminate: straight across, or down a chain of
-            # hidden sheets, each step an equal part of the resistance.
-            inner = self.inner_uids(li)
-            chain = [self.uid(li, np.arange(nn)), *inner, self.uid(li + 1, np.arange(nn))]
-            g = node_a * (len(chain) - 1) / max(self.r_between[li], 1e-12)
-            for a_u, b_u in zip(chain[:-1], chain[1:], strict=True):
-                couple(a_u, b_u, g)
-            for u in inner:
-                rows.append(u[ri].ravel())
-                cols.append(u[ci].ravel())
-                vals.append((local * self.inner_kt[li]).reshape(len(area), 9).ravel())
+        # What joins single unknowns: the barrels, the two-resistor parts'
+        # nodes and the add-ons' own conduction.
         for br in self.barrels:
             if br.node < 0 or br.area_mm2 <= 0:
                 continue
@@ -990,11 +1677,81 @@ class ThermalModel:
             rows.extend(r_)
             cols.extend(c_)
             vals.extend(v_)
-        k_mat = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows),
-                                                       np.concatenate(cols))),
-                              shape=(n, n)).tocsr()
+        if rows:
+            single = (np.concatenate(rows).astype(np.int64),
+                      np.concatenate(cols).astype(np.int64),
+                      np.concatenate(vals).astype(np.float64))
+        else:
+            single = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0))
+        # The sheets joined across the laminate: straight across, or down a
+        # chain of hidden sheets, each step an equal part of the resistance
+        # (first unknown of each sheet in the chain, its steps, m^2 K/W).
+        chains: list[tuple[list[int], int, float]] = []
+        inner_sheets: list[tuple[int, float]] = []       # (first unknown, k t)
+        for li in range(self.n_layers - 1):
+            inner = self.inner_uids(li)
+            starts = [li * nn, *(int(u[0]) for u in inner), (li + 1) * nn]
+            chains.append((starts, len(starts) - 1, max(self.r_between[li], 1e-12)))
+            inner_sheets.extend((int(u[0]), float(self.inner_kt[li])) for u in inner)
+
+        key = None
+        if REUSE_CONDUCTION:
+            # Everything the matrix is made from but the mesh it is kept
+            # with: the numbers themselves, not what they were worked out
+            # from, so it cannot be handed back for other numbers.
+            import hashlib
+            h = hashlib.blake2b(digest_size=20)
+            h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
+            for arr in (s, *single):
+                h.update(np.ascontiguousarray(arr))
+            key = h.digest()
+            hit = m._cache.get("conduction")
+            if hit is not None and hit[0] == key:
+                self._k = hit[1]
+                return hit[1]
+
+        p = m.xy[m.tris]
+        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
+                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
+        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
+                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
+        area = m.tri_area
+        local = ((b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :])
+                 / (4.0 * np.maximum(area, 1e-30))[:, None, None]).reshape(len(area), 9)
+        # Every sheet (each copper layer's, each hidden one's) has the same
+        # pattern, the mesh's: it is found once, with where each triangle's
+        # nine entries go in it, and each sheet's values summed into it
+        # directly. The sheets then stack down the diagonal as they are;
+        # assembling them all as loose entries sorted ~20 million of them.
+        sheet = m._cache.get("sheet_pattern")         # the mesh's own: kept with it
+        if sheet is None:
+            sheet = m._cache["sheet_pattern"] = _SheetPattern(
+                np.repeat(m.tris, 3, axis=1).ravel(), np.tile(m.tris, (1, 3)).ravel(), nn)
+        blocks: list[tuple[int, np.ndarray]] = []      # (first unknown, values)
+        for li in range(self.n_layers):
+            blocks.append((li * nn, sheet.values(local * s[li][:, None])))
+        for start, kt in inner_sheets:
+            blocks.append((start, sheet.values(local * kt)))
+        node_a = m.node_area() * 1e-6       # m^2
+        nodes = np.arange(nn)
+        rows, cols, vals = [], [], []
+        for starts, steps, r_m2 in chains:
+            g = node_a * steps / r_m2
+            for a0, b0 in zip(starts[:-1], starts[1:], strict=True):
+                couple(a0 + nodes, b0 + nodes, g)
+        rest = sp.coo_matrix((np.concatenate([*vals, single[2]]),
+                              (np.concatenate([*rows, single[0]]),
+                               np.concatenate([*cols, single[1]]))), shape=(n, n)).tocsr()
+        rest.sum_duplicates()
+        k_mat = (sheet.stack(blocks, n) + rest).tocsr()
         k_mat.sum_duplicates()
+        # Every diagonal entry stored, zero or not: the solve adds each
+        # iteration's coefficients straight onto them (:func:`_add_diagonal`),
+        # and PARDISO wants a symmetric matrix's diagonal stored anyway.
+        k_mat = _with_diagonal(k_mat)
         self._k = k_mat
+        if key is not None:
+            m._cache["conduction"] = (key, k_mat, _diagonal_positions(k_mat))
         return k_mat
 
     #: ``pitch_mm[l]``: centre-to-centre distance of copper layers l, l+1,
@@ -1120,6 +1877,9 @@ class ThermalModel:
         nn = m.n_nodes
         n = self.n_unknowns
         k_mat = self.conduction_matrix()
+        made = m._cache.get("conduction")           # with its diagonal's positions
+        merged = _Merged(k_mat, made[2] if made is not None and made[1] is k_mat
+                         else _diagonal_positions(k_mat))
         q = self.heat_vector()
         a_top, a_bot = self.face_areas()
         top_layer, bot_layer = 0, self.n_layers - 1
@@ -1161,6 +1921,21 @@ class ThermalModel:
         free[fixed_u] = False
 
         rise = np.zeros(n)
+        factor: dict = {"first": FACTOR_ITERATIONS}
+        kept = _take_kept() if KEEP_FACTOR else None
+        if kept is not None:
+            factor.update(pardiso=kept, release=kept.release, kept=True)
+        if START_GUESS and not self.fixed and not self.extras:
+            # Start the coefficients near where they settle, not at the
+            # ambient (where natural convection's is nearly nothing, so the
+            # first solve overshoots and its factorisation is a poor
+            # preconditioner for the rest): the uniform rise at which the
+            # faces would shed all the heat (:meth:`_start_rise`). Not with a
+            # chassis, which takes much of the heat by its own paths (the
+            # guess then cost iterations), nor with held regions.
+            rise[:] = self._start_rise(float(q.sum() + sun.sum()), ambient_c, t_sur, faces)
+            if rise.any():
+                factor["first"] = FACTOR_ITERATIONS_GUESSED
         # The air at each node (leaving it) and coming into it, as rises.
         air = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
         air_in = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
@@ -1178,7 +1953,6 @@ class ThermalModel:
         method = ""
         converged = False
         iterations = 0
-        factor: dict = {}
         diag = np.zeros(n)
         extra = np.zeros(n)
         a_full = k_mat
@@ -1232,10 +2006,27 @@ class ThermalModel:
             air_u, rad_u, g_vent = box
             g_air_acc, g_rad_acc = np.zeros(n), np.zeros(n)
             max_iter = max(max_iter, 300)
+        # Not with a warming stream: its air marches between iterations
+        # (with an acceleration of its own), so the temperatures alone are
+        # not the iteration's state.
+        accel = _Anderson(ANDERSON_DEPTH) if ANDERSON_DEPTH > 0 and not streamed else None
 
+        # Radiation's tangent correction on each unknown (:data:`NEWTON_RADIATION`),
+        # and by where it came from, with the rises its coefficients were
+        # taken at: the routes add c (T - T0), so they hold what the solved
+        # system says leaves, and the balance closes as tightly as before.
+        newton = np.zeros(n)
+        newt_face: dict[str, np.ndarray] = {}
+        newt_edge = np.zeros(0)
+        newt_body: dict[int, float] = {}
+        newt_sink: dict[int, float] = {}
+        rise_coef = rise
+        changes: list[float] = []          # each iteration's own (not the air's)
         for iterations in range(1, max_iter + 1):  # noqa: B007 - read after the loop
             diag[:] = 0.0
             extra[:] = 0.0
+            newton[:] = 0.0
+            rise_coef = rise
             if box is not None:
                 g_air_acc[:] = 0.0
                 g_rad_acc[:] = 0.0
@@ -1267,6 +2058,9 @@ class ThermalModel:
                 gc = np.broadcast_to(np.asarray(h_n, dtype=np.float64), (nn,)) * area * 1e-6
                 gr = hr * area * 1e-6
                 g_face[name] = (gc, gr)
+                newt_face[name] = (gr * (_rad_tangent_ratio(t_face, t_sur_n) - 1.0)
+                                   if NEWTON_RADIATION and face.radiation else np.zeros(nn))
+                newton[idx] += newt_face[name]
                 np.add.at(diag, idx, gr)
                 np.add.at(extra, idx, gr * rad_rise[name])
                 if name not in streamed:
@@ -1281,6 +2075,10 @@ class ThermalModel:
                 g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
                 extra[edge_u] += g_edge[1] * edge_rise
+                newt_edge = (g_edge[1] * (_rad_tangent_ratio(ambient_c + rise[edge_u],
+                                                             t_sur_edge) - 1.0)
+                             if NEWTON_RADIATION else np.zeros(len(edge_u)))
+                np.add.at(newton, edge_u, newt_edge)
                 if box is not None:
                     np.add.at(g_air_acc, edge_u, g_edge[0])
                     np.add.at(g_rad_acc, edge_u, g_edge[1])
@@ -1300,6 +2098,10 @@ class ThermalModel:
                 body_g[u] = (g_conv, g_rad, ar)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_body[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_body[u]
                 if fn in streamed and b.air_node >= 0 and b.solved_g is None:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
@@ -1327,6 +2129,10 @@ class ThermalModel:
                 sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_sink[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_sink[u]
                 if fn in streamed and s.solved_g is None:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
@@ -1354,9 +2160,10 @@ class ThermalModel:
                 ex.iterate(self, base, rise, ambient_c, t_sur, diag, extra,
                            box=(g_air_acc, g_rad_acc) if box is not None else None)
             air_mat = self._air_terms(faces, streamed, g_face, on_air, air_in, diag, extra)
-            a_full = (k_mat + sp.diags(diag)).tocsr()
-            if air_mat is not None:
-                a_full = (a_full + air_mat).tocsr()
+            # Radiation's tangent in place of its secant (:data:`NEWTON_RADIATION`):
+            # g (T - T_s) at T0 becomes itself plus c (T - T0), c = tangent - g.
+            diag += newton
+            extra += newton * rise
             if box is not None:
                 # The box's nodes at their last values as each surface's
                 # reference (the conductances are already on the diagonal);
@@ -1365,47 +2172,80 @@ class ThermalModel:
                 extra += g_air_acc * rise[air_u] + g_rad_acc * rise[rad_u]
                 extra[air_u] = rise[air_u]
                 extra[rad_u] = rise[rad_u]
-                a_full = (a_full + sp.coo_matrix(
-                    ([1.0, 1.0], ([air_u, rad_u], [air_u, rad_u])), shape=(n, n))).tocsr()
+                diag[air_u] += 1.0
+                diag[rad_u] += 1.0
+            # The conduction matrix with this iteration's coefficients on its
+            # diagonal, then the couplings that change with the temperatures
+            # (air, gaps under bodies, heatsinks) merged in at once.
             gap = self._gap_matrix(rise, ambient_c, bodies)
-            if gap is not None:
-                a_full = (a_full + gap).tocsr()
             smat = self._sink_matrix(links)
-            if smat is not None:
-                a_full = (a_full + smat).tocsr()
-            a_ff = a_full[free][:, free]
+            a_full = merged.matrix(diag, _sum_sparse([air_mat, gap, smat], n))
             rhs_full = q + sun + extra
-            rhs = rhs_full[free]
             if len(fixed_u):
-                rhs = rhs - a_full[free][:, fixed_u] @ fixed_t
-            new = np.empty(n)
+                a_free = a_full[free]
+                a_ff = a_free[:, free]
+                rhs = rhs_full[free] - a_free[:, fixed_u] @ fixed_t
+            else:
+                # Nothing held: the whole matrix (row and column slicing
+                # would copy it twice for nothing).
+                a_ff = a_full
+                rhs = rhs_full
             # The inner solve to a thousandth of the tolerance on the largest
             # rise: far inside the iteration's own test, without the dozen
-            # digits a tighter one would cost in back-substitutions.
+            # digits a tighter one would cost in back-substitutions. An
+            # iteration that will not be the last may stop sooner
+            # (:data:`CG_FORCING`); the one that passes the test (or runs
+            # out of iterations) is solved on to that full tolerance, its
+            # heat balance closed (:func:`_close_balance`), and tested again.
             peak = float(np.max(np.abs(rise))) if n else 0.0
-            rtol = min(CG_RTOL_MAX, max(1e-12, 1e-3 * tol_k / max(peak, 1.0)))
-            new[free] = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol)
+            rtol = min(CG_RTOL_MAX, max(1e-12, CG_TOL_SHARE * tol_k / max(peak, 1.0)))
+            # Expected to pass the test (the last step, shrunk as it shrank
+            # from the one before): to the full tolerance outright.
+            last = (changes[-1] * min(changes[-1] / max(changes[-2], 1e-300), 1.0)
+                    if len(changes) > 1 else np.inf)
+            x_free = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol,
+                                      forcing=0.0 if last < tol_k else CG_FORCING,
+                                      refine=CG_FORCING <= 0)
+            aitken = None
+            for finishing in (False, True):
+                new = np.empty(n)
+                new[free] = x_free
+                new[fixed_u] = fixed_t
+                if box is not None:
+                    # Each node's own balance at the new temperatures: the
+                    # air takes what everything convects into it less what
+                    # the vent carries out; the radiation node keeps nothing.
+                    new[air_u] = float(g_air_acc @ new) / max(float(g_air_acc.sum()) + g_vent,
+                                                             1e-30)
+                    new[rad_u] = float(g_rad_acc @ new) / max(float(g_rad_acc.sum()), 1e-30)
+                    if not finishing:
+                        if accel is None:
+                            box_hist.append(np.array([new[air_u], new[rad_u]]))
+                        if len(box_hist) == 3:
+                            x0, x1, x2 = box_hist
+                            d1, d2 = x1 - x0, x2 - x1
+                            dd = d2 - d1
+                            den = float(dd @ dd)
+                            if den > 1e-300:
+                                x = x2 - float(d2 @ dd) / den * d2
+                                aitken = (float(x[0]), float(x[1]))
+                            box_hist.clear()
+                    if aitken is not None:
+                        new[air_u], new[rad_u] = aitken
+                change = float(np.max(np.abs(new - rise))) if n else 0.0
+                if finishing or not (change < tol_k or iterations == max_iter):
+                    break
+                x_free = self._solve_step(a_ff, rhs, x_free, factor, iterations, rtol,
+                                          finish=True)
+            changes.append(change)
             method = factor["method"]
-            new[fixed_u] = fixed_t
-            if box is not None:
-                # Each node's own balance at the new temperatures: the air
-                # takes what everything convects into it less what the vent
-                # carries out; the radiation node keeps nothing.
-                new[air_u] = float(g_air_acc @ new) / max(float(g_air_acc.sum()) + g_vent,
-                                                         1e-30)
-                new[rad_u] = float(g_rad_acc @ new) / max(float(g_rad_acc.sum()), 1e-30)
-                box_hist.append(np.array([new[air_u], new[rad_u]]))
-                if len(box_hist) == 3:
-                    x0, x1, x2 = box_hist
-                    d1, d2 = x1 - x0, x2 - x1
-                    dd = d2 - d1
-                    den = float(dd @ dd)
-                    if den > 1e-300:
-                        x = x2 - float(d2 @ dd) / den * d2
-                        new[air_u], new[rad_u] = float(x[0]), float(x[1])
-                    box_hist.clear()
-            change = float(np.max(np.abs(new - rise))) if n else 0.0
-            rise = new
+            if accel is not None and change >= tol_k and iterations < max_iter:
+                # The coefficients for the next iteration taken at the
+                # accelerated temperatures; the last iteration's answer is
+                # always a plain step (the exact solution of its system).
+                rise = accel.next(rise, new) if iterations > ANDERSON_SKIP else new
+            else:
+                rise = new
             # The air for the next iteration, marched down the flow over the
             # temperatures just solved (the coefficients this iteration used).
             for name, face, layer, _area in faces:
@@ -1451,7 +2291,9 @@ class ThermalModel:
                 converged = True
                 break
 
-        if factor.get("release") is not None:
+        if factor.get("pardiso") is not None:
+            _keep(factor["pardiso"])
+        elif factor.get("release") is not None:
             factor["release"]()
         edge_air = 0.0
         if box is not None:
@@ -1473,16 +2315,21 @@ class ThermalModel:
         for name, _face, _layer, area in faces:
             gc = g_face[name][0]
             h_nodes_out[name] = np.where(area > 0, gc / np.maximum(area * 1e-6, 1e-30), 0.0)
+        moved = rise - rise_coef          # since the coefficients were taken
         for name, _face, layer, _area in faces:
-            r = rise[self.uid(layer, np.arange(nn))]
+            ids = self.uid(layer, np.arange(nn))
+            r = rise[ids]
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
             rr = rad_rise.get(name, rise_of[name]) if box is None else rise_of[name]
-            routes[f"{name} radiation"] = float((gr * (r - rr)).sum())
+            routes[f"{name} radiation"] = float((gr * (r - rr)).sum()
+                                                + (newt_face.get(name, 0.0) * moved[ids]).sum())
         if edge_u is not None:
             r = rise[edge_u]
             routes["board edge convection"] = float((g_edge[0] * (r - edge_air)).sum())
-            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum())
+            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum()
+                                                   + ((newt_edge * moved[edge_u]).sum()
+                                                      if len(newt_edge) else 0.0))
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
         bodies_c: dict[str, float] = {}
@@ -1493,7 +2340,8 @@ class ThermalModel:
             tb = ambient_c + float(rise[u])
             g_conv, g_rad, ar = body_g.get(u, (0.0, 0.0, 0.0))
             case_conv += g_conv * (rise[u] - ar)
-            case_rad += g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+            case_rad += (g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+                         + newt_body.get(u, 0.0) * moved[u])
             bodies_c[b.designator] = tb
             # Heat into the body across the gap: minus the body row's flow.
             gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
@@ -1513,7 +2361,8 @@ class ThermalModel:
             g_conv, g_rad, ar, _g, how = sink_state[u]
             ts = float(rise[u])
             heat_c = g_conv * (ts - ar)
-            heat_r = g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+            heat_r = (g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+                      + newt_sink.get(u, 0.0) * float(moved[u]))
             sink_conv += heat_c
             sink_rad += heat_r
             heat = heat_c + heat_r
@@ -1616,38 +2465,120 @@ class ThermalModel:
             air_c=air_c, surround_c=t_sur, contacts_w=contacts_w,
             surround_faces_c=dict(sur_of), sun_w=sun_w, extras=extras_out)
 
+    def _start_rise(self, power_w: float, ambient_c: float, t_sur: float, faces) -> float:
+        """A first guess at the board's rise (K): the uniform rise at which
+        its open faces, at their own convection and radiation coefficients,
+        would shed *power_w*. Only where the coefficient iteration starts;
+        0 when there is nothing to shed or no face to shed it from."""
+        if power_w <= 0:
+            return 0.0
+        dt = 10.0
+        for _ in range(30):
+            g = 0.0
+            for _name, face, _layer, area in faces:
+                a_m2 = float(area.sum()) * 1e-6
+                if a_m2 <= 0:
+                    continue
+                t = ambient_c + dt
+                h = face.h_conv(t, ambient_c).h
+                if face.radiation:
+                    h += float(radiation_h(face.emissivity, t, t_sur))
+                g += h * a_m2
+            if g <= 0:
+                return 0.0
+            new = power_w / g
+            if abs(new - dt) < 1e-3 * max(dt, 1.0):
+                dt = new
+                break
+            dt = 0.5 * (dt + new)
+        return float(min(dt, START_GUESS_MAX_K))
+
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,
-                    iteration: int, rtol: float = 1e-12) -> np.ndarray:
+                    iteration: int, rtol: float = 1e-12, forcing: float = 0.0,
+                    finish: bool = False, refine: bool = True) -> np.ndarray:
         """One solve of the coefficient iteration.
 
         Only the diagonal (the face coefficients) changes between iterations,
-        and less each time, so the matrix is factorised on the first two
-        iterations and then reused as the preconditioner of a conjugate-
-        gradient solve, which then takes a few back-substitutions instead of a
-        new factorisation. Falls back to a fresh factorisation if CG stalls."""
-        import scipy.sparse.linalg as spla
+        and less each time, so the matrix is factorised on the first
+        ``factor["first"]`` iterations (default :data:`FACTOR_ITERATIONS`)
+        and then reused as the preconditioner of a conjugate-gradient solve
+        (:func:`_pcg`), which then takes a few back-substitutions instead of
+        a new factorisation. After a CG solve that needed more than
+        :data:`REFACTOR_CG_STEPS` back-substitutions, the next iteration
+        factorises afresh; one that would need over twice as many stops and
+        factorises at once. A new factorisation keeps the PARDISO handle of
+        the last, so its analysis is reused (:class:`_Pardiso`).
+        ``factor["kept"]``: the handle is the last solve's
+        (:data:`KEEP_FACTOR`), used from the first iteration when this
+        matrix has its pattern.
 
-        if iteration > FACTOR_ITERATIONS and factor.get("solve") is not None:
-            solve = factor["solve"]
-
-            class _Factor(spla.LinearOperator):
-                def __init__(self) -> None:
-                    super().__init__(np.dtype(np.float64), a.shape)
-
-                def _matvec(self, x):
-                    return solve(x)
-
-            prec = _Factor()
-            x, status = spla.cg(a, b, x0=x0, M=prec, rtol=rtol, atol=0.0, maxiter=50)
-            if status == 0:
+        *forcing*: the CG solve may stop early (:data:`CG_FORCING`);
+        ``factor["loose"]`` then says the answer is not known to be to
+        *rtol*. *finish*: take such an answer (*x0*) on to *rtol*, whatever
+        the iteration. *refine*: a direct solve is refined once; without,
+        it counts as loose (finishing then checks its residual, and refines
+        it by a CG step if it must)."""
+        first = factor.get("first", FACTOR_ITERATIONS)
+        factor["loose_last"] = factor.get("loose", True) if finish else True
+        factor["loose"] = False
+        handle = factor.get("pardiso")
+        mv = _parallel_matvec(a)
+        exact = False
+        if factor.pop("kept", False) and handle is not None:
+            # The last solve's factorisation: this matrix's own when it was
+            # made from these very values (the same model again: solved as a
+            # first solve is, to the same bits), its preconditioner when it
+            # has the same pattern, else of no use.
+            if not a.has_sorted_indices:
+                a.sort_indices()
+            if handle.matches(a):
+                exact = handle.made_from(a)
+                factor.update(solve=handle.solve, method="pardiso", release=handle.release,
+                              carried=not exact)
+            else:
+                handle.release()
+                handle = None
+                factor.update(pardiso=None, release=None)
+        use_cg = factor.get("solve") is not None and not exact
+        if finish and not factor.get("loose_last", True):
+            # Already to the tolerance: only the balance to close.
+            return _close_balance(a, b, np.array(x0, dtype=np.float64), mv)
+        if use_cg and not finish:
+            use_cg = ((iteration > first or factor.get("carried", False))
+                      and not factor.pop("refactor", False))
+        if use_cg:
+            x, used, reached, tight = _pcg(a, b, x0, factor["solve"], rtol, forcing,
+                                           patience=2 * REFACTOR_CG_STEPS if handle is not None
+                                           else 0, matvec=mv)
+            factor["backsubs"] = factor.get("backsubs", 0) + used
+            if reached:
                 factor["cg"] = factor.get("cg", 0) + 1
-                return np.asarray(x)
-        if factor.get("release") is not None:
-            factor["release"]()
-        solve, method, release = _solver(a)
-        factor.update(solve=solve, method=method, release=release)
-        return np.asarray(solve(b))
+                factor["loose"] = not tight
+                if handle is not None and used > REFACTOR_CG_STEPS:
+                    factor["refactor"] = True
+                return _close_balance(a, b, x, mv) if finish else x
+        if not exact:
+            if handle is None and factor.get("release") is not None:
+                factor["release"]()
+            solve, method, release, handle = _solver(a, handle)
+            factor.update(solve=solve, method=method, release=release, pardiso=handle,
+                          carried=False)
+            factor["factorised"] = factor.get("factorised", 0) + 1
+        solve = factor["solve"]
+        x = np.asarray(solve(b))
+        factor["backsubs"] = factor.get("backsubs", 0) + 1
+        if factor["method"] == "pardiso" and not (refine or finish):
+            factor["loose"] = True
+        elif factor["method"] == "pardiso":
+            # One step of iterative refinement, here only (PARDISO's own,
+            # iparm 8, would add a back-substitution to every CG step too):
+            # the two-level factorisation's rounding left the routes' sum off
+            # the power by 2e-9 of it on a badly conditioned plate (layers
+            # joined through 1e-9 m^2 K/W); one step takes it to ~4e-11.
+            x = x + np.asarray(solve(b - mv(x)))
+            factor["backsubs"] += 1
+        return _close_balance(a, b, x, mv) if finish else x
 
     # --- a part's heat routes -------------------------------------------------
 

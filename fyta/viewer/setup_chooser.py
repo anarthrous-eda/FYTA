@@ -161,7 +161,7 @@ class SetupChooserDialog(QDialog):
 
         foot = QHBoxLayout()
         if self._on_load:
-            self._dont_show = QCheckBox("Don't show this again (Settings tab)")
+            self._dont_show = QCheckBox("Don't show this again (Settings > Start-up)")
             self._dont_show.setToolTip(
                 "Help > Set up part powers… opens this either way.")
             foot.addWidget(self._dont_show)
@@ -347,22 +347,18 @@ def needs_setup(window) -> bool:
 
 def run_setup_route(window, route: str | None) -> None:
     """Take ``window`` (a FytaWindow) into the picked route."""
+    from fyta.viewer.help_tips import show_tip
     if route == ROUTE_BOARD:
         window.tabs.setCurrentWidget(window.board_page)
         if not window.editor_act.isChecked():
             window.editor_act.setChecked(True)
-        window.statusBar().showMessage(
-            "Editor mode: click a part to give it a power and a package, or "
-            "drag a rectangle to place a part. Press Run (F5) when done.",
-            20000)
+        show_tip(window, "editor_mode")
     elif route == ROUTE_AUTO:
         window.tabs.setCurrentWidget(window.parts_tab)
         window.open_autosetup()
     elif route == ROUTE_MANUAL:
         window.tabs.setCurrentWidget(window.parts_tab)
-        window.statusBar().showMessage(
-            "Parts tab: type each part's power in the Power (W) column, or "
-            "paste a block from a spreadsheet (Ctrl+V).", 20000)
+        show_tip(window, "parts_powers")
     elif route == ROUTE_IMPORT:
         window._on_import_part_data()
 

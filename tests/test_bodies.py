@@ -27,6 +27,7 @@ from fyta.thermal.mesh import build_mesh
 
 STEP_DIR = Path(__file__).parent / "data" / "step"
 BOX_STEP = STEP_DIR / "box_10x6x2.step"     # x 5..15, y 3..9, z 1..3
+STEPPED_STEP = STEP_DIR / "stepped_block.step"   # L-shaped, 48 mm^2 plan
 
 
 # --- the thermal model ---------------------------------------------------------
@@ -175,6 +176,69 @@ def test_altium_bottom_model_is_the_top_seen_through_the_board():
     x0, y0, x1, y1 = bounds(90.0, False)          # box x 5..15, y 3..9 turned 90 deg
     assert (x0, y0, x1, y1) == pytest.approx((-9, 5, -3, 15))
     assert bounds(-90.0, True) == pytest.approx((3, 5, 9, 15))   # mirrored in x
+
+
+def test_design_model_keeps_its_colours():
+    """A design's model brings its STEP colours, one per triangle, for the
+    3D view (View > Model Colours); a model without any brings none."""
+    from fyta.bodies import _design_model
+
+    def body(name):
+        rec = _altium_rec(str(STEP_DIR / name), (0.0,) * 7)
+        return _design_model(None, "U1", rec, None, 0.0, 0.0, 0.0, False, STEP_DIR, [])
+
+    b = body("box_coloured.step")
+    assert b.mesh_rgb is not None and len(b.mesh_rgb) == len(b.mesh_tris)
+    reds = np.isclose(b.mesh_rgb[:, 0], 0.8, atol=2e-3)
+    blues = np.isclose(b.mesh_rgb[:, 2], 0.9, atol=2e-3)
+    assert reds.sum() == 10 and blues.sum() == 2
+    assert body("box_10x6x2.step").mesh_rgb is None
+
+
+@pytest.mark.parametrize("at", [(0.0, 0.0, 0.0, False), (12.5, -3.0, 90.0, False),
+                                (-4.0, 7.25, 33.0, True), (40.0, 2.0, 180.0, True)])
+def test_body_from_unplaced_mesh_matches_measuring_it_placed(at):
+    """Turning, moving and mirroring a mesh in the board's plane changes no
+    area or height, so measuring the unplaced mesh and placing the outline
+    gives the body measuring the placed mesh does."""
+    from fyta import bodies
+    from fyta.geometry.step_model import Mesh, body_metrics
+
+    xyz, tris = bodies._read(STEPPED_STEP)
+    b = bodies._from_mesh("U1", xyz, tris, at, "test", "")
+    placed = bodies._place(xyz, *at)
+    ref = body_metrics(Mesh(vertices=placed, triangles=tris))
+    assert np.allclose(b.mesh_xyz, placed)
+    assert (b.top_area_mm2, b.side_area_mm2, b.bottom_area_mm2) == pytest.approx(
+        (ref.top_area_mm2, ref.side_area_mm2, ref.bottom_area_mm2), rel=1e-12)
+    assert b.z_top_mm == pytest.approx(ref.z_max_mm)
+    assert b.outline.area == pytest.approx(ref.outline.area, rel=1e-6)
+    # The outline union snaps to a 1e-4 mm grid, in the frame it is made
+    # in: a turned edge lands up to that far from where the other put it.
+    assert b.outline.symmetric_difference(ref.outline).area < 1e-4 * b.outline.length
+
+
+def test_body_metrics_kept_on_disk_for_the_next_session(tmp_path, monkeypatch):
+    """A mesh measured once is answered from disk after the in-memory store
+    is gone (a new session), without measuring it again."""
+    from fyta import bodies
+    from fyta.geometry import step_model
+
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(bodies, "_METRICS", {})
+    xyz, tris = bodies._read(STEPPED_STEP)
+    first = bodies._from_mesh("U1", xyz, tris, (5.0, 5.0, 45.0, False), "test", "")
+    assert len(list((tmp_path / "cache" / "body-metrics").glob("*.json"))) == 1
+    bodies._METRICS.clear()
+
+    def no_measuring(*_a, **_k):
+        raise AssertionError("measured again")
+    monkeypatch.setattr(step_model, "body_metrics", no_measuring)
+    monkeypatch.setattr(bodies, "_down_face_height", no_measuring)
+    again = bodies._from_mesh("U2", xyz, tris, (-5.0, 1.0, 120.0, True), "test", "")
+    assert (again.top_area_mm2, again.side_area_mm2, again.z_bottom_mm, again.z_top_mm) == \
+        (first.top_area_mm2, first.side_area_mm2, first.z_bottom_mm, first.z_top_mm)
+    assert again.outline.area == pytest.approx(first.outline.area, rel=1e-12)
 
 
 def test_altium_extruded_pieces_make_one_body():

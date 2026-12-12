@@ -48,6 +48,20 @@ def _delete_qt_windows_at_end():
     gc.collect()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _user_heatsinks_kept_apart(tmp_path_factory):
+    """The user's own heatsinks (fyta.heatsinks.user_library) go to a
+    temporary file, so a run neither reads nor writes the real one."""
+    from fyta.heatsinks import USER_LIBRARY_ENV
+    old = os.environ.get(USER_LIBRARY_ENV)
+    os.environ[USER_LIBRARY_ENV] = str(tmp_path_factory.mktemp("user") / "heatsinks.json")
+    yield
+    if old is None:
+        os.environ.pop(USER_LIBRARY_ENV, None)
+    else:
+        os.environ[USER_LIBRARY_ENV] = old
+
+
 @pytest.fixture(scope="session")
 def sandbox() -> Board:
     return load_board(SANDBOX, use_cache=False)

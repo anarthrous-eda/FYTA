@@ -71,7 +71,11 @@ def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
         top = float(tri[:, 2].max()) if len(tri) else float(sp.z0_mm)
         lo, hi = float(sp.z0_mm), max(top, float(sp.z0_mm))
         z0, z1 = (-t - hi, -t - lo) if sp.bottom else (lo, hi)
-        if len(tri) >= 12 and closed(tri.reshape(-1, 3, 3)):
+        tri3 = tri.reshape(-1, 3, 3)
+        if len(tri) >= 12 and not closed(tri3):
+            tri3 = capped(tri3)
+            tri = tri3.reshape(-1, 3)
+        if len(tri) >= 12 and closed(tri3):
             v = tri.copy()
             if sp.bottom:
                 v[:, 2] = -t - v[:, 2]
@@ -98,3 +102,53 @@ def closed(tris: np.ndarray) -> bool:
     edges.sort(axis=1)
     _u, counts = np.unique(edges, axis=0, return_counts=True)
     return bool(len(counts)) and bool(np.all(counts % 2 == 0))
+
+
+def capped(tris: np.ndarray) -> np.ndarray:
+    """*tris* (k, 3, 3) with each ring of edges used an odd number of times
+    closed by a fan from its centre: a pin drawn standing on a sink's base
+    has no cap under it (the base's top face is there), which leaves it
+    open to the inside test. The fan sits on the base's top face, so a pin
+    becomes a closed shell on it."""
+    t = np.asarray(tris, float)
+    key = np.round(t.reshape(-1, 3) * 1e6).astype(np.int64)
+    verts, vid = np.unique(key, axis=0, return_inverse=True)
+    vid = vid.reshape(-1, 3)
+    pts = verts / 1e6
+    edges = np.concatenate([vid[:, [0, 1]], vid[:, [1, 2]], vid[:, [2, 0]]])
+    srt = np.sort(edges, axis=1)
+    u, inv, counts = np.unique(srt, axis=0, return_inverse=True, return_counts=True)
+    odd = counts % 2 == 1
+    if not odd.any():
+        return t
+    # the odd edges, oriented as their triangles had them
+    keep = odd[inv.ravel()]
+    oe = edges[keep]
+    nxt: dict[int, list[int]] = {}
+    for a, b in oe:
+        nxt.setdefault(int(a), []).append(int(b))
+    caps = []
+    used: set[tuple[int, int]] = set()
+    for a0, b0 in oe:
+        if (int(a0), int(b0)) in used:
+            continue
+        loop = [int(a0)]
+        a, b = int(a0), int(b0)
+        while (a, b) not in used:
+            used.add((a, b))
+            loop.append(b)
+            cands = [c for c in nxt.get(b, []) if (b, c) not in used]
+            if not cands:
+                break
+            a, b = b, cands[0]
+        if len(loop) < 4 or loop[-1] != loop[0]:
+            continue
+        ring = pts[loop[:-1]]
+        c = ring.mean(axis=0)
+        # reversed, so the cap faces the other way to the walls it closes
+        for i in range(len(ring)):
+            caps.append([c, ring[(i + 1) % len(ring)], ring[i]])
+    if not caps:
+        return t
+    return np.concatenate([t, np.asarray(caps, float)])
+

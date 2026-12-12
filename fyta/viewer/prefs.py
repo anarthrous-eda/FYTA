@@ -22,10 +22,15 @@ _TABLE_EXPORT_PLAIN_QS_KEY = "ui/table_export_plain_numbers"
 _TABLE_EXPORT_EXCEL_QS_KEY = "ui/table_export_excel_text"
 _SHOW_RELIEF_AXIS_QS_KEY = "ui/show_relief_axis"
 _SHOW_BOARD_ORIGIN_QS_KEY = "ui/show_board_origin"
+_SHOW_SCALE_BAR_QS_KEY = "ui/show_scale_bar"
 _ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
+_MODEL_COLOURS_QS_KEY = "ui/model_colours"
 _RECENT_QS_KEY = "files/recent_designs"
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 _FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
+_HELP_TIPS_QS_KEY = "ui/help_tips"
+_HIDDEN_TIPS_QS_KEY = "ui/hidden_tips"
+_SIDEBAR_COLLAPSED_QS_PREFIX = "ui/sidebar_collapsed/"
 RECENT_MAX = 10
 
 log = logging.getLogger(__name__)
@@ -134,6 +139,16 @@ def save_show_relief_axis(enabled: bool) -> None:
     _save(_SHOW_RELIEF_AXIS_QS_KEY, bool(enabled))
 
 
+def load_sidebar_section_collapsed(key: str) -> bool:
+    """Whether the sidebar section *key* (``layers``, ``features``,
+    ``models``) is collapsed. Default: expanded."""
+    return _load_bool(_SIDEBAR_COLLAPSED_QS_PREFIX + key, False)
+
+
+def save_sidebar_section_collapsed(key: str, collapsed: bool) -> None:
+    _save(_SIDEBAR_COLLAPSED_QS_PREFIX + key, bool(collapsed))
+
+
 def load_show_board_origin() -> bool:
     """Whether the board view marks the board origin (0 mm, 0 mm), as
     FYPA's ``load_show_board_origin``. Default: no."""
@@ -142,6 +157,15 @@ def load_show_board_origin() -> bool:
 
 def save_show_board_origin(enabled: bool) -> None:
     _save(_SHOW_BOARD_ORIGIN_QS_KEY, bool(enabled))
+
+
+def load_show_scale_bar() -> bool:
+    """Whether the 2D board view shows its scale bar. Default: yes."""
+    return _load_bool(_SHOW_SCALE_BAR_QS_KEY, True)
+
+
+def save_show_scale_bar(enabled: bool) -> None:
+    _save(_SHOW_SCALE_BAR_QS_KEY, bool(enabled))
 
 
 def load_orthographic_3d() -> bool:
@@ -154,6 +178,16 @@ def save_orthographic_3d(enabled: bool) -> None:
     _save(_ORTHOGRAPHIC_3D_QS_KEY, bool(enabled))
 
 
+def load_model_colours() -> bool:
+    """Whether the 3D view draws the parts' STEP models in their own
+    colours rather than plain grey. Default: yes."""
+    return _load_bool(_MODEL_COLOURS_QS_KEY, True)
+
+
+def save_model_colours(enabled: bool) -> None:
+    _save(_MODEL_COLOURS_QS_KEY, bool(enabled))
+
+
 def load_show_setup_chooser() -> bool:
     """Whether the setup chooser (fyta.viewer.setup_chooser) opens when a
     design loads with no part powers, as FYPA's. Default: yes."""
@@ -164,6 +198,35 @@ def save_show_setup_chooser(enabled: bool) -> None:
     _save(_SETUP_CHOOSER_QS_KEY, bool(enabled))
 
 
+def load_help_tips() -> bool:
+    """Whether help tips (fyta.viewer.help_tips) show. Default: yes."""
+    return _load_bool(_HELP_TIPS_QS_KEY, True)
+
+
+def save_help_tips(enabled: bool) -> None:
+    _save(_HELP_TIPS_QS_KEY, bool(enabled))
+
+
+def load_hidden_tips() -> list[str]:
+    """The keys of the help tips hidden with "Don't show again", oldest
+    first. Keys this version does not know are kept: a newer one may."""
+    import json
+    try:
+        raw = _settings().value(_HIDDEN_TIPS_QS_KEY, None)
+        if raw is not None:
+            val = json.loads(str(raw))
+            if isinstance(val, list):
+                return list(dict.fromkeys(str(k) for k in val if str(k).strip()))
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the hidden tips (%s); none hidden.", e)
+    return []
+
+
+def save_hidden_tips(keys) -> None:
+    import json
+    _save(_HIDDEN_TIPS_QS_KEY, json.dumps(list(dict.fromkeys(str(k) for k in keys))))
+
+
 def load_find_zoom() -> bool:
     """Whether Find (fyta.viewer.find_bar) zooms to the part it finds.
     Default: yes."""
@@ -172,6 +235,40 @@ def load_find_zoom() -> bool:
 
 def save_find_zoom(enabled: bool) -> None:
     _save(_FIND_ZOOM_QS_KEY, bool(enabled))
+
+
+# --- snap grid -------------------------------------------------------------------
+#
+# The editor's grid for drawing on the board by hand (fyta.viewer.snap_grid):
+# whether it snaps, and its spacing, always in mm whatever units are shown.
+
+_SNAP_GRID_QS_KEY = "editor/snap_grid"
+_GRID_PITCH_QS_KEY = "editor/grid_pitch_mm"
+
+
+def load_snap_grid() -> bool:
+    """Whether drawing in editor mode snaps to the grid. Default: yes."""
+    return _load_bool(_SNAP_GRID_QS_KEY, True)
+
+
+def save_snap_grid(enabled: bool) -> None:
+    _save(_SNAP_GRID_QS_KEY, bool(enabled))
+
+
+def load_grid_pitch_mm() -> float:
+    """The snap grid's spacing in mm. Default 1 mm; a saved value out of
+    range (fyta.viewer.snap_grid's limits) reads as the default."""
+    from fyta.viewer.snap_grid import DEFAULT_PITCH_MM, valid_pitch
+    try:
+        val = float(_settings().value(_GRID_PITCH_QS_KEY, DEFAULT_PITCH_MM))
+    except Exception as e:  # noqa: BLE001 - a bad setting must not stop the app
+        log.debug("Could not read the grid spacing (%s); using the default.", e)
+        return DEFAULT_PITCH_MM
+    return val if valid_pitch(val) else DEFAULT_PITCH_MM
+
+
+def save_grid_pitch_mm(pitch_mm: float) -> None:
+    _save(_GRID_PITCH_QS_KEY, float(pitch_mm))
 
 
 # --- units ---------------------------------------------------------------------

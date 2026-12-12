@@ -51,7 +51,7 @@ def _ro(text: str) -> QTableWidgetItem:
 
 class ChecklistTab(QWidget):
     #: Open the named tab (a gap's "Fix on").
-    goTo = Signal(str)
+    goTo = Signal(str, str)
     #: A gap was dismissed or restored (the window saves the project).
     dismissedChanged = Signal()
     #: The list was rebuilt: the number of open high and medium items.
@@ -163,7 +163,8 @@ class ChecklistTab(QWidget):
             t.setItem(i, 2, _ro(", ".join(rd.ANALYSIS_LABEL[a] for a in g.affects)))
             go = QPushButton(f"Open {g.tab}")
             go.setToolTip(g.action)
-            go.clicked.connect(lambda _c=False, tab=g.tab: self.goTo.emit(tab))
+            go.clicked.connect(lambda _c=False, tab=g.tab, page=g.page:
+                               self.goTo.emit(tab, page))
             t.setCellWidget(i, 3, go)
             dis = QPushButton("Restore" if g.dismissed else "Dismiss")
             dis.setToolTip("Put this item back on the list" if g.dismissed else

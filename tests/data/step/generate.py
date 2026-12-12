@@ -17,6 +17,9 @@ straight edges (LINE), planes (PLANE), one CLOSED_SHELL per solid.
 - box_inch.step: a 1 x 0.5 x 0.25 inch box at the origin, in INCH units.
 - cylinder_r2_h1.step: a radius 2 mm cylinder on the Z axis, z 0..1 (curved
   faces, so the tessellation tolerances matter).
+- box_coloured.step: box_10x6x2's box styled as a CAD tool colours a model:
+  the solid red (0.8, 0.1, 0.1) and its top face blue (0.1, 0.2, 0.9) over
+  that.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ HERE = Path(__file__).resolve().parent
 class _Writer:
     def __init__(self) -> None:
         self.lines: list[str] = []
+        #: The ADVANCED_FACE ids of the last solid written, in its face order.
+        self.last_faces: list[int] = []
 
     def add(self, text: str) -> int:
         self.lines.append(text)
@@ -92,7 +97,37 @@ def _solid(w: _Writer, verts, faces, name: str) -> int:
         plane = w.add(f"PLANE('',#{w.axis(p0, normal, _unit(_sub(p1, p0)))})")
         face_ids.append(w.add(f"ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))
     shell = w.add("CLOSED_SHELL('',({}))".format(",".join(f"#{f}" for f in face_ids)))
+    w.last_faces = face_ids
     return w.add(f"MANIFOLD_SOLID_BREP('{name}',#{shell})")
+
+
+def _styled(w: _Writer, item: int, rgb: tuple[float, float, float]) -> int:
+    """A STYLED_ITEM giving *item* (a solid or a face) a surface colour."""
+    col = w.add(f"COLOUR_RGB('',{_f(rgb[0])},{_f(rgb[1])},{_f(rgb[2])})")
+    fill_col = w.add(f"FILL_AREA_STYLE_COLOUR('',#{col})")
+    fill = w.add(f"FILL_AREA_STYLE('',(#{fill_col}))")
+    area = w.add(f"SURFACE_STYLE_FILL_AREA(#{fill})")
+    side = w.add(f"SURFACE_SIDE_STYLE('',(#{area}))")
+    usage = w.add(f"SURFACE_STYLE_USAGE(.BOTH.,#{side})")
+    psa = w.add(f"PRESENTATION_STYLE_ASSIGNMENT((#{usage}))")
+    return w.add(f"STYLED_ITEM('color',(#{psa}),#{item})")
+
+
+def _coloured_box_file(name: str) -> str:
+    """box_10x6x2's box, the solid red and its top face blue."""
+    w = _Writer()
+    pctx, pdctx = _header(w)
+    _pd, pds = _product(w, name, pctx, pdctx)
+    ctx = _context(w, inch=False)
+    origin = w.axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    solid = _solid(w, *_box(5.0, 3.0, 1.0, 15.0, 9.0, 3.0), f"{name}_0")
+    top = w.last_faces[1]                      # _prism's faces: bottom, top, sides
+    rep = w.add(f"ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',(#{solid},#{origin}),#{ctx})")
+    w.add(f"SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})")
+    styles = [_styled(w, solid, (0.8, 0.1, 0.1)), _styled(w, top, (0.1, 0.2, 0.9))]
+    w.add("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{})".format(
+        ",".join(f"#{i}" for i in styles), ctx))
+    return _wrap(name, w)
 
 
 def _prism(outline, z0: float, z1: float):
@@ -274,6 +309,7 @@ def main() -> None:
         "assembly_two_boxes.step": _assembly_file("assembly_two_boxes"),
         "box_inch.step": _part_file("box_inch", [_box(0.0, 0.0, 0.0, 1.0, 0.5, 0.25)], inch=True),
         "cylinder_r2_h1.step": _cylinder_file("cylinder_r2_h1", 2.0, 0.0, 1.0),
+        "box_coloured.step": _coloured_box_file("box_coloured"),
     }
     for fname, text in files.items():
         (HERE / fname).write_text(text, encoding="ascii", newline="\n")

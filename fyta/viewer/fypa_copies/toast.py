@@ -1,8 +1,8 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/toast.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/toast.py at commit 9a991e6.
-# Changes: import paths, and swiping a card off to the right. AGPL-3.0-or-later;
-# see NOTICE.
+# Changes: import paths, swiping a card off to the right, and help tip cards
+# (ToastBar.tip). AGPL-3.0-or-later; see NOTICE.
 """Toast notifications for the main window, in place of a status bar.
 
 A ``QStatusBar`` keeps its strip along the bottom of the window once it has
@@ -15,15 +15,22 @@ clicked, or when it is swiped off to the right, and takes no room in the layout.
 Cards stack upward from that corner: the status message keeps the bottom slot
 (a new one replaces it, as on a status bar) and :meth:`ToastBar.notify` adds
 further cards above it.
+
+:meth:`ToastBar.tip` adds a help tip: a card of the same width under a TIP
+strip, with "Don't show again", "Hide all tips" and "Got it". What hiding
+means is the caller's (fyta.viewer.help_tips); the card only turns into
+"Tip hidden. Undo" for a few seconds, so a tip hidden by mistake comes back
+with one click.
 """
 from __future__ import annotations
 
 import html
 
 from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QEvent, QObject, QPoint,
-                            Qt, QTimer, QVariantAnimation)
+                            QPointF, QRectF, Qt, QTimer, QVariantAnimation)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                               QToolButton, QWidget)
+                               QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
@@ -33,43 +40,58 @@ _EDGE_GAP_PX = 14      # gap to the right and bottom edges of the anchor
 _STACK_GAP_PX = 8      # gap between stacked cards
 _CLOSE_PX = 22
 _STRIPE_PX = 4         # the stripe down a card's left edge
+_MARGIN_L, _MARGIN_R, _MARGIN_V = 12, 6, 8   # a card's contents margins
+_SPACING_PX = 8        # between a card's text and its x
 _SWIPE_FRACTION = 0.35  # dragged this share of its width, a card is swiped off
 _SWIPE_MIN_PX = 60      # ... or at least this far, for a narrow card
 _FLICK_PX_PER_MS = 0.8  # let go moving right this fast, it goes regardless
 _SLIDE_MS = 160         # the slide off, or back home, after letting go
 _RESUME_MIN_MS = 1500   # a timeout paused by a drag gets at least this back
+TIP_TIMEOUT_MS = 20000  # a help tip's time on screen (paused under the mouse)
+UNDO_TIMEOUT_MS = 6000  # "Tip hidden. Undo", before it goes
+TIP_HIDDEN_TEXT = "Tip hidden."
 
 
-class _Toast(QFrame):
-    """One card: wrapped text and a × button.
+def text_width(fm: QFontMetrics, text: str) -> int:
+    """The width a card gives *text*: its own, for a short message; at
+    most :data:`_TEXT_WIDTH_PX`, past which it wraps."""
+    return max(40, min(fm.horizontalAdvance(text) + 4, _TEXT_WIDTH_PX))
 
-    The card can be dragged to the right. Let go far enough (or flicked),
-    it slides off and closes; otherwise it slides back. Its timeout is
-    paused while it is held."""
+
+def card_width(fm: QFontMetrics, text: str) -> int:
+    """The width of a status card showing *text*: its text, the margins, the
+    x and the borders (the stripe on the left, 1 px on the right). A tip
+    card is made this wide too, so every card in the stack lines up."""
+    return (_STRIPE_PX + _MARGIN_L + text_width(fm, text) + _SPACING_PX + _CLOSE_PX
+            + _MARGIN_R + 1)
+
+
+def _close_button(parent: QWidget, on_click) -> QToolButton:
+    close = QToolButton(parent)
+    close.setText("✕")
+    close.setToolTip("Dismiss")
+    close.setCursor(Qt.CursorShape.PointingHandCursor)
+    close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    close.setFixedSize(_CLOSE_PX, _CLOSE_PX)
+    close.clicked.connect(on_click)
+    return close
+
+
+class _SwipeCard(QFrame):
+    """A card that closes after its timeout, and can be dragged to the
+    right. Let go far enough (or flicked), it slides off and closes;
+    otherwise it slides back. Its timeout is paused while it is held."""
+
+    #: Pause the timeout while the mouse is over the card (help tips: a
+    #: tip is read, and its buttons are aimed at).
+    pause_on_hover = False
 
     def __init__(self, window, on_close) -> None:
         super().__init__(window)
-        self.setObjectName("fypaToast")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(12, 8, 6, 8)
-        row.setSpacing(8)
-        self.label = QLabel(self)
-        self.label.setTextFormat(Qt.TextFormat.PlainText)
-        self.label.setWordWrap(True)
-        self.label.linkActivated.connect(self._on_link_clicked)
-        self.label.installEventFilter(self)
-        self._on_link = None
         self._on_close = on_close
-        row.addWidget(self.label, 1)
-        close = QToolButton(self)
-        close.setText("✕")
-        close.setToolTip("Dismiss")
-        close.setCursor(Qt.CursorShape.PointingHandCursor)
-        close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        close.setFixedSize(_CLOSE_PX, _CLOSE_PX)
-        close.clicked.connect(lambda: on_close(self))
-        row.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._drag_sources: tuple[QWidget, ...] = ()
+        self._hover_ms = -1                # timeout left when the mouse came in
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(lambda: on_close(self))
@@ -130,11 +152,23 @@ class _Toast(QFrame):
         right = parent.width() if parent is not None else self.home.x()
         return max(right - self.home.x(), self.width()) + 1
 
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.pause_on_hover and self.timer.isActive():
+            self._hover_ms = self.timer.remainingTime()
+            self.timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._hover_ms >= 0 and self._press_x is None:
+            self.timer.start(max(self._hover_ms, _RESUME_MIN_MS))
+        self._hover_ms = -1
+        super().leaveEvent(event)
+
     def eventFilter(self, obj, event):  # noqa: N802 (Qt override)
         # A label showing a link takes the press itself, so the drag is
         # followed from here too. The press and an undragged release still
         # reach the label, so its link stays clickable.
-        if obj is self.label:
+        if obj in self._drag_sources:
             kind = event.type()
             if kind == QEvent.Type.MouseButtonPress:
                 if event.button() == Qt.MouseButton.LeftButton:
@@ -182,7 +216,8 @@ class _Toast(QFrame):
         self._last_t.start()
         self._speed = 0.0
         self._paused_ms = self.timer.remainingTime() if self.timer.isActive() \
-            else -1
+            else self._hover_ms
+        self._hover_ms = -1
         self.timer.stop()
 
     def _drag(self, event) -> None:
@@ -213,8 +248,38 @@ class _Toast(QFrame):
             if self.dx > 0:
                 self._slide_to(0)
             if self._paused_ms >= 0:
-                self.timer.start(max(self._paused_ms, _RESUME_MIN_MS))
+                self._start_timer(max(self._paused_ms, _RESUME_MIN_MS))
         self._paused_ms = -1
+
+    def _start_timer(self, ms: int) -> None:
+        """Start the timeout, or keep it for when the mouse leaves if the
+        card pauses under the mouse and it is there."""
+        if self.pause_on_hover and self.underMouse():
+            self._hover_ms = int(ms)
+            self.timer.stop()
+        else:
+            self.timer.start(int(ms))
+
+
+class _Toast(_SwipeCard):
+    """One status card: wrapped text and a × button."""
+
+    def __init__(self, window, on_close) -> None:
+        super().__init__(window, on_close)
+        self.setObjectName("fypaToast")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(_MARGIN_L, _MARGIN_V, _MARGIN_R, _MARGIN_V)
+        row.setSpacing(_SPACING_PX)
+        self.label = QLabel(self)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setWordWrap(True)
+        self.label.linkActivated.connect(self._on_link_clicked)
+        self.label.installEventFilter(self)
+        self._drag_sources = (self.label,)
+        self._on_link = None
+        row.addWidget(self.label, 1)
+        row.addWidget(_close_button(self, lambda: on_close(self)), 0,
+                      Qt.AlignmentFlag.AlignTop)
 
     def _on_link_clicked(self, _href: str) -> None:
         on_link = self._on_link
@@ -253,13 +318,216 @@ class _Toast(QFrame):
             self.label.setTextFormat(Qt.TextFormat.PlainText)
             self.label.setText(text)
         # A short message keeps its own width; a long one wraps into a card.
-        text_w = self.label.fontMetrics().horizontalAdvance(text) + 4
-        self.label.setFixedWidth(max(40, min(text_w, _TEXT_WIDTH_PX)))
+        self.label.setFixedWidth(text_width(self.label.fontMetrics(), text))
         self.adjustSize()
         if timeout_ms and timeout_ms > 0:
             self.timer.start(int(timeout_ms))
         else:
             self.timer.stop()
+
+
+class _BulbIcon(QWidget):
+    """A small light bulb, in line strokes, for a tip card's strip."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.colour = QColor("#f6c453")
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(self.colour, 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        bulb = QRectF(2.8, 1.4, 8.4, 8.4)
+        path = QPainterPath()
+        path.arcMoveTo(bulb, -55)
+        path.arcTo(bulb, -55, 290)
+        p.drawPath(path)
+        p.drawLine(QPointF(4.6, 9.0), QPointF(5.2, 11.0))
+        p.drawLine(QPointF(9.4, 9.0), QPointF(8.8, 11.0))
+        p.drawLine(QPointF(5.2, 11.0), QPointF(8.8, 11.0))
+        p.drawLine(QPointF(5.7, 13.0), QPointF(8.3, 13.0))
+        p.end()
+
+
+class _TipCard(_SwipeCard):
+    """A help tip: a TIP strip with an x, the tip's text, and "Don't show
+    again", "Hide all tips" and "Got it". "Don't show again" turns the card
+    into "Tip hidden. Undo" until its own timeout.
+
+    It is as wide as a status card with the same text (:func:`card_width`),
+    or as its buttons need if that is wider. Its timeout waits while the
+    mouse is over it."""
+
+    pause_on_hover = True
+
+    def __init__(self, window, on_close, key: str) -> None:
+        super().__init__(window, on_close)
+        self.setObjectName("fytaTip")
+        self.key = key
+        self.hidden = False             # showing "Tip hidden. Undo"
+        self.on_hide = None             # "Don't show again"
+        self.on_undo = None             # "Undo"
+        self.on_hide_all = None         # "Hide all tips": returns True when done
+        self.relayout = None            # the bar re-stacks its cards
+        self._timeout_ms = TIP_TIMEOUT_MS
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.head = QWidget(self)
+        self.head.setObjectName("fytaTipHead")
+        self.head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        hrow = QHBoxLayout(self.head)
+        hrow.setContentsMargins(_MARGIN_L, 2, _MARGIN_R - 1, 2)
+        hrow.setSpacing(6)
+        self.bulb = _BulbIcon(self.head)
+        hrow.addWidget(self.bulb)
+        title = QLabel("TIP", self.head)
+        title.setObjectName("tipTitle")
+        f = QFont(title.font())
+        f.setBold(True)
+        f.setPointSizeF(max(6.0, f.pointSizeF() * 0.85))
+        f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 110)
+        title.setFont(f)
+        hrow.addWidget(title)
+        hrow.addStretch(1)
+        hrow.addWidget(_close_button(self.head, lambda: self._on_close(self)))
+        outer.addWidget(self.head)
+
+        self.tip_part = QWidget(self)
+        tcol = QVBoxLayout(self.tip_part)
+        tcol.setContentsMargins(_MARGIN_L, 8, _MARGIN_L, 0)
+        tcol.setSpacing(6)
+        self.body = QLabel(self.tip_part)
+        self.body.setObjectName("tipBody")
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        self.body.setWordWrap(True)
+        tcol.addWidget(self.body)
+        self.actions = QWidget(self.tip_part)
+        arow = QHBoxLayout(self.actions)
+        arow.setContentsMargins(0, 0, 0, _MARGIN_V)
+        arow.setSpacing(6)
+        arow.addStretch(1)
+        self.hide_btn = self._button("Don't show again", self._on_hide_clicked,
+                                     "Hide this tip from now on (Settings > Help "
+                                     "tips shows it again)")
+        self.hide_all_btn = self._button("Hide all tips", self._on_hide_all_clicked,
+                                         "Turn off every help tip")
+        self.got_btn = self._button("Got it", lambda: self._on_close(self))
+        self.got_btn.setObjectName("tipGotIt")
+        for b in (self.hide_btn, self.hide_all_btn, self.got_btn):
+            arow.addWidget(b)
+        tcol.addWidget(self.actions)
+        outer.addWidget(self.tip_part)
+
+        self.undo_part = QWidget(self)
+        urow = QHBoxLayout(self.undo_part)
+        urow.setContentsMargins(_MARGIN_L, _MARGIN_V - 2, _MARGIN_R - 1, _MARGIN_V - 2)
+        urow.setSpacing(_SPACING_PX)
+        self.undo_label = QLabel(TIP_HIDDEN_TEXT, self.undo_part)
+        urow.addWidget(self.undo_label, 1)
+        self.undo_btn = self._button("Undo", self._on_undo_clicked, "Show this tip again")
+        self.undo_btn.setObjectName("tipUndo")
+        urow.addWidget(self.undo_btn)
+        urow.addWidget(_close_button(self.undo_part, lambda: self._on_close(self)))
+        outer.addWidget(self.undo_part)
+        self.undo_part.hide()
+
+        themed_style(self, lambda t: (
+            f"QFrame#fytaTip {{ background: {t['toast_bg']}; "
+            f"border: 1px solid {t['toast_border']}; border-radius: 6px; }}"
+            f"QWidget#fytaTipHead {{ background: {t['tip_head']}; border: none; "
+            "border-top-left-radius: 5px; border-top-right-radius: 5px; }"
+            f"QFrame#fytaTip QLabel {{ color: {t['toast_fg']}; "
+            "background: transparent; border: none; }"
+            f"QFrame#fytaTip QLabel#tipTitle {{ color: {t['tip_accent']}; }}"
+            "QFrame#fytaTip QToolButton { background: transparent; "
+            f"border: none; border-radius: 4px; color: {t['toast_close']}; }}"
+            "QFrame#fytaTip QToolButton:hover { "
+            f"background: {t['toast_hover']}; color: {t['toast_fg']}; }}"
+            f"QFrame#fytaTip QPushButton {{ background: transparent; color: {t['tip_btn_fg']}; "
+            f"border: 1px solid {t['tip_btn_border']}; border-radius: 4px; "
+            "padding: 2px 9px; min-width: 0; }"
+            f"QFrame#fytaTip QPushButton:hover {{ background: {t['toast_hover']}; }}"
+            f"QFrame#fytaTip QPushButton#tipGotIt {{ background: {t['tip_accent']}; "
+            f"color: {t['tip_accent_fg']}; border-color: {t['tip_accent']}; "
+            "font-weight: 600; }"
+            f"QFrame#fytaTip QPushButton#tipGotIt:hover {{ border-color: {t['toast_fg']}; }}"
+            f"QFrame#fytaTip QPushButton#tipUndo {{ border: none; color: {t['tip_accent']}; "
+            "font-weight: 600; text-decoration: underline; padding: 2px 4px; }"
+        ))
+        self.bulb.colour = QColor(_T()["tip_accent"])
+
+    def _button(self, text: str, on_click, tip: str = "") -> QPushButton:
+        b = QPushButton(text, self)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if tip:
+            b.setToolTip(tip)
+        b.clicked.connect(on_click)
+        return b
+
+    # --- the two faces ----------------------------------------------------------------
+
+    def set_tip(self, text: str, timeout_ms: int = TIP_TIMEOUT_MS) -> None:
+        self.reset_swipe()
+        self._timeout_ms = int(timeout_ms)
+        self.body.setText(text)
+        self._show_tip()
+
+    def _show_tip(self) -> None:
+        self.ensurePolished()           # the buttons' size is the stylesheet's
+        self.hidden = False
+        self.undo_part.hide()
+        self.head.show()
+        self.tip_part.show()
+        w = max(card_width(self.body.fontMetrics(), self.body.text()),
+                self.actions.sizeHint().width() + 2 * _MARGIN_L + 2)
+        self.body.setFixedWidth(w - 2 * _MARGIN_L - 2)
+        self._fit(w)
+        if self._timeout_ms > 0:
+            self._start_timer(self._timeout_ms)
+        else:
+            self.timer.stop()
+
+    def _show_hidden(self) -> None:
+        self.hidden = True
+        self.head.hide()
+        self.tip_part.hide()
+        self.undo_part.show()
+        w = max(card_width(self.undo_label.fontMetrics(), f"{TIP_HIDDEN_TEXT} Undo"),
+                self.undo_part.sizeHint().width() + 2)
+        self._fit(w)
+        self._start_timer(UNDO_TIMEOUT_MS)
+
+    def _fit(self, width: int) -> None:
+        self.setFixedWidth(width)
+        lay = self.layout()
+        lay.invalidate()
+        lay.activate()
+        self.setFixedHeight(lay.totalHeightForWidth(width) if lay.hasHeightForWidth()
+                            else lay.totalSizeHint().height())
+        if self.relayout is not None:
+            self.relayout()
+
+    # --- buttons ----------------------------------------------------------------------
+
+    def _on_hide_clicked(self) -> None:
+        self._show_hidden()
+        if self.on_hide is not None:
+            self.on_hide()
+
+    def _on_undo_clicked(self) -> None:
+        self._show_tip()
+        if self.on_undo is not None:
+            self.on_undo()
+
+    def _on_hide_all_clicked(self) -> None:
+        if self.on_hide_all is not None:
+            self.on_hide_all()
 
 
 class ToastBar(QObject):
@@ -311,6 +579,44 @@ class ToastBar(QObject):
         toast.set_message(text, timeout_ms, link=link, on_link=on_link)
         toast.show()
         self._place()
+
+    # --- help tips ----------------------------------------------------------
+
+    def tip(self, key: str, text: str, timeout_ms: int = TIP_TIMEOUT_MS, *,
+            on_hide=None, on_undo=None, on_hide_all=None) -> _TipCard:
+        """Show the help tip *key* on a card of its own, at the top of the
+        stack; a tip already showing under that key is moved there and
+        shown afresh. ``on_hide``: "Don't show again" (the card then offers
+        Undo, which calls ``on_undo``). ``on_hide_all``: "Hide all tips";
+        it returns True when tips were turned off, and every tip card
+        closes."""
+        card = next((c for c in self._extra
+                     if isinstance(c, _TipCard) and c.key == key), None)
+        if card is None:
+            card = _TipCard(self._window, self._close, key)
+        else:
+            self._extra.remove(card)
+        self._extra.append(card)
+        card.on_hide = on_hide
+        card.on_undo = on_undo
+
+        def hide_all() -> None:
+            if on_hide_all is None or on_hide_all():
+                self.close_tips()
+        card.on_hide_all = hide_all
+        card.relayout = self._place
+        card.set_tip(text, timeout_ms)
+        card.show()
+        self._place()
+        return card
+
+    def tips(self) -> list[_TipCard]:
+        """The tip cards showing, oldest first."""
+        return [c for c in self._extra if isinstance(c, _TipCard) and c.isVisible()]
+
+    def close_tips(self) -> None:
+        for card in self.tips():
+            self._close(card)
 
     # --- internals ----------------------------------------------------------
 

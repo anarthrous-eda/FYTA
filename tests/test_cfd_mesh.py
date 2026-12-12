@@ -157,13 +157,14 @@ def test_solids_outside_the_region_are_left_out():
 def test_a_heatsinks_fins_are_resolved():
     import shapely
 
-    from fyta.cfd.geometry import board_solids, closed
+    from fyta.cfd.geometry import board_solids, capped, closed
     from fyta.heatsinks import KIND_PIN, KIND_PLATE, Heatsink, place_sink
     for kind, rel in ((KIND_PLATE, 1e-9), (KIND_PIN, 0.03)):
         hs = Heatsink(kind=kind, length_mm=20, width_mm=20, height_mm=10, base_mm=2,
                       fin_count=6, fin_thickness_mm=1.0, pins_x=4, pins_y=4)
         sp = place_sink(hs, "U1", 50, 30, 0.0, False, 2.0)
-        tri = np.asarray(sp.triangles, float).reshape(-1, 3, 3)
+        # a pin stands on the base uncapped (main's sinks): capped, it closes
+        tri = capped(np.asarray(sp.triangles, float).reshape(-1, 3, 3))
         assert closed(tri)
         sol = board_solids(shapely.box(0, 0, 100, 60), 1.6, {}, {"U1": sp})
         assert sol[-1].tris is not None

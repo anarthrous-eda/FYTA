@@ -55,6 +55,16 @@ How it loses heat to the air (:func:`sink_conductance`), by its ``kind``:
   (Churchill-Chu, eq. 9.26); pins lying horizontal (a vertical board) as
   horizontal cylinders (Churchill-Chu, eq. 9.34).
 
+* **elliptical pin fin** (:data:`KIND_ELLIPTIC`) and **cross-cut fin**
+  (:data:`KIND_CROSSCUT`), as the heatsink generator makes them, are
+  *approximated* until a published correlation for each is in
+  (:data:`APPROXIMATED` says how; the Checklist flags them). Elliptical pins:
+  the round-pin model with the diameter of a circle of the same perimeter,
+  the air squeezed past their width across the flow when ducted, and each
+  pin's fin efficiency from its true perimeter and section. Cross-cut fins:
+  the plate-fin channel model over the whole length, on the fin area left
+  after the cuts (with the cut ends) and the base the cuts uncover.
+
 Fins lose heat along their height: fin efficiency ``tanh(m Lc) / (m Lc)``
 with ``m = sqrt(h P / (k Ac))`` and the corrected length for a convecting tip
 (Incropera eq. 3.89 / 3.92: plate ``Lc = H + t / 2``, pin ``Lc = H + D / 4``),
@@ -95,6 +105,13 @@ in the viewer's browser); it links to the makers' STEP models and does not
 hold them. :func:`from_step` reads a sink's size, base and fins from its STEP
 model; :func:`fit_step` turns and moves a maker's model to sit as the sink
 does, for drawing.
+
+**The user's own sinks.** What the heatsink generator makes, and rated
+sinks entered from a data sheet, can be kept in the user's own library
+(:func:`save_user`, a JSON file outside the project: :func:`user_library_path`),
+listed beside FYTA's under their maker's name (:data:`CUSTOM_MAKER` when the
+user made the sink). A generated sink's θSA in the browser is computed, not
+rated.
 """
 from __future__ import annotations
 
@@ -117,7 +134,23 @@ from fyta.thermal.convection import (
 KIND_RATED = "rated"
 KIND_PLATE = "plate fin"
 KIND_PIN = "pin fin"
-KINDS = (KIND_RATED, KIND_PLATE, KIND_PIN)
+KIND_ELLIPTIC = "elliptical pin fin"
+KIND_CROSSCUT = "cross-cut fin"
+KINDS = (KIND_RATED, KIND_PLATE, KIND_PIN, KIND_ELLIPTIC, KIND_CROSSCUT)
+#: The kinds whose θSA FYTA computes from their shape.
+COMPUTED_KINDS = (KIND_PLATE, KIND_PIN, KIND_ELLIPTIC, KIND_CROSSCUT)
+#: Kinds modelled by an approximation until a published correlation for
+#: them is in: kind -> how, in words.
+APPROXIMATED = {
+    KIND_ELLIPTIC: "elliptical pins taken as round pins of the same perimeter (no "
+                   "elliptical-pin correlation in FYTA yet)",
+    KIND_CROSSCUT: "cross-cut fins taken as plate fins the whole length, on the fin area "
+                   "left after the cuts (no cross-cut correlation in FYTA yet)",
+}
+#: The library style each computed kind is listed under (as the makers'
+#: entries name theirs).
+STYLE_OF_KIND = {KIND_PLATE: "plate fin", KIND_PIN: "pin fin", KIND_ELLIPTIC: "elliptical fin",
+                 KIND_CROSSCUT: "cross-cut fin"}
 #: A scenario's marker for "no heatsink on this part".
 KIND_NONE = "none"
 MOUNT_CASE = "case"
@@ -150,9 +183,16 @@ class Heatsink:
     base_mm: float = 2.0
     fin_count: int = 8
     fin_thickness_mm: float = 1.0
+    #: A round pin's diameter; an elliptical pin's axis along x (the sink's
+    #: length, the way the air is meant to go).
     pin_diameter_mm: float = 1.5
     pins_x: int = 6
     pins_y: int = 6
+    #: An elliptical pin's axis along y (across).
+    pin_minor_mm: float = 1.0
+    #: Cross-cut fins: how many cuts across the fins, and how wide each is.
+    cuts: int = 0
+    cut_mm: float = 1.0
     rotation_deg: float = 0.0
     offset_mm: list[float] = field(default_factory=list)
     material: str = DEFAULT_MATERIAL
@@ -185,6 +225,12 @@ class Heatsink:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        # Fields only one kind uses are kept only for that kind.
+        if self.kind != KIND_ELLIPTIC:
+            d.pop("pin_minor_mm")
+        if self.kind != KIND_CROSSCUT:
+            d.pop("cuts")
+            d.pop("cut_mm")
         return {k: v for k, v in d.items() if v not in (None, [], "")}
 
     @classmethod
@@ -241,6 +287,17 @@ class Heatsink:
             what = (f"plate fin, {self.fin_count} fins "
                     f"{du.fmt_g(self.fin_thickness_mm, du.LENGTH_BIG)}, "
                     f"base {du.fmt_g(self.base_mm, du.LENGTH_BIG)}")
+        elif self.kind == KIND_CROSSCUT:
+            what = (f"cross-cut fin, {self.fin_count} fins "
+                    f"{du.fmt_g(self.fin_thickness_mm, du.LENGTH_BIG)} cut "
+                    f"{self.cuts} time{'s' if self.cuts != 1 else ''} "
+                    f"{du.fmt_g(self.cut_mm, du.LENGTH_BIG)} wide, "
+                    f"base {du.fmt_g(self.base_mm, du.LENGTH_BIG)}")
+        elif self.kind == KIND_ELLIPTIC:
+            what = (f"elliptical pin fin, {self.pins_x} x {self.pins_y} pins "
+                    f"{du.fmt_g(self.pin_diameter_mm, du.LENGTH_BIG)} x "
+                    f"{du.fmt_g(self.pin_minor_mm, du.LENGTH_BIG)}, "
+                    f"base {du.fmt_g(self.base_mm, du.LENGTH_BIG)}")
         else:
             what = (f"pin fin, {self.pins_x} x {self.pins_y} pins "
                     f"⌀{du.fmt_g(self.pin_diameter_mm, du.LENGTH_BIG)}, "
@@ -267,21 +324,41 @@ class Heatsink:
             out.append("a rated heatsink with no θSA")
         if self.length_mm <= 0 or self.width_mm <= 0:
             out.append("no base size")
-        if self.kind in (KIND_PLATE, KIND_PIN):
+        if self.kind in COMPUTED_KINDS:
             if self.fin_height_mm <= 0:
                 out.append("no fin height (overall height not above the base)")
-            if self.kind == KIND_PLATE:
+            if self.kind in (KIND_PLATE, KIND_CROSSCUT):
                 if self.fin_count < 2:
                     out.append("fewer than 2 fins")
                 elif fin_gap_mm(self) <= 0:
                     out.append("its fins fill the whole width (no gap between them)")
+                if self.fin_thickness_mm <= 0:
+                    out.append("no fin thickness")
+            if self.kind == KIND_CROSSCUT:
+                if self.cuts < 1 or self.cut_mm <= 0:
+                    out.append("no cuts across the fins (a plate-fin sink)")
+                elif self.cuts * self.cut_mm >= self.length_mm:
+                    out.append("its cuts take the whole length (nothing of the fins left)")
             if self.kind == KIND_PIN:
                 if self.pins_x < 1 or self.pins_y < 1:
                     out.append("no pins")
                 elif (self.pin_diameter_mm >= self.length_mm / self.pins_x
                       or self.pin_diameter_mm >= self.width_mm / self.pins_y):
                     out.append("its pins touch (diameter not under the pitch)")
+            if self.kind == KIND_ELLIPTIC:
+                if self.pins_x < 1 or self.pins_y < 1:
+                    out.append("no pins")
+                elif self.pin_diameter_mm <= 0 or self.pin_minor_mm <= 0:
+                    out.append("no pin size")
+                elif (self.pin_diameter_mm >= self.length_mm / self.pins_x
+                      or self.pin_minor_mm >= self.width_mm / self.pins_y):
+                    out.append("its pins touch (a pin's axis not under the pitch that way)")
         return out
+
+    @property
+    def approximated(self) -> str:
+        """How this kind is approximated, in words ("" when it is not)."""
+        return APPROXIMATED.get(self.kind, "")
 
     @property
     def tim_assumed(self) -> bool:
@@ -462,8 +539,13 @@ def _churchill_bernstein(re: float, pr: float) -> float:
                   * (1 + (re / 282000.0) ** 0.625) ** 0.8)
 
 
-def _pin_h(hs: Heatsink, dt: float, t_air_c: float, air: AirState) -> tuple[float, str]:
-    d = hs.pin_diameter_mm * 1e-3
+def _pin_h(hs: Heatsink, dt: float, t_air_c: float, air: AirState, *,
+           d_mm: float | None = None, block_mm: float | None = None) -> tuple[float, str]:
+    """*d_mm*: the diameter the correlations use (default the pin's);
+    *block_mm*: the pin's width across the flow, for the squeezed velocity
+    of a ducted sink (default the diameter)."""
+    d = (d_mm if d_mm is not None else hs.pin_diameter_mm) * 1e-3
+    block = (block_mm * 1e-3) if block_mm is not None else d
     fin_h = hs.fin_height_mm * 1e-3
     a = air_at(t_air_c + 0.5 * dt + KELVIN, air.p_ratio)
     if air.base_vertical:
@@ -481,7 +563,7 @@ def _pin_h(hs: Heatsink, dt: float, t_air_c: float, air: AirState) -> tuple[floa
     if not air.forced or air.speed_m_s <= 0:
         return h_n, f"pin fin, natural: {name_n}"
     pitch = min(hs.length_mm / max(hs.pins_x, 1), hs.width_mm / max(hs.pins_y, 1)) * 1e-3
-    v = air.speed_m_s * (pitch / max(pitch - d, 1e-6) if hs.ducted else 1.0)
+    v = air.speed_m_s * (pitch / max(pitch - block, 1e-6) if hs.ducted else 1.0)
     re = v * d / a.nu
     h_f = _churchill_bernstein(re, a.pr) * a.k / d
     return ((h_f ** 3 + h_n ** 3) ** (1 / 3),
@@ -519,12 +601,37 @@ def sink_conductance(hs: Heatsink, t_sink_c: float, t_air_c: float, t_surround_c
     length = hs.length_mm * 1e-3
     width = hs.width_mm * 1e-3
     fin_h = hs.fin_height_mm * 1e-3
-    if hs.kind == KIND_PLATE:
+    if hs.kind in (KIND_PLATE, KIND_CROSSCUT):
         h, how = _plate_h(hs, dt, t_air_c, air)
         t = hs.fin_thickness_mm * 1e-3
         eta = fin_efficiency_plate(h, k, t, fin_h)
         a_fin = hs.fin_count * 2.0 * (fin_h + t / 2.0) * length
         a_base = max(width - hs.fin_count * t, 0.0) * length
+        if hs.kind == KIND_CROSSCUT and hs.cuts >= 1:
+            cut = hs.cuts * hs.cut_mm * 1e-3
+            run = max(length - cut, 0.0)
+            # The fins' sides and tips along what is left, the cut ends, and
+            # the base the cuts uncover.
+            a_fin = hs.fin_count * (2.0 * (fin_h + t / 2.0) * run
+                                    + 2.0 * hs.cuts * t * fin_h)
+            a_base += hs.fin_count * t * cut
+            how = f"approximation: {APPROXIMATED[KIND_CROSSCUT]}; {how}"
+    elif hs.kind == KIND_ELLIPTIC:
+        from fyta.heatsink_shape import ellipse_perimeter
+        a_mm, b_mm = hs.pin_diameter_mm / 2.0, hs.pin_minor_mm / 2.0
+        per = ellipse_perimeter(a_mm, b_mm) * 1e-3
+        sec = math.pi * a_mm * b_mm * 1e-6
+        h, how = _pin_h(hs, dt, t_air_c, air, d_mm=per * 1e3 / math.pi,
+                        block_mm=hs.pin_minor_mm)
+        n = hs.pins_x * hs.pins_y
+        # A pin fin of any section: m = sqrt(h P / (k A)), Lc = H + A / P
+        # (Incropera eq. 3.89 with the corrected length).
+        lc = fin_h + sec / max(per, 1e-12)
+        ml = math.sqrt(h * per / (k * max(sec, 1e-12))) * lc
+        eta = 1.0 if ml < 1e-9 else math.tanh(ml) / ml
+        a_fin = n * per * lc
+        a_base = max(length * width - n * sec, 0.0)
+        how = f"approximation: {APPROXIMATED[KIND_ELLIPTIC]}; {how}"
     else:
         h, how = _pin_h(hs, dt, t_air_c, air)
         d = hs.pin_diameter_mm * 1e-3
@@ -554,60 +661,25 @@ def theta_sa(hs: Heatsink, *, dt_k: float = 50.0, ambient_c: float = 25.0,
 
 # --- drawing ----------------------------------------------------------------------
 
-def _box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> np.ndarray:
-    """A box's 12 triangles (36 corners, x y z)."""
-    c = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]])
-    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
-             (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
-    return c[np.array(faces).ravel()]
-
-
-def _prism(cx: float, cy: float, r: float, z0: float, z1: float, n: int = 8) -> np.ndarray:
-    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
-    xs, ys = cx + r * np.cos(ang), cy + r * np.sin(ang)
-    tri = []
-    for i in range(n):
-        j = (i + 1) % n
-        a0, b0 = (xs[i], ys[i], z0), (xs[j], ys[j], z0)
-        a1, b1 = (xs[i], ys[i], z1), (xs[j], ys[j], z1)
-        tri += [a0, b0, b1, a0, b1, a1, (cx, cy, z1), a1, b1, (cx, cy, z0), b0, a0]
-    return np.array(tri, dtype=np.float64)
-
-
-def local_triangles(hs: Heatsink) -> np.ndarray:
+def local_triangles(hs: Heatsink, segments: int = 12) -> np.ndarray:
     """The generated sink's triangles (3k, 3) in its own frame: x along the
-    fins, origin at the base's centre, z up from the base's underside."""
-    lx, ly = hs.length_mm / 2.0, hs.width_mm / 2.0
-    parts = [_box(-lx, lx, -ly, ly, 0.0, max(hs.base_mm, 0.05))]
-    top = max(hs.height_mm, hs.base_mm)
-    plate_like = hs.kind == KIND_PLATE or (hs.kind == KIND_RATED and hs.fin_count >= 2
-                                           and fin_gap_mm(hs) > 0)
-    if plate_like and hs.fin_count >= 1:
-        t = hs.fin_thickness_mm
-        pitch = (hs.width_mm - t) / max(hs.fin_count - 1, 1)
-        for i in range(hs.fin_count):
-            y0 = -ly + i * pitch
-            parts.append(_box(-lx, lx, y0, y0 + t, hs.base_mm, top))
-    elif hs.kind == KIND_PIN:
-        px, py = hs.length_mm / max(hs.pins_x, 1), hs.width_mm / max(hs.pins_y, 1)
-        for i in range(hs.pins_x):
-            for j in range(hs.pins_y):
-                parts.append(_prism(-lx + (i + 0.5) * px, -ly + (j + 0.5) * py,
-                                    hs.pin_diameter_mm / 2.0, hs.base_mm, top))
-    elif hs.kind == KIND_RATED and top > hs.base_mm:
-        # A rated sink with no fins described: a block.
-        parts.append(_box(-lx, lx, -ly, ly, hs.base_mm, top))
-    return np.concatenate(parts)
+    fins, origin at the base's centre, z up from the base's underside
+    (:mod:`fyta.heatsink_shape`; a rated sink with no fins described is a
+    block). Pins are *segments*-sided."""
+    from fyta.heatsink_shape import shape_of, triangles
+    return triangles(shape_of(hs), segments)
 
 
-__all__ = ["DEFAULT_FINISH", "DEFAULT_MATERIAL", "KINDS", "KIND_NONE", "KIND_PIN",
-           "KIND_PLATE", "KIND_RATED", "MOUNTS", "MOUNT_BOARD", "MOUNT_CASE", "AirState",
-           "Heatsink", "SinkAir", "fin_gap_mm", "interface_resistance", "local_triangles",
-           "LibraryEntry", "LibraryFilter", "StepFit", "fit_step", "from_library", "from_step",
-           "interfaces", "library",
-           "library_entries", "sink_conductance", "spreading_psi", "spreading_psi_max",
-           "spreading_resistance", "theta_sa"]
+__all__ = ["APPROXIMATED", "COMPUTED_KINDS", "CUSTOM_MAKER", "DEFAULT_FINISH",
+           "DEFAULT_MATERIAL", "KINDS", "KIND_CROSSCUT", "KIND_ELLIPTIC", "KIND_NONE",
+           "KIND_PIN", "KIND_PLATE", "KIND_RATED", "MOUNTS", "MOUNT_BOARD", "MOUNT_CASE",
+           "STYLE_OF_KIND", "USER_FIELDS", "USER_LIBRARY_ENV", "AirState", "Heatsink",
+           "SinkAir", "builtin_library", "delete_user", "fin_gap_mm", "interface_resistance",
+           "local_triangles", "LibraryEntry", "LibraryFilter", "StepFit", "fit_step",
+           "from_library", "from_step", "interfaces", "library", "library_entries",
+           "library_meta", "library_name", "manufacturers", "save_user", "sink_conductance",
+           "spreading_psi", "spreading_psi_max", "spreading_resistance", "theta_sa",
+           "user_library", "user_library_path"]
 
 
 # --- placing a sink on the board -----------------------------------------------------
@@ -679,9 +751,164 @@ def place_sink(hs: Heatsink, designator: str, cx: float, cy: float, part_rot_deg
 # --- the library ---------------------------------------------------------------------
 
 def library() -> dict[str, dict[str, Any]]:
-    """Manufacturers' heatsinks (``fyta/data/heatsinks.json``): name ->
-    a :class:`Heatsink` dict with its ``source``."""
+    """Manufacturers' heatsinks (``fyta/data/heatsinks.json``) and then the
+    user's own (:func:`user_library`): name -> a :class:`Heatsink` dict with
+    its ``source``. A user entry never hides one of FYTA's."""
+    makers = builtin_library()
+    return {**makers, **{k: v for k, v in user_library().items() if k not in makers}}
+
+
+def builtin_library() -> dict[str, dict[str, Any]]:
+    """The heatsinks that come with FYTA (``fyta/data/heatsinks.json``)."""
     return dict(mt._load("heatsinks.json")["heatsinks"])
+
+
+#: The manufacturer a heatsink made in the generator is kept under unless the
+#: user names its maker.
+CUSTOM_MAKER = "Custom"
+#: Overrides where the user's own heatsinks are kept (the tests use it).
+USER_LIBRARY_ENV = "FYTA_CUSTOM_HEATSINKS"
+#: What a user entry keeps: the sink and its rating, not how it sits on a part.
+USER_FIELDS = ("kind", "length_mm", "width_mm", "height_mm", "base_mm", "fin_count",
+               "fin_thickness_mm", "pin_diameter_mm", "pins_x", "pins_y", "pin_minor_mm",
+               "cuts", "cut_mm", "material", "finish", "ducted", "natural_factor", "base_k",
+               "theta_sa", "curve")
+
+
+def user_library_path():
+    """Where the user's own heatsinks are kept: ``custom_heatsinks.json`` in
+    FYTA's folder of the user's application data (``%APPDATA%\\FYTA`` on
+    Windows, ``~/.config/FYTA`` elsewhere), or :data:`USER_LIBRARY_ENV`'s path."""
+    import os
+    from pathlib import Path
+    if os.environ.get(USER_LIBRARY_ENV):
+        return Path(os.environ[USER_LIBRARY_ENV])
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / "FYTA" / "custom_heatsinks.json"
+
+
+def _user_stamp() -> tuple[str, int, int]:
+    p = user_library_path()
+    try:
+        st = p.stat()
+    except OSError:
+        return (str(p), 0, -1)
+    return (str(p), st.st_mtime_ns, st.st_size)
+
+
+@cache
+def _user_raw(stamp: tuple[str, int, int]) -> dict[str, dict[str, Any]]:
+    import json
+    if stamp[2] < 0:
+        return {}
+    try:
+        with open(stamp[0], encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    sinks = data.get("heatsinks") if isinstance(data, dict) else None
+    return {str(k): v for k, v in (sinks or {}).items() if isinstance(v, dict)}
+
+
+def user_library() -> dict[str, dict[str, Any]]:
+    """The user's own heatsinks -- made in the generator, or rated ones
+    entered from a data sheet -- as :func:`library` lists them (an unreadable
+    file is no heatsinks)."""
+    return {k: dict(v) for k, v in _user_raw(_user_stamp()).items()}
+
+
+def _write_user(sinks: dict[str, dict[str, Any]]) -> None:
+    import json
+    import os
+    p = user_library_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump({"_about": "The user's own heatsinks: made in FYTA's heatsink generator, or "
+                             "rated ones entered from a data sheet. FYTA lists them in its "
+                             "heatsink library beside the ones it comes with.",
+                   "heatsinks": sinks}, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, p)
+    _user_raw.cache_clear()
+
+
+def library_name(manufacturer: str, part_number: str) -> str:
+    """A library entry's name: its maker and part number."""
+    return f"{manufacturer.strip() or CUSTOM_MAKER} {part_number.strip()}".strip()
+
+
+def manufacturers() -> list[str]:
+    """Every manufacturer in the library (FYTA's and the user's) and
+    :data:`CUSTOM_MAKER`, sorted."""
+    names = {CUSTOM_MAKER}
+    for name, raw in library().items():
+        names.add(str(raw.get("manufacturer") or name.split(" ", 1)[0]))
+    return sorted(names, key=str.casefold)
+
+
+def save_user(hs: Heatsink, manufacturer: str, part_number: str, *,
+              meta: dict[str, Any] | None = None, replaces: str = "") -> str:
+    """Keep *hs* in the user's library under its *manufacturer* and
+    *part_number* (replacing one of that name, and *replaces* when it is
+    renamed), in its own frame, with *meta* (``style``, ``fits``, ``attach``,
+    ``datasheet``, ``product_url``, ``model_url``, ``note``, ``source``);
+    returns its library name. Raises ValueError for a name FYTA's own library
+    has (its entries are not the user's to replace)."""
+    import datetime
+    maker = manufacturer.strip() or CUSTOM_MAKER
+    pn = part_number.strip() or "Heatsink"
+    name = library_name(maker, pn)
+    if name in builtin_library():
+        raise ValueError(f"{name} is one of the heatsinks that come with FYTA: give yours "
+                         "another part number")
+    d: dict[str, Any] = {k: v for k, v in hs.to_dict().items() if k in USER_FIELDS}
+    if hs.kind in COMPUTED_KINDS:
+        d.pop("theta_sa", None)
+        d.pop("curve", None)
+    today = f"{datetime.date.today():%d %b %Y}"
+    d.update(manufacturer=maker, part_number=pn)
+    meta = {k: str(v).strip() for k, v in (meta or {}).items()
+            if k in LIBRARY_META and str(v).strip()}
+    meta.setdefault("style", STYLE_OF_KIND.get(hs.kind, ""))
+    meta.setdefault("source", (
+        f"Made in FYTA's heatsink generator on {today}; its θSA is computed from its "
+        "shape, not rated." if hs.kind in COMPUTED_KINDS else
+        f"Entered from the maker's data sheet on {today}."))
+    d.update({k: v for k, v in meta.items() if v})
+    sinks = user_library()
+    if replaces and replaces != name:
+        sinks.pop(replaces, None)
+    sinks[name] = d
+    _write_user(sinks)
+    return name
+
+
+def delete_user(name: str) -> bool:
+    """Take the user's heatsink *name* out of their library."""
+    sinks = user_library()
+    if sinks.pop(name, None) is None:
+        return False
+    _write_user(sinks)
+    return True
+
+
+def library_meta(name: str) -> dict[str, str]:
+    """What the library says about its entry *name* beyond the sink
+    (:data:`LIBRARY_META`)."""
+    raw = library().get(name)
+    if raw is None:
+        return {}
+    out = {k: str(raw[k]) for k in LIBRARY_META if raw.get(k)}
+    # Older entries leave their maker, part number and style to their name and
+    # fins, as the browser reads them.
+    e = _entry(name, raw)
+    if e is not None:
+        for k, v in (("manufacturer", e.manufacturer), ("part_number", e.part_number),
+                     ("style", e.style)):
+            if v:
+                out.setdefault(k, v)
+    return out
 
 
 #: What a library entry says about itself beyond the sink (not Heatsink fields).
@@ -718,10 +945,28 @@ class LibraryEntry:
     product_url: str = ""
     model_url: str = ""
 
+    @property
+    def user(self) -> bool:
+        """One of the user's own (in :func:`user_library`), not FYTA's."""
+        return self.name in user_library() and self.name not in builtin_library()
+
+    @property
+    def computed(self) -> bool:
+        """Its θSA is computed from its shape (a generated sink), not rated."""
+        return self.heatsink.kind in COMPUTED_KINDS
+
     def theta_at(self, speed_m_s: float | None) -> float | None:
         """The rating in still air (*speed_m_s* None) or at an air speed:
-        None where the maker gives none (no still-air figure, or no curve)."""
+        None where the maker gives none (no still-air figure, or no curve).
+        A computed sink's is computed at a :data:`BROWSE_RISE_K` rise in
+        :data:`BROWSE_AMBIENT_C` air, along its fins."""
         hs = self.heatsink
+        if self.computed:
+            if hs.problems():
+                return None
+            air = (AirState() if speed_m_s is None
+                   else AirState(speed_m_s=speed_m_s, forced=True))
+            return theta_sa(hs, dt_k=BROWSE_RISE_K, ambient_c=BROWSE_AMBIENT_C, air=air)
         if speed_m_s is None:
             return hs.theta_sa
         if not hs.curve:
@@ -747,15 +992,20 @@ def _entry(name: str, raw: dict[str, Any]) -> LibraryEntry | None:
         "fits", "attach", "source", "note", "datasheet", "product_url", "model_url")))
 
 
+#: The rise and air a computed (custom) sink's θSA is given at in the library.
+BROWSE_RISE_K = 40.0
+BROWSE_AMBIENT_C = 25.0
+
+
 @cache
-def _library_entries() -> tuple[LibraryEntry, ...]:
+def _library_entries(_stamp: tuple[str, int, int]) -> tuple[LibraryEntry, ...]:
     return tuple(e for name, raw in library().items()
                  if (e := _entry(name, raw)) is not None)
 
 
 def library_entries() -> list[LibraryEntry]:
-    """The library as entries, in the file's order."""
-    return list(_library_entries())
+    """The library as entries, in the file's order (the user's own last)."""
+    return list(_library_entries(_user_stamp()))
 
 
 def _in(v: float, lo: float | None, hi: float | None) -> bool:

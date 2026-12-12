@@ -82,6 +82,13 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "toast_stripe":    "#ffffff",
         "toast_close":     "#d5dbe5",   # the dismiss button, at rest
         "toast_hover":     "#5d6a80",   # the dismiss button's hover fill
+        # Help tip cards (ToastBar.tip): the toast's slate under a darker
+        # strip with TIP in amber, and an amber Got it button.
+        "tip_head":        "#3c4657",
+        "tip_accent":      "#f6c453",
+        "tip_accent_fg":   "#222428",   # text on the amber button
+        "tip_btn_fg":      "#e6eaf0",
+        "tip_btn_border":  "#7a879c",
     },
     "light": {
         # Core surfaces
@@ -132,6 +139,11 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "toast_stripe":    "#ffffff",
         "toast_close":     "#d5dbe5",
         "toast_hover":     "#5d6a80",
+        "tip_head":        "#3c4657",
+        "tip_accent":      "#f6c453",
+        "tip_accent_fg":   "#222428",
+        "tip_btn_fg":      "#e6eaf0",
+        "tip_btn_border":  "#7a879c",
     },
 }
 
@@ -265,12 +277,18 @@ def _build_app_stylesheet(mode: str) -> str:
         f"                         border-top: 2px solid {t['tab_bar_setup']};"
         f"                         padding-top: 5px; }}"
         f"QTabBar::tab:hover {{ background-color: {t['bg_hover']}; }}"
+        # combobox-popup: 0 opens the list as a plain drop-down below the box.
+        # Fusion otherwise lays the selected item over the box, so the list
+        # jumps upward when a later item is selected.
         f"QComboBox {{ background-color: {t['bg_input']}; color: {t['fg']};"
-        f"             border: 1px solid {t['border']}; padding: 3px 6px; }}"
+        f"             border: 1px solid {t['border']}; padding: 3px 6px;"
+        f"             combobox-popup: 0; }}"
         f"QComboBox QAbstractItemView {{ background-color: {t['bg_input']};"
         f"                               color: {t['fg']};"
         f"                               selection-background-color: {t['bg_selection']};"
         f"                               selection-color: {t['fg_strong']}; }}"
+        # The view's colour covers every item; a greyed-out one needs its own.
+        f"QComboBox QAbstractItemView::item:disabled {{ color: {t['fg_dim']}; }}"
         f"QCheckBox {{ color: {t['fg']}; }}"
         f"QGroupBox {{ color: {t['fg']}; }}"
         f"QSlider::groove:horizontal {{ background: {t['bg_input']};"

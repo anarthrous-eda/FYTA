@@ -32,7 +32,8 @@ import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut,
+                           QStandardItemModel)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -108,6 +109,58 @@ DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.he
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
                  "FYTA project or Gerber design (*.fyta *.heta)")
+
+
+class SectionTitle(QWidget):
+    """A sidebar section's bold title behind a ▾ / ▸ arrow: a click collapses
+    or expands the section (*toggled* carries True when expanded)."""
+
+    toggled = Signal(bool)
+
+    _ARROWS = ("▸", "▾")    # collapsed, expanded
+
+    def __init__(self, title: str, expanded: bool = True) -> None:
+        super().__init__()
+        self._title = title
+        self._expanded = bool(expanded)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.arrow = QLabel()
+        self.label = QLabel(f"<b>{title}</b>")
+        bold = QFont(self.label.font())
+        bold.setBold(True)
+        fm = QFontMetrics(bold)
+        # One width for both arrows, so the title does not shift.
+        self.arrow.setFixedWidth(max(fm.horizontalAdvance(a) for a in self._ARROWS))
+        self.arrow.setFont(bold)
+        row.addWidget(self.arrow, 0, Qt.AlignmentFlag.AlignBottom)
+        row.addWidget(self.label, 0, Qt.AlignmentFlag.AlignBottom)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sync()
+
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        if expanded == self._expanded:
+            return
+        self._expanded = expanded
+        self._sync()
+        self.toggled.emit(expanded)
+
+    def _sync(self) -> None:
+        self.arrow.setText(self._ARROWS[int(self._expanded)])
+        self.setToolTip(f"Click to {'collapse' if self._expanded else 'expand'} "
+                        f"{self._title}")
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.set_expanded(not self._expanded)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 # --- workers ------------------------------------------------------------------------
@@ -292,6 +345,14 @@ class FytaWindow(TitledWindow):
         self._preview_body_cache: dict = {}
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
+        #: fyta.analysis.part_outlines' cache: a part's outline kept while it
+        #: does not move (a dragged placed part redraws only its own).
+        self._outline_cache: dict = {}
+        #: A dragged placed part's redraw, merged over the moves queued.
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(0)
+        self._preview_timer.timeout.connect(lambda: self._preview_placed_now(parts_only=True))
 
         from fyta import log_buffer
         log_buffer.install()
@@ -472,6 +533,16 @@ class FytaWindow(TitledWindow):
         self.relief_axis_act.triggered.connect(lambda: self.relief_axis_box.toggle())
         self.relief_axis_act.setEnabled(False)
         v.addAction(self.relief_axis_act)
+        # FYPA's View > Show Mesh (fypa/viewer/file_menu.py): its text says
+        # what a click does. Greyed until a run (_set_modes_available).
+        self.show_mesh_act = QAction("Show Mesh", self)
+        self.show_mesh_act.setToolTip(
+            "Overlay the thermal mesh's triangles on the board as a fine dark wireframe - "
+            "useful for judging local mesh density. After a run; not in relief.")
+        self.show_mesh_act.triggered.connect(
+            lambda: self._set_show_mesh(not self.view.show_mesh))
+        self.show_mesh_act.setEnabled(False)
+        v.addAction(self.show_mesh_act)
         self.bodies_act = QAction("Part &Bodies in 3D", self)
         self.bodies_act.setCheckable(True)
         self.bodies_act.setChecked(True)
@@ -481,6 +552,15 @@ class FytaWindow(TitledWindow):
                                    "(grey before a run)")
         self.bodies_act.toggled.connect(self._on_bodies_shown)
         v.addAction(self.bodies_act)
+        from fyta.viewer.prefs import load_model_colours
+        self.model_colours_act = QAction("Model &Colours", self)
+        self.model_colours_act.setCheckable(True)
+        self.model_colours_act.setChecked(load_model_colours())
+        self.model_colours_act.setToolTip(
+            "3D: draw the parts' STEP models in the colours their files give them. Off: "
+            "plain grey. A body coloured by its temperature keeps that colour. Remembered.")
+        self.model_colours_act.toggled.connect(self._on_model_colours)
+        v.addAction(self.model_colours_act)
         self.animate_act = QAction("&Animate Air Flow", self)
         self.animate_act.setCheckable(True)
         self.animate_act.setToolTip("Moving air: particles drift along the flow, coloured by "
@@ -498,6 +578,15 @@ class FytaWindow(TitledWindow):
             lambda: self._set_show_board_origin(not self.view.viewer.show_board_origin()))
         self._refresh_board_origin_label(load_show_board_origin())
         v.addAction(self.board_origin_act)
+        from fyta.viewer.prefs import load_show_scale_bar
+        self.scale_bar_act = QAction(self)
+        self.scale_bar_act.setToolTip(
+            "Draw a scale bar at the bottom of the 2D board view, a round 1, 2 or 5 mm "
+            "(or mil, in) that follows the zoom. Not in 3D. Remembered.")
+        self.scale_bar_act.triggered.connect(
+            lambda: self._set_show_scale_bar(not self.view.viewer.show_scale_bar()))
+        self._refresh_scale_bar_label(load_show_scale_bar())
+        v.addAction(self.scale_bar_act)
         v.addSeparator()
         act = QAction("&Fit to board", self)
         act.setShortcut("Home")
@@ -560,6 +649,16 @@ class FytaWindow(TitledWindow):
         self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
         self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
         v.addAction(self.editor_act)
+        # Ctrl+G, as Altium's snap grid: the grid's menu (fyta.viewer.snap_grid).
+        # Editor mode only (PartEditor.set_active enables it).
+        self.grid_act = QAction("Placement &Grid…", self)
+        self.grid_act.setShortcut("Ctrl+G")
+        self.grid_act.setToolTip("Editor mode: snap to grid on or off (or G), and its spacing. "
+                                 "Parts drawn and moved by hand go to the grid from the board "
+                                 "origin.")
+        self.grid_act.triggered.connect(lambda: self.editor.open_grid_menu())
+        self.grid_act.setEnabled(False)
+        v.addAction(self.grid_act)
 
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
@@ -632,10 +731,14 @@ class FytaWindow(TitledWindow):
         # Toasts stack from the board view's corner; FYPA's toast bar looks
         # for this name.
         self._gl_viewer = self.view.viewer
-        from fyta.viewer.prefs import load_show_board_origin
+        from fyta import display_units as du
+        from fyta.viewer.prefs import load_show_board_origin, load_show_scale_bar
         self.view.viewer.set_show_board_origin(load_show_board_origin())
+        self.view.viewer.set_show_scale_bar(load_show_scale_bar())
+        self.view.viewer.set_scale_bar_imperial(du.current().distance == du.IMPERIAL)
         self.view.viewer.set_projection(
             "orthographic" if self.ortho_act.isChecked() else "perspective")
+        self.view.model_colours = self.model_colours_act.isChecked()
         try:
             from fyta.viewer.fypa_copies.spacemouse_nav import SpaceMouseController
             self.spacemouse = SpaceMouseController(self.view.viewer,
@@ -776,6 +879,33 @@ class FytaWindow(TitledWindow):
         head.addWidget(badge, 0, Qt.AlignmentFlag.AlignBottom)
         return head
 
+    def _collapsible_section(self, side: QVBoxLayout, key: str, title: str,
+                             help_text: str, body: QWidget) -> SectionTitle:
+        """Add a sidebar section whose title collapses or expands *body*,
+        remembered across launches under *key*."""
+        from fyta.viewer.prefs import (load_sidebar_section_collapsed,
+                                       save_sidebar_section_collapsed)
+        expanded = not load_sidebar_section_collapsed(key)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 6, 0)
+        head.setSpacing(3)
+        toggle = SectionTitle(title, expanded)
+        head.addWidget(toggle, 0, Qt.AlignmentFlag.AlignBottom)
+        head.addStretch(1)
+        badge = HelpBadge(help_text)
+        badge.set_baseline_lift(QFontMetrics(toggle.arrow.font()).descent() + 1)
+        head.addWidget(badge, 0, Qt.AlignmentFlag.AlignBottom)
+        side.addLayout(head)
+        side.addWidget(body)
+        body.setVisible(expanded)
+
+        def on_toggled(on: bool) -> None:
+            body.setVisible(on)
+            save_sidebar_section_collapsed(key, not on)
+
+        toggle.toggled.connect(on_toggled)
+        return toggle
+
     @staticmethod
     def _style_list(lw: QListWidget) -> None:
         lw.setAlternatingRowColors(True)
@@ -787,8 +917,11 @@ class FytaWindow(TitledWindow):
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(6)
 
-        side.addLayout(self._section_header(
-            "Physical layers",
+        self.layers_panel = LayersPanel()
+        self.layers_panel.activeChanged.connect(self._on_layer)
+        self.layers_panel.changed.connect(self._on_layers_changed)
+        self.layers_section = self._collapsible_section(
+            side, "layers", "Physical layers",
             "Copper per layer. The eye shows or hides the layer (Shift+click: only this "
             "layer; again: the rest); the transparency and wire-mesh / solid buttons style "
             "it. Click a row to make that layer the active one (showing it if hidden; "
@@ -796,15 +929,14 @@ class FytaWindow(TitledWindow):
             "drawn on top, and after a "
             "run the layer whose temperatures the 2D view colours (the other shown layers "
             "as outlines in their colours); in 3D it carries the outlines and the hotspot. "
-            "The All layers row sets every layer at once."))
-        self.layers_panel = LayersPanel()
-        self.layers_panel.activeChanged.connect(self._on_layer)
-        self.layers_panel.changed.connect(self._on_layers_changed)
-        side.addWidget(self.layers_panel)
+            "The All layers row sets every layer at once. Click the title to collapse or "
+            "expand the list.", self.layers_panel)
 
         side.addSpacing(8)
-        side.addLayout(self._section_header(
-            "Board Features",
+        self.features_panel = FeaturesPanel()
+        self.features_panel.changed.connect(self._on_features_changed)
+        self.features_section = self._collapsible_section(
+            side, "features", "Board Features",
             "What else the board carries: pads, the overlay (silkscreen), designators, "
             "vias, plated and non-plated holes and the board outline. The eye shows a "
             "feature where the Physical layers show their copper (a Top or Bottom feature "
@@ -813,39 +945,39 @@ class FytaWindow(TitledWindow):
             "transparency and wire / solid buttons style it, and the split button gives "
             "the Top and Bottom sides rows of their own. With more than one kind of via "
             "the Vias row lists them; a shown scenario's added vias have a row of their "
-            "own. Only the vias and holes and the board outline show in the relief view."))
-        self.features_panel = FeaturesPanel()
-        self.features_panel.changed.connect(self._on_features_changed)
-        side.addWidget(self.features_panel)
+            "own. Only the vias and holes and the board outline show in the relief view. "
+            "Click the title to collapse or expand the list.", self.features_panel)
 
         side.addSpacing(8)
-        side.addLayout(self._section_header(
-            "Surroundings",
+        from fyta.viewer.surroundings_panel import SurroundingsPanel
+        self.surroundings_panel = SurroundingsPanel()
+        self.surroundings_panel.changed.connect(self._on_surroundings_changed)
+        self.surroundings_section = self._collapsible_section(
+            side, "surroundings", "Surroundings",
             "What is round the board rather than on it. The air region is the box of air "
             "round the board: the enclosure's inside (Conditions: Enclosure), or in open "
             "air how far round the board the air is solved. In editor mode click one of its "
             "walls to select it and set its clearances, size and faces, or drag a wall "
             "(snapping to the grid; Alt drags freely). Gravity shows which way is down. The "
             "eye shows or hides a row; the swatch, transparency and wire / solid buttons "
-            "style it."))
-        from fyta.viewer.surroundings_panel import SurroundingsPanel
-        self.surroundings_panel = SurroundingsPanel()
-        self.surroundings_panel.changed.connect(self._on_surroundings_changed)
-        side.addWidget(self.surroundings_panel)
+            "style it. Click the title to collapse or expand the list.",
+            self.surroundings_panel)
 
         side.addSpacing(8)
-        side.addLayout(self._section_header(
-            "3D models",
+        from fyta.viewer.chassis_ui import ChassisController
+        self.chassis = ChassisController(self)
+        self.models_section = self._collapsible_section(
+            side, "models", "3D models",
             "Every solid drawn in 3D: an imported model's parts (Import 3D Model…), the "
             "parts' bodies and the heatsinks. The eye shows or hides one (Shift+click: only "
             "this one; again: the rest); the transparency button fades it; a group's buttons "
             "act on every row under it. Click a row to pick the solid out on the board; "
             "double-click to zoom to it. Right-click a model part for its role, material and "
-            "properties. After a run each row shows its temperature."))
-        from fyta.viewer.chassis_ui import ChassisController
-        self.chassis = ChassisController(self)
-        side.addWidget(self.chassis.panel)
-        self.view3d_act.toggled.connect(lambda _on: QTimer.singleShot(0, self.chassis.refresh))
+            "properties. After a run each row shows its temperature. Click the title to "
+            "collapse or expand the list.", self.chassis.panel)
+        # The window as the timer's context: a deleted window drops the call.
+        self.view3d_act.toggled.connect(
+            lambda _on: QTimer.singleShot(0, self, self.chassis.refresh))
 
         # Design or scenario: hidden until the Scenarios tab has a solved
         # scenario to offer (_refresh_sources shows it).
@@ -888,6 +1020,7 @@ class FytaWindow(TitledWindow):
         self.mode_combo.setToolTip("What the colours show (M: next, Shift+M: previous)")
         for key, label, _title, _unit in MODES:
             self.mode_combo.addItem(label, key)
+        self._set_modes_available(False)     # before the signal: nothing to redraw yet
         self.mode_combo.currentIndexChanged.connect(self._on_mode)
         side.addWidget(self.mode_combo)
         self.copper_only = QCheckBox("Copper only")
@@ -993,21 +1126,27 @@ class FytaWindow(TitledWindow):
         return w
 
     def _build_settings_tab(self) -> QWidget:
-        w = QWidget()
-        outer = QVBoxLayout(w)
-        outer.addWidget(self._build_settings_file_box())
-        g = QGroupBox("Appearance")
-        f = QFormLayout(g)
+        """The app's settings: pages behind a list on the left, as the
+        Conditions tab, each row saying how its page is set."""
+        from fyta.viewer.page_list import PagedTab
+        from fyta.viewer.prefs import load_show_setup_chooser, save_show_setup_chooser
+        tab = PagedTab()
+
+        lay = tab.add_page("appearance", "Appearance")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.theme_combo = QComboBox()
         self.theme_combo.addItems(["Dark", "Light"])
         self.theme_combo.setCurrentIndex(0 if current_theme_mode() == "dark" else 1)
         self.theme_combo.currentIndexChanged.connect(self._on_theme)
         f.addRow("Theme", self.theme_combo)
-        outer.addWidget(g)
-        outer.addWidget(self._build_units_box())
-        g = QGroupBox("Start-up")
-        f = QVBoxLayout(g)
-        from fyta.viewer.prefs import load_show_setup_chooser, save_show_setup_chooser
+        lay.addStretch(1)
+
+        lay = tab.add_page("units", "Units")
+        self._build_units_form(lay)
+        lay.addStretch(1)
+
+        lay = tab.add_page("startup", "Start-up")
         self.setup_chooser_check = QCheckBox(
             "Show the setup chooser when a design has no part powers")
         self.setup_chooser_check.setChecked(load_show_setup_chooser())
@@ -1017,34 +1156,180 @@ class FytaWindow(TitledWindow):
             "way. Persists across launches.")
         self.setup_chooser_check.toggled.connect(
             lambda on: save_show_setup_chooser(bool(on)))
-        f.addWidget(self.setup_chooser_check)
-        outer.addWidget(g)
-        g = QGroupBox("Assembly variant")
-        f = QFormLayout(g)
+        self.setup_chooser_check.toggled.connect(lambda _on: self._show_settings_status())
+        lay.addWidget(self.setup_chooser_check)
+        lay.addStretch(1)
+
+        lay = tab.add_page("tips", "Help tips")
+        self._build_help_tips_page(lay)
+        lay.addStretch(1)
+
+        lay = tab.add_page("variant", "Assembly variant")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.variant_combo = QComboBox()
         self.variant_combo.activated.connect(self._on_variant)
         f.addRow("Variant", self.variant_combo)
-        outer.addWidget(g)
-        outer.addWidget(self._build_ic_designators_box())
-        outer.addWidget(self._build_spread_names_box())
-        outer.addWidget(self._build_import_headings_box())
-        outer.addStretch(1)
-        # The boxes are taller than a small window: scroll them.
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(w)
-        return scroll
+        note = QLabel("Which of the design's assembly variants is fitted: parts it leaves "
+                      "out carry no power and no body. Kept in the design's project file, "
+                      "not for the app; empty while no design is open.")
+        note.setWordWrap(True)
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
+        f.addRow(note)
+        lay.addStretch(1)
 
-    def _build_settings_file_box(self) -> QGroupBox:
-        """Export Settings / Import Settings, to share the settings below with
+        lay = tab.add_page("import", "Part import")
+        lay.addWidget(self._build_ic_designators_box())
+        lay.addWidget(self._build_spread_names_box())
+        lay.addWidget(self._build_import_headings_box())
+        lay.addStretch(1)
+
+        lay = tab.add_page("share", "Share settings")
+        self._build_settings_file_form(lay)
+        lay.addStretch(1)
+
+        # Another window may have changed a setting: look again when shown.
+        self.tabs.currentChanged.connect(
+            lambda _i: self.tabs.currentWidget() is tab and self.help_tips_changed())
+        self.settings_tab = tab
+        self._show_settings_status()
+        return tab
+
+    def _show_settings_status(self) -> None:
+        """A word beside each Settings page's name on how it is set."""
+        tab = getattr(self, "settings_tab", None)
+        if tab is None:
+            return
+        from fyta import display_units as du
+        u = du.current()
+        variant = ""
+        if self.project is not None and self.variant_combo.count():
+            value = self.variant_combo.currentData()
+            variant = ("design default" if value is None else
+                       "none" if value == "" else str(value))
+        tab.set_status({
+            "appearance": "dark" if current_theme_mode() == "dark" else "light",
+            "units": ("imperial" if u.distance == du.IMPERIAL else "metric")
+                     + ", " + self.temperature_units.currentText(),
+            "startup": "chooser " + ("on" if self.setup_chooser_check.isChecked() else "off"),
+            "tips": self._help_tips_status(),
+            "variant": variant,
+            "import": "edited" if self._import_lists_edited() else "defaults",
+        })
+
+    def _build_help_tips_page(self, lay: QVBoxLayout) -> None:
+        """Settings > Help tips: tips on or off, and the hidden ones, each
+        with Show again (fyta.viewer.help_tips)."""
+        from fyta.viewer import help_tips as ht
+        from fyta.viewer.toggle_switch import ToggleSwitch
+        self.help_tips_switch = ToggleSwitch("Show help tips")
+        self.help_tips_switch.setChecked(ht.tips_on())
+        self.help_tips_switch.toggled.connect(lambda on: ht.set_tips_on(self, on))
+        lay.addWidget(self.help_tips_switch, 0, Qt.AlignmentFlag.AlignLeft)
+        note = QLabel("Notes on how to use FYTA, shown as you reach each part of it. Off, "
+                      "no tips show; status messages and errors still do. Kept for the "
+                      "app, not the project.")
+        note.setWordWrap(True)
+        themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
+        lay.addWidget(note)
+        lay.addSpacing(6)
+        self.hidden_tips_title = QLabel("Hidden tips")
+        lay.addWidget(self.hidden_tips_title)
+        self.hidden_tips_box = QFrame()
+        self.hidden_tips_box.setObjectName("hiddenTips")
+        themed_style(self.hidden_tips_box, lambda t: (
+            f"QFrame#hiddenTips {{ background: {t['bg_input']}; "
+            f"border: 1px solid {t['border']}; border-radius: 4px; }}"))
+        self._hidden_tips_rows = QVBoxLayout(self.hidden_tips_box)
+        self._hidden_tips_rows.setContentsMargins(10, 6, 6, 6)
+        self._hidden_tips_rows.setSpacing(4)
+        lay.addWidget(self.hidden_tips_box)
+        self.show_all_tips_btn = QPushButton("Show all tips again")
+        self.show_all_tips_btn.setToolTip("Show every hidden tip again")
+        self.show_all_tips_btn.clicked.connect(lambda: ht.unhide_all(self))
+        lay.addWidget(self.show_all_tips_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        self._fill_hidden_tips()
+
+    def _fill_hidden_tips(self) -> None:
+        from fyta.viewer import help_tips as ht
+        from fyta.viewer.prefs import load_hidden_tips
+        rows = self._hidden_tips_rows
+        while rows.count():
+            item = rows.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.hide()
+                w.deleteLater()     # its Show again button may be the caller
+        keys = ht.hidden_tips()
+        self.hidden_tips_title.setText(f"Hidden tips ({len(keys)})" if keys else "Hidden tips")
+        if not keys:
+            none = QLabel("No tip is hidden.")
+            themed_style(none, lambda t: f"QLabel {{ color: {t['fg_dim']}; border: none; }}")
+            rows.addWidget(none)
+        for key in keys:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(12)
+            text = QLabel(ht.TIPS[key].text)
+            text.setWordWrap(True)
+            text.setStyleSheet("QLabel { border: none; background: transparent; }")
+            h.addWidget(text, 1)
+            again = QPushButton("Show again")
+            again.setObjectName(f"showTip_{key}")
+            again.clicked.connect(lambda _c=False, k=key: ht.unhide_tip(self, k))
+            h.addWidget(again, 0, Qt.AlignmentFlag.AlignVCenter)
+            rows.addWidget(row)
+        self.show_all_tips_btn.setEnabled(bool(load_hidden_tips()))
+
+    def help_tips_changed(self) -> None:
+        """Bring Settings > Help tips up to date with the saved tip settings
+        (a tip hidden from its card, or another window)."""
+        from fyta.viewer import help_tips as ht
+        switch = getattr(self, "help_tips_switch", None)
+        if switch is not None:
+            switch.blockSignals(True)
+            switch.setChecked(ht.tips_on())
+            switch.blockSignals(False)
+            switch.update()
+            self._fill_hidden_tips()
+        self._show_settings_status()
+
+    @staticmethod
+    def _help_tips_status() -> str:
+        from fyta.viewer import help_tips as ht
+        if not ht.tips_on():
+            return "off"
+        n = len(ht.hidden_tips())
+        return f"on, {n} hidden" if n else "on"
+
+    @staticmethod
+    def _import_lists_edited() -> bool:
+        """True when an IC designator, spread row or heading list is not the
+        built-in one."""
+        from fyta.importers.part_data import clean_headings, default_headings
+        from fyta.viewer.prefs import (
+            DEFAULT_IC_DESIGNATORS,
+            default_spread_names,
+            load_ic_designators,
+            load_import_headings,
+            load_spread_names,
+        )
+        if load_ic_designators() != list(DEFAULT_IC_DESIGNATORS):
+            return True
+        if [k.lower() for k in load_spread_names()] != \
+                [d.lower() for d in default_spread_names()]:
+            return True
+        return clean_headings(load_import_headings()) != clean_headings(default_headings())
+
+    def _build_settings_file_form(self, lay: QVBoxLayout) -> None:
+        """Export Settings / Import Settings, to share the other settings with
         another computer or user (also on the File menu)."""
-        g = QGroupBox("Share settings")
-        lay = QVBoxLayout(g)
         note = QLabel("Save these settings to a file, or read them from one, to use the same "
                       "settings on another computer or across a team. Theme, units, table "
                       "export, 3D view options, IC designators, spread power rows and import "
-                      "heading names; not recent designs. You see what an import changes before it does.")
+                      "heading names; not recent designs or the assembly variant. You see "
+                      "what an import changes before it does.")
         note.setWordWrap(True)
         themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
@@ -1057,7 +1342,6 @@ class FytaWindow(TitledWindow):
         row.addWidget(btn)
         row.addStretch(1)
         lay.addLayout(row)
-        return g
 
     def _settings_start_dir(self) -> str:
         return str(self.design.parent) if self.design else ""
@@ -1086,9 +1370,11 @@ class FytaWindow(TitledWindow):
             _THEME_QS_KEY,
             _settings,
             load_ic_designators,
+            load_model_colours,
             load_orthographic_3d,
             load_show_board_origin,
             load_show_relief_axis,
+            load_show_scale_bar,
             load_show_setup_chooser,
         )
         try:
@@ -1098,13 +1384,17 @@ class FytaWindow(TitledWindow):
         if mode in ("dark", "light") and mode != current_theme_mode():
             self.theme_combo.setCurrentIndex(0 if mode == "dark" else 1)   # -> _on_theme
         self.ortho_act.setChecked(load_orthographic_3d())
+        self.model_colours_act.setChecked(load_model_colours())
         self.relief_axis_box.setChecked(load_show_relief_axis())
         self._set_show_board_origin(load_show_board_origin())
+        self._set_show_scale_bar(load_show_scale_bar())
+        self.editor.grid.reload()
         check = getattr(self, "setup_chooser_check", None)
         if check is not None:
             check.blockSignals(True)
             check.setChecked(load_show_setup_chooser())
             check.blockSignals(False)
+        self.help_tips_changed()
         editor = getattr(self, "ic_designators_editor", None)
         if editor is not None:
             editor.blockSignals(True)
@@ -1116,13 +1406,14 @@ class FytaWindow(TitledWindow):
             editor.blockSignals(True)
             editor.set_items(load_spread_names())
             editor.blockSignals(False)
+        self._show_settings_status()
 
-    def _build_units_box(self) -> QGroupBox:
+    def _build_units_form(self, lay: QVBoxLayout) -> None:
         """What numbers are shown and typed in, for the app (the project file
         stays SI). Every field, table, the colour scale and the report follow."""
         from fyta import display_units as du
-        g = QGroupBox("Units")
-        f = QFormLayout(g)
+        f = QFormLayout()
+        lay.addLayout(f)
         self.distance_units = QComboBox()
         self.distance_units.addItem("Metric (mm, µm, m/s, m³/h, Pa)", du.METRIC)
         self.distance_units.addItem("Imperial (mil, in, LFM, CFM, inH2O)", du.IMPERIAL)
@@ -1151,7 +1442,6 @@ class FytaWindow(TitledWindow):
         note.setWordWrap(True)
         themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         f.addRow(note)
-        return g
 
     def _on_units_picked(self, _index: int = 0) -> None:
         from fyta import display_units as du
@@ -1173,6 +1463,8 @@ class FytaWindow(TitledWindow):
                 combo.blockSignals(True)
                 combo.setCurrentIndex(k)
                 combo.blockSignals(False)
+        self._show_settings_status()
+        self.view.viewer.set_scale_bar_imperial(u.distance == du.IMPERIAL)
         self.view.units_changed()
         self._update_scale(reset=True)
         if self.project is None:
@@ -1214,6 +1506,7 @@ class FytaWindow(TitledWindow):
         # built-in list reaches this user too.
         editor.changed.connect(lambda keys: save_ic_designators(
             None if list(keys) == list(DEFAULT_IC_DESIGNATORS) else keys))
+        editor.changed.connect(lambda _keys: self._show_settings_status())
         self.ic_designators_editor = editor
         lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
         return g
@@ -1240,6 +1533,7 @@ class FytaWindow(TitledWindow):
         editor.list.setMaximumHeight(180)
         editor.changed.connect(lambda keys: save_spread_names(
             None if [k.lower() for k in keys] == [d.lower() for d in defaults] else keys))
+        editor.changed.connect(lambda _keys: self._show_settings_status())
         self.spread_names_editor = editor
         lay.addWidget(editor, 0, Qt.AlignmentFlag.AlignLeft)
         return g
@@ -1255,6 +1549,7 @@ class FytaWindow(TitledWindow):
         themed_style(note, lambda t: f"QLabel {{ color: {t['fg_label']}; }}")
         lay.addWidget(note)
         self.import_headings_editor = HeadingNamesEditor(g)
+        self.import_headings_editor.changed.connect(self._show_settings_status)
         lay.addWidget(self.import_headings_editor)
         return g
 
@@ -1264,6 +1559,7 @@ class FytaWindow(TitledWindow):
                           ("3", lambda: self.view3d_act.setChecked(True)),
                           ("Z", self._hotkey_toggle_relief),
                           ("P", lambda: self.editor.arm_place()),
+                          ("G", lambda: self.editor.toggle_grid()),
                           ("Shift+B", lambda: self.editor.toggle_panel()),
                           ("M", lambda: self._cycle_mode(+1)),
                           ("Shift+M", lambda: self._cycle_mode(-1)),
@@ -1275,10 +1571,18 @@ class FytaWindow(TitledWindow):
             self._shortcuts.append(sc)
 
     def _cycle_mode(self, step: int) -> None:
-        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's)."""
-        count = self.mode_combo.count()
-        if count and self.mode_combo.isEnabled():
-            self.mode_combo.setCurrentIndex((self.mode_combo.currentIndex() + step) % count)
+        """The next (*step* +1) or previous (-1) Mode, wrapping (FYPA's),
+        passing over the greyed-out ones."""
+        c = self.mode_combo
+        count = c.count()
+        if not count or not c.isEnabled():
+            return
+        i = c.currentIndex()
+        for _ in range(count - 1):
+            i = (i + step) % count
+            if self._mode_enabled(i):
+                c.setCurrentIndex(i)
+                return
 
     # --- sidebar collapse / resize (FYPA's) -------------------------------------------
 
@@ -1332,14 +1636,18 @@ class FytaWindow(TitledWindow):
             f"{n} item(s) of high or medium priority open: results rest on defaults until "
             "they are set." if n else "Every result has what it needs.")
 
-    def _go_to_tab(self, name: str) -> None:
-        pages = {"Board": self.board_page, "Parts": self.parts_tab,
-                 "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
-                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab,
-                 "3D Model": self.chassis.tab}
-        page = pages.get(name)
-        if page is not None:
-            self.tabs.setCurrentWidget(page)
+    def _go_to_tab(self, name: str, page: str = "") -> None:
+        """Show the tab called *name*; *page*, for a tab with pages
+        (Conditions), the page of it to open."""
+        tabs = {"Board": self.board_page, "Parts": self.parts_tab,
+                "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
+                "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab,
+                "3D Model": self.chassis.tab}
+        tab = tabs.get(name)
+        if tab is not None:
+            self.tabs.setCurrentWidget(tab)
+        if page and tab is self.conditions_tab:
+            self.conditions_tab.show_page(page)
 
     # ======================================================================
     # Opening a design
@@ -1527,6 +1835,8 @@ class FytaWindow(TitledWindow):
         self._flush_layers_save()
         if self.design != path:
             self.last_report_files = []     # another design's reports
+            from fyta.thermal.fem import release_kept
+            release_kept()                  # and its solve's factorisation
         self.design = path
         self.project_path = project_path
         board.attach_copper(copper.shapes)
@@ -1546,7 +1856,9 @@ class FytaWindow(TitledWindow):
         self._shown = None
         self._preview_body_cache = {}
         self._preview_sink_cache = {}
+        self._outline_cache = {}
         self._set_change_mode_offered(False)
+        self._set_modes_available(False)
         self._stale = False
         self._refresh_title()
         self.reload_act.setEnabled(True)
@@ -1619,16 +1931,15 @@ class FytaWindow(TitledWindow):
 
     def _offer_setup_chooser(self, path: Path) -> None:
         """The setup chooser for a design that loaded with nothing to heat it
-        (switched off in Settings: a status-bar line says where it is)."""
+        (switched off in Settings: a help tip says where it is)."""
         from fyta.viewer.prefs import load_show_setup_chooser
         if self.design != path or not needs_setup(self):
             return
         if load_show_setup_chooser():
             self.open_setup_chooser(on_load=True)
         else:
-            self.statusBar().showMessage(
-                "No part has a power yet - Help > Set up part powers… shows the ways "
-                "to enter them.", 20000)
+            from fyta.viewer.help_tips import show_tip
+            show_tip(self, "set_up_powers")
 
     def open_setup_chooser(self, on_load: bool = False):
         """Help > Set up part powers…: the four ways to enter part powers."""
@@ -1756,15 +2067,27 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.package_dialog import save_package_interactive
         save_package_interactive(self)
 
-    def preview_placed_parts(self) -> None:
+    def preview_placed_parts(self, parts_only: bool = False) -> None:
         """Rebuild the board with the project's placed parts and redraw the
-        part outlines (no save, results untouched): a part being dragged."""
+        part outlines (no save, results untouched): a part being dragged.
+        *parts_only*: each move of a drag. Only the parts are redrawn, not
+        the field, and once the mouse events already queued are through:
+        moves coming faster than the board redraws are merged into one at
+        the latest position (each was drawn in turn and the part lagged
+        behind the mouse). The drop redraws everything at once."""
+        if parts_only:
+            self._preview_timer.start()
+            return
+        self._preview_timer.stop()
+        self._preview_placed_now()
+
+    def _preview_placed_now(self, parts_only: bool = False) -> None:
         if self.design_board is None or self.project is None:
             return
         self.board = with_placed_parts(self.design_board,
                                        placed_parts(self.project.placed_parts))
         self.view.replace_board(self.board)
-        self._update_part_bodies()
+        self._update_part_bodies(parts_only=parts_only)
 
     def _on_editor_edited(self) -> None:
         """Editor mode changed placed parts or part setups."""
@@ -1965,6 +2288,7 @@ class FytaWindow(TitledWindow):
 
     def _fill_variants(self) -> None:
         self.variant_combo.clear()
+        self._show_settings_status()
         if self.design is None or self.project is None:
             return
         from fyta.importers.altium.variants import read_variants
@@ -1977,6 +2301,7 @@ class FytaWindow(TitledWindow):
         idx = self.variant_combo.findData(self.project.variant)
         self.variant_combo.setCurrentIndex(max(idx, 0) if self.project.variant is not None
                                            else 0)
+        self._show_settings_status()
 
     def _on_variant(self, index: int) -> None:
         if self.project is None:
@@ -1985,6 +2310,7 @@ class FytaWindow(TitledWindow):
         if value == self.project.variant:
             return
         self.project.variant = value
+        self._show_settings_status()
         self._save_project()
         self._reload(clean=False)
 
@@ -1995,6 +2321,7 @@ class FytaWindow(TitledWindow):
         """After a theme switch (:mod:`fyta.viewer.live_theme`): refill what
         holds the theme's colours in its items, as a units change does."""
         self._refresh_tab_strip_state()
+        self._show_settings_status()
         if self.project is None:
             return
         self.parts_tab.fill(self.parts)
@@ -2109,8 +2436,10 @@ class FytaWindow(TitledWindow):
         # dialog (closed by hide(), which doesn't come through here).
         dlg.installEventFilter(_CloseIsCancel(dlg))
         # Size for two lines (stage + "Currently:") before fixing the size,
-        # so the second line is not clipped once it appears.
-        dlg.setLabelText(f"{text}\n{text}")
+        # so the second line is not clipped once it appears. The second line
+        # is blank: the dialog paints during processEvents, and a copy of the
+        # text there would show the message twice.
+        dlg.setLabelText(f"{text}\n ")
         dlg.show()
         QApplication.processEvents()
         size = dlg.sizeHint().expandedTo(dlg.size())
@@ -2232,6 +2561,7 @@ class FytaWindow(TitledWindow):
         self._refresh_sources()
         self.view.set_analysis(a)
         self._set_change_mode_offered(False)
+        self._set_modes_available(True)
         self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
         self._update_scale(reset=True)
         self.temps_tab.show_analysis(a)
@@ -2251,18 +2581,19 @@ class FytaWindow(TitledWindow):
             return self._shown.analysis, self._shown.analysis.parts
         return self.analysis, self.parts
 
-    def _update_part_bodies(self) -> None:
+    def _update_part_bodies(self, parts_only: bool = False) -> None:
         if self.board is not None:
             a, parts = self._shown_analysis()
             self._update_preview_bodies(redraw=False)     # set_parts redraws
             # Every part, in editor mode or not: the board draws each one's
             # outline (Show Component Outline), a part without a power in grey.
             self.view.set_parts(
-                an.part_outlines(self.board, parts, a, every=True),
+                an.part_outlines(self.board, parts, a, every=True, cache=self._outline_cache),
                 power={p.designator: float(p.power_w or 0.0) for p in parts if p.dissipates},
                 heatsinks={p.designator: tuple(getattr(p.heatsink, "also_on", None) or ())
                            for p in parts
-                           if p.heatsink is not None and p.fitted and not p.excluded})
+                           if p.heatsink is not None and p.fitted and not p.excluded},
+                parts_only=parts_only)
         else:
             self._update_preview_bodies()
 
@@ -2369,6 +2700,41 @@ class FytaWindow(TitledWindow):
             if was:
                 c.setCurrentIndex(max(c.findData(MODE_TEMPERATURE), 0))
             c.blockSignals(False)
+
+    def _set_modes_available(self, solved: bool) -> None:
+        """Before a run only Copper has anything to show: the other modes stay
+        listed but greyed out, and the combo is put on Copper. Signals are
+        held: the caller redraws (on load, set_board does)."""
+        c = self.mode_combo
+        model = c.model()
+        assert isinstance(model, QStandardItemModel)
+        # The board before a run is not the thermal mesh: nothing to show.
+        self.show_mesh_act.setEnabled(solved)
+        # Nor has it a heatmap to raise: the relief controls come and go (the
+        # sidebar's, the View menu's and the toolbar's button).
+        if getattr(self, "relief_row", None) is not None:
+            self._sync_relief_controls()
+        if getattr(self, "view_toolbar", None) is not None:
+            self.view_toolbar.sync()
+        for i in range(c.count()):
+            on = solved or c.itemData(i) == MODE_COPPER
+            item = model.item(i)
+            if item is not None:
+                item.setEnabled(on)
+            c.setItemData(i, None if on else "Run first (F5): nothing to show until then",
+                          Qt.ItemDataRole.ToolTipRole)
+        if not solved:
+            c.blockSignals(True)
+            c.setCurrentIndex(max(c.findData(MODE_COPPER), 0))
+            c.blockSignals(False)
+            # No _sync_cmap: Copper draws flat, and the first result's switch
+            # to Temperature fires _on_mode, which syncs it.
+            self.view.mode = MODE_COPPER
+            self.view.levels = None
+
+    def _mode_enabled(self, i: int) -> bool:
+        model = self.mode_combo.model()
+        return bool(model.flags(model.index(i, 0)) & Qt.ItemFlag.ItemIsEnabled)
 
     def _sync_cmap(self) -> None:
         name = self._cmaps["change" if self.view.mode == MODE_CHANGE else "abs"]
@@ -2594,11 +2960,15 @@ class FytaWindow(TitledWindow):
     # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ------------------------
 
     def _sync_relief_controls(self) -> None:
-        """Relief list in 3D only; the height slider while a relief is on;
-        the axis box in the ignoring-layers relief only."""
+        """Relief list in 3D only, and only once there are results (before a
+        run the board has no heatmap to raise; the View menu's entry is off
+        too); the height slider while a relief is on; the axis box in the
+        ignoring-layers relief only."""
         in_3d = self.view3d_act.isChecked()
-        mode = self.relief_combo.currentIndex() if in_3d else 0
-        self.relief_row.setVisible(in_3d)
+        solved = self.analysis is not None
+        mode = self.relief_combo.currentIndex() if in_3d and solved else 0
+        self.relief_row.setVisible(in_3d and solved)
+        self.relief_act.setEnabled(solved)
         show_spacing = in_3d and mode != 2
         self.layer_spacing_label.setVisible(show_spacing)
         self.layer_spacing_slider.setVisible(show_spacing)
@@ -2650,6 +3020,12 @@ class FytaWindow(TitledWindow):
         save_orthographic_3d(on)
         self.view.viewer.set_projection("orthographic" if on else "perspective")
 
+    def _on_model_colours(self, on: bool) -> None:
+        """View > Model Colours: persist and apply."""
+        from fyta.viewer.prefs import save_model_colours
+        save_model_colours(on)
+        self.view.set_model_colours(on)
+
     def _set_show_board_origin(self, on: bool) -> None:
         """View > Board origin: persist and apply the origin glyph."""
         from fyta.viewer.prefs import save_show_board_origin
@@ -2657,6 +3033,22 @@ class FytaWindow(TitledWindow):
         save_show_board_origin(on)
         self.view.viewer.set_show_board_origin(on)
         self._refresh_board_origin_label(on)
+
+    def _set_show_mesh(self, on: bool) -> None:
+        """View > Show Mesh / Hide Mesh, as FYPA's (not remembered)."""
+        self.view.set_show_mesh(on)
+        self.show_mesh_act.setText("Hide Mesh" if on else "Show Mesh")
+
+    def _refresh_scale_bar_label(self, on: bool) -> None:
+        self.scale_bar_act.setText("Scale bar [shown]" if on else "Scale bar [hidden]")
+
+    def _set_show_scale_bar(self, on: bool) -> None:
+        """View > Scale bar: persist and apply the 2D scale bar."""
+        from fyta.viewer.prefs import save_show_scale_bar
+        on = bool(on)
+        save_show_scale_bar(on)
+        self.view.viewer.set_show_scale_bar(on)
+        self._refresh_scale_bar_label(on)
 
     def _on_relief_axis(self, on: bool) -> None:
         from fyta.viewer.prefs import save_show_relief_axis
@@ -2667,7 +3059,12 @@ class FytaWindow(TitledWindow):
 
     def _hotkey_toggle_relief(self) -> None:
         """Z / View menu: cycle Off, Per layer, Ignoring layers. From 2D it
-        switches to 3D with per-layer relief (FYPA's)."""
+        switches to 3D with per-layer relief (FYPA's). Nothing before a run:
+        there is no heatmap to raise."""
+        if self.analysis is None:
+            self.statusBar().showMessage(
+                "Relief raises the board by its heatmap: run first (F5).", 5000)
+            return
         if not self.view3d_act.isChecked():
             self.relief_combo.setCurrentIndex(1)
             self.view3d_act.setChecked(True)
@@ -2697,6 +3094,8 @@ class FytaWindow(TitledWindow):
         margin = 12
         bar.move(margin, max(margin, gl.height() - bar.height() - margin))
         bar.raise_()
+        # The 2D scale bar keeps clear of the strip while it shows.
+        gl.set_bottom_left_inset(bar.x() + bar.width() if bar.isVisibleTo(gl) else 0.0)
 
     def _update_scale(self, reset: bool = False) -> None:
         mode = self.view.mode
@@ -2705,8 +3104,7 @@ class FytaWindow(TitledWindow):
         shown = self.view.analysis is not None and mode != MODE_COPPER
         self.scale.setVisible(shown)
         self._scale_overlay.setVisible(shown)
-        if shown:
-            self._position_scale_overlay()
+        self._position_scale_overlay()    # also tells the scale bar where it is
         if not shown:
             return
         lo, hi = self.view.data_range()
@@ -2830,6 +3228,8 @@ class FytaWindow(TitledWindow):
             if th is not None:
                 th.quit()
                 th.wait(5000)
+        from fyta.thermal.fem import release_kept
+        release_kept()
         super().closeEvent(ev)
 
 

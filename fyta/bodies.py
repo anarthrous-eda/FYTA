@@ -57,7 +57,8 @@ SOURCE_PACKAGE = "package size, no height"
 class BodyShape:
     """A part's body in board millimetres. Heights are above its mounting
     face. ``mesh_xyz`` / ``mesh_tris``: the model's triangles in the same
-    frame, for drawing (None for a box)."""
+    frame, for drawing (None for a box); ``mesh_rgb`` their colours from the
+    STEP file (sRGB 0..1, NaN where a face has none; None without any)."""
     designator: str
     outline: BaseGeometry
     z_bottom_mm: float
@@ -71,6 +72,7 @@ class BodyShape:
     gap_assumed: bool = False
     mesh_xyz: np.ndarray | None = None
     mesh_tris: np.ndarray | None = None
+    mesh_rgb: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
     #: Mounted on the bottom side (heights then go down from the bottom face).
     bottom: bool = False
@@ -126,6 +128,9 @@ def resolve_model_path(model: str, design_dir: Path) -> Path | None:
     design."""
     if not model:
         return None
+    # Absolute, so ${KIPRJMOD} expands to a path the joins below leave alone
+    # (a relative design folder was joined on twice).
+    design_dir = Path(design_dir).absolute()
     candidates: list[str] = [model]
     for m in _VAR.finditer(model):
         name = m.group(1) or m.group(2)
@@ -192,21 +197,138 @@ def _down_face_height(xyz: np.ndarray, tris: np.ndarray) -> float | None:
     return float((w * z).sum() / w.sum())
 
 
-def _from_mesh(designator: str, xyz: np.ndarray, tris: np.ndarray, source: str,
-               model: str) -> BodyShape:
-    """A body from a mesh already in board XY with z up from the mounting
-    face. The part of the model below the board (through-hole pins) is
-    left out of the heights."""
+#: The metrics of the body meshes met so far (:func:`_mesh_metrics`), by
+#: the mesh's content before it is placed on the board, so parts sharing a
+#: model (a hundred 0402s) are measured once: a run reads the same bodies as
+#: the last, and their plan outlines (a union of every triangle) were most
+#: of its time. Also kept on disk (:func:`_metrics_disk_path`) for the next
+#: session.
+_METRICS: dict[bytes, tuple] = {}
+_METRICS_MAX = 4096
+#: Bump when the stored form changes.
+_METRICS_SCHEMA = 1
+
+
+@lru_cache(maxsize=1)
+def _metrics_salt() -> bytes:
+    """What the metrics are worked out by, mixed into their key so a change
+    to it is never answered from old files: the code that works them out,
+    or in a frozen build (no sources) FYTA's version."""
+    import hashlib
+    import inspect
+
+    from fyta import __version__
+    from fyta.geometry import step_model
+    h = hashlib.blake2b(f"{_METRICS_SCHEMA}:{__version__}".encode(), digest_size=16)
+    try:
+        h.update(Path(step_model.__file__).read_bytes())
+        h.update(inspect.getsource(_down_face_height).encode("utf-8"))
+    except (OSError, TypeError):
+        pass
+    return h.digest()
+
+
+def _metrics_key(xyz: np.ndarray, tris: np.ndarray) -> bytes:
+    import hashlib
+    h = hashlib.blake2b(_metrics_salt(), digest_size=20)
+    h.update(np.asarray(xyz.shape + tris.shape, dtype=np.int64).tobytes())
+    h.update(xyz.tobytes())
+    h.update(tris.tobytes())
+    return h.digest()
+
+
+def _metrics_disk_path(key: bytes) -> Path | None:
+    try:
+        from fyta.board import _writable_cache_root
+        return _writable_cache_root() / "body-metrics" / f"{key.hex()}.json"
+    except Exception:  # noqa: BLE001 - a cache, never a failure
+        log.debug("No body metrics cache folder", exc_info=True)
+        return None
+
+
+def _metrics_disk_get(key: bytes) -> tuple | None:
+    path = _metrics_disk_path(key)
+    if path is None or not path.is_file():
+        return None
+    try:
+        import json
+
+        from fyta.geometry.step_model import BodyMetrics
+        d = json.loads(path.read_text(encoding="utf-8"))
+        bm = BodyMetrics(z_min_mm=float(d["z_min"]), z_max_mm=float(d["z_max"]),
+                         outline=shapely.from_wkb(bytes.fromhex(d["outline"])),
+                         top_area_mm2=float(d["top"]), side_area_mm2=float(d["side"]),
+                         bottom_area_mm2=float(d["bottom"]), total_area_mm2=float(d["total"]),
+                         fallback_area_fraction=float(d["fallback"]))
+        return bm, None if d["gap"] is None else float(d["gap"])
+    except Exception:  # noqa: BLE001 - a damaged file is worked out again
+        log.debug("Unreadable body metrics cache %s", path, exc_info=True)
+        return None
+
+
+def _metrics_disk_put(key: bytes, got: tuple) -> None:
+    path = _metrics_disk_path(key)
+    if path is None:
+        return
+    import json
+    import threading
+    bm, gap = got
+    d = {"z_min": bm.z_min_mm, "z_max": bm.z_max_mm, "outline": shapely.to_wkb(bm.outline).hex(),
+         "top": bm.top_area_mm2, "side": bm.side_area_mm2, "bottom": bm.bottom_area_mm2,
+         "total": bm.total_area_mm2, "fallback": bm.fallback_area_fraction,
+         "gap": None if gap is None else float(gap)}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        log.debug("Could not write the body metrics cache %s", path, exc_info=True)
+
+
+def _mesh_metrics(xyz: np.ndarray, tris: np.ndarray):
+    """``(body_metrics, underside height or None)`` of a mesh, kept by its
+    content (:data:`_METRICS`, then on disk)."""
     from fyta.geometry.step_model import Mesh, body_metrics
 
-    bm = body_metrics(Mesh(vertices=xyz, triangles=tris))
+    xyz = np.ascontiguousarray(xyz, dtype=np.float64)
+    tris = np.ascontiguousarray(tris, dtype=np.int64)
+    key = _metrics_key(xyz, tris)
+    got = _METRICS.get(key)
+    if got is None:
+        got = _metrics_disk_get(key)
+        if got is None:
+            got = (body_metrics(Mesh(vertices=xyz, triangles=tris)),
+                   _down_face_height(xyz, tris))
+            _metrics_disk_put(key, got)
+        if len(_METRICS) >= _METRICS_MAX:
+            _METRICS.clear()
+        _METRICS[key] = got
+    return got
+
+
+def _from_mesh(designator: str, local_xyz: np.ndarray, tris: np.ndarray,
+               at: tuple[float, float, float, bool], source: str, model: str,
+               rgb: np.ndarray | None = None) -> BodyShape:
+    """A body from a mesh in the part's frame, z up from the mounting face,
+    placed on the board by *at* = ``(cx, cy, rotation, bottom)`` as
+    :func:`_place` places it. The metrics are the unplaced mesh's: turning
+    and moving it in the board's plane (mirrored or not) changes no area or
+    height, so parts sharing a model share them, and only the outline is
+    placed. The part of the model below the board (through-hole pins) is
+    left out of the heights."""
+    bm, gap = _mesh_metrics(local_xyz, tris)
     z_top = max(bm.z_max_mm, 0.0)
-    gap = _down_face_height(xyz, tris)
     z_bottom = min(max(gap if gap is not None else bm.z_min_mm, 0.0), z_top)
-    return BodyShape(designator, bm.outline, z_bottom, z_top,
+    return BodyShape(designator, _place_outline(bm.outline, *at), z_bottom, z_top,
                      top_area_mm2=bm.top_area_mm2, side_area_mm2=bm.side_area_mm2,
                      bottom_area_mm2=bm.bottom_area_mm2, source=source, model=model,
-                     mesh_xyz=np.asarray(xyz), mesh_tris=np.asarray(tris))
+                     mesh_xyz=_place(local_xyz, *at), mesh_tris=np.asarray(tris),
+                     mesh_rgb=None if rgb is None else np.asarray(rgb))
+
+
+def _turn(rot_deg: float) -> tuple[float, float]:
+    return float(np.cos(np.radians(rot_deg))), float(np.sin(np.radians(rot_deg)))
 
 
 def _place(local_xyz: np.ndarray, cx: float, cy: float, rot_deg: float,
@@ -216,17 +338,33 @@ def _place(local_xyz: np.ndarray, cx: float, cy: float, rot_deg: float,
     v = np.array(local_xyz, dtype=np.float64)
     if bottom:
         v[:, 0] = -v[:, 0]
-    c, s = np.cos(np.radians(rot_deg)), np.sin(np.radians(rot_deg))
+    c, s = _turn(rot_deg)
     x, y = v[:, 0].copy(), v[:, 1].copy()
     v[:, 0] = cx + c * x - s * y
     v[:, 1] = cy + s * x + c * y
     return v
 
 
+def _place_outline(outline: BaseGeometry, cx: float, cy: float, rot_deg: float,
+                   bottom: bool) -> BaseGeometry:
+    """A plan outline in the part's frame placed as :func:`_place` places
+    the mesh."""
+    from shapely.affinity import affine_transform
+    c, s = _turn(rot_deg)
+    m = -1.0 if bottom else 1.0
+    return affine_transform(outline, [c * m, -s, s * m, c, float(cx), float(cy)])
+
+
 def _read(source) -> tuple[np.ndarray, np.ndarray]:
+    xyz, tris, _rgb = _read_coloured(source)
+    return xyz, tris
+
+
+def _read_coloured(source) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """``(vertices, triangles, triangle colours or None)`` of a STEP model."""
     from fyta.geometry.step_model import read_step
     m = read_step(source)
-    return np.asarray(m.vertices), np.asarray(m.triangles)
+    return np.asarray(m.vertices), np.asarray(m.triangles), m.colors
 
 
 def _model_matrix(offset, rotate, scale=(1.0, 1.0, 1.0)) -> np.ndarray:
@@ -335,10 +473,10 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
             p = project_dir / p
         if p.is_file():
             try:
-                xyz, tris = _read(p)
+                xyz, tris, rgb = _read_coloured(p)
                 xyz = _apply(_model_matrix(rp.step_offset, rp.step_rotate), xyz)
-                body = _from_mesh(des, _place(xyz, cx, cy, rot, bottom), tris,
-                                  SOURCE_ASSIGNED, str(p))
+                body = _from_mesh(des, xyz, tris, (cx, cy, rot, bottom),
+                                  SOURCE_ASSIGNED, str(p), rgb)
                 body.notes = notes
                 return body
             except Exception as e:  # noqa: BLE001
@@ -464,7 +602,7 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
             notes.append(f"{des}: its 3D model {rec.model} was not found (no STEP file).")
             return None
         src, label = path, str(path)
-    xyz, tris = _read(src)
+    xyz, tris, rgb = _read_coloured(src)
     if rec.source.startswith("altium") and len(xf) >= 7:
         # Altium: the model's own rotation, its lift, then its turn and
         # position on the board, all already in board terms. A bottom-side
@@ -475,8 +613,8 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
         if bottom:
             xyz = xyz * np.array([-1.0, 1.0, 1.0])
         xyz = _apply(_model_matrix((0.0, 0.0, dz), (rx, ry, rz)), xyz)
-        placed = _place(xyz, x2, y2, r2, False)
-        body = _from_mesh(des, placed, tris, SOURCE_DESIGN_MODEL, label)
+        body = _from_mesh(des, xyz, tris, (x2, y2, r2, False), SOURCE_DESIGN_MODEL,
+                          label, rgb)
         if rec.z_top_mm > 0 and abs(body.z_top_mm - rec.z_top_mm) > 0.25 + 0.1 * rec.z_top_mm:
             # Altium draws the model, so it is kept when it sits where the
             # body record does (the record's height is then just stale).
@@ -498,8 +636,8 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
         # z, y, x, then offset, all in the footprint's frame.
         dx, dy, dz, rx, ry, rz, sx, sy, sz = xf[:9]
         xyz = _apply(_model_matrix((dx, dy, dz), (-rx, -ry, -rz), (sx, sy, sz)), xyz)
-    return _from_mesh(des, _place(xyz, cx, cy, rot, bottom), tris, SOURCE_DESIGN_MODEL,
-                      label)
+    return _from_mesh(des, xyz, tris, (cx, cy, rot, bottom), SOURCE_DESIGN_MODEL,
+                      label, rgb)
 
 
 def has_3d_data(board, rp) -> bool:

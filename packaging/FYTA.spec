@@ -45,12 +45,16 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
 ] + [
     # The example designs the launcher opens (fyta/examples.py): the shipped
     # source files only, never a project file or cache left beside them.
-    (p, os.path.join('ExampleDesigns', 'Sandbox'))
-    for ext in ('SchDoc', 'SchLib', 'PcbDoc', 'PcbLib', 'PrjPcb', 'PrjPcbStructure')
-    for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'Sandbox', '*.' + ext))
+    # FYPA's sandboxes beside them are test boards and are not shipped.
+    (p, os.path.join('ExampleDesigns', 'QFN_10W'))
+    for ext in ('SchDoc', 'SchLib', 'PcbDoc', 'PcbLib', 'PrjPcb')
+    for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'QFN_10W', '*.' + ext))
 ] + [
-    (p, os.path.join('ExampleDesigns', 'KiCad_Sandbox'))
-    for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'KiCad_Sandbox', '*.kicad_*'))
+    (p, os.path.join('ExampleDesigns', 'KiCad_QFN_10W', *sub))
+    for sub, pattern in (((), '*.kicad_*'), ((), '*-lib-table'),
+                         (('QFN_10W.pretty',), '*.kicad_mod'), (('3dmodels',), '*.step'))
+    for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'KiCad_QFN_10W', *sub,
+                                    pattern))
 ]
 
 # pypardiso calls Intel MKL's PARDISO through ctypes (mkl_rt), which static

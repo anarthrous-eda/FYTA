@@ -172,7 +172,43 @@ class TitledWindow(FramelessMainWindow):
             result = _client_area(int(message))
             if result is not None:
                 return True, result
+            if self._first_erase(int(message)):
+                return True, 1
         return super().nativeEvent(eventType, message)
+
+    def _first_erase(self, message: int) -> bool:
+        """A new native window's first WM_ERASEBKGND: clear it (see
+        :func:`_clear_client`). Qt's own fills it with Windows' palette
+        colour, which lands on top of the frame colour: white in either
+        theme. Later erases go to Qt, which ignores them (as Qt does its own
+        first one only), so a resize does not flash a colour over the window."""
+        from ctypes import wintypes
+        msg = wintypes.MSG.from_address(message)
+        if (msg.message != _WM_ERASEBKGND or msg.hWnd is None
+                or msg.hWnd == getattr(self, "_erased_hwnd", None)):
+            return False
+        self._erased_hwnd = msg.hWnd
+        _clear_client(msg.hWnd, msg.wParam)
+        return True
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802 (Qt override)
+        """Clear the window the moment it is on screen. Windows sends the
+        first WM_ERASEBKGND only when the event loop next runs, and a project
+        window is built and its load started before then: until Qt's first
+        paint, most of a second, Windows would show the bare window white."""
+        super().setVisible(visible)
+        if visible and sys.platform == "win32" and self.internalWinId():
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.GetDC.argtypes = (wintypes.HWND,)
+            user32.GetDC.restype = wintypes.HDC
+            user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+            hwnd = int(self.winId())
+            hdc = user32.GetDC(hwnd)
+            if hdc:
+                _clear_client(hwnd, hdc)
+                user32.ReleaseDC(hwnd, hdc)
 
     def event(self, e) -> bool:
         # A rebuilt native window (Qt makes a new one when the window flags
@@ -208,6 +244,28 @@ class TitledWindow(FramelessMainWindow):
 
 
 _WM_NCCALCSIZE = 0x0083
+_WM_ERASEBKGND = 0x0014
+_BLACK_BRUSH = 4
+
+
+def _clear_client(hwnd: int, hdc: int) -> None:
+    """Fill *hwnd*'s client area on the device context *hdc* with black.
+
+    The shadow effect makes the whole window Windows' frame, and the window
+    manager adds what GDI draws to the frame colour (GDI leaves alpha at
+    zero, so the pixels count as premultiplied and transparent). Black adds
+    nothing, so the frame colour, the theme's window colour (see
+    ``_paint_frame``), is what shows until Qt paints; a fill in that colour
+    would show it doubled."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    gdi32.GetStockObject.restype = wintypes.HGDIOBJ
+    user32.FillRect.argtypes = (wintypes.HDC, wintypes.LPRECT, wintypes.HBRUSH)
+    rect = wintypes.RECT()
+    user32.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(rect))
+    user32.FillRect(hdc, ctypes.byref(rect), gdi32.GetStockObject(_BLACK_BRUSH))
 
 
 def _client_area(message: int) -> int | None:

@@ -17,7 +17,8 @@ much margin each part's junction has, in still or moving air.
   layer as it is drawn (traces, pours, planes), the laminate between them and
   the vias, cooled by natural or forced convection and by radiation. Shown as
   a GPU heatmap per layer you can pan, zoom, probe and stack in 3D, or raise
-  into a relief where each hotspot is a peak.
+  into a relief where each hotspot is a peak, with the thermal mesh drawn over
+  it as a wireframe if you want to see how finely each place is meshed.
 - **Heat flow and power density** views that show the paths the heat takes.
 - **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
   FYTA estimates its junction temperature and the share of its thermal budget
@@ -44,7 +45,8 @@ much margin each part's junction has, in still or moving air.
   the board under it is covered and joined to it across the air gap. Bodies come
   from STEP models (the design's own, embedded or linked, or one you assign), an
   Altium extruded body, a Gerber X3 height or a height you enter, and are drawn
-  on the board in 3D coloured by their temperature.
+  on the board in 3D coloured by their temperature, or in the STEP model's own
+  colours (View > Model Colours).
 - **Heatsinks** on any part: rated (a data sheet's θSA, or its curve against air
   speed) or computed from plate or pin fins, on the part's case through an interface
   or board-mounted, with the base's spreading resistance; drawn in 3D from the fins or
@@ -71,8 +73,14 @@ much margin each part's junction has, in still or moving air.
   source) that you browse by maker, style, size and rating, and of interface materials;
   a maker's STEP model fitted to the sink for drawing; sinks shared by several parts,
   sinks read from their STEP model, heat-pipe bases.
+- **Heatsink generator**: design a plate-fin, round-pin, elliptical-pin or cross-cut
+  sink by its size, material and fins with a live 3D preview, export it as a STEP
+  solid, and keep it in your own library (under "Custom", or the maker of a sink you
+  found and modelled); rated sinks from a data sheet are added to it the same way.
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
-  the copper under them, move them, and give any part a STEP model.
+  the copper under them, move them, and give any part a STEP model. Parts drawn and
+  moved by hand snap to a grid from the board origin (1 mm at first; G turns it on or
+  off, Ctrl+G sets the spacing, Ctrl held places freely).
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
   (with X2/X3 attributes and the `.gbrjob` stackup when there are), and parts from
   a pick-and-place file with their BOM values and part numbers.
@@ -139,8 +147,12 @@ version keeps its own last run), *Save a Copy…* saves a snapshot, and
 *Save Package…* zips the design, its setup and the files they read for someone
 who doesn't have the design. *File > Open Design…* opens any `.fyta`.
 
-To try it without your own board, open *File > Open Example* (the public
-Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).
+To try it without your own board, open *File > Open Example*: *QFN 10 W*, a
+100 × 100 mm four-layer board with one 10 W QFN-68 in the middle, as an Altium
+project and as its KiCad twin (in [`ExampleDesigns/`](ExampleDesigns);
+[`tools/make_thermal_example.py`](tools/make_thermal_example.py) writes both).
+In still air its junction is well over its limit: a place to try heatsinks,
+airflow and What-If scenarios.
 
 ## Documentation
 
@@ -175,8 +187,11 @@ and a `<design>.heta` project file is still opened (the next save writes
 
 Each copper layer is a conducting sheet on one triangle mesh that follows
 every copper edge on every layer, so a 0.2 mm trace is a 0.2 mm strip of
-copper. Neighbouring layers are joined through the laminate between them,
-and plated vias and through-hole pads join the layers they span. The faces
+copper. Neighbouring layers are joined through the laminate between them
+(thick laminate cut by hidden sheets, so heat spreads through it), and
+plated vias and through-hole pads join the layers they span. A part's heat
+goes in through its pads, each pad by its own area. The board's edges lose
+heat as well as its faces. The faces
 lose heat by convection, from textbook correlations at the face temperature
 (Incropera; natural or forced air, optionally local along the flow) or from a
 coefficient you give, to air that may warm as it crosses the board, and by
@@ -231,6 +246,11 @@ uv run ruff check .                                   # lint
 uv run ty check                                       # type check
 ```
 
+`uv run` brings `.venv\` up to date before each run. When `FYTA.py` is run
+with `.venv\Scripts\python.exe` directly (as VS Code's Run button does), it
+runs `uv sync --inexact` itself if `pyproject.toml` or `uv.lock` has changed
+since the last sync, so a pull that adds a dependency does not stop it starting.
+
 ## Command line
 
 ```sh
@@ -253,7 +273,8 @@ run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
 `--air-heating 20` (the air warms in a 20 mm channel), `--surround 40`,
 `--altitude 2000`, `--heatsink U1=6:0.5` (a rated θSA and interface, °C/W;
 repeatable), `--enclosure 200x150x60` (a closed box, mm), `--wakes`,
-`--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
+`--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`, `--mesh-quality draft`
+(or `fine`). `run` and `gaps` take `--json` (the whole result, with its
 assumptions, as one JSON document on stdout; progress on stderr). With
 `--fail-exit`, `run` exits with status 1 when a part is over its limit
 (`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`

@@ -22,6 +22,9 @@ def main(design: Path | None = None) -> int:
     existing = QApplication.instance()
     app = existing if isinstance(existing, QApplication) else QApplication(sys.argv)
     app.setApplicationName("FYTA")
+    # The wheel scrolls the page, not a hovered spin box or combo box.
+    from fyta.viewer.wheel_guard import install_wheel_guard
+    install_wheel_guard(app)
     # Preferences saved before the rename from HETA.
     from fyta.viewer.prefs import migrate_legacy_settings
     migrate_legacy_settings()

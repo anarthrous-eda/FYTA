@@ -22,6 +22,7 @@ dominate its real accuracy and are not quantified here.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -341,32 +342,63 @@ def _layer_rows(model: ThermalModel, result: ThermalResult) -> list[LayerRow]:
 
 
 def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = None,
-                  *, every: bool = False) -> dict[str, tuple[int, Any, str]]:
+                  *, every: bool = False, cache: dict | None = None,
+                  ) -> dict[str, tuple[int, Any, str]]:
     """The body outline of each part with a power, of each placed part, and
     with *every* (editor mode) of every part, for pictures: designator ->
     ``(mounting layer index, polygon, status)`` (status ``unchecked``
-    before a run, :data:`NO_POWER` for a part without a power)."""
+    before a run, :data:`NO_POWER` for a part without a power).
+
+    *cache* (a dict the caller keeps): a part whose place, turn, side and
+    body size are unchanged keeps its polygon from the last call, the same
+    object, so the board view's hatch for it is not drawn again (a placed
+    part being dragged: only it changes). Emptied when the design's pads or
+    copper change (another design, or the copper read again)."""
     from fyta.placed import is_placed
-    from fyta.thermal.build import _mount_index, _part_geometry
+    from fyta.thermal.build import _mount_index, pads_by_component, part_shapes
     status = {r.designator: r.status for r in analysis.part_rows} if analysis else {}
-    comps = board.extract.pcb_components
+    x = board.extract
+    comps = x.pcb_components
     comp_index = {c.designator: i for i, c in enumerate(comps)}
     layers = board.stackup.copper
     out: dict[str, tuple[int, Any, str]] = {}
+    if cache is not None and (cache.get("pads") is not x.pads
+                              or cache.get("copper") is not board.copper_shapes):
+        cache.clear()
+        cache.update(pads=x.pads, copper=board.copper_shapes, bodies={})
+    known: dict = cache["bodies"] if cache is not None else {}
+    pads_of = None
     for p in parts:
         ci = comp_index.get(p.designator)
         if ci is None or not layers:
             continue
-        if not (p.dissipates or every or is_placed(comps[ci].parameters)):
+        comp = comps[ci]
+        placed = is_placed(comp.parameters)
+        if not (p.dissipates or every or placed):
             continue
         li = _mount_index(p.side, len(layers))
-        try:
-            _pads, body = _part_geometry(board, ci, layers[li].layer_id, p.body_mm)
-        except Exception:  # noqa: BLE001 - a picture, not a result
-            log.exception("Part outline of %s", p.designator)
-            continue
+        lid = layers[li].layer_id
+        # What the polygon is made from: a placed part's rectangle too.
+        outline = tuple((q.x, q.y) for b in x.component_bodies
+                        if b.component_index == ci for q in b.outline) if placed else ()
+        key = (lid, p.body_mm, comp.center.x, comp.center.y, comp.rotation_deg, placed, outline)
+        hit = known.get(p.designator)
+        if hit is not None and hit[0] == key:
+            body = hit[1]
+        else:
+            if pads_of is None:
+                pads_of = pads_by_component(board)
+            try:
+                _pads, body, _ep = part_shapes(board, ci, lid, p.body_mm, pads_of)
+            except Exception:  # noqa: BLE001 - a picture, not a result
+                log.exception("Part outline of %s", p.designator)
+                continue
+            known[p.designator] = (key, body)
         out[p.designator] = (li, body, status.get(p.designator, UNCHECKED)
                              if p.dissipates else NO_POWER)
+    if cache is not None:
+        for des in [d for d in known if d not in out]:
+            del known[des]
     return out
 
 
@@ -424,46 +456,49 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         if settings.spread_power_w > 0:
             settings = replace(settings, spread_power_w=settings.spread_power_w * power_scale)
     check()
-    bodies: dict[str, Any] = {}
-    body_notes: list[str] = []
-    if settings.part_bodies:
-        from fyta.bodies import part_bodies
-        if progress is not None:
-            progress("Reading part bodies…")
-        project_dir = (Path(project.design_path).parent
-                       if project is not None and project.design_path else None)
-        bodies, body_notes = part_bodies(
-            board, [p for p in parts if p.fitted and not p.excluded],
-            project_dir=project_dir)
-    check()
-    box = None
-    solve_settings = settings
-    design_dir = (Path(project.design_path).parent if project is not None
-                  and project.design_path else Path(board.path).parent)
-    chassis_box = False
-    if settings.chassis:
-        from fyta.chassis.run import setup_of
-        cs = setup_of(settings, design_dir)
-        chassis_box = cs is not None and cs.enclosure
-    if settings.enclosure and not chassis_box:
-        from fyta.enclosure import box_air
-        power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates)             + settings.spread_power_w
-        vent = settings.box_vent_m3_h
-        if settings.h_mode == "forced" and settings.flow_m3_h is not None:
-            vent += settings.flow_m3_h       # a fan's flow goes through the box
-        box = box_air(settings, power, vent)
-        # Inside, the board sees only the walls: the sky, the ground, the
-        # hot object and the sun act on the box (enclosure stays on, so the
-        # board's own sun is off).
-        solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
-                                 surround_c=box.t_wall_in_c, surround_split=False,
-                                 hot_object=False)
-        if detail is not None:
-            detail(box.describe())
-    model, info = build_model(board, shapes, parts, solve_settings, ply_materials,
-                              progress=progress, edits=edits, bodies=bodies, detail=detail,
-                              chassis_c=box.t_wall_in_c if box is not None else None,
-                              check=check)
+    with _copper_ahead(board, shapes, settings):
+        bodies: dict[str, Any] = {}
+        body_notes: list[str] = []
+        if settings.part_bodies:
+            from fyta.bodies import part_bodies
+            if progress is not None:
+                progress("Reading part bodies…")
+            project_dir = (Path(project.design_path).parent
+                           if project is not None and project.design_path else None)
+            bodies, body_notes = part_bodies(
+                board, [p for p in parts if p.fitted and not p.excluded],
+                project_dir=project_dir)
+        check()
+        box = None
+        solve_settings = settings
+        design_dir = (Path(project.design_path).parent if project is not None
+                      and project.design_path else Path(board.path).parent)
+        chassis_box = False
+        if settings.chassis:
+            from fyta.chassis.run import setup_of
+            cs = setup_of(settings, design_dir)
+            chassis_box = cs is not None and cs.enclosure
+        if settings.enclosure and not chassis_box:
+            from fyta.enclosure import box_air
+            power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates) \
+                + settings.spread_power_w
+            vent = settings.box_vent_m3_h
+            if settings.h_mode == "forced" and settings.flow_m3_h is not None:
+                vent += settings.flow_m3_h       # a fan's flow goes through the box
+            box = box_air(settings, power, vent)
+            # Inside, the board sees only the walls: the sky, the ground, the
+            # hot object and the sun act on the box (enclosure stays on, so the
+            # board's own sun is off).
+            solve_settings = replace(settings, ambient_c=box.t_air_c, surround_same=False,
+                                     surround_c=box.t_wall_in_c, surround_split=False,
+                                     hot_object=False)
+            if detail is not None:
+                detail(box.describe())
+        model, info = build_model(board, shapes, parts, solve_settings, ply_materials,
+                                  progress=progress, edits=edits, bodies=bodies,
+                                  detail=detail,
+                                  chassis_c=box.t_wall_in_c if box is not None else None,
+                                  check=check)
     if box is not None:
         info.notes.append(box.describe())
     info.notes.extend(body_notes)
@@ -534,6 +569,20 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
     out.stage_times = timer.times
     return out
+
+
+@contextlib.contextmanager
+def _copper_ahead(board, shapes, settings):
+    """A large board's copper unioned and cleaned in worker processes while
+    the part bodies are read (:func:`fyta.thermal.build.prefetch_copper`;
+    the build takes it, the same values it would make itself). Whatever the
+    build did not take is stopped on the way out (a run stopped early)."""
+    from fyta.thermal.build import drop_prefetch, prefetch_copper
+    prefetch_copper(board, shapes, settings)
+    try:
+        yield
+    finally:
+        drop_prefetch()
 
 
 class StageTimer:
