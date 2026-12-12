@@ -61,7 +61,15 @@ checked in [cfd-engine-study.md](cfd-engine-study.md). Phases:
 2. Laminar natural convection in 3D, coupled to the board model.
 3. Fans, inlets, vents; turbulence (an LVEL-type model), validated
    against Meinders' heated cubes.
-4. Radiation with view factors; heatsink fins resolved; STEP enclosures.
+4. Radiation with view factors; STEP enclosures; heatsinks as solids.
+   Today a sink is one isothermal node, its fins and base allowed for by fin
+   efficiency and the base's spreading resistance, so it reads one
+   temperature everywhere. Solved, its base and fins become conducting cells
+   in the grid, joined to the part through the interface and to the air cell
+   by cell, so it has a temperature everywhere: hottest in the base over the
+   part, coolest at the fin tips. Generated sinks from their geometry, a
+   STEP sink from its solid; a rated sink (θSA only) stays a node. The
+   hover readout and the 3D colouring then show the sink's own field.
 5. Speed (multithreading, multigrid, local refinement).
 
 It would answer most of "Still open" above: blockage, the stratified box,
