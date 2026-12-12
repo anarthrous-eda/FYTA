@@ -607,7 +607,11 @@ surfaces' temperatures back, until they agree. Each node of the board's faces al
 to what it sees through the grid (the parts beside it, the box's walls, the room through an
 open side). It uses every core of the processor and takes minutes, not seconds; the
 <i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
-times the cells. Forced air comes in through the side the flow comes from (its speed, or its
+times the cells. A run stops once the board's temperatures have settled (averaged over the
+last few exchanges, as a hot board's plume wanders), and a run after the first starts from
+the last run's air, so a rerun after a change settles sooner. The air under a part that sits
+within 1 mm of the board is left to the board model (the gap's own link, or the part's
+θJB), at every grid. Forced air comes in through the side the flow comes from (its speed, or its
 volume over that side's area; a fan finds its own operating point against the pressure the
 air needs); a side set to <i>Air in</i> in the region's panel is used instead. A box's walls
 are held at the correlations' inner-wall temperature. In the board view the Air temperature

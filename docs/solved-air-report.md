@@ -27,27 +27,26 @@ radiation by view factor and a 3D slice of the air are in.
 * it has not been validated against a measured board;
 * LVEL turbulence overpredicts a smooth channel's heat transfer by 45 %
   (it is off by default);
-* **the coupled result is not yet grid-independent**, and this is the
-  first thing to look at. On the fixture board in still air, the hottest
-  part reads 120.3 °C at the default 2 mm grid and 118.3 °C at 1 mm, but
-  103.4 °C at 0.5 mm. A step of 2 K followed by one of 15 K is not normal
-  grid convergence, and I have not found the cause yet (see the grid
-  study below). Until it is found, treat solved-air temperatures on a
-  real board as provisional;
+* the grid study first showed a 15 K jump at the finest grid. **That was
+  a coupling error, now fixed** (*The grid question*, below). The
+  hottest part now reads 120.7 °C at the default 2 mm grid, 119.0 °C at
+  1 mm and 116.3 °C at 0.5 mm. That is converging, with the default
+  about 4 % of the rise above the finest grid;
 * a plume near transition (a hot board in still air) does not fully settle
-  in a steady solve; the board's temperatures settle to about 0.1 K, the air
-  does not;
-* speed: the target of under 10 minutes for a board in a box is **not met**.
-  The default 2 mm grid took 13 minutes on the fixture board, 1 mm took
-  31 minutes and 0.5 mm took 102 minutes, all on this 20-thread machine
-  and all stopping at the 3,000-iteration cap. The solver itself does
-  about 2 million cell-iterations a second (0.47 s per iteration at a
-  million cells);
+  in a steady solve. The board's temperatures wander by about 0.1 K per
+  exchange and creep slowly. A run now stops once their averages have
+  settled, which is within about 0.8 K of where 3,000 iterations got to;
+* speed: with the gap fixed, the settling stop and warm-started reruns,
+  the 10-minute target is **met at the default grid**. The test board
+  takes 3.6 minutes at 2 mm in still air, 3.1 minutes in forced air, and
+  2.6 minutes for a rerun after a change. 1 mm takes 13 minutes and
+  0.5 mm takes 30. All of these were on this 20-thread machine. The
+  solver itself does about 2 million cell-iterations a second;
 * not done: a STEP chassis model with solved air, local grid refinement,
   a graphics-card path, the hover readout of a sink's field.
 
-Ten commits of mine, each with its tests, plus your roadmap commit and
-this report. The whole suite passes (583 passed, run on the final code).
+Twelve commits of mine, each with its tests (the last two include this
+report), plus your roadmap commit. The whole suite passes (587 passed, on the final code).
 
 ## What you can do now
 
@@ -93,50 +92,65 @@ this report. The whole suite passes (583 passed, run on the final code).
 | 3D laminar channel, developed Nu 7.541 | 7.485 (-0.7 %) |
 | 3D turbulent channel, LVEL vs Gnielinski | +45 % (Nu), friction +32 % (LVEL's own limit in a channel core) |
 | View factor to a parallel square (closed form) | within 2 % |
-| Coupled solve on the fixture board | heat balance 10⁻⁹ W; not grid-independent (grid study below) |
+| Coupled solve on the fixture board | heat balance 10⁻⁹ W; converging with the grid (grid study below) |
 
 ### The grid study (the fixture board)
 
 The test fixture's carrier board, run with the correlations and then with
 solved air at three grids. Temperatures are in °C. *h* is the coefficient
 to the room's air (q / (T - T_room)), in W/m²K, averaged over each face.
-"Last change" is how far the board moved in the final exchange.
 
-| Air model | Grid (cells) | Time | U1 | Q1 | U2 | U3 | Board max | h top / bottom | Last change |
+**Now** (the gap fixed, runs stopping once the board settles):
+
+| Air model | Grid (cells) | Time | Air iterations | U1 | Q1 | U2 | U3 | Board max | h top / bottom |
 |---|---|---|---|---|---|---|---|---|---|
-| Still air, correlations | - | 5 s | 108.9 | 76.4 | 73.0 | 63.2 | 96.5 | 7.19 / 3.63 | - |
-| Still air, solved | 2 mm (322k) | 13 min | 120.3 | 83.4 | 78.7 | 70.9 | 106.8 | 3.25 / 3.95 | 0.08 K |
-| Still air, solved | 1 mm (909k) | 31 min | 118.3 | 82.8 | 78.2 | 69.8 | 105.0 | 3.69 / 4.15 | 0.15 K |
-| Still air, solved | 0.5 mm (2.46M) | 102 min | 103.4 | 79.4 | 75.4 | 64.6 | 92.2 | 2.58 / 5.01 | 0.12 K |
-| Forced 1 m/s, correlations | - | 4 s | 89.2 | 62.7 | 63.8 | 49.6 | 78.8 | 9.74 / 9.74 | - |
-| Forced 1 m/s, solved | 1 mm (909k) | 21 min | 98.8 | 73.4 | 73.0 | 55.2 | 87.1 | 9.13 / 9.13 | 0.34 K |
+| Still air, correlations | - | 5 s | - | 108.9 | 76.4 | 73.0 | 63.2 | 96.5 | 7.19 / 3.63 |
+| Still air, solved | 2 mm (322k) | 3.6 min | 1,300 | 120.7 | 83.6 | 78.8 | 71.2 | 107.3 | 3.38 / 4.04 |
+| Still air, solved | 1 mm (909k) | 12.6 min | 1,900 | 119.0 | 82.7 | 78.4 | 70.1 | 105.8 | 3.70 / 4.32 |
+| Still air, solved | 0.5 mm (2.46M) | 30 min | 1,250 | 116.3 | 80.5 | 76.0 | 67.3 | 103.0 | 4.75 / 5.78 |
+| Forced 1 m/s, correlations | - | 4 s | - | 89.2 | 62.7 | 63.8 | 49.6 | 78.8 | 9.74 / 9.74 |
+| Forced 1 m/s, solved | 2 mm (322k) | 3.1 min | 1,100 | 102.2 | 74.1 | 71.8 | 55.8 | 89.6 | 10.5 / 10.1 |
+| U1 at 9 W, solved, from rest | 2 mm | 4.0 min | 1,350 | 130.9 | 84.8 | 79.7 | 73.7 | 115.8 | 3.43 / 4.06 |
+| U1 at 9 W, solved, from the 8 W run's air | 2 mm | 2.6 min | 850 | 130.8 | 84.8 | 79.7 | 73.7 | 115.7 | 3.44 / 4.07 |
+
+**Before** (every run went to the 3,000-iteration cap): 2 mm 13 min, U1
+120.3; 1 mm 31 min, U1 118.3; 0.5 mm 102 min, U1 103.4; forced 1 mm
+21 min, U1 98.8.
 
 What this shows:
 
-* **2 mm to 1 mm is close; 1 mm to 0.5 mm is not.** U1 drops 15 K and
-  the board's maximum drops 13 K. The top face's coefficient *falls*
-  while the bottom's rises. A refined boundary layer alone would not do
-  that.
-* **Every solved run stopped at the 3,000-iteration cap.** None of them
-  met the air's own convergence test. The board's temperatures were still
-  moving by 0.1 - 0.3 K per exchange, so part of the difference may be
-  where each run happened to stop in a plume that does not settle.
-* **Candidate causes, in the order I would check them:**
-  1. the plume wandering (rerun 0.5 mm with more iterations, or average
-     the last exchanges);
-  2. the heat split between the board's faces, the part bodies and the
-     sinks changing with the grid, as small bodies only start to resolve
-     at 0.5 mm. I did not log that split, and logging it is the cheapest
-     next check;
-  3. the opening's boundary treatment on a finer grid. This is the area
-     that once blew up at 1 mm.
-* **Solved air reads hotter than the correlations** at 2 and 1 mm: by
-  about 10 K in still air and in forced air. In still air the solved
-  top-face coefficient is about half the correlation's (3.3 - 3.7
-  against 7.2), because the correlations treat the top as a free plate.
-  In this region the top face sits under the parts' own plumes. At 0.5 mm
-  the gap closes to about 5 K for U1. Which one is closer to a real board
-  needs a measured case.
+* **The grid now converges.** U1 falls 1.7 K from 2 mm to 1 mm and
+  2.7 K from 1 mm to 0.5 mm. The 0.5 mm run stopped a little early on
+  its settling test, by 0.5 - 0.9 K against a 3,000-iteration run.
+  The default grid reads about 4 % of the rise above the finest one.
+* **A warm rerun matches a run from rest** to 0.1 K, in 63 % of the
+  iterations. It can't stop before 10 exchanges (500 iterations), so a
+  small change still costs a couple of minutes.
+* **Solved air reads hotter than the correlations**: by about 10 K for U1
+  in still air, and 13 K in forced air at 2 mm. In still air the solved
+  top-face coefficient is about half the correlation's (3.4 - 4.8
+  against 7.3), because the correlations treat the top as a free plate.
+  In this region the top face sits under the parts' own plumes. Which
+  one is closer to a real board needs a measured case.
+
+### The grid question: what the jump was
+
+Under U1 there is a 0.35 mm gap between the board and the body. The 2 and
+1 mm grids merged it away, so the body sat on the board. The 0.5 mm grid
+kept it as one layer of air cells. In the board model that gap belongs
+to the board model itself. U1 is a two-resistor part, so the board under
+it is shaded (no air there) and its θJB already carries the heat that
+crosses the gap. Once the air grid resolved the gap, U1's case
+underside gained a large conductance (0.229 W/K against 0.124) to air
+held near the board's temperature. The board model counted that as case
+convection: 2.37 W against 1.28 W at the same exchange. It also never
+took that heat back into the board under U1. About 1.1 W of the board's
+11.5 W left through a path that does not exist, and U1 read 15 K low.
+
+The 0.5 mm run with the gap filled in the air grid (and nothing else
+changed) gave U1 116.8 °C after 3,000 iterations, in line with the
+coarser grids. The fix (*Decisions*, 19) makes the air grid follow the
+board model's own rule at every grid size.
 
 ### Speed
 
@@ -149,13 +163,13 @@ nothing else running. Times are seconds per iteration.
 | 1.0M (100³) | 0.47 | 0.096 | 0.159 | 0.113 | 0.055 | 0.034 |
 | 2.1M (128³) | 1.18 | 0.215 | 0.360 | 0.360 | 0.142 | 0.073 |
 
-The coupled board costs a little more per iteration than the cube: 0.25 s
-at 322k cells, 0.62 s at 909k and 2.0 s at 2.46M, because of the
+The coupled board costs a little more per iteration than the cube: 0.17 s
+at 322k cells, 0.40 s at 909k and 1.45 s at 2.46M, because of the
 exchanges, the solids and the radiation rays. Time grows slightly faster
-than the cell count (memory bandwidth). A 10-minute run therefore allows
-about 1,000 iterations on a million cells, so the 3,000-iteration cap
-alone puts a million-cell board at about 30 minutes. The ways to cut that
-are listed under *What to do next*.
+than the cell count (memory bandwidth). A run now takes 1,100 - 1,900
+iterations instead of 3,000, which is most of the gain. The rest of the
+way to Icepak-like times is fewer cells: local refinement (*What to do
+next*).
 
 ## Decisions for you to review
 
@@ -163,11 +177,11 @@ Each was made on the way, by me, on the evidence noted. The numbers are
 the order I would look at them in.
 
 1. **Default grid: 2 mm smallest cell, 8 mm largest.** Chosen for run
-   time. On the fixture board, 2 mm is within 2 K of 1 mm but 17 K off
-   0.5 mm, and the cause of that gap is still open. So this default
-   cannot be confirmed until the grid question is settled. The
-   alternatives are a finer default (1 mm), with runs of half an hour, or
-   local refinement (not built). *Settings: `air_fine_mm`, `air_max_mm`.*
+   time: 3.6 minutes on the fixture board. It reads 1.7 K above 1 mm and
+   4.4 K above 0.5 mm (about 4 % of the rise, on the hot side). The
+   alternatives are a finer default (1 mm, 13 minutes), or local
+   refinement (not built), which would give 1 mm accuracy near the parts
+   at nearer 2 mm cost. *Settings: `air_fine_mm`, `air_max_mm`.*
 2. **Turbulence off (laminar) by default; LVEL optional.** LVEL as defined
    (Agonafer et al. 1996, κ 0.417, E 8.6, Prt 0.85 - constants from memory,
    to check against the paper) overpredicts a smooth channel by 45 %. Most
@@ -180,18 +194,20 @@ the order I would look at them in.
    air hands back each patch's conductance to the air cell beside it and
    that cell's temperature. Exchanging before the air converges (rather than
    solving the air fully each time) cut a run from 37 to 12 minutes and
-   stopped the oscillation. A run stops when the board moves less than
-   0.05 K and the air has converged, or at 3000 air iterations
-   (`air_max_iterations`) with a warning in the log.
+   stopped the oscillation. A run stops when the board has settled
+   (decision 20), when the board moves less than 0.05 K and the air has
+   converged, or at 3000 air iterations (`air_max_iterations`) with a
+   warning in the log.
 4. **What the views and report call the coefficient.** Internally each
    node's coefficient is to the air cell beside it (it depends on the
    grid); what is shown and reported is q / (T - T_room), comparable with
    the correlations'.
 5. **A steady solve for flows that may not be steady.** A hot board's plume
-   in still air is near transition; the steady solve then wanders. The
-   board's temperatures settle to about 0.1 K and are reported; the air's
-   residual does not fall. A transient solve, or averaging over the last
-   exchanges, would be the next step if this matters.
+   in still air is near transition, and the steady solve then wanders. The
+   board's temperatures wander by about 0.1 K per exchange; the air's
+   residual does not fall. The run stops on the board's averages
+   (decision 20) and reports the last exchange. A transient solve would
+   be the next step if this matters.
 6. **Box walls held at the correlations' inner-wall temperature.** The box's
    walls are not solved (no conduction through them, no outside
    convection): their temperature comes from the plain-box correlation.
@@ -250,23 +266,53 @@ the order I would look at them in.
     conda-forge, for OpenFOAM's DLLs) in `C:\CTD\Anarthrous\FYTA-CFD-engines`.
     OpenFOAM's installer may have added an uninstall entry or shortcuts.
 
+19. **Air under a part: the board model's when it shades the board.** A
+    part whose body sits 1 mm or less above the board, or whose standoff is
+    assumed, is placed on the board in the air grid at every grid size.
+    The board model already carries that gap (its own link across it, or a
+    two-resistor part's θJB), and shades the board under it. Left in the
+    grid, a fine grid resolved it, and heat left the model through it (the
+    grid question, above). A part standing more than 1 mm clear keeps its
+    air underneath where the grid resolves it, as the board model also
+    treats it as open. This is the same 1 mm rule as the board model's
+    (`OPEN_GAP_MM`).
+20. **When a run stops: the board settled.** Every 5 exchanges (250 air
+    iterations), the means of the last 5 exchanges are compared with the 5
+    before, for the board's hottest node, every part's junction and every
+    heatsink. The run stops when each moved less than 0.5 % of its rise,
+    or 0.2 K if more. I picked the values on the 0.5 mm run's 60-exchange
+    trace: half the iterations, within 0.8 K of where 3,000 got. Tighter
+    (0.2 %) stops later (about 2,100 iterations, within 0.5 K). The
+    Messages tab and the report say which way a run stopped (settled,
+    converged, or at the limit).
+21. **A rerun starts from the last run's air**, when the flow is the same
+    kind (gravity's direction, the inlet side, the turbulence model). On
+    the same grid it is taken as it is; on another grid it is interpolated
+    onto the new one. The board model also starts from it (not from the
+    correlations), and a conducting heatsink from its last conductance.
+    The window passes the analysis it is showing, including one reopened
+    from the saved solve. Scenarios and the command line start from rest,
+    so that their answers don't depend on what ran before. The answer
+    matched a run from rest to 0.1 K on the fixture board.
+22. **The board's edges are in both models.** The board model gives its
+    edges the correlations (to the room's air). In the air grid the board's
+    edge cells are held at the board's temperature and warm the air beside
+    them, but that heat is not exchanged back. So about 0.5 W on the
+    fixture board warms the air without leaving the board model by that
+    route, which errs on the warm side. Exchanging the edges as the faces
+    are exchanged would close it; it is not done yet.
+
 ## What to do next (my recommendation)
 
-1. **Settle the grid question first.** Log the heat split (board faces,
-   part bodies, sinks, radiation) at each grid. Rerun 0.5 mm past the
-   cap, or average the last exchanges, to see whether the 15 K comes
-   from the grid or from the plume wandering.
-2. Validate against something measured: Meinders' heated cubes (forced,
+1. Validate against something measured: Meinders' heated cubes (forced,
    turbulent) and a natural-convection board with thermocouples.
-3. Decide 1 and 2 above with those results (the default grid; LVEL's
+2. Decide 1 and 2 above with those results (the default grid; LVEL's
    limit).
-4. Speed, to reach the 10-minute target:
-   * local refinement, so a fine grid near the parts does not run across
-     the whole region (the biggest win);
-   * a smarter stop, so that a run whose board has settled ends without
-     waiting for the air's residual;
-   * keeping the axis permutation out of the iteration (about 12 % of
-     each iteration).
+3. Speed: local refinement, so a fine grid near the parts does not run
+   across the whole region (the biggest win left, and Icepak's main
+   advantage); then keeping the axis permutation out of the iteration
+   (about 12 % of each iteration).
+4. Exchange the board's edges (decision 22).
 5. STEP chassis with solved air (decision 11).
 6. Try a frozen build.
 
@@ -287,4 +333,5 @@ All on `feature/cfd`, oldest first. None of them is merged into `main`.
 | cdfd931 | Help: solved air and the air slice |
 | 1c4941d | Generated and STEP heatsinks as conducting solids with their own field (your plan) |
 | 44d9860 | Roadmap, Help and assumptions brought up to date |
-| (this report) | This report |
+| 3c17fe6 | This report |
+| (latest) | Grid question fixed (air under shading parts left to the board model); runs stop once the board settles; reruns start from the last air; this report brought up to date |

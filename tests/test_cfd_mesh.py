@@ -102,11 +102,50 @@ def test_board_solids_from_bodies_and_sinks():
     s = board_solids(outline, 1.6, {"U1": top, "U2": bot}, {"U1": sink})
     assert [x.name for x in s] == ["board", "body:U1", "body:U2", "sink:U1"]
     assert s[0].lo[2] == -1.6 and s[0].hi[2] == 0.0
-    assert (s[1].lo[2], s[1].hi[2]) == (0.1, 2.0)
+    # U1's 0.1 mm standoff is the board model's (it shades the board under
+    # it): the body sits on the board in the air too.
+    assert (s[1].lo[2], s[1].hi[2]) == (0.0, 2.0)
     assert (s[2].lo[2], s[2].hi[2]) == pytest.approx((-2.6, -1.6))
     assert (s[3].lo[2], s[3].hi[2]) == (2.0, 12.0)
     g = mesh.build((-10, -10, -10), (90, 60, 20), s)
     assert set(np.unique(g.owner)) == {-1, 0, 1, 2, 3}
+
+
+def test_a_shaded_gap_is_closed_at_every_grid_an_open_one_kept():
+    """A standoff the board model carries (1 mm or less, or assumed) has no
+    air under the body at any grid, however fine; one it leaves open (over
+    1 mm) keeps its air where the grid resolves it."""
+    import shapely
+
+    from fyta.bodies import BodyShape
+    from fyta.cfd.geometry import board_solids, shaded_underside
+    outline = shapely.box(0, 0, 40, 40)
+    near = BodyShape("U1", shapely.box(5, 5, 15, 15), 0.35, 2.75, 100, 80, 100, "test")
+    assumed = BodyShape("U2", shapely.box(20, 5, 30, 15), 0.35, 2.0, 100, 80, 100, "test",
+                        gap_assumed=True)
+    clear = BodyShape("U3", shapely.box(5, 20, 15, 30), 2.0, 6.0, 100, 80, 100, "test")
+    flipped = BodyShape("U4", shapely.box(20, 20, 30, 30), 0.5, 1.5, 100, 40, 100, "test",
+                        bottom=True)
+    assert shaded_underside(near) and shaded_underside(assumed) and shaded_underside(flipped)
+    assert not shaded_underside(clear)
+    s = {x.name: x for x in board_solids(outline, 1.6, {"U1": near, "U2": assumed,
+                                                          "U3": clear, "U4": flipped})}
+    assert s["body:U1"].lo[2] == 0.0 and s["body:U2"].lo[2] == 0.0
+    assert s["body:U3"].lo[2] == 2.0
+    assert s["body:U4"].hi[2] == pytest.approx(-1.6)
+    for fine in (2.0, 0.5, 0.1):
+        g = mesh.build((-5, -5, -5), (45, 45, 10), list(s.values()), fine_mm=fine, max_mm=4.0)
+        names = [x.name for x in g.solids]
+        zc = 0.5 * (g.zf[1:] + g.zf[:-1])
+        xc = 0.5 * (g.xf[1:] + g.xf[:-1])
+        yc = 0.5 * (g.yf[1:] + g.yf[:-1])
+        i, j = np.searchsorted(xc, 10.0), np.searchsorted(yc, 10.0)
+        k = int(np.searchsorted(zc, 0.0))          # the first cell above the board
+        assert g.owner[i, j, k] == names.index("body:U1"), fine
+        if fine <= 0.5:
+            j3 = np.searchsorted(yc, 25.0)
+            k3 = int(np.searchsorted(zc, 1.0))     # inside U3's 2 mm standoff
+            assert g.owner[i, j3, k3] == -1, fine
 
 
 def test_solids_outside_the_region_are_left_out():

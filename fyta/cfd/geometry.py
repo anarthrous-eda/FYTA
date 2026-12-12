@@ -5,7 +5,13 @@ frame (mm; the top face z = 0, the bottom face z = -thickness).
 * **The board**: its outline standing through its thickness.
 * **A part's body** (:class:`fyta.bodies.BodyShape`): its plan outline from
   the body's bottom to its top (a top part above the top face, a bottom
-  part below the bottom face). A STEP model is taken as its envelope.
+  part below the bottom face). A STEP model is taken as its envelope. A
+  body the board model shades the board under (a standoff of
+  :data:`fyta.thermal.fem.OPEN_GAP_MM` or less, or an assumed one) sits on
+  the board here: the board model carries that gap (its own link across
+  it, or a two-resistor part's theta_JB), so the air must not, at any
+  grid. Left open, a fine grid resolved it and the case's underside lost
+  heat to air the board model never took back.
 * **A heatsink** (:class:`fyta.heatsinks.SinkPlacement`): its own triangles
   (base and fins, so the air flows between the fins) when they close round
   a volume; else its plan outline from its base's underside to its fins'
@@ -30,6 +36,13 @@ def _plan_solid(name: str, kind: str, outline, z0: float, z1: float) -> Solid | 
     return Solid(name, (x0, y0, z0), (x1, y1, z1), kind, outline)
 
 
+def shaded_underside(body) -> bool:
+    """Whether the board model shades the board under *body* (no air
+    between them: :func:`fyta.thermal.build._part_body`'s rule)."""
+    from fyta.thermal.fem import OPEN_GAP_MM
+    return bool(getattr(body, "gap_assumed", False)) or float(body.z_bottom_mm) <= OPEN_GAP_MM
+
+
 def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
                  sinks: Mapping | None = None) -> list[Solid]:
     """The solids in the board's frame: the board (*outline*, *thickness_mm*),
@@ -43,6 +56,8 @@ def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
     for des in sorted(bodies or {}):
         body = (bodies or {})[des]
         lo, hi = float(body.z_bottom_mm), float(body.z_top_mm)
+        if shaded_underside(body):
+            lo = 0.0
         if getattr(body, "bottom", False):
             z0, z1 = -t - hi, -t - lo
         else:

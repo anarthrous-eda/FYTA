@@ -183,9 +183,11 @@ class _SolveWorker(QObject):
     stopped = Signal()
 
     def __init__(self, board: Board, shapes, project: ProjectFile,
-                 version: Path | None = None) -> None:
+                 version: Path | None = None, air_start=None) -> None:
         super().__init__()
         self.board = board
+        #: The last run's solved air, to start this one's from.
+        self.air_start = air_start
         self.shapes = shapes
         # A copy: the user may go on editing while the solve runs.
         self.project = copy.deepcopy(project)
@@ -204,7 +206,8 @@ class _SolveWorker(QObject):
                                 progress=self.stage_changed.emit,
                                 detail=self.substage_changed.emit,
                                 stages=self.total_stages.emit,
-                                cancelled=lambda: self.cancel)
+                                cancelled=lambda: self.cancel,
+                                air_start=self.air_start)
         except an.Cancelled:
             self.stopped.emit()
             return
@@ -2053,7 +2056,8 @@ class FytaWindow(TitledWindow):
             self.tabs.setCurrentWidget(self.parts_tab)
             return
         thread = QThread(self)
-        worker = _SolveWorker(self.board, self.copper.shapes, self.project, self.project_path)
+        worker = _SolveWorker(self.board, self.copper.shapes, self.project, self.project_path,
+                              air_start=getattr(self.analysis, "air", None))
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.done.connect(self._on_solved)

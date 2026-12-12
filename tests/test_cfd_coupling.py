@@ -111,3 +111,97 @@ def test_the_heatsink_conducts_in_the_air(runs):
     assert t[base].mean() > t[tips].mean()
     # the base's temperature is the board model's sink node's
     assert t[base].max() == pytest.approx(a.result.sinks["U1"].t_c, abs=3.0)
+
+
+def _box_case(n: int, t_ref: float = 25.0):
+    from fyta.cfd import fv3d
+    from fyta.cfd.fv2d import Fluid
+    f = np.linspace(0.0, 0.1, n + 1)
+    sides = [fv3d.Side3D.uniform((n, n), fv3d.WALL) for _ in range(6)]
+    return fv3d.Case3D(f.copy(), f.copy(), f.copy(), Fluid.air(t_ref), sides)
+
+
+def _air_of(case, flow, fill):
+    """An AirSolution whose fields are *fill*(x, y, z) at each one's own
+    (staggered) positions."""
+    from fyta.cfd import fv3d
+    from fyta.cfd.coupling import AirSolution
+    c = [0.5 * (f[1:] + f[:-1]) for f in (case.xf, case.yf, case.zf)]
+    fc = (case.xf, case.yf, case.zf)
+
+    def at(stag):
+        ax = [fc[a] if a == stag else c[a] for a in range(3)]
+        return fill(*np.meshgrid(*ax, indexing="ij"))
+    res = fv3d.Result3D(case, at(0), at(1), at(2), at(None), at(None), 10, True, 0.0, [])
+    return AirSolution(None, None, case, res, 1, flow=flow)
+
+
+def test_the_last_runs_air_is_the_start():
+    """Same grid: taken as it is (as rises over the room); another grid:
+    interpolated on each field's own staggered positions (a linear field
+    exactly); another kind of flow, or none kept: from rest."""
+    from fyta.cfd.coupling import start_from
+    flow = ((0.0, 0.0, -1.0), None, None, "laminar")
+
+    def lin(x, y, z):
+        return 30.0 + 100.0 * x + 20.0 * y - 50.0 * z
+    prev = _air_of(_box_case(8), flow, lin)
+    same = start_from(prev, _box_case(8, t_ref=35.0), flow, 35.0)
+    assert same is not None
+    assert np.array_equal(same.u, prev.result.u)
+    assert np.allclose(same.T, prev.result.T + 10.0)          # the room 10 K warmer
+    finer = _box_case(13)
+    got = start_from(prev, finer, flow, 25.0)
+    assert got is not None and got.u.shape == (14, 13, 13) and got.T.shape == (13, 13, 13)
+    want = _air_of(finer, flow, lin).result
+    # exact inside the old grid's centres; nearest-held beyond them
+    c_old = 0.5 * (prev.case.xf[1:] + prev.case.xf[:-1])
+    c_new = 0.5 * (finer.xf[1:] + finer.xf[:-1])
+    inner = (c_new >= c_old[0]) & (c_new <= c_old[-1])
+    sl = np.ix_(inner, inner, inner)
+    assert np.allclose(got.T[sl], want.T[sl])
+    assert np.allclose(got.u[:, inner][:, :, inner], want.u[:, inner][:, :, inner])
+    assert start_from(prev, finer, ((0.0, -1.0, 0.0), None, None, "laminar"), 25.0) is None
+    assert start_from(None, finer, flow, 25.0) is None
+
+
+def test_a_rerun_starts_from_the_last_air(runs):
+    """The same board again from the last run's air: its first exchange
+    moves the board far less than a run from rest did."""
+    from fyta.analysis import run_analysis
+    from fyta.board import load_board
+    from fyta.copper import build_copper
+    from fyta.project_file import ProjectFile
+    cold = runs["solved"]
+    board = load_board(DATA / "carrier_board.kicad_pcb", use_cache=False)
+    shapes = build_copper(board).shapes
+    pf = ProjectFile.load(DATA / "carrier_board.fyta")
+    from fyta.heatsinks import KIND_PLATE, Heatsink
+    pf.parts["U1"] = {**pf.parts.get("U1", {}), "heatsink": Heatsink(
+        kind=KIND_PLATE, length_mm=20, width_mm=20, height_mm=12, base_mm=2, fin_count=6,
+        fin_thickness_mm=1.2).to_dict()}
+    st = ThermalSettings.from_dict({"mesh_max_area_mm2": 60.0, "air_model": "solved",
+                                    "air_fine_mm": 5.0, "air_max_mm": 15.0,
+                                    "air_max_iterations": 100})
+    lines: list[str] = []
+    warm = run_analysis(board, shapes, pf, settings=st, air_start=cold.air,
+                        detail=lines.append)
+    assert any("last run's air" in s for s in lines)
+    assert warm.air is not None and warm.air.flow == cold.air.flow
+    assert warm.air.history_k[0] < 0.5 * cold.air.history_k[0]
+
+
+def test_settled_by_the_means_not_each_exchange():
+    """A board creeping up and wandering by a tenth of a kelvin each exchange
+    settles once its 5-exchange means stop moving (0.5 % of the rise, at
+    least 0.2 K); still climbing, or with too few exchanges, it has not."""
+    from fyta.cfd.coupling import settled
+    rng = np.random.default_rng(1)
+    rise = 90.0 * (1.0 - np.exp(-np.arange(40) / 4.0))
+    track = [np.array([25.0 + r + rng.normal(0, 0.1), 60.0 + 0.3 * r]) for r in rise]
+    first = next(k for k in range(1, 41) if settled(track[:k], 25.0))
+    assert 10 < first < 40
+    assert abs(track[first - 1][0] - (25.0 + 90.0)) < 2.0
+    assert not settled(track[:9], 25.0)
+    climbing = [np.array([25.0 + 2.0 * k]) for k in range(20)]
+    assert not settled(climbing, 25.0)

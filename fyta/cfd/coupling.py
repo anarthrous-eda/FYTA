@@ -65,6 +65,15 @@ EXCHANGE_EVERY = 50
 #: Each exchanged value moves this share of the way to its new value (damps
 #: the coupling's swing).
 EXCHANGE_RELAX = 0.5
+#: The board has settled (:func:`settled`) when, over two windows of this
+#: many exchanges, the mean of each watched temperature moved less than
+#: SETTLE_SHARE of its rise over the room, or SETTLE_FLOOR_K if more. A hot
+#: board's plume wanders, so its exchanges never all fall under a fixed
+#: change; their means settle. On the fixture board at 0.5 mm this stops in
+#: half the 3000 iterations, within 0.8 K of where 3000 got to.
+SETTLE_WINDOW = 5
+SETTLE_SHARE = 0.005
+SETTLE_FLOOR_K = 0.2
 G = 9.80665
 
 
@@ -83,6 +92,15 @@ class AirSolution:
     history_k: list[float] = field(default_factory=list)
     air_iterations: int = 0
     seconds: float = 0.0
+    #: What kind of flow it is (:func:`flow_key`): a later run starts from
+    #: this air only when its own is the same kind.
+    flow: tuple = ()
+    #: Each conducting heatsink's conductance to the room's air (W/K), by
+    #: designator: a run started from this air starts its sinks from it.
+    sink_g: dict[str, float] = field(default_factory=dict)
+    #: Why it stopped: "settled", "converged" or "limit" (its iterations
+    #: ran out).
+    stopped: str = "limit"
 
     @property
     def t_air_c(self) -> np.ndarray:
@@ -93,8 +111,35 @@ class AirSolution:
         air = self.result.T[g.owner < 0]
         return (f"Solved air: {g.n_cells:,} cells ({g.n_air:,} air), {self.exchanges} "
                 f"exchanges with the board model ({self.air_iterations} air iterations, "
-                f"{self.seconds:.0f} s); the air {float(air.min()):.1f} - "
-                f"{float(air.max()):.1f} C.")
+                f"{self.seconds:.0f} s, {_STOPPED.get(self.stopped, self.stopped)}); the air "
+                f"{float(air.min()):.1f} - {float(air.max()):.1f} C.")
+
+
+_STOPPED = {"settled": "the board settled", "converged": "converged",
+            "limit": "stopped at the iteration limit before the board settled"}
+
+
+def watched(result) -> np.ndarray:
+    """The temperatures (C) whose settling ends a run: the board's hottest
+    node, each part's junction, each heatsink."""
+    vals = [float(result.t_nodes.max())]
+    vals += [float(result.parts[d].t_junction_c) for d in sorted(result.parts)]
+    vals += [float(result.sinks[d].t_c) for d in sorted(result.sinks)]
+    return np.asarray(vals)
+
+
+def settled(track: list[np.ndarray], ambient_c: float, window: int = SETTLE_WINDOW,
+            share: float = SETTLE_SHARE, floor_k: float = SETTLE_FLOOR_K) -> bool:
+    """Whether the watched temperatures (:func:`watched`, one row per
+    exchange) have settled: the mean of the last *window* exchanges within
+    *share* of each one's rise (or *floor_k*) of the mean of the *window*
+    before."""
+    if len(track) < 2 * window or len({len(t) for t in track[-2 * window:]}) != 1:
+        return False
+    last = np.mean(track[-window:], axis=0)
+    before = np.mean(track[-2 * window:-window], axis=0)
+    tol = np.maximum(floor_k, share * np.abs(last - ambient_c))
+    return bool(np.all(np.abs(last - before) < tol))
 
 
 def sink_field(sol: AirSolution, designator: str, points_mm: np.ndarray) -> np.ndarray | None:
@@ -120,6 +165,60 @@ def sink_field(sol: AirSolution, designator: str, points_mm: np.ndarray) -> np.n
                 hit = np.isnan(out) & (g.owner[i, j, k] == k_s)
                 out[hit] = sol.result.T[i[hit], j[hit], k[hit]]
     return None if np.all(np.isnan(out)) else out
+
+
+def flow_key(region: AirRegion, settings) -> tuple:
+    """The kind of flow a run solves: gravity's direction, the inlet and
+    outlet sides (none in still air) and the turbulence model. A run starts
+    from an earlier one's air only when they match: the flow in the other
+    direction is a worse start than none."""
+    inlet, outlet = forced_faces(region, settings)
+    g = tuple(round(float(c), 6) for c in gravity(settings.orientation))
+    return (g, inlet, outlet, str(getattr(settings, "air_turbulence", "laminar")))
+
+
+def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
+               ambient_c: float) -> fv3d.Result3D | None:
+    """The air to start a run from: *prev*'s (the last run's), when it is the
+    same kind of flow (:func:`flow_key`). On the same grid it is taken as it
+    is (the run goes on from where the last stopped); on another (a part
+    moved, the region resized, a finer grid) its velocities, pressure and
+    temperature are interpolated onto *case*'s, each on its own staggered
+    positions, nearest inside where the new grid reaches past the old.
+    Temperatures are taken as rises over the ambient, so a warmer room
+    starts from the same rises. None: start from rest."""
+    if prev is None or getattr(prev, "flow", ()) != flow or flow == ():
+        return None
+    old = prev.result
+    if old is None or not all(np.isfinite(a).all() for a in (old.u, old.v, old.w, old.p, old.T)):
+        return None
+    pc = prev.case
+    shift = ambient_c - float(pc.fluid.t_ref)
+    same = (old.T.shape == case.shape
+            and all(len(a) == len(b) and np.allclose(a, b, rtol=0, atol=1e-9)
+                    for a, b in ((pc.xf, case.xf), (pc.yf, case.yf), (pc.zf, case.zf))))
+    if same:
+        return fv3d.Result3D(case, old.u.copy(), old.v.copy(), old.w.copy(), old.p.copy(),
+                             old.T + shift, 0, False, 0.0, [], mu_t=None)
+    from scipy.interpolate import RegularGridInterpolator
+    of = (pc.xf, pc.yf, pc.zf)
+    nf = (case.xf, case.yf, case.zf)
+
+    def centres(f):
+        return 0.5 * (f[1:] + f[:-1])
+
+    def onto(arr: np.ndarray, stag: int | None) -> np.ndarray:
+        src = [of[a] if a == stag else centres(of[a]) for a in range(3)]
+        dst = [nf[a] if a == stag else centres(nf[a]) for a in range(3)]
+        dst = [np.clip(d, s[0], s[-1]) for d, s in zip(dst, src, strict=True)]
+        f = RegularGridInterpolator(src, arr, method="linear", bounds_error=False,
+                                    fill_value=None)
+        pts = np.stack(np.meshgrid(*dst, indexing="ij"), axis=-1)
+        return f(pts.reshape(-1, 3)).reshape(pts.shape[:3])
+
+    return fv3d.Result3D(case, onto(old.u, 0), onto(old.v, 1), onto(old.w, 2),
+                         onto(old.p, None), onto(old.T, None) + shift, 0, False, 0.0, [],
+                         mu_t=None)
 
 
 def _node_interpolator(xy: np.ndarray, values: np.ndarray):
@@ -323,13 +422,14 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                   tol_k: float = 1e-3, couple_tol_k: float = COUPLE_TOL_K,
                   air_iter_max: int = AIR_ITER_MAX, every: int = EXCHANGE_EVERY,
                   relax: float = EXCHANGE_RELAX, fine_mm: float | None = None,
-                  max_mm: float | None = None,
+                  max_mm: float | None = None, start: AirSolution | None = None,
                   on_step: Callable[[int, float], None] | None = None,
                   detail: Callable[[str], None] | None = None,
                   check: Callable[[], None] | None = None):
     """``(the board model's result, AirSolution)``: *model* solved with the
     air round it solved (module doc). *bodies*: designator -> the parts'
-    :class:`fyta.bodies.BodyShape` (the solids the air flows round)."""
+    :class:`fyta.bodies.BodyShape` (the solids the air flows round).
+    *start*: the last run's air, to start from (:func:`start_from`)."""
     t0 = time.perf_counter()
     say = detail or (lambda _s: None)
     result = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
@@ -408,8 +508,14 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         sc = patches.solid[sel]
         z = (grid.zf[sc[:, 2] + 1] + 1e-6) if up else (grid.zf[sc[:, 2]] - 1e-6)
         rad_starts[name] = (sc, np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z]), up)
-    air_res = None
+    flow = flow_key(region, settings)
+    air_res = start_from(start, case, flow, ambient_c)
+    warm = air_res is not None
+    if warm:
+        say("Starting from the last run's air")
     history: list[float] = []
+    track: list[np.ndarray] = []
+    stopped = "limit"
     air_its = 0
     exchanges = 0
 
@@ -426,59 +532,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     fan_q = float(settings.flow_m3_h or 0.0) if fan else 0.0
     alpha_u = 0.7
     turbulence = str(getattr(settings, "air_turbulence", "laminar"))
-    for exchanges in range(1, max_exchanges + 1):
-        # 2. The solids held at the board model's temperatures.
-        tfix = np.full(grid.shape, np.nan)
-        if len(board_cells):
-            f_top = _node_interpolator(xy, result.t_nodes[0])
-            f_bot = _node_interpolator(xy, result.t_nodes[n_layers - 1])
-            px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
-            vals = np.where(on_top, f_top(px, py), f_bot(px, py))
-            tfix[tuple(board_cells.T)] = vals
-        for k, des in body_of.items():
-            tb = result.bodies_c.get(des)
-            m = owner == k
-            if tb is None:
-                # No body node (a part the board model does not give one):
-                # the board's temperature under it, as the solids' default.
-                tb = float(np.nanmean(tfix[owner == board_k])) if board_k >= 0 else ambient_c
-            tfix[m] = tb
-        q = np.zeros(grid.shape)
-        for k, des in sink_of.items():
-            sr = result.sinks.get(des)
-            if k in conducting:
-                # Its own field: the heat it gives the air comes in at the base.
-                sn = fem_sinks.get(des)
-                if sn is not None and sn.solved_g is not None and sr is not None:
-                    q_conv = sn.solved_g * (sr.t_c - ambient_c)
-                else:
-                    q_conv = 0.85 * (sr.heat_w if sr is not None else 0.0)
-                _d, contact, v_c = conducting[k]
-                q[contact] = max(q_conv, 0.0) / v_c
-                continue
-            tfix[owner == k] = sr.t_c if sr is not None else ambient_c
-        case.tfix = tfix
-        case.q = q
-        stop = (lambda: (check(), False)[1]) if check else None
-        new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
-                             should_stop=stop, turbulence=turbulence)
-        if not np.isfinite(new_air.T).all():
-            # Diverged: back to the last good state, gentler from now on.
-            alpha_u *= 0.6
-            say(f"The air diverged; again from the last good state with momentum relaxed to "
-                f"{alpha_u:.2f}")
-            if alpha_u < 0.2:
-                raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
-                                  "model) or the correlations will run.")
-            new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
-                                 should_stop=stop, turbulence=turbulence)
-            if not np.isfinite(new_air.T).all():
-                raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
-                                  "model) or the correlations will run.")
-        air_res = new_air
-        if fan and inlet is not None:
-            fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
-        air_its += air_res.iterations
+    def give_back(air_res) -> None:
+        """Steps 3 and 4: what the air solve says to the board model."""
         # 3. Each patch's conductance and air temperature.
         t_air = air_res.T[tuple(patches.air.T)]
         # 4. To the board model: per column, then per node.
@@ -544,6 +599,81 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                     if g_sum > 0 else 0.0)
             sn.solved_g = float(blend(sn.solved_g, g_sum))
             sn.solved_air_rise = float(blend(sn.solved_air_rise, rise))
+
+    if warm:
+        # The board model starts from the last run's air too (not from
+        # the correlations), else its first exchange jumps as far as a
+        # cold run's; a conducting sink from its last conductance (its heat
+        # into the grid is not set until the loop).
+        assert start is not None
+        for k, des in sink_of.items():
+            sn = fem_sinks.get(des)
+            g_last = getattr(start, "sink_g", {}).get(des)
+            if k in conducting and sn is not None and g_last is not None:
+                sn.solved_g, sn.solved_air_rise, sn.solved_conducting = g_last, 0.0, True
+        give_back(air_res)
+        result = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
+
+    for exchanges in range(1, max_exchanges + 1):
+        # 2. The solids held at the board model's temperatures.
+        tfix = np.full(grid.shape, np.nan)
+        if len(board_cells):
+            f_top = _node_interpolator(xy, result.t_nodes[0])
+            f_bot = _node_interpolator(xy, result.t_nodes[n_layers - 1])
+            px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
+            vals = np.where(on_top, f_top(px, py), f_bot(px, py))
+            tfix[tuple(board_cells.T)] = vals
+        for k, des in body_of.items():
+            tb = result.bodies_c.get(des)
+            m = owner == k
+            if tb is None:
+                # No body node (a part the board model does not give one):
+                # the board's temperature under it, as the solids' default.
+                tb = float(np.nanmean(tfix[owner == board_k])) if board_k >= 0 else ambient_c
+            tfix[m] = tb
+        q = np.zeros(grid.shape)
+        for k, des in sink_of.items():
+            sr = result.sinks.get(des)
+            if k in conducting:
+                # Its own field: the heat it gives the air comes in at the base.
+                sn = fem_sinks.get(des)
+                if sn is not None and sn.solved_g is not None and sr is not None:
+                    q_conv = sn.solved_g * (sr.t_c - ambient_c)
+                else:
+                    q_conv = 0.85 * (sr.heat_w if sr is not None else 0.0)
+                _d, contact, v_c = conducting[k]
+                q[contact] = max(q_conv, 0.0) / v_c
+                continue
+            tfix[owner == k] = sr.t_c if sr is not None else ambient_c
+        case.tfix = tfix
+        case.q = q
+        stop = (lambda: (check(), False)[1]) if check else None
+        new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
+                             should_stop=stop, turbulence=turbulence)
+        if not np.isfinite(new_air.T).all() and warm and air_its == 0:
+            # The last run's air was a bad start: from rest instead.
+            say("The last run's air did not suit this one; starting the air from rest")
+            air_res, warm = None, False
+            new_air = fv3d.solve(case, max_iter=every, tol=1e-5, alpha_u=alpha_u,
+                                 should_stop=stop, turbulence=turbulence)
+        if not np.isfinite(new_air.T).all():
+            # Diverged: back to the last good state, gentler from now on.
+            alpha_u *= 0.6
+            say(f"The air diverged; again from the last good state with momentum relaxed to "
+                f"{alpha_u:.2f}")
+            if alpha_u < 0.2:
+                raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
+                                  "model) or the correlations will run.")
+            new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
+                                 should_stop=stop, turbulence=turbulence)
+            if not np.isfinite(new_air.T).all():
+                raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
+                                  "model) or the correlations will run.")
+        air_res = new_air
+        if fan and inlet is not None:
+            fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
+        air_its += air_res.iterations
+        give_back(air_res)
         # 5. The board model again.
         new = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
         change = float(np.max(np.abs(new.t_nodes - result.t_nodes)))
@@ -562,9 +692,16 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             on_step(exchanges, change)
         if check is not None:
             check()
-        # Settled: the board stopped moving and the air converged in this
-        # stretch (it stopped before its iterations ran out).
+        # Converged: the board stopped moving and the air converged in this
+        # stretch (it stopped before its iterations ran out). Settled: the
+        # board's temperatures, averaged over the exchanges, stopped moving.
         if change < couple_tol_k and air_res.converged:
+            stopped = "converged"
+            break
+        track.append(watched(result))
+        if settled(track, ambient_c):
+            stopped = "settled"
+            say(f"The board settled after {air_its} air iterations")
             break
     assert air_res is not None
     # The views read each face's local air from the result (as a warming
@@ -573,9 +710,11 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         if face.solved_air_rise is not None:
             result.air_c[name] = ambient_c + np.asarray(face.solved_air_rise, dtype=np.float64)
     _room_coefficients(model, result, ambient_c)
+    sink_g = {des: float(fem_sinks[des].solved_g) for k, des in sink_of.items()
+              if k in conducting and des in fem_sinks and fem_sinks[des].solved_g is not None}
     sol = AirSolution(grid, region, case, air_res, exchanges, history, air_its,
-                      time.perf_counter() - t0)
-    if not (air_res.converged and history and history[-1] < couple_tol_k):
+                      time.perf_counter() - t0, flow, sink_g, stopped)
+    if stopped == "limit":
         log.warning("The solved air had not settled after %d air iterations (last change "
                     "%.3g K).", air_its, history[-1] if history else float("nan"))
     return result, sol

@@ -379,7 +379,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  progress: Callable[[str], None] | None = None,
                  cancelled: Callable[[], bool] | None = None,
                  detail: Callable[[str], None] | None = None,
-                 stages: Callable[[int], None] | None = None) -> Analysis:
+                 stages: Callable[[int], None] | None = None,
+                 air_start=None) -> Analysis:
     """Build and solve the board model for *board* with *project*'s setup
     (or explicit *settings* / *part_setups* / *ply_materials*, which win).
     *edits* and *power_scale* (every part's power and the spread power
@@ -388,7 +389,11 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     *progress* hears each stage; *detail* the lines under one (the model's
     size, each solver iteration); *stages* the number of stages, once, at
     the start (FYPA's progress dialog protocol). *cancelled* is polled
-    between stages and between solver iterations."""
+    between stages and between solver iterations.
+
+    *air_start*: with solved air, the last run's air
+    (:class:`fyta.cfd.coupling.AirSolution`) to start from: a rerun after a
+    change settles in far fewer iterations."""
     t0 = time.perf_counter()
     timer = StageTimer(progress)
     progress = timer.stage
@@ -497,6 +502,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             sink_models={p.designator: p.heatsink for p in parts if p.heatsink is not None},
             t_surround_c=solve_settings.t_surround_c,
             wall_c=box.t_wall_in_c if box is not None else None, tol_k=tol,
+            start=air_start,
             on_step=lambda k, ch: detail(f"exchange {k} with the air, largest change "
                                          f"{ch:.3g} K") if detail is not None else None,
             detail=detail, check=check)
