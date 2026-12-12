@@ -422,6 +422,15 @@ expanded and `.wrl` looked for as `.step`), the design's extruded body or a
 height entered, and for a two-resistor part the package's size. Areas come
 from `step_model.body_metrics` (up-, side- and down-facing area by outward
 normal); the gap is the area-weighted height of the downward faces.
+They are worked out on the mesh before it is placed on the board
+(`bodies._from_mesh`): turning, moving and mirroring in the board's plane
+changes no area or height, so parts sharing a model and its 3D rotation
+are measured once and only the outline is placed (`_place_outline`, the
+same transform as `_place`). They are kept by the unplaced mesh's content
+in memory and on disk (`.cache/body-metrics/<key>.json`); the key mixes in
+the source of `step_model` and `_down_face_height` (FYTA's version in a
+frozen build), so a change to how they are worked out is never answered
+from old files.
 `build._part_body` turns one into a `fem.PartBody`: the board's open share
 under it set to 0, and the shaded nodes joined to the body node by
 `convection.gap_h` (still air plus parallel-plate radiation) unless it is a

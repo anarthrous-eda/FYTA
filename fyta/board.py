@@ -49,19 +49,34 @@ else:
     CACHE_ROOT = _REPO_ROOT / ".cache"
 
 
+#: :func:`_writable_cache_root`'s answer for each :data:`CACHE_ROOT` asked
+#: about: its write probe (a file made and deleted) is made once, not on
+#: every model read.
+_ROOT_CHOSEN: dict[Path, Path] = {}
+
+
 def _writable_cache_root() -> Path:
     """:data:`CACHE_ROOT`, or a per-user folder when it cannot be written
     (an install under Program Files), as FYPA falls back."""
+    chosen = _ROOT_CHOSEN.get(CACHE_ROOT)
+    if chosen is not None:
+        try:   # cheap; puts back a folder deleted since
+            chosen.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return chosen
     try:
         CACHE_ROOT.mkdir(parents=True, exist_ok=True)
         probe = CACHE_ROOT / ".write_test"
         probe.write_bytes(b"")
         probe.unlink()
-        return CACHE_ROOT
+        chosen = CACHE_ROOT
     except OSError:
         import os
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-        return Path(base) / "FYTA" / "cache"
+        chosen = Path(base) / "FYTA" / "cache"
+    _ROOT_CHOSEN[CACHE_ROOT] = chosen
+    return chosen
 
 
 @dataclass(frozen=True, slots=True)
