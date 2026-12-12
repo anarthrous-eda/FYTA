@@ -192,16 +192,43 @@ def _down_face_height(xyz: np.ndarray, tris: np.ndarray) -> float | None:
     return float((w * z).sum() / w.sum())
 
 
+#: The metrics of the body meshes met so far, by the mesh's content (as
+#: placed on the board): a run reads the same bodies as the last, and their
+#: plan outlines (a union of every triangle) were most of its time.
+_METRICS: dict[bytes, tuple] = {}
+_METRICS_MAX = 4096
+
+
+def _mesh_metrics(xyz: np.ndarray, tris: np.ndarray):
+    """``(body_metrics, underside height or None)`` of a mesh in board XY,
+    kept by its content (:data:`_METRICS`)."""
+    import hashlib
+
+    from fyta.geometry.step_model import Mesh, body_metrics
+
+    xyz = np.ascontiguousarray(xyz, dtype=np.float64)
+    tris = np.ascontiguousarray(tris, dtype=np.int64)
+    h = hashlib.blake2b(digest_size=20)
+    h.update(np.asarray(xyz.shape, dtype=np.int64).tobytes())
+    h.update(xyz.tobytes())
+    h.update(tris.tobytes())
+    key = h.digest()
+    got = _METRICS.get(key)
+    if got is None:
+        got = (body_metrics(Mesh(vertices=xyz, triangles=tris)), _down_face_height(xyz, tris))
+        if len(_METRICS) >= _METRICS_MAX:
+            _METRICS.clear()
+        _METRICS[key] = got
+    return got
+
+
 def _from_mesh(designator: str, xyz: np.ndarray, tris: np.ndarray, source: str,
                model: str) -> BodyShape:
     """A body from a mesh already in board XY with z up from the mounting
     face. The part of the model below the board (through-hole pins) is
     left out of the heights."""
-    from fyta.geometry.step_model import Mesh, body_metrics
-
-    bm = body_metrics(Mesh(vertices=xyz, triangles=tris))
+    bm, gap = _mesh_metrics(xyz, tris)
     z_top = max(bm.z_max_mm, 0.0)
-    gap = _down_face_height(xyz, tris)
     z_bottom = min(max(gap if gap is not None else bm.z_min_mm, 0.0), z_top)
     return BodyShape(designator, bm.outline, z_bottom, z_top,
                      top_area_mm2=bm.top_area_mm2, side_area_mm2=bm.side_area_mm2,

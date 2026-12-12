@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from typing import Any
 from collections.abc import Callable, Mapping
@@ -235,15 +236,81 @@ def board_outline(board) -> BaseGeometry:
     return poly
 
 
+#: Keep the last run's copper union and mesh for the next run in the same
+#: process when nothing they are made from has changed (:func:`layer_copper`,
+#: :func:`_reused_mesh`): a run after editing a power or a condition then
+#: skips the meshing.
+REUSE_MESH = True
+_REUSE: dict[str, Any] = {}
+_REUSE_LOCK = threading.Lock()
+
+
 def layer_copper(shapes: Mapping[tuple[int, str], BaseGeometry],
                  layer_ids: list[int]) -> list[BaseGeometry]:
-    """All nets' copper on each layer, unioned (the layers on threads)."""
+    """All nets' copper on each layer, unioned (the layers on threads).
+
+    The same shape objects give the same union (shapely geometries do not
+    change), so the last call's is kept and handed back for the same
+    objects; they are kept alive with it, so their ids stay theirs."""
     by: dict[int, list[BaseGeometry]] = {lid: [] for lid in layer_ids}
     for (l_, _n), g in shapes.items():
         if l_ in by and g is not None and not g.is_empty:
             by[l_].append(g)
-    return each_layer(lambda parts: shapely.union_all(parts, grid_size=1e-4) if parts
-                      else shapely.Polygon(), [by[lid] for lid in layer_ids])
+    key = (tuple(layer_ids), tuple(tuple(map(id, by[lid])) for lid in layer_ids))
+    if REUSE_MESH:
+        with _REUSE_LOCK:
+            last = _REUSE.get("copper")
+        if last is not None and last[0] == key:
+            return list(last[1])
+    out = each_layer(lambda parts: shapely.union_all(parts, grid_size=1e-4) if parts
+                     else shapely.Polygon(), [by[lid] for lid in layer_ids])
+    if REUSE_MESH:
+        with _REUSE_LOCK:
+            _REUSE["copper"] = (key, list(out), [by[lid] for lid in layer_ids])
+    return out
+
+
+def _geom_token(g: BaseGeometry | None, known: set[int]) -> bytes:
+    """What a geometry contributes to the mesh's key: its id when it is one
+    of the kept copper unions (*known*, kept alive), else its content."""
+    import hashlib
+    if g is None:
+        return b"none"
+    if id(g) in known:
+        return b"id%d" % id(g)
+    return hashlib.blake2b(shapely.to_wkb(g, include_srid=False), digest_size=20).digest()
+
+
+def _mesh_key(outline, copper, layer_ids, points, settings: ThermalSettings, keep, refine,
+              refine_area) -> bytes:
+    """Everything :func:`fyta.thermal.mesh.build_mesh` makes the mesh from,
+    as one digest: the outline, each layer's copper, the barrels' points,
+    the edges and zone it follows, the settings and the mesher's limits."""
+    import hashlib
+
+    from fyta.thermal import mesh as tm
+    with _REUSE_LOCK:
+        last = _REUSE.get("copper")
+    known = {id(g) for g in last[1]} if last is not None else set()
+    h = hashlib.blake2b(digest_size=20)
+    h.update(repr((list(layer_ids), settings.mesh_max_area_mm2, settings.mesh_simplify_mm,
+                   settings.mesh_mode, refine_area, tm.GRID_MM, tm.MIN_ANGLE_DEG,
+                   tm.DEFAULT_TARGET_TRIANGLES, tm.MAX_CONFORMING_VERTICES,
+                   tm.MAX_CONFORMING_TRIANGLES, tm.DENSE_TARGET_TRIANGLES,
+                   tm._PIECE_VERTICES)).encode())
+    for g in [outline, *copper, refine, *keep]:
+        h.update(_geom_token(g, known))
+    h.update(b"keep%d" % len(keep))
+    h.update(np.ascontiguousarray(np.asarray(points, dtype=np.float64)).tobytes())
+    return h.digest()
+
+
+def _reused_mesh(key: bytes):
+    if not REUSE_MESH:
+        return None
+    with _REUSE_LOCK:
+        last = _REUSE.get("mesh")
+    return last[1] if last is not None and last[0] == key else None
 
 
 def ply_material(ply, settings: ThermalSettings, ply_materials: Mapping[str, str]
@@ -374,31 +441,40 @@ def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | 
     triangle takes the share of the region it overlaps, a third to each
     corner. Exact whether or not the mesh follows the region's edges;
     None when the region misses the mesh."""
+    if region.is_empty or not len(mesh.tris_near(region.bounds)):
+        return None
+    dissolved = _dissolved(region)
+    if dissolved is None:
+        return None
+    # Each triangle's exact share of it (:meth:`ThermalMesh.tri_share`): only
+    # the triangles its edge crosses are intersected, each with the small
+    # piece of it around them; the rest are wholly in or out. Intersecting
+    # every nearby triangle with the whole region took up to 0.9 s for one
+    # large body outline.
+    return share_weights(mesh, mesh.tri_share(dissolved))
+
+
+def _dissolved(region: BaseGeometry) -> BaseGeometry | None:
+    """*region* made valid and dissolved, its areas only, so its pieces never
+    overlap and nothing counts twice (a BGA's pads are hundreds of small
+    polygons); None when it has no area."""
     if region.is_empty:
         return None
-    cand = mesh.tris_near(region.bounds)
-    if not len(cand):
-        return None
-    corners = mesh.xy[mesh.tris[cand]]                           # (n, 3, 2)
-    rings = np.concatenate([corners, corners[:, :1]], axis=1)
-    polys = shapely.polygons(rings)
-    # Each triangle against only the pieces of the region it touches (a
-    # BGA's pads are hundreds of small polygons): the region made valid and
-    # dissolved first, so its pieces never overlap and nothing counts twice.
     pieces = shapely.get_parts(shapely.union_all(shapely.make_valid(region)))
     pieces = pieces[shapely.area(pieces) > 0]
-    if not len(pieces):
+    return shapely.union_all(pieces) if len(pieces) else None
+
+
+def share_weights(mesh, covered: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(nodes, weights)`` spreading heat evenly over a region from each
+    triangle's share of it (*covered*, :meth:`ThermalMesh.tri_share`): a
+    triangle's part of the region, a third to each corner. None for none."""
+    tri = np.nonzero(covered > 0)[0]
+    if not len(tri):
         return None
-    pi, ti = shapely.STRtree(polys).query(pieces, predicate="intersects")
-    share = np.zeros(len(cand))
-    if len(ti):
-        np.add.at(share, ti, shapely.area(shapely.intersection(polys[ti], pieces[pi])))
-    keep = share > 0
-    if not keep.any():
-        return None
-    w = np.zeros(mesh.n_nodes)
-    for k in range(3):
-        np.add.at(w, mesh.tris[cand[keep], k], share[keep] / 3.0)
+    share = covered[tri] * mesh.tri_area[tri]
+    w = np.bincount(mesh.tris[tri].ravel(), weights=np.repeat(share / 3.0, 3),
+                    minlength=mesh.n_nodes)
     nz = np.nonzero(w)[0]
     return nz, w[nz] / w[nz].sum()
 
@@ -412,6 +488,18 @@ def disc_weights(mesh, discs: list[tuple[float, float, float]]
     if not discs:
         return out
     d = np.asarray(discs, dtype=np.float64).reshape(-1, 3)
+    # Kept on the mesh for the next run on it (the same barrels).
+    import hashlib
+    key = ("discs", hashlib.blake2b(np.ascontiguousarray(d).tobytes(), digest_size=20).digest())
+    hit = mesh._cache.get(key)
+    if hit is not None:
+        return list(hit)
+    out = _disc_weights(mesh, d, out)
+    mesh._cache[key] = list(out)
+    return out
+
+
+def _disc_weights(mesh, d: np.ndarray, out: list) -> list:
     ok = np.nonzero(d[:, 2] > 0)[0]
     if not len(ok):
         return out
@@ -690,7 +778,11 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
     info.bodies[b.designator] = b.source
     c = b.outline.centroid
     pb.air_node = nearest_node(mesh, c.x, c.y)
-    spread = area_weights(mesh, b.outline)
+    # Each triangle's share of the body (exact on any mesh), once: for the
+    # air it gives its heat to and for the board it shades.
+    region = _dissolved(b.outline)
+    covered = mesh.tri_share(region) if region is not None else np.zeros(mesh.n_tris)
+    spread = share_weights(mesh, covered)
     if spread is not None:
         pb.air_nodes, pb.air_weights = spread
     if not b.height_known:
@@ -699,7 +791,6 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
         pb.bottom_area_mm2 = b.bottom_area_mm2
         info.bodies_open.append(b.designator)
         return pb
-    covered = mesh.tri_share(b.outline)          # by area: exact on any mesh
     if not covered.any():
         return pb
     np.minimum(open_share, 1.0 - covered, out=open_share)
@@ -921,11 +1012,20 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         near_area = max(NEAR_HEAT_AREA_MM2, near.area / NEAR_HEAT_TRIANGLES)
     say(f"Meshing the board ({n_l} layers, {len(barrels)} barrels)…")
     t_mesh = time.perf_counter()
-    mesh = build_mesh(outline, copper, layer_ids, [(b.x_mm, b.y_mm) for b in barrels],
-                      max_area_mm2=settings.mesh_max_area_mm2 or None,
-                      simplify_mm=settings.mesh_simplify_mm, keep=keep,
-                      refine=near, refine_area_mm2=near_area,
-                      mode=settings.mesh_mode, timing=mesh_lap)
+    points = [(b.x_mm, b.y_mm) for b in barrels]
+    key = _mesh_key(outline, copper, layer_ids, points, settings, keep, near, near_area)
+    mesh = _reused_mesh(key)
+    if mesh is not None:
+        say_detail("mesh: the last run's, reused (nothing it is made from has changed)")
+    else:
+        mesh = build_mesh(outline, copper, layer_ids, points,
+                          max_area_mm2=settings.mesh_max_area_mm2 or None,
+                          simplify_mm=settings.mesh_simplify_mm, keep=keep,
+                          refine=near, refine_area_mm2=near_area,
+                          mode=settings.mesh_mode, timing=mesh_lap)
+        if REUSE_MESH:
+            with _REUSE_LOCK:
+                _REUSE["mesh"] = (key, mesh)
     mi = mesh.info
     say_detail(f"Mesh ({mi['mode']}): {mi['nodes']} nodes, {mi['triangles']} triangles, "
                f"{n_l * mi['nodes']} board unknowns, in {time.perf_counter() - t_mesh:.1f} s")

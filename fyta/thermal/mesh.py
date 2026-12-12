@@ -155,10 +155,10 @@ class ThermalMesh:
         a = self.tri_area / 3.0
         if tri_weight is not None:
             a = a * tri_weight
-        out = np.zeros(self.n_nodes)
-        for k in range(3):
-            np.add.at(out, self.tris[:, k], a)
-        return out
+        # bincount, not np.add.at: the same sums, several times faster (it
+        # runs once per part body).
+        return np.bincount(self.tris.ravel(), weights=np.repeat(a, 3),
+                           minlength=self.n_nodes).astype(np.float64)
 
     def tri_share(self, geom: BaseGeometry | None) -> np.ndarray:
         """The share (0..1) of each triangle that lies in *geom*, exactly
@@ -166,9 +166,24 @@ class ThermalMesh:
         out = np.zeros(self.n_tris)
         if geom is None or geom.is_empty:
             return out
+        # Kept on the mesh by the geometry's content (its nonzero shares
+        # only): the next run on the same mesh (:func:`fyta.thermal.build.
+        # _reused_mesh`) asks for the same bodies, pads and contacts.
+        import hashlib
+        key = ("share", hashlib.blake2b(shapely.to_wkb(geom, include_srid=False),
+                                        digest_size=20).digest())
+        hit = self._cache.get(key)
+        if hit is not None:
+            out[hit[0]] = hit[1]
+            return out
         cand = self.tris_near(geom.bounds)
         if len(cand):
             out[cand] = coverage(self.tri_polygons()[cand], self.tri_area[cand], geom)
+        nz = np.nonzero(out)[0]
+        kept = self._cache.get("share_kept", 0) + len(nz)
+        if kept <= _SHARE_KEPT_MAX:
+            self._cache[key] = (nz, out[nz])
+            self._cache["share_kept"] = kept
         return out
 
     def tris_in(self, geom: BaseGeometry | None) -> np.ndarray:
@@ -200,6 +215,11 @@ def _clean(geom: BaseGeometry, outline: BaseGeometry, simplify_mm: float) -> Bas
     if simplify_mm > 0:
         g = shapely.simplify(g, simplify_mm, preserve_topology=True)
     g = shapely.set_precision(g, GRID_MM)
+    if g.geom_type in ("Polygon", "MultiPolygon") and g.is_valid:
+        # Already one valid area (set_precision's output): its parts neither
+        # overlap nor share an edge, so a union only re-nodes them (the same
+        # vertices and area; it was two thirds of this step).
+        return g
     polys = [p for p in shapely.get_parts(g) if p.geom_type in ("Polygon", "MultiPolygon")]
     if not polys:
         return shapely.Polygon()
@@ -449,6 +469,10 @@ def _triangulate(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarr
     return xy, tris, extra_idx
 
 
+#: The most triangle shares :meth:`ThermalMesh.tri_share` keeps on a mesh
+#: (about 12 bytes each).
+_SHARE_KEPT_MAX = 5_000_000
+
 #: A coverage piece is split until it has at most this many vertices.
 _PIECE_VERTICES = 64
 
@@ -491,7 +515,21 @@ def coverage(polys: np.ndarray, tri_area: np.ndarray, geom: BaseGeometry) -> np.
     pad = 1e-3
     pieces: list[tuple[BaseGeometry, BaseGeometry]] = []
     box = (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
-    _pieces(shapely.intersection(geom, shapely.box(*box)), box, pieces)
+    gx0, gy0, gx1, gy1 = geom.bounds
+    near = (geom if gx0 >= box[0] and gy0 >= box[1] and gx1 <= box[2] and gy1 <= box[3]
+            else shapely.intersection(geom, shapely.box(*box)))
+    # Each polygon of it on its own: one small enough is a piece already,
+    # in its own bounding box (a layer's or a part's hundreds of pads and
+    # islands); only a large one is cut up. The pieces of a dissolved
+    # geometry never overlap, and each lies in its box: the areas are as
+    # exact as before, without clipping the whole geometry box by box.
+    parts = shapely.get_parts(near)
+    parts = parts[shapely.area(parts) > 0]
+    n_coord = shapely.get_num_coordinates(parts)
+    for part in parts[n_coord <= _PIECE_VERTICES]:
+        pieces.append((shapely.envelope(part), part))
+    for part in parts[n_coord > _PIECE_VERTICES]:
+        _pieces(part, part.bounds, pieces)
     if not pieces:
         out[cut] = 0.0
         return out

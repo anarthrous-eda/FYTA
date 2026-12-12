@@ -2774,10 +2774,34 @@ def embedded_models(pcbdoc_path: str | Path) -> dict[str, bytes]:
     Read on demand, not cached with the extract: models can be large."""
     import zlib
 
+    out: dict[str, bytes] = {}
+    # Only the model streams: their records (Models/Data) and payloads
+    # (Models/<n>), as altium_monkey's own collector pairs them; parsing the
+    # whole document for them took about a second on a large board.
+    try:
+        from altium_monkey.altium_ole import AltiumOleFile
+        from altium_monkey.altium_pcb_embedded_model_compose import (
+            parse_model_records_from_bytes,
+        )
+        with AltiumOleFile(str(Path(pcbdoc_path))) as ole:
+            if ole.exists(["Models", "Data"]):
+                records = parse_model_records_from_bytes(ole.openstream(["Models", "Data"]))
+                for i, model in enumerate(records):
+                    if not ole.exists(["Models", str(i)]):
+                        continue
+                    data = bytes(ole.openstream(["Models", str(i)]) or b"")
+                    try:
+                        data = zlib.decompress(data)
+                    except zlib.error:
+                        pass
+                    if model.id and data:
+                        out[str(model.id)] = data
+                return out
+    except ImportError:
+        pass
     from altium_monkey.altium_pcbdoc import AltiumPcbDoc
 
     pcb = AltiumPcbDoc.from_file(Path(pcbdoc_path))
-    out: dict[str, bytes] = {}
     for model, payload in pcb.get_embedded_model_entries():
         data = bytes(payload or b"")
         try:
