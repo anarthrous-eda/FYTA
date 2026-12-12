@@ -124,9 +124,11 @@ length, width and height and the board's standoff on the Conditions tab are this
 seen from outside, and typing them there moves it. In 2D it is drawn as its outline, in 3D
 as its twelve edges and, when its row is solid, faint faces. <i>Gravity</i> is an arrow
 beside it pointing down: in 3D always, in 2D only for a vertical board (a flat board's down
-points into the screen). Each row has an eye, a colour, transparency, and (the region)
-wire or solid. Edit the region in editor mode (below). These settings are kept in the
-project file.</p>
+points into the screen). <i>Air slice</i>, after a run with solved air (Conditions: Air
+model), shows in 3D the air's temperature on a level plane at the height you type over the
+board's top face (negative: under the bottom face), on the board's colour scale. Each row has
+an eye, a colour, transparency, and (the region) wire or solid. Edit the region in editor
+mode (below). These settings are kept in the project file.</p>
 <table>
 <tr><th>Mode</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>The board's temperature at the layer (°C), the copper and the
@@ -591,6 +593,26 @@ hardly circulates and the board runs warmer than computed. <b>Board standoff</b>
 gap between the board's bottom face and the wall it faces (the floor, for a board lying
 flat); it moves no temperature, but with it the Checklist judges each face's gap where the
 board really sits, not the best case.</p>
+<p><b>Air model</b>: <i>Correlations (fast)</i> is everything above, textbook formulas for
+each face, part and heatsink, in seconds. <i>Solved air (CFD)</i> solves the air round the
+board instead, on a 3D grid over the air region (Surroundings, and editor mode to size it):
+the air's flow and temperature, laminar or with LVEL turbulence, round the board, the
+parts' bodies and the heatsinks' fins. It is exchanged with the board model, which keeps
+its copper and vias: the air solve gives each node of the board's faces, each body and each
+heatsink its convection and the temperature of the air beside it, the board model gives the
+surfaces' temperatures back, until they agree. Each node of the board's faces also radiates
+to what it sees through the grid (the parts beside it, the box's walls, the room through an
+open side). It uses every core of the processor and takes minutes, not seconds; the
+<i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
+times the cells. Forced air comes in through the side the flow comes from (its speed, or its
+volume over that side's area; a fan finds its own operating point against the pressure the
+air needs); a side set to <i>Air in</i> in the region's panel is used instead. A box's walls
+are held at the correlations' inner-wall temperature. In the board view the Air temperature
+and Convection coefficient modes then show the solved air beside each node (the coefficient
+to the room's air, as the correlations' is), and in 3D the Surroundings panel's <i>Air
+slice</i> shows the air's temperature on a level plane at the height you set. The report
+lists it among the assumptions. Still to come: a 3D model's enclosure with solved air (the
+3D model's own solve runs instead), and validation against a measured board.</p>
 <p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
 or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
 standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
