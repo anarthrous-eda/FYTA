@@ -113,3 +113,24 @@ def test_solids_outside_the_region_are_left_out():
     far = Solid("far", (500.0, 0.0, 0.0), (510.0, 10.0, 10.0))
     g = mesh.build((0.0, 0.0, 0.0), (100.0, 100.0, 100.0), [far])
     assert g.solids == [] and g.n_air == g.n_cells
+
+
+def test_a_heatsinks_fins_are_resolved():
+    import shapely
+
+    from fyta.cfd.geometry import board_solids, closed
+    from fyta.heatsinks import KIND_PIN, KIND_PLATE, Heatsink, place_sink
+    for kind, rel in ((KIND_PLATE, 1e-9), (KIND_PIN, 0.03)):
+        hs = Heatsink(kind=kind, length_mm=20, width_mm=20, height_mm=10, base_mm=2,
+                      fin_count=6, fin_thickness_mm=1.0, pins_x=4, pins_y=4)
+        sp = place_sink(hs, "U1", 50, 30, 0.0, False, 2.0)
+        tri = np.asarray(sp.triangles, float).reshape(-1, 3, 3)
+        assert closed(tri)
+        sol = board_solids(shapely.box(0, 0, 100, 60), 1.6, {}, {"U1": sp})
+        assert sol[-1].tris is not None
+        g = mesh.build((-10, -10, -10), (110, 70, 30), sol, fine_mm=0.5, max_mm=5)
+        vol = np.einsum("i,j,k->ijk", np.diff(g.xf), np.diff(g.yf), np.diff(g.zf))
+        true = abs(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum()) / 6
+        assert vol[g.owner == 1].sum() == pytest.approx(true, rel=rel)
+    # an open mesh is not closed
+    assert not closed(tri[:-1])

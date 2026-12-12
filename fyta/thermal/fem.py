@@ -327,6 +327,12 @@ class SinkNode:
     #: Further parts the same sink sits on (a shared sink), each with its
     #: own interface and attachment.
     extra_links: list[SinkLink] = field(default_factory=list)
+    #: Solved air (fyta.cfd.coupling): the sink's convection conductance to
+    #: its local air (W/K, the fins resolved, taken at the node's one
+    #: temperature) and that air's rise over the ambient (K); None: its own
+    #: model's and the air at its node.
+    solved_g: float | None = None
+    solved_air_rise: float | None = None
 
     def all_links(self) -> list[SinkLink]:
         return [SinkLink(self.designator, self.link, self.attach, self.board_nodes,
@@ -1291,14 +1297,21 @@ class ThermalModel:
                 fn = face_of.get(s.layer, "top")
                 g_conv, g_rad, r_series, how = s.air(ambient_c + rise[u], ambient_c + ar,
                                                      sur_of[fn])
+                if s.solved_g is not None:
+                    g_conv = float(s.solved_g)
+                    if s.solved_air_rise is not None:
+                        ar = float(s.solved_air_rise)
+                    how = "solved air"
                 g_air = g_conv + g_rad
                 sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
-                if fn in streamed:
+                if fn in streamed and s.solved_g is None:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
                     diag[u] += g_conv
+                    if fn not in streamed or s.solved_g is not None:
+                        extra[u] += g_conv * ar
                     if box is not None:
                         g_air_acc[u] += g_conv
                 if box is not None:

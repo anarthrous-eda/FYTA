@@ -50,11 +50,19 @@ class Solid:
     hi: tuple[float, float, float]
     kind: str = "solid"
     footprint: object = None
+    #: A closed triangle mesh (k, 3, 3) instead (a heatsink's fins): cells
+    #: are inside where a vertical line through their centre crosses it an
+    #: odd number of times below them; its vertices' x, y, z are grid lines
+    #: (merged as any).
+    tris: np.ndarray | None = None
 
     def plan_lines(self) -> tuple[list[float], list[float]]:
         """The x and y of its plan's straight edges along the axes (a box:
         its four sides); a slanted or curved edge adds none and is
-        staircased."""
+        staircased. A triangle mesh: its vertices'."""
+        if self.tris is not None:
+            v = np.asarray(self.tris, float).reshape(-1, 3)
+            return list(np.unique(np.round(v[:, 0], 4))), list(np.unique(np.round(v[:, 1], 4)))
         if self.footprint is None:
             return [self.lo[0], self.hi[0]], [self.lo[1], self.hi[1]]
         import shapely
@@ -201,9 +209,11 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
     fine_lo = (walls[0], walls[2], walls[5])
     fine_hi = (walls[1], walls[3], walls[4])
     plans = [s.plan_lines() for s in sol]
+    z_extra = [float(z) for s in sol if s.tris is not None
+               for z in np.unique(np.round(np.asarray(s.tris, float)[..., 2], 4))]
     axes = []
     for a in range(3):
-        extra = [v for p in plans for v in p[a]] if a < 2 else []
+        extra = [v for p in plans for v in p[a]] if a < 2 else z_extra
         f = axis_faces(lo[a], hi[a], [(s.lo[a], s.hi[a]) for s in sol], fine_mm=fine_mm,
                        max_mm=max_mm, growth=growth, min_cells_gap=min_cells_gap,
                        fine_at_ends=fine_lo[a] or fine_hi[a], extra=extra)
@@ -217,6 +227,12 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
         iz = np.flatnonzero((zc > s.lo[2]) & (zc < s.hi[2]))
         if not (len(ix) and len(iy) and len(iz)):
             continue
+        if s.tris is not None:
+            inside = _inside_mesh(np.asarray(s.tris, float), xc[ix], yc[iy], zc[iz])
+            sub = owner[np.ix_(ix, iy, iz)]
+            sub[inside] = k
+            owner[np.ix_(ix, iy, iz)] = sub
+            continue
         if s.footprint is None:
             owner[np.ix_(ix, iy, iz)] = k
             continue
@@ -227,3 +243,39 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
         sub[inside] = k
         owner[np.ix_(ix, iy, iz)] = sub
     return Grid3D(xf, yf, zf, owner, list(sol))
+
+
+def _inside_mesh(tris: np.ndarray, xs: np.ndarray, ys: np.ndarray,
+                 zs: np.ndarray) -> np.ndarray:
+    """(len xs, len ys, len zs) bool: the points inside the closed mesh
+    *tris* (k, 3, 3), by counting where a vertical line through each (x, y)
+    crosses it below each z. The lines are nudged a hair off the grid so
+    none runs along a shared edge."""
+    gx, gy = np.meshgrid(xs + 1.37e-6, ys + 2.91e-6, indexing="ij")
+    px, py = gx.ravel(), gy.ravel()
+    count = np.zeros((len(px), len(zs)), np.int32)
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    for t in range(len(tris)):
+        x0, y0 = a[t, 0], a[t, 1]
+        e1x, e1y = b[t, 0] - x0, b[t, 1] - y0
+        e2x, e2y = c[t, 0] - x0, c[t, 1] - y0
+        det = e1x * e2y - e2x * e1y
+        if abs(det) < 1e-14:
+            continue                          # edge-on from above: no crossing
+        lo_x = min(a[t, 0], b[t, 0], c[t, 0])
+        hi_x = max(a[t, 0], b[t, 0], c[t, 0])
+        lo_y = min(a[t, 1], b[t, 1], c[t, 1])
+        hi_y = max(a[t, 1], b[t, 1], c[t, 1])
+        near = np.flatnonzero((px >= lo_x) & (px <= hi_x) & (py >= lo_y) & (py <= hi_y))
+        if not len(near):
+            continue
+        dx, dy = px[near] - x0, py[near] - y0
+        u = (dx * e2y - e2x * dy) / det
+        v = (e1x * dy - dx * e1y) / det
+        hit = (u >= 0) & (v >= 0) & (u + v <= 1)
+        if not hit.any():
+            continue
+        rows = near[hit]
+        z = a[t, 2] + u[hit] * (b[t, 2] - a[t, 2]) + v[hit] * (c[t, 2] - a[t, 2])
+        count[rows] += (z[:, None] < zs[None, :]).astype(np.int32)
+    return (count % 2 == 1).reshape(len(xs), len(ys), len(zs))

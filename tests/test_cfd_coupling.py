@@ -47,6 +47,11 @@ def runs():
     board = load_board(DATA / "carrier_board.kicad_pcb", use_cache=False)
     shapes = build_copper(board).shapes
     pf = ProjectFile.load(DATA / "carrier_board.fyta")
+    # U1 with a plate-fin heatsink, so the air flows between its fins.
+    from fyta.heatsinks import KIND_PLATE, Heatsink
+    pf.parts["U1"] = {**pf.parts.get("U1", {}), "heatsink": Heatsink(
+        kind=KIND_PLATE, length_mm=20, width_mm=20, height_mm=12, base_mm=2, fin_count=6,
+        fin_thickness_mm=1.2).to_dict()}
     out = {}
     for model in ("correlations", "solved"):
         st = ThermalSettings.from_dict({"mesh_max_area_mm2": 60.0, "air_model": model,
@@ -79,3 +84,14 @@ def test_solved_and_correlations_are_the_same_board(runs):
           for m, a in runs.items()}
     for d, t in tj["correlations"].items():
         assert abs(tj["solved"][d] - t) < 0.5 * (t - 25.0)
+
+
+def test_the_heatsink_is_in_the_air_and_exchanges(runs):
+    a = runs["solved"]
+    names = [x.name for x in a.air.grid.solids]
+    assert "sink:U1" in names
+    k = names.index("sink:U1")
+    assert (a.air.grid.owner == k).any()
+    sink = next(s for s in a.model.sinks if s.designator == "U1")
+    assert sink.solved_g is not None and sink.solved_g > 0
+    assert a.result.sinks["U1"].how == "solved air"

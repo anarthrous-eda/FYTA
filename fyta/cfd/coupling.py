@@ -292,6 +292,7 @@ def _room_coefficients(model, result, ambient_c: float) -> None:
 
 
 def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c: float,
+                  sinks: Mapping | None = None,
                   t_surround_c: float | None = None, wall_c: float | None = None,
                   tol_k: float = 1e-3, couple_tol_k: float = COUPLE_TOL_K,
                   air_iter_max: int = AIR_ITER_MAX, every: int = EXCHANGE_EVERY,
@@ -310,7 +311,7 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     region = region_for(settings, env)
     lo, hi = region.bounds(env)
     t = env.thickness
-    solids = board_solids(outline, t, bodies)
+    solids = board_solids(outline, t, bodies, sinks)
     walls = tuple(region.face(s) == WALL for s in
                   ("left", "right", "front", "back", "above", "below"))
     fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
@@ -328,7 +329,9 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     board_cells = np.argwhere(owner == board_k) if board_k >= 0 else np.zeros((0, 3), int)
     on_top = zc[board_cells[:, 2]] > -0.5 * t
     body_of = {k: n.split(":", 1)[1] for k, n in enumerate(names) if n.startswith("body:")}
+    sink_of = {k: n.split(":", 1)[1] for k, n in enumerate(names) if n.startswith("sink:")}
     fem_bodies = {b.designator: b for b in model.bodies}
+    fem_sinks = {s.designator: s for s in model.sinks}
     n_layers = model.n_layers
     xy = model.mesh.xy
     # Each board-model node's column in the grid.
@@ -374,6 +377,9 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 # the board's temperature under it, as the solids' default.
                 tb = float(np.nanmean(tfix[owner == board_k])) if board_k >= 0 else ambient_c
             tfix[m] = tb
+        for k, des in sink_of.items():
+            sr = result.sinks.get(des)
+            tfix[owner == k] = sr.t_c if sr is not None else ambient_c
         case.tfix = tfix
         stop = (lambda: (check(), False)[1]) if check else None
         new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
@@ -423,12 +429,26 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                     if g_sum > 0 else 0.0)
             b.solved_g = float(blend(b.solved_g, g_sum))
             b.solved_air_rise = float(blend(b.solved_air_rise, rise))
+        for k, des in sink_of.items():
+            sn = fem_sinks.get(des)
+            if sn is None:
+                continue
+            sel = so == k
+            g_sum = float(patches.k[sel].sum())
+            rise = (float((patches.k[sel] * t_air[sel]).sum()) / g_sum - ambient_c
+                    if g_sum > 0 else 0.0)
+            sn.solved_g = float(blend(sn.solved_g, g_sum))
+            sn.solved_air_rise = float(blend(sn.solved_air_rise, rise))
         # 5. The board model again.
         new = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
         change = float(np.max(np.abs(new.t_nodes - result.t_nodes)))
         if new.bodies_c:
             change = max(change, max(abs(v - result.bodies_c.get(d, v))
                                      for d, v in new.bodies_c.items()))
+        for d, sr in new.sinks.items():
+            old = result.sinks.get(d)
+            if old is not None:
+                change = max(change, abs(sr.t_c - old.t_c))
         result = new
         history.append(change)
         say(f"exchange {exchanges}: largest change {change:.3g} K ({air_res.iterations} air "

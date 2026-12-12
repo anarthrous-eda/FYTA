@@ -6,9 +6,10 @@ frame (mm; the top face z = 0, the bottom face z = -thickness).
 * **A part's body** (:class:`fyta.bodies.BodyShape`): its plan outline from
   the body's bottom to its top (a top part above the top face, a bottom
   part below the bottom face). A STEP model is taken as its envelope.
-* **A heatsink** (:class:`fyta.heatsinks.SinkPlacement`): its plan outline
-  from its base's underside to its fins' tips, as one block for now; the
-  fins themselves are resolved in a later phase.
+* **A heatsink** (:class:`fyta.heatsinks.SinkPlacement`): its own triangles
+  (base and fins, so the air flows between the fins) when they close round
+  a volume; else its plan outline from its base's underside to its fins'
+  tips, as one block.
 
 Later solids win where they overlap earlier ones (a body sitting on the
 board, a sink on a body).
@@ -55,7 +56,30 @@ def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
         top = float(tri[:, 2].max()) if len(tri) else float(sp.z0_mm)
         lo, hi = float(sp.z0_mm), max(top, float(sp.z0_mm))
         z0, z1 = (-t - hi, -t - lo) if sp.bottom else (lo, hi)
+        if len(tri) >= 12 and closed(tri.reshape(-1, 3, 3)):
+            v = tri.copy()
+            if sp.bottom:
+                v[:, 2] = -t - v[:, 2]
+            mn, mx = v.min(axis=0), v.max(axis=0)
+            out.append(Solid(f"sink:{des}", (float(mn[0]), float(mn[1]), float(mn[2])),
+                             (float(mx[0]), float(mx[1]), float(mx[2])), "sink",
+                             tris=v.reshape(-1, 3, 3)))
+            continue
         s = _plan_solid(f"sink:{des}", "sink", sp.outline, z0, z1)
         if s is not None:
             out.append(s)
     return out
+
+
+def closed(tris: np.ndarray) -> bool:
+    """Whether the triangles (k, 3, 3) close round a volume: every edge
+    (its two ends, to 1e-6 mm) shared by an even number of them (two; or a
+    union of closed shells touching along an edge, as a fin standing on a
+    sink's base, where the vertical-line count still holds)."""
+    key = np.round(np.asarray(tris, float).reshape(-1, 3) * 1e6).astype(np.int64)
+    _v, vid = np.unique(key, axis=0, return_inverse=True)
+    t = vid.reshape(-1, 3)
+    edges = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    edges.sort(axis=1)
+    _u, counts = np.unique(edges, axis=0, return_counts=True)
+    return bool(len(counts)) and bool(np.all(counts % 2 == 0))
