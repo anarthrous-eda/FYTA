@@ -1055,8 +1055,8 @@ class _Merged:
     iteration, so after the first only values are written, where a sparse
     sum would merge the two patterns (the whole matrix) each time. Couplings
     with another pattern than the last (none seen) find the pattern again.
-    With couplings, each matrix returned shares its values with the next:
-    it is read (factorised, multiplied) before the next is asked for."""
+    Each matrix returned shares its values with the next: it is read
+    (factorised, multiplied) before the next is asked for."""
 
     def __init__(self, k: sp.csr_matrix, k_diag: np.ndarray | None) -> None:
         self.k = k
@@ -1067,6 +1067,7 @@ class _Merged:
         self._diag = self._at = np.zeros(0, dtype=np.int64)
         self._data: np.ndarray | None = None
         self._wrote = np.zeros(0, dtype=np.int64)
+        self._is_plain = False
 
     def _find(self, more: sp.csr_matrix) -> None:
         # Where each coupling entry is in the conduction matrix's pattern (a
@@ -1105,19 +1106,35 @@ class _Merged:
         self._diag = self.k_diag + np.searchsorted(before, self.k_diag, side="right")
         self._more = (more.indptr.copy(), more.indices.copy())
         self._data = None
+        self._is_plain = False
+
+    def _plain(self) -> None:
+        """No couplings: the conduction matrix's own pattern."""
+        assert self.k_diag is not None
+        self._indptr, self._indices = self.k.indptr, self.k.indices
+        self._base, self._diag = self.k.data, self.k_diag
+        self._at = np.zeros(0, dtype=np.int64)
+        self._more = None
+        self._data = None
+        self._is_plain = True
 
     def matrix(self, diag: np.ndarray, more: sp.csr_matrix | None) -> sp.csr_matrix:
         """``k + diag(diag) + more``."""
-        if more is None:
-            return _add_diagonal(self.k, self.k_diag, diag)
         if self.k_diag is None:
-            return (_add_diagonal(self.k, self.k_diag, diag) + more).tocsr()
-        if not more.has_sorted_indices:
-            more.sort_indices()
-        if (self._more is None or len(self._more[1]) != len(more.indices)
-                or not np.array_equal(self._more[0], more.indptr)
-                or not np.array_equal(self._more[1], more.indices)):
-            self._find(more)
+            a = _add_diagonal(self.k, self.k_diag, diag)
+            return a if more is None else (a + more).tocsr()
+        if more is None:
+            if not self._is_plain:
+                self._plain()
+            values = np.zeros(0)
+        else:
+            if not more.has_sorted_indices:
+                more.sort_indices()
+            if (self._more is None or len(self._more[1]) != len(more.indices)
+                    or not np.array_equal(self._more[0], more.indptr)
+                    or not np.array_equal(self._more[1], more.indices)):
+                self._find(more)
+            values = more.data
         # One array of values for every iteration: the entries the last one
         # wrote go back to the conduction matrix's, then this one's are
         # added (a copy of the whole matrix each time otherwise).
@@ -1129,7 +1146,7 @@ class _Merged:
         on = np.nonzero(diag)[0]
         where = self._diag[on]
         data[where] += diag[on]
-        data[self._at] += more.data
+        data[self._at] += values
         self._wrote = np.concatenate((where, self._at))
         out = sp.csr_matrix((data, self._indices, self._indptr), shape=self.k.shape)
         out.has_sorted_indices = True

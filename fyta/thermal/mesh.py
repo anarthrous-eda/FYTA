@@ -153,11 +153,18 @@ class ThermalMesh:
         """Lumped area of each node (mm^2): a third of each touching
         triangle's area, optionally weighted per triangle (0..1)."""
         a = self.tri_area / 3.0
+        tris = self.tris
         if tri_weight is not None:
-            a = a * tri_weight
-        # bincount, not np.add.at: the same sums, several times faster (it
-        # runs once per part body).
-        return np.bincount(self.tris.ravel(), weights=np.repeat(a, 3),
+            # A part body's weights are nothing on all but a few triangles:
+            # only those are summed (the same sums, in the same order; it
+            # runs once per body).
+            on = np.nonzero(tri_weight)[0]
+            if 4 * len(on) < len(a):
+                a, tris = a[on] * tri_weight[on], tris[on]
+            else:
+                a = a * tri_weight
+        # bincount, not np.add.at: the same sums, several times faster.
+        return np.bincount(tris.ravel(), weights=np.repeat(a, 3),
                            minlength=self.n_nodes).astype(np.float64)
 
     def tri_share(self, geom: BaseGeometry | None) -> np.ndarray:

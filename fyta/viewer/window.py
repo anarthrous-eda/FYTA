@@ -1540,6 +1540,8 @@ class FytaWindow(TitledWindow):
         self._flush_layers_save()
         if self.design != path:
             self.last_report_files = []     # another design's reports
+            from fyta.thermal.fem import release_kept
+            release_kept()                  # and its solve's factorisation
         self.design = path
         self.project_path = project_path
         board.attach_copper(copper.shapes)
@@ -2865,6 +2867,8 @@ class FytaWindow(TitledWindow):
             if th is not None:
                 th.quit()
                 th.wait(5000)
+        from fyta.thermal.fem import release_kept
+        release_kept()
         super().closeEvent(ev)
 
 

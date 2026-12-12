@@ -223,12 +223,29 @@ one sheet per copper layer (copper plus half of each neighbouring ply in the
 plane), couples neighbouring layers node by node through the plies, adds
 barrels and the two-resistor part nodes, and solves for the rise over
 ambient. The convection and radiation coefficients depend on the face
-temperature, so the solve repeats: the first two steps factorise the matrix
+temperature, so the solve repeats: the first step or two factorise the matrix
 (MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
-conjugate gradients preconditioned by that factorisation, to a relative
-residual of a thousandth of the tolerance on the largest rise (at most 1e-8).
+conjugate gradients preconditioned by that factorisation (`fem._pcg`). A step
+that is not the last stops its solve at a thousandth of the residual it
+started with (`fem.CG_FORCING`); the step that passes the stopping test is
+solved on to a relative residual of a thousandth of the tolerance on the
+largest rise (at most 1e-8), then shifted uniformly so its residual sums to
+nothing (`fem._close_balance`: the routes add up to the power), and tested
+again. The matrix is factorised again only when the back-substitutions spent
+beyond a fresh factorisation's own add up to one's time
+(`fem.REFACTOR_SHARE`). The factorisation is kept for the next solve in the
+process (`fem.KEEP_FACTOR`): a run with the same mesh and couplings (an
+edited power or condition, a scenario) starts from it, with no reordering and
+no factorisation, and follows the same iterates to the same answer. It is
+kept only when it takes at most a quarter of the free memory
+(`fem.KEEP_FACTOR_SHARE`; 3 GB at a million unknowns), and released when
+another design is shown or the window closes (`fem.release_kept`). Each
+step's matrix is written into one fixed pattern (`fem._Merged`).
 PARDISO runs with parallel METIS reordering and without iterative refinement
-(`fem.PARDISO_IPARM`), which halves each back-substitution. The tolerance is
+(`fem.PARDISO_IPARM`), which halves each back-substitution. Do not hand
+PARDISO an ordering of your own (`iparm(5) = 1`) with the two-level
+factorisation (`iparm(24) = 10`): MKL 2026.2 then returns wrong answers
+without an error. The tolerance is
 1 mK. Each stage's time goes to the log (`analysis.StageTimer`), and STEP
 bodies are cached on disk by content (`.cache/step-meshes`). `docs/validation.md`
 has the checks.
