@@ -97,6 +97,31 @@ class AirSolution:
                 f"{float(air.max()):.1f} C.")
 
 
+def sink_field(sol: AirSolution, designator: str, points_mm: np.ndarray) -> np.ndarray | None:
+    """A solved sink's temperature (C) at *points_mm* (k, 3) on its surface
+    (the board's frame): the sink's own cell beside each point. None when
+    the sink is not in the grid. Points on a face between a sink cell and
+    an air cell take the sink's."""
+    names = [x.name for x in sol.grid.solids]
+    key = f"sink:{designator}"
+    if key not in names:
+        return None
+    k_s = names.index(key)
+    g = sol.grid
+    pts = np.asarray(points_mm, float)
+    out = np.full(len(pts), np.nan)
+    eps = 1e-6
+    for dx in (-eps, eps):
+        for dy in (-eps, eps):
+            for dz in (-eps, eps):
+                i = np.clip(np.searchsorted(g.xf, pts[:, 0] + dx) - 1, 0, g.shape[0] - 1)
+                j = np.clip(np.searchsorted(g.yf, pts[:, 1] + dy) - 1, 0, g.shape[1] - 1)
+                k = np.clip(np.searchsorted(g.zf, pts[:, 2] + dz) - 1, 0, g.shape[2] - 1)
+                hit = np.isnan(out) & (g.owner[i, j, k] == k_s)
+                out[hit] = sol.result.T[i[hit], j[hit], k[hit]]
+    return None if np.all(np.isnan(out)) else out
+
+
 def _node_interpolator(xy: np.ndarray, values: np.ndarray):
     """f(x, y) -> the board model's nodal values, linear on its own
     triangulation's hull, the nearest node outside it."""
@@ -293,7 +318,7 @@ def _room_coefficients(model, result, ambient_c: float) -> None:
 
 
 def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c: float,
-                  sinks: Mapping | None = None,
+                  sinks: Mapping | None = None, sink_models: Mapping | None = None,
                   t_surround_c: float | None = None, wall_c: float | None = None,
                   tol_k: float = 1e-3, couple_tol_k: float = COUPLE_TOL_K,
                   air_iter_max: int = AIR_ITER_MAX, every: int = EXCHANGE_EVERY,
@@ -321,6 +346,34 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     say(f"Air grid: {grid.shape[0]} x {grid.shape[1]} x {grid.shape[2]} = "
         f"{grid.n_cells:,} cells, {grid.n_air:,} of them air")
     case = build_air_case(grid, region, settings, ambient_c=ambient_c, wall_c=wall_c)
+    case.zone = np.where(grid.owner >= 0, grid.owner, -1).astype(np.int64)
+    # Conducting heatsinks (a generated or STEP sink; a rated one stays a
+    # node): their cells conduct at the sink's own k, the heat coming in
+    # through the base cells that sit on the part.
+    from fyta.heatsinks import KIND_RATED
+    conducting: dict[int, tuple[str, np.ndarray, float]] = {}
+    for k_s, n in enumerate(s.name for s in grid.solids):
+        if not n.startswith("sink:"):
+            continue
+        des = n.split(":", 1)[1]
+        hs = (sink_models or {}).get(des)
+        if hs is None or hs.kind == KIND_RATED:
+            continue
+        m = grid.owner == k_s
+        case.k[m] = hs.k()
+        below = np.zeros_like(m)
+        sp = (sinks or {}).get(des)
+        down = -1 if sp is None or not sp.bottom else 1
+        nb = np.roll(grid.owner, -down, axis=2)        # the cell the base sits on
+        if down == -1:
+            nb[:, :, 0] = -1
+        else:
+            nb[:, :, -1] = -1
+        below = m & (nb >= 0) & (nb != k_s)
+        vol = np.einsum("i,j,k->ijk", np.diff(grid.xf), np.diff(grid.yf), np.diff(grid.zf))
+        v_contact = float(vol[below].sum()) * 1e-9          # m^3
+        if v_contact > 0:
+            conducting[k_s] = (des, below, v_contact)
     patches = _patches(case)
     xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in (grid.xf, grid.yf, grid.zf))
     names = [s.name for s in grid.solids]
@@ -390,10 +443,22 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 # the board's temperature under it, as the solids' default.
                 tb = float(np.nanmean(tfix[owner == board_k])) if board_k >= 0 else ambient_c
             tfix[m] = tb
+        q = np.zeros(grid.shape)
         for k, des in sink_of.items():
             sr = result.sinks.get(des)
+            if k in conducting:
+                # Its own field: the heat it gives the air comes in at the base.
+                sn = fem_sinks.get(des)
+                if sn is not None and sn.solved_g is not None and sr is not None:
+                    q_conv = sn.solved_g * (sr.t_c - ambient_c)
+                else:
+                    q_conv = 0.85 * (sr.heat_w if sr is not None else 0.0)
+                _d, contact, v_c = conducting[k]
+                q[contact] = max(q_conv, 0.0) / v_c
+                continue
             tfix[owner == k] = sr.t_c if sr is not None else ambient_c
         case.tfix = tfix
+        case.q = q
         stop = (lambda: (check(), False)[1]) if check else None
         new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
                              should_stop=stop, turbulence=turbulence)
@@ -433,7 +498,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             assert len(face.solved_h) == nn
         if rad:
             from fyta.cfd import radiation
-            t_cells = np.where(owner >= 0, case.tfix, np.nan)
+            # what each solid cell is at: held, or (a conducting sink) solved
+            t_cells = np.where(owner >= 0, air_res.T, np.nan)
             for name, face in (("top", model.top), ("bottom", model.bottom)):
                 sc, starts, up = rad_starts[name]
                 if not len(sc):
@@ -455,9 +521,22 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                     if g_sum > 0 else 0.0)
             b.solved_g = float(blend(b.solved_g, g_sum))
             b.solved_air_rise = float(blend(b.solved_air_rise, rise))
+        vol_mm3 = np.einsum("i,j,k->ijk", np.diff(grid.xf), np.diff(grid.yf), np.diff(grid.zf))
         for k, des in sink_of.items():
             sn = fem_sinks.get(des)
             if sn is None:
+                continue
+            if k in conducting:
+                # The base's temperature over the part, from the grid; its
+                # conductance to the room's air: the heat over that rise.
+                _d, contact, _v = conducting[k]
+                wv = vol_mm3[contact]
+                t_base = float((air_res.T[contact] * wv).sum() / wv.sum())
+                q_in = float((case.q[contact] * wv * 1e-9).sum())
+                if t_base - ambient_c > 0.05 and q_in > 0:
+                    sn.solved_g = float(blend(sn.solved_g, q_in / (t_base - ambient_c)))
+                    sn.solved_air_rise = 0.0
+                    sn.solved_conducting = True
                 continue
             sel = so == k
             g_sum = float(patches.k[sel].sum())

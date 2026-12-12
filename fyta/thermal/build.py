@@ -1336,14 +1336,16 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
 
         sn = SinkNode(rp.designator, li, air_fn, link_fn_for(hs, contact, base_a),
                       attach=attach, board_nodes=nodes, board_weights=weights,
-                      air_node=nearest_node(mesh, place.cx, place.cy), label=hs.label)
+                      air_node=nearest_node(mesh, place.cx, place.cy), label=hs.label,
+                      interface_r=hsm.interface_resistance(hs, contact))
         for orp, obody in others:
             got = case_link(orp, li, obody, base_a, hs)
             if got is None:
                 continue
             o_attach, o_nodes, o_w, o_contact = got
             sn.extra_links.append(SinkLink(orp.designator, link_fn_for(hs, o_contact, base_a),
-                                           o_attach, o_nodes, o_w))
+                                           o_attach, o_nodes, o_w,
+                                           hsm.interface_resistance(hs, o_contact)))
         under = area_weights(mesh, place.outline)
         if under is not None:
             sn.air_nodes, sn.air_weights = under

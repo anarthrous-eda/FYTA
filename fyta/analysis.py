@@ -494,6 +494,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         result, air = solve_coupled(
             model, settings, board, outline, bodies, ambient_c=solve_settings.ambient_c,
             sinks=getattr(info, "sink_places", None) or {},
+            sink_models={p.designator: p.heatsink for p in parts if p.heatsink is not None},
             t_surround_c=solve_settings.t_surround_c,
             wall_c=box.t_wall_in_c if box is not None else None, tol_k=tol,
             on_step=lambda k, ch: detail(f"exchange {k} with the air, largest change "

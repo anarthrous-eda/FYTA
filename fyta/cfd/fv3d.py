@@ -79,6 +79,10 @@ class Case3D:
     k: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0)))
     q: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0)))       # W/m^3
     tfix: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0)))    # C, NaN free
+    #: Which solid each cell is part of (-1: air, or not given). Two cells of
+    #: different solids pass no heat to each other: their joint is the board
+    #: model's (an interface), not the grid's.
+    zone: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0), np.int64))
 
     def __post_init__(self) -> None:
         s = self.shape
@@ -90,6 +94,8 @@ class Case3D:
             self.q = np.zeros(s)
         if self.tfix.size == 0:
             self.tfix = np.full(s, np.nan)
+        if self.zone.size == 0:
+            self.zone = np.full(s, -1, np.int64)
         if len(self.sides) != 6:
             raise ValueError("six sides: west, east, south, north, bottom, top")
         for a in range(3):
@@ -297,7 +303,7 @@ def _momentum(xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB, kT,
         _momentum_plane(np.int64(i), xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB, kT, rho, mu, mue, gb, t_ref, alpha, blend, A, b, d)
 
 @njit(cache=True)
-def _energy_plane(i, xf, yf, zf, kc, q, tfix, u, v, w, T, rhocp, bk, bt, bf, blend, A, b):
+def _energy_plane(i, xf, yf, zf, kc, q, tfix, zone, u, v, w, T, rhocp, bk, bt, bf, blend, A, b):
     """Energy on the cells. *bk*, *bt*, *bf* (6, M1, M2): each side's kinds,
     temperatures and fixed flags (W E S N B T, over the side's two other
     axes in order)."""
@@ -349,6 +355,9 @@ def _energy_plane(i, xf, yf, zf, kc, q, tfix, u, v, w, T, rhocp, bk, bt, bf, ble
                 m = 1 + f            # W E S N B T -> 1..6
                 if inside:
                     K = area / (hp / kc[i, j, k] + hn / kc[ii, jj, kk])
+                    zp, zn = zone[i, j, k], zone[ii, jj, kk]
+                    if zp >= 0 and zn >= 0 and zp != zn:
+                        K = 0.0                  # two solids: the board model's joint
                     an = K + max(-F, 0.0)
                     ap += an                 # continuity subtracted: bounded
                     tn = T[ii, jj, kk]
@@ -399,9 +408,9 @@ def _energy_plane(i, xf, yf, zf, kc, q, tfix, u, v, w, T, rhocp, bk, bt, bf, ble
 
 
 @njit(parallel=True, cache=True)
-def _energy(xf, yf, zf, kc, q, tfix, u, v, w, T, rhocp, bk, bt, bf, blend, A, b):
+def _energy(xf, yf, zf, kc, q, tfix, zone, u, v, w, T, rhocp, bk, bt, bf, blend, A, b):
     for i in prange(xf.size - 1):
-        _energy_plane(np.int64(i), xf, yf, zf, kc, q, tfix, u, v, w, T, rhocp, bk, bt, bf, blend, A, b)
+        _energy_plane(np.int64(i), xf, yf, zf, kc, q, tfix, zone, u, v, w, T, rhocp, bk, bt, bf, blend, A, b)
 
 @njit(parallel=True, cache=True)
 def _pressure(xf, yf, zf, solid, du, dv, dw, u, v, w, rho, pin, A, b):
@@ -740,7 +749,8 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
         # energy
         At = np.empty((7, nx, ny, nz))
         bt_ = np.empty((nx, ny, nz))
-        _energy(cs.xf, cs.yf, cs.zf, keff, cs.q, cs.tfix, vel[0], vel[1], vel[2], T, rhocp,
+        _energy(cs.xf, cs.yf, cs.zf, keff, cs.q, cs.tfix, cs.zone, vel[0], vel[1], vel[2], T,
+                rhocp,
                 bk, bt, bf, blend, At, bt_)
         lap("energy assembly")
         tn = T.copy()

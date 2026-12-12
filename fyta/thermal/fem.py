@@ -336,10 +336,15 @@ class SinkNode:
     #: model's and the air at its node.
     solved_g: float | None = None
     solved_air_rise: float | None = None
+    #: The interface's resistance alone (C/W) to the first part; and, with
+    #: solved air's conducting sink (its base and fins cells of the grid,
+    #: which carry the spreading), whether the link is that alone.
+    interface_r: float | None = None
+    solved_conducting: bool = False
 
     def all_links(self) -> list[SinkLink]:
         return [SinkLink(self.designator, self.link, self.attach, self.board_nodes,
-                         self.board_weights), *self.extra_links]
+                         self.board_weights, self.interface_r), *self.extra_links]
 
 
 @dataclass
@@ -352,6 +357,8 @@ class SinkLink:
     attach: str = "case"
     board_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     board_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    #: The interface's resistance alone (C/W), for a conducting solved sink.
+    interface_r: float | None = None
 
 
 @dataclass
@@ -1331,7 +1338,11 @@ class ThermalModel:
                 if box is not None:
                     g_rad_acc[u] += g_rad
                 for lk, to in zip(s.all_links(), tos, strict=True):
-                    g_link = 1.0 / max(lk.link(g_air) + r_series, 1e-9)
+                    if s.solved_conducting and lk.interface_r is not None:
+                        # The grid's sink carries the base's spreading.
+                        g_link = 1.0 / max(lk.interface_r, 1e-9)
+                    else:
+                        g_link = 1.0 / max(lk.link(g_air) + r_series, 1e-9)
                     links.append((u, to, s, lk, g_link))
             for c in self.contacts:
                 idx = self.uid(c.layer, c.nodes)

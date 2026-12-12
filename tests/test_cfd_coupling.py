@@ -70,7 +70,9 @@ def test_solved_air_runs_and_balances(runs):
     # scheme's lagged correction leaves a little undershoot
     t_air = a.air.result.T[a.air.grid.owner < 0]
     assert t_air.min() > a.settings.ambient_c - 2.0
-    assert t_air.max() < a.result.t_nodes.max() + 0.5
+    hottest = max([float(a.result.t_nodes.max()), *a.result.bodies_c.values(),
+                   *(r.t_c for r in a.result.sinks.values())])
+    assert t_air.max() < hottest + 0.5             # no hotter than the hottest solid
     # the views get the local air and a coefficient to the room
     assert set(a.result.air_c) == {"top", "bottom"}
     assert 0 < a.result.face_h["top"].h < 50
@@ -86,12 +88,26 @@ def test_solved_and_correlations_are_the_same_board(runs):
         assert abs(tj["solved"][d] - t) < 0.5 * (t - 25.0)
 
 
-def test_the_heatsink_is_in_the_air_and_exchanges(runs):
+def test_the_heatsink_conducts_in_the_air(runs):
+    """A plate-fin sink (not a rated one) is conducting cells of the grid:
+    the board model's sink node is its base, the field hottest at the base
+    over the part and coolest at the fin tips."""
+    from fyta.cfd.coupling import sink_field
     a = runs["solved"]
     names = [x.name for x in a.air.grid.solids]
     assert "sink:U1" in names
     k = names.index("sink:U1")
     assert (a.air.grid.owner == k).any()
     sink = next(s for s in a.model.sinks if s.designator == "U1")
-    assert sink.solved_g is not None and sink.solved_g > 0
-    assert a.result.sinks["U1"].how == "solved air"
+    assert sink.solved_conducting and sink.solved_g is not None and sink.solved_g > 0
+    sp = a.info.sink_places["U1"]
+    tri = np.asarray(sp.triangles, float).reshape(-1, 3, 3)
+    cen = tri.mean(axis=1)
+    t = sink_field(a.air, "U1", cen)
+    assert t is not None and np.isfinite(t).sum() > len(t) // 2
+    z = cen[:, 2]
+    base = np.isfinite(t) & (z < z.min() + 1.0)
+    tips = np.isfinite(t) & (z > z.max() - 1.0)
+    assert t[base].mean() > t[tips].mean()
+    # the base's temperature is the board model's sink node's
+    assert t[base].max() == pytest.approx(a.result.sinks["U1"].t_c, abs=3.0)

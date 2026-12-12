@@ -1580,6 +1580,39 @@ class BoardView(QWidget):
         lo, hi = self.air_region
         return arv.plan_side_at(lo, hi, x, y, tol)
 
+    def _sink_fields(self, tri, owner, solids, col, lut, lo: float, hi: float,
+                     dz: float) -> None:
+        """Solved air's conducting heatsinks: each triangle coloured by the
+        sink's own temperature beside it (hottest at the base over the part,
+        coolest at the fin tips), in place in *col*."""
+        from fyta.cfd.coupling import sink_field
+        a = self.analysis
+        assert a is not None
+        n_l = len(a.model.layers)
+        t = float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
+        sinks = self.sink_places()
+        cen = tri.mean(axis=1)
+        for k, (kind, des) in enumerate(solids):
+            if kind != "sink":
+                continue
+            sel = owner == k
+            if not sel.any():
+                continue
+            p = cen[sel].copy()
+            sp = sinks.get(des)
+            if sp is not None and sp.bottom:
+                base = -(n_l - 1) * dz
+                p[:, 2] = -t - (base - p[:, 2])       # drawn back to the board's frame
+            temps = sink_field(a.air, des, p)
+            if temps is None:
+                continue
+            ok = np.isfinite(temps)
+            d0 = du.to_display(0.0, du.TEMP)
+            tv = d0 + (du.to_display(1.0, du.TEMP) - d0) * temps[ok]
+            f = np.clip((tv - lo) / (hi - lo), 0.0, 1.0) if hi > lo else np.zeros(len(tv))
+            idx = np.flatnonzero(sel)[ok]
+            col[idx, :3] = lut[np.round(f * 255).astype(int)][:, :3]
+
     # --- the 3D model around the board (fyta.chassis) ---------------------------------
 
     def set_models(self, parts: list) -> None:
@@ -1715,6 +1748,8 @@ class BoardView(QWidget):
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
         light = 0.65 + 0.35 * np.abs(n @ np.array([0.3, 0.4, 0.866]))
         col = rgba[owner].copy()
+        if lut is not None and a is not None and getattr(a, "air", None) is not None:
+            self._sink_fields(tri, owner, solids, col, lut, lo, hi, dz)
         col[:, :3] *= light[:, None]
         # Bodies (opaque ones first), the model's opaque parts, then
         # everything see-through, so depth does not hide what is behind.

@@ -155,7 +155,8 @@ def _fill(length: float, h_lo: float, h_hi: float, h_max: float, growth: float,
 def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *,
                fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
                min_cells_gap: int = MIN_CELLS_GAP, snap_mm: float | None = None,
-               fine_at_ends: bool = False, extra: Sequence[float] = ()) -> np.ndarray:
+               fine_at_ends: bool = False, extra: Sequence[float] = (),
+               fine_lines: Sequence[tuple[float, float]] = ()) -> np.ndarray:
     """The grid's faces along one axis from *lo* to *hi*, with lines at both
     ends of every ``(a, b)`` in *intervals* (the solids' extents on this
     axis) that lies in the region, and at each of *extra* (a footprint's
@@ -166,14 +167,26 @@ def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *
     two parts' edges 0.01 mm apart would otherwise make a sliver of a cell
     with huge neighbours. A solid's face moves by at most that much (the
     grid's least cell size in effect, as the commercial Cartesian tools'
-    minimum cell size)."""
+    minimum cell size). *fine_lines*: further lines ``(x, fine)`` with a
+    fineness of their own (a heatsink's fin faces): merged only within half
+    their own fineness, and graded from it."""
     snap = SNAP_MM if snap_mm is None and fine_mm <= 0 else (
         0.5 * fine_mm if snap_mm is None else snap_mm)
-    keys = [lo, hi]
+    cand = [(lo, fine_mm), (hi, fine_mm)]
     for a, b in intervals:
-        keys += [min(max(a, lo), hi), min(max(b, lo), hi)]
-    keys += [min(max(e, lo), hi) for e in extra]
-    keys = _merge(keys, snap)
+        cand += [(min(max(a, lo), hi), fine_mm), (min(max(b, lo), hi), fine_mm)]
+    cand += [(min(max(e, lo), hi), fine_mm) for e in extra]
+    cand += [(min(max(x, lo), hi), min(f, fine_mm)) for x, f in fine_lines]
+    cand.sort()
+    merged: list[list[float]] = []
+    for x, f in cand:
+        if merged and x - merged[-1][0] <= (0.5 * min(f, merged[-1][1]) if snap_mm is None
+                                             else snap):
+            merged[-1][1] = min(merged[-1][1], f)      # keep the finer
+        else:
+            merged.append([x, f])
+    keys = [m[0] for m in merged]
+    key_fine = [m[1] for m in merged]
     keys[0], keys[-1] = lo, hi
     solid_at = [False] * (len(keys) - 1)
     for k in range(len(keys) - 1):
@@ -184,13 +197,14 @@ def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *
         a, b = keys[k], keys[k + 1]
         end_lo = k > 0 or fine_at_ends
         end_hi = k < len(keys) - 2 or fine_at_ends
-        h_lo = fine_mm if end_lo else max_mm
-        h_hi = fine_mm if end_hi else max_mm
+        h_lo = key_fine[k] if end_lo else max_mm
+        h_hi = key_fine[k + 1] if end_hi else max_mm
         # Air between two solids (or a solid and a wall) needs cells across
         # it; a solid itself needs only to block (one cell will do).
         n_min = min_cells_gap if (not solid_at[k] and end_lo and end_hi) else 1
         # ... but no cell smaller than the merging distance.
-        n_min = max(1, min(n_min, int((b - a) / max(snap, 1e-12))))
+        n_min = max(1, min(n_min, int((b - a) / max(0.5 * min(key_fine[k], key_fine[k + 1]),
+                                                    1e-12))))
         sizes = _fill(b - a, h_lo, h_hi, max_mm, growth, n_min)
         faces += list(a + np.cumsum(sizes))
     out = np.asarray(faces, float)
@@ -208,15 +222,30 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
            if all(s.hi[a] > lo[a] and s.lo[a] < hi[a] for a in range(3))]
     fine_lo = (walls[0], walls[2], walls[5])
     fine_hi = (walls[1], walls[3], walls[4])
-    plans = [s.plan_lines() for s in sol]
-    z_extra = [float(z) for s in sol if s.tris is not None
-               for z in np.unique(np.round(np.asarray(s.tris, float)[..., 2], 4))]
+    plans = [s.plan_lines() if s.tris is None else ([], []) for s in sol]
+    # A triangle-mesh solid's (a heatsink's) vertices are lines of their own
+    # fineness: half its smallest feature along the axis (a fin's thickness,
+    # the gap between two), so the fins and the air between them resolve
+    # whatever the grid's own smallest cell.
+    tri_lines: list[list[tuple[float, float]]] = [[], [], []]
+    for s in sol:
+        if s.tris is None:
+            continue
+        v = np.asarray(s.tris, float).reshape(-1, 3)
+        for a in range(3):
+            u = np.unique(np.round(v[:, a], 4))
+            d = np.diff(u)
+            d = d[d > 1e-3]
+            feat = float(d.min()) if len(d) else fine_mm
+            f_s = min(fine_mm, max(0.5 * feat, 0.05))
+            tri_lines[a] += [(float(x), f_s) for x in u]
     axes = []
     for a in range(3):
-        extra = [v for p in plans for v in p[a]] if a < 2 else z_extra
+        extra = [v for p in plans for v in p[a]] if a < 2 else []
         f = axis_faces(lo[a], hi[a], [(s.lo[a], s.hi[a]) for s in sol], fine_mm=fine_mm,
                        max_mm=max_mm, growth=growth, min_cells_gap=min_cells_gap,
-                       fine_at_ends=fine_lo[a] or fine_hi[a], extra=extra)
+                       fine_at_ends=fine_lo[a] or fine_hi[a], extra=extra,
+                       fine_lines=tri_lines[a])
         axes.append(f)
     xf, yf, zf = axes
     xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in axes)

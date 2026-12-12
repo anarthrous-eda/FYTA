@@ -59,7 +59,8 @@ def wall_distance(case) -> np.ndarray:
     A = np.empty((7, nx, ny, nz))
     b = np.empty((nx, ny, nz))
     fv3d._energy(case.xf, case.yf, case.zf, np.ones((nx, ny, nz)), np.ones((nx, ny, nz)), tfix,
-                 zu, zv, zw, np.zeros((nx, ny, nz)), 0.0, bk, bt, bf, 0.0, A, b)
+                 np.full((nx, ny, nz), -1, np.int64), zu, zv, zw, np.zeros((nx, ny, nz)), 0.0,
+                 bk, bt, bf, 0.0, A, b)
     phi = np.zeros((nx, ny, nz))
     ls.pcg(A, b, phi, ls.Multigrid.build(A), rtol=1e-8, maxiter=300)
     phi = np.maximum(phi, 0.0)
