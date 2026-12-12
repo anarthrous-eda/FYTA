@@ -996,12 +996,46 @@ class _SheetPattern:
     sheets stack down a matrix's diagonal without sorting (:meth:`stack`)."""
 
     def __init__(self, rows: np.ndarray, cols: np.ndarray, nn: int) -> None:
-        key = rows.astype(np.int64) * nn + cols.astype(np.int64)
-        uniq, inv = np.unique(key, return_inverse=True)
-        self._inv = inv.ravel()
         self.nn = nn
-        self.indices = uniq % nn
-        self.row_counts = np.bincount(uniq // nn, minlength=nn)
+        rows = np.ascontiguousarray(rows, dtype=np.int64).ravel()
+        cols = np.ascontiguousarray(cols, dtype=np.int64).ravel()
+        found = self._by_rows(rows, cols, nn)
+        if found is None:
+            key = rows * nn + cols
+            uniq, inv = np.unique(key, return_inverse=True)
+            found = (inv.ravel(), uniq % nn, uniq // nn)
+        self._inv, self.indices, self.rows = found
+        self.row_counts = np.bincount(self.rows, minlength=nn)
+
+    @staticmethod
+    def _by_rows(rows: np.ndarray, cols: np.ndarray, nn: int
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """``(place of each entry, columns, rows)`` of the pattern: the
+        entries dealt out to their rows and sorted within each (scipy's
+        kernels), not all sorted together (5x the time at a million
+        triangles). None when those kernels are not to be had."""
+        try:
+            import importlib
+            tools = importlib.import_module("scipy.sparse._sparsetools")
+            to_csr, sort_rows = tools.coo_tocsr, tools.csr_sort_indices
+        except (ImportError, AttributeError):
+            return None
+        count = len(rows)
+        indptr = np.zeros(nn + 1, dtype=np.int64)
+        indices = np.empty(count, dtype=np.int64)
+        entry = np.empty(count, dtype=np.int64)
+        try:
+            to_csr(nn, nn, count, rows, cols, np.arange(count, dtype=np.int64),
+                   indptr, indices, entry)
+            sort_rows(nn, indptr, indices, entry)
+        except (TypeError, ValueError):
+            return None
+        row = np.repeat(np.arange(nn, dtype=np.int64), np.diff(indptr))
+        first = np.ones(count, dtype=bool)
+        first[1:] = (indices[1:] != indices[:-1]) | (row[1:] != row[:-1])
+        inv = np.empty(count, dtype=np.int64)
+        inv[entry] = np.cumsum(first) - 1
+        return inv, indices[first], row[first]
 
     def values(self, entries: np.ndarray) -> np.ndarray:
         """A sheet's values in the pattern's order, from its triangles'
@@ -1442,6 +1476,9 @@ class ThermalModel:
         """Each node's share (mm) of the mesh's boundary: half of each
         boundary edge it ends (the outline and its cut-outs)."""
         m = self.mesh
+        kept = m._cache.get("edge_lengths")
+        if kept is not None:
+            return kept.copy()
         tris = np.asarray(m.tris, np.int64)
         e = np.sort(np.concatenate((tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]])), axis=1)
         key = e[:, 0] * (int(tris.max()) + 1) + e[:, 1]
@@ -1451,6 +1488,7 @@ class ThermalModel:
         out = np.zeros(m.n_nodes)
         np.add.at(out, b[:, 0], 0.5 * ln)
         np.add.at(out, b[:, 1], 0.5 * ln)
+        m._cache["edge_lengths"] = out.copy()
         return out
 
     def sink_nodes(self) -> list[tuple[SinkNode, int, list[int | None]]]:
