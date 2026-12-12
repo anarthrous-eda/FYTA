@@ -1,7 +1,7 @@
 """The heading names Import Part Data reads a sheet by: for each parameter,
 the list of headings its column may go by.
 
-One :class:`HeadingNamesEditor` is the Settings tab's box and another is the
+One :class:`HeadingNamesEditor` is on the Settings tab's Part import page and another is the
 window Import Part Data opens (:class:`HeadingNamesDialog`); both edit the
 same saved lists (:mod:`fyta.viewer.prefs`) and follow each other. A heading
 may belong to one parameter only, so adding one another parameter has is
@@ -178,7 +178,7 @@ class HeadingNamesDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Import Heading Names")
         lay = QVBoxLayout(self)
-        note = QLabel(HELP_TEXT + " The same lists are on the Settings tab.")
+        note = QLabel(HELP_TEXT + " The same lists are on Settings > Part import.")
         note.setWordWrap(True)
         lay.addWidget(note)
         self.editor = HeadingNamesEditor(self)

@@ -130,8 +130,8 @@ def test_pcg_gives_up_on_a_preconditioner_far_from_the_matrix():
     main = np.logspace(0, 6, n)                                  # badly conditioned
     a = sp.diags([main, -0.3 * np.ones(n - 1), -0.3 * np.ones(n - 1)], [0, 1, -1]).tocsr()
     b = np.ones(n)
-    x, used, reached, _tight = fem._pcg(a, b, np.zeros(n), lambda r: r, 1e-12, maxiter=8)
-    assert not reached and used <= 8
+    x, used, reached, _tight = fem._pcg(a, b, np.zeros(n), lambda r: r, 1e-12, patience=16)
+    assert not reached and used < 16                 # judged by its first steps' rate
 
 
 def test_close_balance_leaves_no_heat_unaccounted_for():
@@ -170,7 +170,6 @@ def test_the_next_solve_uses_the_kept_factorisation(monkeypatch):
     """A second solve of the same model analyses and factorises nothing, and
     gives the first's answer; so does one after its heat changes, against a
     solve from scratch."""
-    monkeypatch.setattr(fem, "REFACTOR_SHARE", 1e9)     # not by the clock, here
     m = _plate()
     first = m.solve(25.0)
     handle = _kept()
@@ -202,9 +201,7 @@ def test_a_kept_factorisation_far_from_the_matrix_is_made_again(monkeypatch):
     """Coefficients a thousand times the kept factorisation's: it is no
     preconditioner for them, so the matrix is factorised afresh, on the kept
     analysis (the pattern has not changed), and the answer is the plain
-    solve's. (The rule weighs measured times; with no allowance, a solve
-    that needs more steps than a fresh factorisation's factorises.)"""
-    monkeypatch.setattr(fem, "REFACTOR_SHARE", 0.0)
+    solve's."""
     m = _plate()
     for f in (m.top, m.bottom):
         f.h_mode, f.h_fixed, f.radiation = H_FIXED, 2.0, False
@@ -225,7 +222,6 @@ def test_a_kept_factorisation_far_from_the_matrix_is_made_again(monkeypatch):
 
 @needs_pardiso
 def test_another_mesh_releases_the_kept_factorisation(monkeypatch):
-    monkeypatch.setattr(fem, "REFACTOR_SHARE", 1e9)
     m = _plate()
     m.solve(25.0)
     old = _kept()

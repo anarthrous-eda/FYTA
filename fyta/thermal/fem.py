@@ -610,6 +610,12 @@ class Extra(Protocol):
 #: Anderson acceleration of the coefficient iteration: how many earlier
 #: steps it mixes (0: off; :class:`_Anderson`).
 ANDERSON_DEPTH = 3
+#: ... from after this many first steps: the step away from the starting
+#: guess is not one of the pattern the rest settle into, and mixing it in
+#: cost a million-unknown board with a 390 deg C part an iteration (6 for
+#: 5) once radiation was linearised by its tangent; twelve other boards
+#: took the same number either way, and one more when two were left out.
+ANDERSON_SKIP = 1
 
 
 class _Anderson:
@@ -657,6 +663,23 @@ class _Anderson:
         return out
 
 
+#: Radiation linearised by its tangent, 4 eps sigma T^3, rather than its
+#: secant, eps sigma (T + T_s)(T^2 + T_s^2): Newton's step for the radiation
+#: terms. Both are exact at the converged temperatures; the secant lags
+#: behind the answer wherever a surface runs far hotter than its
+#: surroundings (over twice the tangent's slope short at 390 deg C).
+NEWTON_RADIATION = True
+
+
+def _rad_tangent_ratio(t_c, t_sur_c):
+    """Radiation's tangent over its secant at surface temperature *t_c*
+    (deg C, scalar or array) and surroundings *t_sur_c*."""
+    from fyta.thermal.convection import KELVIN
+    t = np.asarray(t_c, dtype=np.float64) + KELVIN
+    ts = float(t_sur_c) + KELVIN
+    return 4.0 * t ** 3 / ((t + ts) * (t * t + ts * ts))
+
+
 #: Start the coefficient iteration from a uniform first guess at the rise
 #: (:meth:`ThermalModel._start_rise`) rather than from the ambient, on a
 #: board with no add-ons (a chassis) and nothing held at a temperature.
@@ -672,18 +695,19 @@ START_GUESS_MAX_K = 200.0
 #: (:meth:`ThermalModel._solve_step`) ...
 FACTOR_ITERATIONS = 2
 FACTOR_ITERATIONS_GUESSED = 1
-#: ... and factorises again once the back-substitutions spent beyond what
-#: a fresh factorisation would have needed (:data:`CG_FRESH_STEPS` a solve)
-#: add up to this share of a numeric factorisation's time, both timed as
-#: they run: the factorisation is bought when its rent has been paid, which
-#: is never more than twice the best choice's cost, however the
-#: coefficients move. A solve that would pass that inside itself stops and
-#: factorises at once.
-REFACTOR_SHARE = 1.0
-#: Back-substitutions a CG solve takes just after a factorisation: one that
-#: may stop early (:data:`CG_FORCING`), and one to the full tolerance.
-CG_FRESH_STEPS = (2, 4)
-#: The loosest relative residual the conjugate-gradient solve stops at.
+#: ... and factorises again after a CG solve that needed more than this many
+#: back-substitutions (the factorisation has grown stale). A count, not the
+#: times measured, so the same model always takes the same path to the same
+#: answer: a factorisation costs about 9 back-substitutions at 0.4 million
+#: unknowns and 20 at a million, and a CG solve on a fresh one takes 1 to 3.
+#: A solve that, at the rate of its first few steps, would need over twice
+#: as many stops there and factorises at once (a kept factorisation far
+#: from this matrix, :data:`KEEP_FACTOR`).
+REFACTOR_CG_STEPS = 8
+#: The conjugate-gradient solve aims at this share of the tolerance on the
+#: largest rise ...
+CG_TOL_SHARE = 1e-3
+#: ... and stops at a relative residual no looser than this.
 CG_RTOL_MAX = 1e-8
 #: An iteration that is not the last stops its conjugate-gradient solve
 #: once the residual is this share of what it started at (0: every solve to
@@ -692,11 +716,12 @@ CG_RTOL_MAX = 1e-8
 #: than that is spent on an answer the next iteration replaces. The
 #: iteration that passes the stopping test is then solved on to the full
 #: tolerance and tested again (:meth:`ThermalModel.solve`), so the answer
-#: reported is as exact a solution of its system as before. At 0.01 the
-#: acceleration lost its last, steepest step to the solves' error (a
-#: million-unknown board: 7 iterations for 6); at 0.001 it keeps it, with
-#: 14 back-substitutions where 22 were.
-CG_FORCING = 1e-3
+#: reported is as exact a solution of its system as before; one expected to
+#: pass it, from how the last two steps shrank, is solved to it outright.
+#: At 0.01 thirteen boards (0.4 to 1.4 million unknowns, still and forced
+#: air, boxed, with a chassis) took the iterations they take at 0.001, with
+#: 13 back-substitutions where 15 were on the largest.
+CG_FORCING = 1e-2
 
 
 #: Keep a solve's factorisation for the next solve in the same process
@@ -707,7 +732,9 @@ CG_FORCING = 1e-3
 #: million-unknown solve). A matrix with another pattern (another mesh,
 #: other parts) releases it and starts afresh; one whose values have moved
 #: far (another stackup) factorises again on the kept analysis, by the rule
-#: above. The answer is each system's own solution either way.
+#: above; one with the very values it was made from (the same model again)
+#: is solved with it directly, as a first solve is, to the same bits. The
+#: answer is each system's own solution either way.
 KEEP_FACTOR = True
 #: ... when it takes no more than this share of the memory free at the end
 #: of the solve (it is 3 GB at a million unknowns), or this many MB where
@@ -844,6 +871,12 @@ class _Pardiso:
                 and np.array_equal(a.indptr, self._indptr)
                 and np.array_equal(a.indices, self._indices))
 
+    def made_from(self, a: sp.csr_matrix) -> bool:
+        """Whether the factorisation held is of *a* (which has the pattern
+        analysed, :meth:`matches`), value for value."""
+        return (self.factorised and self._data is not None
+                and np.array_equal(a.data[self._upper], self._data))
+
     @property
     def memory_mb(self) -> float:
         """What the factorisation holds (MB; MKL's ``iparm(17)``)."""
@@ -896,23 +929,13 @@ class _Pardiso:
             self._ja = (a.indices[self._upper] + 1).astype(np.int32)
             self._call(11)
             self.analyses += 1
-        t0 = time.perf_counter()
         self.factorised = False
         self._call(22)
-        self.factor_s = time.perf_counter() - t0
         self.factorisations += 1
         self.factorised = True
 
-    #: The last numeric factorisation's time and the latest back-
-    #: substitution's (s): what a solve weighs refactorising against.
-    factor_s = 0.0
-    solve_s = 0.0
-
     def solve(self, b) -> np.ndarray:
-        t0 = time.perf_counter()
-        x = self._call(33, np.asarray(b, dtype=np.float64))
-        self.solve_s = time.perf_counter() - t0
-        return x
+        return self._call(33, np.asarray(b, dtype=np.float64))
 
     def release(self) -> None:
         """Phase -1, all of this handle's memory: phase 0 frees only the
@@ -1002,6 +1025,53 @@ class _SheetPattern:
         out = sp.csr_matrix((data, indices, indptr), shape=(n, n))
         out.has_sorted_indices = True
         return out
+
+
+#: Matrices with at least this many rows are multiplied by a vector on
+#: threads, a block of rows each (:func:`_parallel_matvec`).
+PARALLEL_MATVEC_ROWS = 200_000
+_MATVEC_POOL = None
+
+
+def _parallel_matvec(a: sp.csr_matrix):
+    """``(a @ x)`` on threads for a large CSR matrix: each thread multiplies
+    a block of its rows (scipy's kernel lets go of the GIL), the same sums
+    in the same order as one thread, 4x faster at a million unknowns. A
+    small matrix gets its own ``a @ x``."""
+    import os
+    n = a.shape[0]
+    workers = min(max((os.cpu_count() or 1) - 1, 1), 12)
+    if n < PARALLEL_MATVEC_ROWS or workers < 2:
+        return lambda x: a @ x
+    global _MATVEC_POOL
+    if _MATVEC_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _MATVEC_POOL = ThreadPoolExecutor(workers, thread_name_prefix="fyta-matvec")
+    try:
+        import importlib
+        csr_matvec = importlib.import_module("scipy.sparse._sparsetools").csr_matvec
+    except (ImportError, AttributeError):
+        return lambda x: a @ x
+    pool = _MATVEC_POOL
+    cuts = np.linspace(0, n, workers + 1).astype(np.int64)
+    blocks = []
+    for i in range(workers):
+        s, e = int(cuts[i]), int(cuts[i + 1])
+        p0, p1 = int(a.indptr[s]), int(a.indptr[e])
+        # Slices of a's own arrays (views), its row pointers rebased.
+        blocks.append((s, e, a.indptr[s:e + 1] - a.indptr[s], a.indices[p0:p1], a.data[p0:p1]))
+    n_col = a.shape[1]
+
+    def matvec(x):
+        x = np.ascontiguousarray(x, dtype=np.float64).ravel()
+        out = np.zeros(n)
+
+        def one(block):
+            s, e, ptr, idx, val = block
+            csr_matvec(e - s, n_col, ptr, idx, val, x, out[s:e])
+        list(pool.map(one, blocks))
+        return out
+    return matvec
 
 
 def _with_diagonal(k: sp.csr_matrix) -> sp.csr_matrix:
@@ -1174,15 +1244,20 @@ def _sum_sparse(mats: list, n: int) -> sp.csr_matrix | None:
 
 
 def _pcg(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, solve: Callable, rtol: float,
-         forcing: float = 0.0, maxiter: int = 50) -> tuple[np.ndarray, int, bool, bool]:
+         forcing: float = 0.0, maxiter: int = 50, patience: int = 0,
+         matvec: Callable | None = None) -> tuple[np.ndarray, int, bool, bool]:
     """Conjugate gradients on ``a x = b`` from *x0*, *solve* (a
     factorisation of a matrix near *a*) its preconditioner. Stops when the
     residual is under ``rtol |b|``, or, with *forcing*, under that share of
-    the residual it started with if that is larger.
+    the residual it started with if that is larger. With *patience*, gives
+    up when, at the rate of its steps so far (four at least), it would need
+    more than that many: the preconditioner is far from *a*.
     ``(x, back-substitutions, reached, tight)``: *reached* False when it ran
-    out of steps or broke down, *tight* whether the answer meets ``rtol``."""
+    out of steps, gave up or broke down, *tight* whether the answer meets
+    ``rtol``."""
+    mv = matvec if matvec is not None else (lambda v: a @ v)
     x = np.array(x0, dtype=np.float64)
-    r = b - a @ x
+    r = b - mv(x)
     tight = rtol * float(np.linalg.norm(b))
     size = float(np.linalg.norm(r))
     stop = max(tight, forcing * size) if forcing > 0 else tight
@@ -1195,7 +1270,7 @@ def _pcg(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, solve: Callable, rtol:
     p = z.copy()
     rz = float(r @ z)
     for _ in range(maxiter):
-        ap = a @ p
+        ap = mv(p)
         pap = float(p @ ap)
         if not (pap > 0 and np.isfinite(pap) and np.isfinite(rz)):
             return x, used, False, False
@@ -1205,11 +1280,9 @@ def _pcg(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, solve: Callable, rtol:
         size = float(np.linalg.norm(r))
         if size <= stop:
             return x, used, True, size <= tight
-        if used >= 4 and size > 0 and start > 0:
-            # A preconditioner far from this matrix: at the rate so far it
-            # would need more than twice the steps allowed.
+        if patience > 0 and used >= 4:
             rate = (size / start) ** (1.0 / used)
-            if rate >= 1 or np.log(stop / size) / np.log(rate) > 2 * maxiter - used:
+            if rate >= 1 or used + np.log(stop / size) / np.log(rate) > patience:
                 return x, used, False, False
         z = np.asarray(solve(r))
         used += 1
@@ -1220,7 +1293,8 @@ def _pcg(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, solve: Callable, rtol:
     return x, used, False, False
 
 
-def _close_balance(a: sp.csr_matrix, b: np.ndarray, x: np.ndarray) -> np.ndarray:
+def _close_balance(a: sp.csr_matrix, b: np.ndarray, x: np.ndarray,
+                   matvec: Callable | None = None) -> np.ndarray:
     """*x* moved by the one uniform shift that makes the residual of
     ``a x = b`` sum to nothing. The sum of the residual is the heat the
     answer leaves unaccounted for (conduction moves heat between the
@@ -1229,10 +1303,10 @@ def _close_balance(a: sp.csr_matrix, b: np.ndarray, x: np.ndarray) -> np.ndarray
     surroundings, a billionth of a kelvin for a residual at the solve's
     tolerance, and is the best correction a uniform one can be (it can only
     bring the answer nearer the system's own, in the energy norm)."""
-    total = float(a.sum())
+    total = float(a.data.sum())
     if not (total > 0 and np.isfinite(total)):
         return x
-    return x + float((b - a @ x).sum()) / total
+    return x + float((b - (matvec(x) if matvec is not None else a @ x)).sum()) / total
 
 
 def _solver(a: sp.csr_matrix, handle: _Pardiso | None = None):
@@ -1858,9 +1932,22 @@ class ThermalModel:
         # not the iteration's state.
         accel = _Anderson(ANDERSON_DEPTH) if ANDERSON_DEPTH > 0 and not streamed else None
 
+        # Radiation's tangent correction on each unknown (:data:`NEWTON_RADIATION`),
+        # and by where it came from, with the rises its coefficients were
+        # taken at: the routes add c (T - T0), so they hold what the solved
+        # system says leaves, and the balance closes as tightly as before.
+        newton = np.zeros(n)
+        newt_face: dict[str, np.ndarray] = {}
+        newt_edge = np.zeros(0)
+        newt_body: dict[int, float] = {}
+        newt_sink: dict[int, float] = {}
+        rise_coef = rise
+        changes: list[float] = []          # each iteration's own (not the air's)
         for iterations in range(1, max_iter + 1):  # noqa: B007 - read after the loop
             diag[:] = 0.0
             extra[:] = 0.0
+            newton[:] = 0.0
+            rise_coef = rise
             if box is not None:
                 g_air_acc[:] = 0.0
                 g_rad_acc[:] = 0.0
@@ -1884,6 +1971,9 @@ class ThermalModel:
                 gc = np.broadcast_to(np.asarray(h_n, dtype=np.float64), (nn,)) * area * 1e-6
                 gr = hr * area * 1e-6
                 g_face[name] = (gc, gr)
+                newt_face[name] = (gr * (_rad_tangent_ratio(t_face, sur_of[name]) - 1.0)
+                                   if NEWTON_RADIATION and face.radiation else np.zeros(nn))
+                newton[idx] += newt_face[name]
                 np.add.at(diag, idx, gr)
                 np.add.at(extra, idx, gr * rise_of[name])
                 if name not in streamed:
@@ -1896,6 +1986,10 @@ class ThermalModel:
                 g_edge = self._edge_terms(edge_u, edge_a, rise, ambient_c, t_sur_edge)
                 diag[edge_u] += g_edge[0] + g_edge[1]
                 extra[edge_u] += g_edge[1] * edge_rise
+                newt_edge = (g_edge[1] * (_rad_tangent_ratio(ambient_c + rise[edge_u],
+                                                             t_sur_edge) - 1.0)
+                             if NEWTON_RADIATION else np.zeros(len(edge_u)))
+                np.add.at(newton, edge_u, newt_edge)
                 if box is not None:
                     np.add.at(g_air_acc, edge_u, g_edge[0])
                     np.add.at(g_rad_acc, edge_u, g_edge[1])
@@ -1910,6 +2004,10 @@ class ThermalModel:
                 body_g[u] = (g_conv, g_rad, ar)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_body[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_body[u]
                 if fn in streamed and b.air_node >= 0:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
@@ -1928,6 +2026,10 @@ class ThermalModel:
                 sink_state[u] = (g_conv, g_rad, ar, 0.0, how)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
+                if NEWTON_RADIATION:
+                    newt_sink[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
+                                                                     sur_of[fn]) - 1.0))
+                    newton[u] += newt_sink[u]
                 if fn in streamed:
                     on_air.extend(_spread(fn, s, u, g_conv))
                 else:
@@ -1949,6 +2051,10 @@ class ThermalModel:
                 ex.iterate(self, base, rise, ambient_c, t_sur, diag, extra,
                            box=(g_air_acc, g_rad_acc) if box is not None else None)
             air_mat = self._air_terms(faces, streamed, g_face, on_air, air_in, diag, extra)
+            # Radiation's tangent in place of its secant (:data:`NEWTON_RADIATION`):
+            # g (T - T_s) at T0 becomes itself plus c (T - T0), c = tangent - g.
+            diag += newton
+            extra += newton * rise
             if box is not None:
                 # The box's nodes at their last values as each surface's
                 # reference (the conductances are already on the diagonal);
@@ -1983,9 +2089,14 @@ class ThermalModel:
             # out of iterations) is solved on to that full tolerance, its
             # heat balance closed (:func:`_close_balance`), and tested again.
             peak = float(np.max(np.abs(rise))) if n else 0.0
-            rtol = min(CG_RTOL_MAX, max(1e-12, 1e-3 * tol_k / max(peak, 1.0)))
+            rtol = min(CG_RTOL_MAX, max(1e-12, CG_TOL_SHARE * tol_k / max(peak, 1.0)))
+            # Expected to pass the test (the last step, shrunk as it shrank
+            # from the one before): to the full tolerance outright.
+            last = (changes[-1] * min(changes[-1] / max(changes[-2], 1e-300), 1.0)
+                    if len(changes) > 1 else np.inf)
             x_free = self._solve_step(a_ff, rhs, rise[free], factor, iterations, rtol,
-                                      forcing=CG_FORCING)
+                                      forcing=0.0 if last < tol_k else CG_FORCING,
+                                      refine=CG_FORCING <= 0)
             aitken = None
             for finishing in (False, True):
                 new = np.empty(n)
@@ -2017,12 +2128,13 @@ class ThermalModel:
                     break
                 x_free = self._solve_step(a_ff, rhs, x_free, factor, iterations, rtol,
                                           finish=True)
+            changes.append(change)
             method = factor["method"]
             if accel is not None and change >= tol_k and iterations < max_iter:
                 # The coefficients for the next iteration taken at the
                 # accelerated temperatures; the last iteration's answer is
                 # always a plain step (the exact solution of its system).
-                rise = accel.next(rise, new)
+                rise = accel.next(rise, new) if iterations > ANDERSON_SKIP else new
             else:
                 rise = new
             # The air for the next iteration, marched down the flow over the
@@ -2094,15 +2206,20 @@ class ThermalModel:
         for name, _face, _layer, area in faces:
             gc = g_face[name][0]
             h_nodes_out[name] = np.where(area > 0, gc / np.maximum(area * 1e-6, 1e-30), 0.0)
+        moved = rise - rise_coef          # since the coefficients were taken
         for name, _face, layer, _area in faces:
-            r = rise[self.uid(layer, np.arange(nn))]
+            ids = self.uid(layer, np.arange(nn))
+            r = rise[ids]
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
-            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum())
+            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum()
+                                                + (newt_face.get(name, 0.0) * moved[ids]).sum())
         if edge_u is not None:
             r = rise[edge_u]
             routes["board edge convection"] = float((g_edge[0] * (r - edge_air)).sum())
-            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum())
+            routes["board edge radiation"] = float((g_edge[1] * (r - edge_rise)).sum()
+                                                   + ((newt_edge * moved[edge_u]).sum()
+                                                      if len(newt_edge) else 0.0))
         parts_out: dict[str, PartResult] = {}
         case_conv = case_rad = 0.0
         bodies_c: dict[str, float] = {}
@@ -2113,7 +2230,8 @@ class ThermalModel:
             tb = ambient_c + float(rise[u])
             g_conv, g_rad, ar = body_g.get(u, (0.0, 0.0, 0.0))
             case_conv += g_conv * (rise[u] - ar)
-            case_rad += g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+            case_rad += (g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+                         + newt_body.get(u, 0.0) * moved[u])
             bodies_c[b.designator] = tb
             # Heat into the body across the gap: minus the body row's flow.
             gap_w[b.designator] = (float(-gap_flow[u]) if gap_flow is not None
@@ -2133,7 +2251,8 @@ class ThermalModel:
             g_conv, g_rad, ar, _g, how = sink_state[u]
             ts = float(rise[u])
             heat_c = g_conv * (ts - ar)
-            heat_r = g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+            heat_r = (g_rad * (ts - rise_of[face_of.get(s.layer, "top")])
+                      + newt_sink.get(u, 0.0) * float(moved[u]))
             sink_conv += heat_c
             sink_rad += heat_r
             heat = heat_c + heat_r
@@ -2267,7 +2386,7 @@ class ThermalModel:
     @staticmethod
     def _solve_step(a: sp.csr_matrix, b: np.ndarray, x0: np.ndarray, factor: dict,
                     iteration: int, rtol: float = 1e-12, forcing: float = 0.0,
-                    finish: bool = False) -> np.ndarray:
+                    finish: bool = False, refine: bool = True) -> np.ndarray:
         """One solve of the coefficient iteration.
 
         Only the diagonal (the face coefficients) changes between iterations,
@@ -2275,81 +2394,81 @@ class ThermalModel:
         ``factor["first"]`` iterations (default :data:`FACTOR_ITERATIONS`)
         and then reused as the preconditioner of a conjugate-gradient solve
         (:func:`_pcg`), which then takes a few back-substitutions instead of
-        a new factorisation. When the back-substitutions spent beyond a
-        fresh factorisation's own add up to :data:`REFACTOR_SHARE` of a
-        numeric factorisation (both timed as they run, so a small board and
-        a large one each find their own balance), it factorises afresh: at
-        once when one solve passes that, else on the next iteration. A new
-        factorisation keeps the PARDISO handle of the last, so its analysis
-        is reused (:class:`_Pardiso`). ``factor["kept"]``: the handle is the
-        last solve's (:data:`KEEP_FACTOR`), used from the first iteration
-        when this matrix has its pattern.
+        a new factorisation. After a CG solve that needed more than
+        :data:`REFACTOR_CG_STEPS` back-substitutions, the next iteration
+        factorises afresh; one that would need over twice as many stops and
+        factorises at once. A new factorisation keeps the PARDISO handle of
+        the last, so its analysis is reused (:class:`_Pardiso`).
+        ``factor["kept"]``: the handle is the last solve's
+        (:data:`KEEP_FACTOR`), used from the first iteration when this
+        matrix has its pattern.
 
         *forcing*: the CG solve may stop early (:data:`CG_FORCING`);
-        ``factor["loose"]`` then says the answer is not to *rtol*. *finish*:
-        take such an answer (*x0*) on to *rtol*, whatever the iteration."""
+        ``factor["loose"]`` then says the answer is not known to be to
+        *rtol*. *finish*: take such an answer (*x0*) on to *rtol*, whatever
+        the iteration. *refine*: a direct solve is refined once; without,
+        it counts as loose (finishing then checks its residual, and refines
+        it by a CG step if it must)."""
         first = factor.get("first", FACTOR_ITERATIONS)
         factor["loose_last"] = factor.get("loose", True) if finish else True
         factor["loose"] = False
         handle = factor.get("pardiso")
+        mv = _parallel_matvec(a)
+        exact = False
         if factor.pop("kept", False) and handle is not None:
-            # The last solve's factorisation: this matrix's preconditioner
-            # when it has the same pattern, else of no use.
+            # The last solve's factorisation: this matrix's own when it was
+            # made from these very values (the same model again: solved as a
+            # first solve is, to the same bits), its preconditioner when it
+            # has the same pattern, else of no use.
             if not a.has_sorted_indices:
                 a.sort_indices()
             if handle.matches(a):
+                exact = handle.made_from(a)
                 factor.update(solve=handle.solve, method="pardiso", release=handle.release,
-                              carried=True)
+                              carried=not exact)
             else:
                 handle.release()
                 handle = None
                 factor.update(pardiso=None, release=None)
-        use_cg = factor.get("solve") is not None
+        use_cg = factor.get("solve") is not None and not exact
         if finish and not factor.get("loose_last", True):
             # Already to the tolerance: only the balance to close.
-            return _close_balance(a, b, np.array(x0, dtype=np.float64))
+            return _close_balance(a, b, np.array(x0, dtype=np.float64), mv)
         if use_cg and not finish:
             use_cg = ((iteration > first or factor.get("carried", False))
                       and not factor.pop("refactor", False))
         if use_cg:
-            # What a fresh factorisation is worth in back-substitutions, less
-            # the excess already spent on this one: the most this solve may
-            # take over a fresh one's before factorising is the better buy.
-            fresh = CG_FRESH_STEPS[0 if forcing > 0 and not finish else 1]
-            maxiter = 50
-            timed = handle is not None and handle.factor_s > 0 and handle.solve_s > 0
-            if timed:
-                left = REFACTOR_SHARE * handle.factor_s - factor.get("excess_s", 0.0)
-                maxiter = int(min(50, max(fresh + 1, fresh + np.ceil(left / handle.solve_s))))
-            x, used, reached, tight = _pcg(a, b, x0, factor["solve"], rtol, forcing, maxiter)
+            x, used, reached, tight = _pcg(a, b, x0, factor["solve"], rtol, forcing,
+                                           patience=2 * REFACTOR_CG_STEPS if handle is not None
+                                           else 0, matvec=mv)
             factor["backsubs"] = factor.get("backsubs", 0) + used
-            if timed:
-                factor["excess_s"] = (factor.get("excess_s", 0.0)
-                                      + max(used - fresh, 0) * handle.solve_s)
-                if factor["excess_s"] > REFACTOR_SHARE * handle.factor_s:
-                    factor["refactor"] = True
             if reached:
                 factor["cg"] = factor.get("cg", 0) + 1
                 factor["loose"] = not tight
-                return _close_balance(a, b, x) if finish else x
-            factor.pop("refactor", None)
-        if handle is None and factor.get("release") is not None:
-            factor["release"]()
-        solve, method, release, handle = _solver(a, handle)
-        factor.update(solve=solve, method=method, release=release, pardiso=handle,
-                      carried=False, excess_s=0.0)
-        factor["factorised"] = factor.get("factorised", 0) + 1
+                if handle is not None and used > REFACTOR_CG_STEPS:
+                    factor["refactor"] = True
+                return _close_balance(a, b, x, mv) if finish else x
+        if not exact:
+            if handle is None and factor.get("release") is not None:
+                factor["release"]()
+            solve, method, release, handle = _solver(a, handle)
+            factor.update(solve=solve, method=method, release=release, pardiso=handle,
+                          carried=False)
+            factor["factorised"] = factor.get("factorised", 0) + 1
+        solve = factor["solve"]
         x = np.asarray(solve(b))
         factor["backsubs"] = factor.get("backsubs", 0) + 1
-        if method == "pardiso":
+        if factor["method"] == "pardiso" and not (refine or finish):
+            factor["loose"] = True
+        elif factor["method"] == "pardiso":
             # One step of iterative refinement, here only (PARDISO's own,
             # iparm 8, would add a back-substitution to every CG step too):
             # the two-level factorisation's rounding left the routes' sum off
             # the power by 2e-9 of it on a badly conditioned plate (layers
             # joined through 1e-9 m^2 K/W); one step takes it to ~4e-11.
-            x = x + np.asarray(solve(b - a @ x))
+            x = x + np.asarray(solve(b - mv(x)))
             factor["backsubs"] += 1
-        return _close_balance(a, b, x) if finish else x
+        return _close_balance(a, b, x, mv) if finish else x
 
     # --- a part's heat routes -------------------------------------------------
 

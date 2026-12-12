@@ -57,7 +57,8 @@ SOURCE_PACKAGE = "package size, no height"
 class BodyShape:
     """A part's body in board millimetres. Heights are above its mounting
     face. ``mesh_xyz`` / ``mesh_tris``: the model's triangles in the same
-    frame, for drawing (None for a box)."""
+    frame, for drawing (None for a box); ``mesh_rgb`` their colours from the
+    STEP file (sRGB 0..1, NaN where a face has none; None without any)."""
     designator: str
     outline: BaseGeometry
     z_bottom_mm: float
@@ -71,6 +72,7 @@ class BodyShape:
     gap_assumed: bool = False
     mesh_xyz: np.ndarray | None = None
     mesh_tris: np.ndarray | None = None
+    mesh_rgb: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
     #: Mounted on the bottom side (heights then go down from the bottom face).
     bottom: bool = False
@@ -126,6 +128,9 @@ def resolve_model_path(model: str, design_dir: Path) -> Path | None:
     design."""
     if not model:
         return None
+    # Absolute, so ${KIPRJMOD} expands to a path the joins below leave alone
+    # (a relative design folder was joined on twice).
+    design_dir = Path(design_dir).absolute()
     candidates: list[str] = [model]
     for m in _VAR.finditer(model):
         name = m.group(1) or m.group(2)
@@ -223,7 +228,7 @@ def _mesh_metrics(xyz: np.ndarray, tris: np.ndarray):
 
 
 def _from_mesh(designator: str, xyz: np.ndarray, tris: np.ndarray, source: str,
-               model: str) -> BodyShape:
+               model: str, rgb: np.ndarray | None = None) -> BodyShape:
     """A body from a mesh already in board XY with z up from the mounting
     face. The part of the model below the board (through-hole pins) is
     left out of the heights."""
@@ -233,7 +238,8 @@ def _from_mesh(designator: str, xyz: np.ndarray, tris: np.ndarray, source: str,
     return BodyShape(designator, bm.outline, z_bottom, z_top,
                      top_area_mm2=bm.top_area_mm2, side_area_mm2=bm.side_area_mm2,
                      bottom_area_mm2=bm.bottom_area_mm2, source=source, model=model,
-                     mesh_xyz=np.asarray(xyz), mesh_tris=np.asarray(tris))
+                     mesh_xyz=np.asarray(xyz), mesh_tris=np.asarray(tris),
+                     mesh_rgb=None if rgb is None else np.asarray(rgb))
 
 
 def _place(local_xyz: np.ndarray, cx: float, cy: float, rot_deg: float,
@@ -251,9 +257,15 @@ def _place(local_xyz: np.ndarray, cx: float, cy: float, rot_deg: float,
 
 
 def _read(source) -> tuple[np.ndarray, np.ndarray]:
+    xyz, tris, _rgb = _read_coloured(source)
+    return xyz, tris
+
+
+def _read_coloured(source) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """``(vertices, triangles, triangle colours or None)`` of a STEP model."""
     from fyta.geometry.step_model import read_step
     m = read_step(source)
-    return np.asarray(m.vertices), np.asarray(m.triangles)
+    return np.asarray(m.vertices), np.asarray(m.triangles), m.colors
 
 
 def _model_matrix(offset, rotate, scale=(1.0, 1.0, 1.0)) -> np.ndarray:
@@ -362,10 +374,10 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
             p = project_dir / p
         if p.is_file():
             try:
-                xyz, tris = _read(p)
+                xyz, tris, rgb = _read_coloured(p)
                 xyz = _apply(_model_matrix(rp.step_offset, rp.step_rotate), xyz)
                 body = _from_mesh(des, _place(xyz, cx, cy, rot, bottom), tris,
-                                  SOURCE_ASSIGNED, str(p))
+                                  SOURCE_ASSIGNED, str(p), rgb)
                 body.notes = notes
                 return body
             except Exception as e:  # noqa: BLE001
@@ -491,7 +503,7 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
             notes.append(f"{des}: its 3D model {rec.model} was not found (no STEP file).")
             return None
         src, label = path, str(path)
-    xyz, tris = _read(src)
+    xyz, tris, rgb = _read_coloured(src)
     if rec.source.startswith("altium") and len(xf) >= 7:
         # Altium: the model's own rotation, its lift, then its turn and
         # position on the board, all already in board terms. A bottom-side
@@ -503,7 +515,7 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
             xyz = xyz * np.array([-1.0, 1.0, 1.0])
         xyz = _apply(_model_matrix((0.0, 0.0, dz), (rx, ry, rz)), xyz)
         placed = _place(xyz, x2, y2, r2, False)
-        body = _from_mesh(des, placed, tris, SOURCE_DESIGN_MODEL, label)
+        body = _from_mesh(des, placed, tris, SOURCE_DESIGN_MODEL, label, rgb)
         if rec.z_top_mm > 0 and abs(body.z_top_mm - rec.z_top_mm) > 0.25 + 0.1 * rec.z_top_mm:
             # Altium draws the model, so it is kept when it sits where the
             # body record does (the record's height is then just stale).
@@ -526,7 +538,7 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
         dx, dy, dz, rx, ry, rz, sx, sy, sz = xf[:9]
         xyz = _apply(_model_matrix((dx, dy, dz), (-rx, -ry, -rz), (sx, sy, sz)), xyz)
     return _from_mesh(des, _place(xyz, cx, cy, rot, bottom), tris, SOURCE_DESIGN_MODEL,
-                      label)
+                      label, rgb)
 
 
 def has_3d_data(board, rp) -> bool:

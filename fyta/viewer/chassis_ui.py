@@ -207,8 +207,9 @@ class ChassisController(QObject):
             main.view3d_act.setChecked(True)
         self.refresh()
         n = len(dlg.setup.solids)
-        main.notify(f"3D model imported: {n} part(s) around the board. Set their roles and "
-                    "materials on the 3D Model tab, then Run.")
+        main.notify(f"3D model imported: {n} part(s) around the board.")
+        from fyta.viewer.help_tips import show_tip
+        show_tip(main, "model_roles")
 
     def _bodies(self) -> dict:
         main = self.main

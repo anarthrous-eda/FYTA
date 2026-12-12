@@ -3,8 +3,8 @@ another computer or another user.
 
 Only the settings worth sharing are written, from the list below
 (:data:`SETTINGS`): theme, units, table export, the 3D view choices, whether the
-setup chooser opens, the IC designators and the import heading names. Recent designs and other personal
-state stay out. Each setting has a stable name in the file (``units.distance``),
+setup chooser opens, whether help tips show, the IC designators and the import
+heading names. Recent designs, the hidden tips and other personal state stay out. Each setting has a stable name in the file (``units.distance``),
 not the name it is stored under, so the store can change without breaking an
 old file.
 
@@ -161,6 +161,8 @@ SETTINGS: tuple[Setting, ...] = (
             _bool, _on_off),
     Setting("view", "orthographic_3d", "View: orthographic 3D",
             prefs.load_orthographic_3d, prefs.save_orthographic_3d, _bool, _on_off),
+    Setting("view", "model_colours", "View: model colours",
+            prefs.load_model_colours, prefs.save_model_colours, _bool, _on_off),
     Setting("view", "show_relief_axis", "View: relief axis",
             prefs.load_show_relief_axis, prefs.save_show_relief_axis, _bool, _on_off),
     Setting("view", "show_board_origin", "View: board origin",
@@ -169,6 +171,8 @@ SETTINGS: tuple[Setting, ...] = (
             prefs.load_show_scale_bar, prefs.save_show_scale_bar, _bool, _on_off),
     Setting("startup", "setup_chooser", "Show the setup chooser for a design with no powers",
             prefs.load_show_setup_chooser, prefs.save_show_setup_chooser, _bool, _on_off),
+    Setting("help_tips", "show", "Show help tips",
+            prefs.load_help_tips, prefs.save_help_tips, _bool, _on_off),
     Setting("parts", "ic_designators", "IC designators", prefs.load_ic_designators,
             _write_ic_designators, _str_list, _list_text),
     Setting("parts", "spread_rows", "Spread power rows", prefs.load_spread_names,

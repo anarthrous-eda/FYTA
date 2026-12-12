@@ -3,7 +3,9 @@
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
 # marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
 # RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
-# fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar).
+# fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar). The mesh
+# wireframe is drawn after the after-mesh copper, can be lifted
+# (set_mesh_edges_lift) and is depth-tested with LEQUAL in 3D.
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -1130,6 +1132,9 @@ class GLMeshViewer(OffscreenGLWidget):
         # the mesh's triangles as line segments using the line shader with
         # a constant attribute colour, on top of the filled heatmap.
         self._show_mesh_edges: bool = False
+        # FYTA: model z the wireframe is raised by (set_mesh_edges_lift), to
+        # sit on copper drawn lifted off its layer's board.
+        self._mesh_edges_lift: float = 0.0
 
         # Supersampling (SSAA). Off until the host calls
         # :meth:`set_supersampling`. The two offscreen FBOs and the
@@ -2096,6 +2101,18 @@ class GLMeshViewer(OffscreenGLWidget):
         if flag == self._show_mesh_edges:
             return
         self._show_mesh_edges = flag
+        self.update()
+
+    def show_mesh_edges(self) -> bool:
+        return self._show_mesh_edges
+
+    def set_mesh_edges_lift(self, dz: float) -> None:
+        """FYTA: raise the wireframe by *dz* (model z), so in 3D it is not
+        hidden under copper drawn a hair above its layer's board."""
+        dz = float(dz)
+        if dz == self._mesh_edges_lift:
+            return
+        self._mesh_edges_lift = dz
         self.update()
 
     def set_supersampling(self, enabled: bool) -> None:
@@ -4505,9 +4522,8 @@ class GLMeshViewer(OffscreenGLWidget):
             if in_2d:
                 GL.glDisable(GL.GL_DEPTH_TEST)
                 GL.glDepthFunc(GL.GL_LESS)
-            if (self._show_mesh_edges
-                    and self._line_program is not None):
-                self._draw_mesh_wireframe()
+        # FYTA draws the wireframe after the after-mesh copper below (its
+        # Copper view draws the copper over the meshed board).
         over_first = self._n_sbar_under_vertices
         over_count = self._n_sbar_vertices - over_first
         if (over_count > 0
@@ -4525,11 +4541,20 @@ class GLMeshViewer(OffscreenGLWidget):
         # the features behind it.
         if self._copper_draws and in_2d:
             self._draw_copper(under=False)
+        wire = (self._show_mesh_edges and self._line_program is not None
+                and self._mesh_has_visible() and self._program is not None)
+        if wire and in_2d:
+            self._draw_mesh_wireframe()
         if (ovl_over_count > 0
                 and self._line_program is not None):
             self._draw_overlay_fills(ovl_over_first, ovl_over_count)
         if self._copper_draws and not in_2d:
             self._draw_copper(under=False)
+        if wire and not in_2d:
+            # On the surface it traces: equal depth passes.
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            self._draw_mesh_wireframe()
+            GL.glDepthFunc(GL.GL_LESS)
         if (self._n_line_vertices > 0
                 and self._line_program is not None):
             # In 2D, test AND write depth so the outlines sort correctly
@@ -4861,7 +4886,10 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         prog = self._line_program
         prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+        mvp = self._current_mvp()
+        if self._mesh_edges_lift:
+            mvp.translate(0.0, 0.0, self._mesh_edges_lift)
+        prog.setUniformValue(self._line_u_mvp_loc, mvp)
         self._vao.bind()
         self._pos_vbo.bind()
         GL.glEnableVertexAttribArray(0)
