@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import split, unary_union
 
 REPO = Path(__file__).resolve().parents[1]
@@ -211,7 +212,7 @@ def design() -> Design:
     parts: list[Part] = []
     vias: list = []
     tracks: list = []
-    copper: list[tuple[str, str | None, object]] = []    # (layer, net, shape)
+    copper: list[tuple[str, str | None, BaseGeometry]] = []    # (layer, net, shape)
 
     def add_part(fp, des, libref, x, y, rot, comment, params, nets):
         parts.append(Part(des, fp, libref, x, y, rot, comment, params, nets))
@@ -254,12 +255,15 @@ def design() -> Design:
             def radial(r, t=t, ux=ux, uy=uy):
                 return (cx0 + t[0] + ux * r, cy0 + t[1] + uy * r)
             track(start, radial(CAP_R - CAP_PITCH / 2), VCC)
-            via(*radial(VCC_VIA_R), VCC)
+            vx, vy = radial(VCC_VIA_R)
+            via(vx, vy, VCC)
             caps += 1
             rot = {(1, 0): 0, (0, 1): 90, (-1, 0): 180, (0, -1): 270}[(ux, uy)]
-            add_part(cap, f"C{caps}", CAP_LIBREF, *radial(CAP_R), rot, CAP_COMMENT, {},
+            px, py = radial(CAP_R)
+            add_part(cap, f"C{caps}", CAP_LIBREF, px, py, rot, CAP_COMMENT, {},
                      {"1": VCC, "2": GND})
-            via(*radial(CAP_GND_VIA_R), GND)
+            gx, gy = radial(CAP_GND_VIA_R)
+            via(gx, gy, GND)
     assert caps == 8
 
     # GND stitching on a 10 mm grid, clear of U1 and its caps.

@@ -1,0 +1,6 @@
+#!/bin/sh
+# CI's lint and type check (.githooks/checks) before every push, which also
+# catches commits made with --no-verify.
+# Enabled once per clone with:  git config core.hooksPath .githooks
+
+exec sh "$(dirname "$0")/checks" Push

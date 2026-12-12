@@ -1219,7 +1219,8 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.prefs import load_hidden_tips
         rows = self._hidden_tips_rows
         while rows.count():
-            w = rows.takeAt(0).widget()
+            item = rows.takeAt(0)
+            w = item.widget() if item is not None else None
             if w is not None:
                 w.hide()
                 w.deleteLater()     # its Show again button may be the caller

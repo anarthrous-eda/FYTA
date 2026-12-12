@@ -99,6 +99,15 @@ type check and tests on every push to `main` and every pull request. Tests
 marked `private` need a design that is not in the repository and skip
 themselves there.
 
+The same lint and type check run locally before every commit and push
+(`.githooks/pre-commit`, `.githooks/pre-push`, both running
+`.githooks/checks`; about a second each). The tests are left to CI: they
+take minutes. Switch the hooks on once per clone:
+
+```
+git config core.hooksPath .githooks
+```
+
 ### Customising the build
 
 All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:

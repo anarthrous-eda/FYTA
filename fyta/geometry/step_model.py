@@ -276,8 +276,11 @@ def _disk_put(key: tuple[str, float, float], mesh: Mesh) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
         with open(tmp, "wb") as f:
-            extra = {} if mesh.colors is None else {"colors": mesh.colors}
-            np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles, **extra)
+            if mesh.colors is None:
+                np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles)
+            else:
+                np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles,
+                         colors=mesh.colors)
         os.replace(tmp, path)
     except OSError:
         log.debug("Could not write the STEP mesh cache %s", path, exc_info=True)
