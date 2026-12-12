@@ -1554,15 +1554,23 @@ class BoardView(QWidget):
         t = float(self.board.stackup.total_thickness_mm)
         h = float(getattr(st, "height_mm", 5.0))
         z_true = h if h >= 0 else -t + h
-        g = air.grid
-        k = arv.slice_layer(np.asarray(g.zf), z_true)
-        keep = g.owner[:, :, k] < 0
-        vals = du.to_display(0.0, du.TEMP) + (du.to_display(1.0, du.TEMP)
-                                              - du.to_display(0.0, du.TEMP)) * air.result.T[:, :, k]
         z_drawn = float(self._model_z(np.array([z_true]), self._z_spacing())[0])
-        pos, v = arv.slice_quads(np.asarray(g.xf), np.asarray(g.yf), z_drawn, vals, keep)
-        if not len(pos):
+        d0 = du.to_display(0.0, du.TEMP)
+        d1 = du.to_display(1.0, du.TEMP)
+        parts = []
+        if hasattr(air, "slice_cells"):
+            cells = air.slice_cells(z_true)
+        else:                          # an older saved solve: one grid
+            g = air.grid
+            k = arv.slice_layer(np.asarray(g.zf), z_true)
+            cells = [(g.xf, g.yf, air.result.T[:, :, k], g.owner[:, :, k] < 0)]
+        for xf, yf, tk, keep in cells:
+            parts.append(arv.slice_quads(np.asarray(xf), np.asarray(yf), z_drawn,
+                                         d0 + (d1 - d0) * tk, keep))
+        if not parts or not sum(len(p[0]) for p in parts):
             return [], []
+        pos = np.concatenate([p[0] for p in parts])
+        v = np.concatenate([p[1] for p in parts])
         lo, hi = self.levels if self.levels is not None else self.data_range()
         lut = cmap_lut(self.cmap).astype(np.float32) / 255.0
         f = np.clip((v - lo) / (hi - lo), 0.0, 1.0) if hi > lo else np.zeros(len(v))

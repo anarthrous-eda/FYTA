@@ -146,6 +146,14 @@ fyta/
                         setup.py (roles, materials, contact choices), importer.py,
                         view.py (what the viewer draws)
   enclosure.py          the board in a box: the box's air from the power and walls
+  cfd/                  solved air (Conditions: Air model): region.py (the air region,
+                        one object with the box), mesh.py (Cartesian grids, nested
+                        grids), geometry.py (board, bodies, sinks as grid solids),
+                        fv3d.py (the 3D SIMPLEC solver, Numba), linsolve.py
+                        (multigrid, CG, BiCGStab), nest.py (a fine grid in a coarse
+                        one), turbulence.py (LVEL), radiation.py (view factors by
+                        rays), coupling.py (the exchange with the board model);
+                        fv2d.py is the phase-0 prototype the benchmarks ran on
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
                         each entry sourced; makers' STEP models are linked
@@ -285,6 +293,24 @@ in the matrix (a dense row with a fine voxel wall broke the direct solve)
 but take their own balance after each linear solve, with Aitken steps, so
 the routes still add up to the power. `chassis.run.prepare` builds it after
 `build_model`; `chassis.run.solve` replaces `model.solve`.
+
+**Solved air.** With `ThermalSettings.air_model == "solved"` (and no 3D
+model), `analysis.run_analysis` calls `cfd.coupling.solve_coupled` instead
+of `model.solve`. It grids the air region round the board's solids
+(`cfd.geometry.board_solids`; by default a fine grid in a box round them
+nested in a coarse one, `cfd.mesh.build_nested` and `cfd.nest`), then
+alternates: the air solved for `EXCHANGE_EVERY` iterations with every solid
+held at the board model's temperatures, then the board model solved with
+each face node's, body's and sink's coefficient and local air from the air
+(`Face.solved_h`, `solved_air_rise`, `solved_t_sur`; `PartBody.solved_g`;
+`SinkNode.solved_g`), relaxed by `EXCHANGE_RELAX`. It stops when the
+board's temperatures settle (`coupling.settled`), or at
+`air_max_iterations`. Generated and STEP heatsinks conduct in the grid; the
+air under a body the board model shades is filled (`geometry.shaded_underside`),
+as the board model carries that gap. The window passes the last run's air
+in (`run_analysis(air_start=)`) so a rerun starts from it. The study, the
+checks and the decisions are in `docs/cfd-engine-study.md` and
+`docs/solved-air-report.md`.
 With an enclosure, `analysis.run_analysis` solves the box first
 (`enclosure.box_air`: all the power through its walls and vents), then the
 board with the box's air as its ambient and the walls as its surroundings;

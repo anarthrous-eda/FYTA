@@ -11,7 +11,11 @@ published solutions in docs/cfd-engine-study.md) in three dimensions:
   differencing overshoots on a coarse grid (air colder than every wall);
 * solids as blocked cells with their own conductivity and heat;
 * boundaries face by face on each of the six sides: wall (fixed temperature
-  or adiabatic), inlet, opening, symmetry.
+  or adiabatic), inlet, opening, symmetry, and nested (a fine grid's side
+  inside a coarse one, :mod:`fyta.cfd.nest`: an opening onto the coarse
+  grid's air, its pressure, temperature and tangential velocity given);
+* cells whose face velocities are given (``Case3D.ufix``): a coarse grid's
+  cells where a fine grid nested in it has the answer.
 
 **Threads.** Every loop over the grid runs on all the processor's cores
 (Numba ``prange``): the assembly of each equation and the linear solves
@@ -43,8 +47,13 @@ from numba import njit, prange
 from fyta.cfd import linsolve as ls
 from fyta.cfd.fv2d import INLET, OPENING, SYMMETRY, WALL, Fluid
 
-__all__ = ["INLET", "OPENING", "SYMMETRY", "WALL", "Case3D", "Fluid", "Result3D", "Side3D",
-           "solve"]
+__all__ = ["INLET", "NESTED", "OPENING", "SYMMETRY", "WALL", "Case3D", "Fluid", "Result3D",
+           "Side3D", "solve"]
+
+#: A side of a fine grid nested in a coarse one: an opening whose outside
+#: is the coarse grid's air (its pressure, :attr:`Side3D.p`; the incoming
+#: air's temperature; the velocity along the side, :attr:`Case3D.side_vt`).
+NESTED = 4
 
 #: The six sides: (axis, end) -> index; W E S N B T.
 SIDE_NAMES = ("west", "east", "south", "north", "bottom", "top")
@@ -59,6 +68,8 @@ class Side3D:
     vn: np.ndarray            # normal velocity into the box (inlet), m/s
     t: np.ndarray             # C: a fixed wall's, an inlet's, an opening's incoming air
     t_fixed: np.ndarray       # bool: a wall held at t (else adiabatic)
+    #: A nested side's outside pressure (Pa, less the hydrostatic); None: 0.
+    p: np.ndarray | None = None
 
     @classmethod
     def uniform(cls, shape: tuple[int, ...], kind: int, *, vn: float = 0.0, t: float = 0.0,
@@ -83,6 +94,13 @@ class Case3D:
     #: different solids pass no heat to each other: their joint is the board
     #: model's (an interface), not the grid's.
     zone: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0), np.int64))
+    #: Given face velocities (m/s), per axis, NaN where free: (nx+1, ny, nz),
+    #: (nx, ny+1, nz), (nx, ny, nz+1). None: none given.
+    ufix: list[np.ndarray] | None = None
+    #: A nested side's tangential velocities: ``(side, axis)`` -> the
+    #: velocity along *axis* on that side's faces, over the side's two other
+    #: axes in order, *axis*'s at its faces (n + 1), the other's at centres.
+    side_vt: dict[tuple[int, int], np.ndarray] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         s = self.shape
@@ -140,12 +158,14 @@ class Case3D:
 
 
 @njit(cache=True)
-def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB, kT,
-              rho, mu, mue, gb, t_ref, alpha, blend, A, b, d):
+def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kW, kE, pW, pE,
+              kS, kN, kB, kT, tS, tN, tB, tT, rho, mu, mue, gb, t_ref, alpha, blend, A, b, d):
     """Momentum along axis 0 on its faces ``u[i, j, k]`` (i = 0..nx). *v*,
     *w*: the velocities along axes 1 and 2. *kS*, *kN* (nx, nz) and *kB*,
     *kT* (nx, ny): the kinds of the sides across axes 1 and 2 (for the
-    tangential no-slip). *mue*: each cell's effective viscosity (the
+    tangential no-slip); *tS* ... *tT* (nx + 1, nz) / (nx + 1, ny): a
+    nested side's tangential velocity at each face. *mue*: each cell's
+    effective viscosity (the
     air's plus the turbulence's). Fills the stencil *A*, *b* and the
     SIMPLEC *d*."""
     nx = xf.size - 1
@@ -214,6 +234,9 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
                     F = 0.0
                     d_nb = 0.0
                     d_wall = 0.0
+                    b_wall = 0.0
+                    nest = False
+                    ut = 0.0
                     jn = j
                     kn = k
                     if ax == 0:
@@ -229,6 +252,12 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
                                 kind = kN[ch, k] if s == 0 else kS[ch, k]
                                 if kind == 0 or kind == 1:
                                     d_wall += mue[ch, j, k] * area / (0.5 * dy[j])
+                                elif kind == 4:
+                                    ut = tN[i, k] if s == 0 else tS[i, k]
+                                    c = mue[ch, j, k] * area / (0.5 * dy[j])
+                                    d_wall += c
+                                    b_wall += c * ut
+                                    nest = True
                             elif solid[ch, jn, k]:
                                 d_wall += mue[ch, j, k] * area / (0.5 * dy[j])
                             else:
@@ -248,6 +277,12 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
                                 kind = kT[ch, j] if s == 0 else kB[ch, j]
                                 if kind == 0 or kind == 1:
                                     d_wall += mue[ch, j, k] * area / (0.5 * dz[k])
+                                elif kind == 4:
+                                    ut = tT[i, j] if s == 0 else tB[i, j]
+                                    c = mue[ch, j, k] * area / (0.5 * dz[k])
+                                    d_wall += c
+                                    b_wall += c * ut
+                                    nest = True
                             elif solid[ch, j, kn]:
                                 d_wall += mue[ch, j, k] * area / (0.5 * dz[k])
                             else:
@@ -255,6 +290,7 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
                                 m2 = mue[ch, j, kn]
                                 d_nb += 2 * m1 * m2 / (m1 + m2) * area / abs(zc[kn] - zc[k])
                     m = (4 if s == 0 else 3) if ax == 0 else (6 if s == 0 else 5)
+                    bb += b_wall
                     if d_nb > 0.0:
                         an = d_nb + max(-F, 0.0)
                         ap += an + d_wall
@@ -267,18 +303,28 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
                         phi_up = up if F > 0 else un
                         bb -= blend * F * (0.5 * (up + un) - phi_up)
                     else:
-                        # A wall, or air coming in at rest (its momentum 0).
+                        # A wall, or air coming in at rest (its momentum 0);
+                        # through a nested side, at the coarse grid's.
                         ap += d_wall + max(-F, 0.0)
+                        if nest:
+                            bb += max(-F, 0.0) * ut
             # pressure and buoyancy
             if 0 < i < nx:
                 bb += (p[i - 1, j, k] - p[i, j, k]) * ayz
                 tf = (T[i - 1, j, k] * dx[i] + T[i, j, k] * dx[i - 1]) / (dx[i - 1] + dx[i])
             elif i == 0:
+                # an opening: static pressure out, total in (air coming in
+                # from rest outside; it damps an inflow running away); a
+                # nested side's outside pressure is the coarse grid's
                 pb = -0.5 * rho * up * up if up > 0 else 0.0
+                if kW[j, k] == 4:
+                    pb += pW[j, k]
                 bb += (pb - p[0, j, k]) * ayz
                 tf = T[0, j, k]
             else:
                 pb = -0.5 * rho * up * up if up < 0 else 0.0
+                if kE[j, k] == 4:
+                    pb += pE[j, k]
                 bb += (p[nx - 1, j, k] - pb) * ayz
                 tf = T[nx - 1, j, k]
             bb -= rho * gb * (tf - t_ref) * vol
@@ -297,10 +343,10 @@ def _momentum_plane(i, xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB
 
 
 @njit(parallel=True, cache=True)
-def _momentum(xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB, kT,
-              rho, mu, mue, gb, t_ref, alpha, blend, A, b, d):
+def _momentum(xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kW, kE, pW, pE, kS, kN, kB, kT,
+              tS, tN, tB, tT, rho, mu, mue, gb, t_ref, alpha, blend, A, b, d):
     for i in prange(xf.size):
-        _momentum_plane(np.int64(i), xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kS, kN, kB, kT, rho, mu, mue, gb, t_ref, alpha, blend, A, b, d)
+        _momentum_plane(np.int64(i), xf, yf, zf, solid, fixed, fval, u, v, w, p, T, kW, kE, pW, pE, kS, kN, kB, kT, tS, tN, tB, tT, rho, mu, mue, gb, t_ref, alpha, blend, A, b, d)
 
 @njit(cache=True)
 def _energy_plane(i, xf, yf, zf, kc, q, tfix, zone, u, v, w, T, rhocp, bk, bt, bf, blend, A, b):
@@ -395,7 +441,7 @@ def _energy_plane(i, xf, yf, zf, kc, q, tfix, zone, u, v, w, T, rhocp, bk, bt, b
                         K = area * kc[i, j, k] / hp
                         ap += K
                         bb += K * bt[f, s1, s2]
-                elif kind == 1 or kind == 2:
+                elif kind == 1 or kind == 2 or kind == 4:
                     # Out: carries T_P (nothing, continuity subtracted); in:
                     # (-F) (T_in - T_P).
                     if F < 0:
@@ -485,7 +531,7 @@ def _perm_side_arrays(sides: list[Side3D], perm: tuple[int, int, int], attr: str
             # The old side's array is over the old axes other than `old`,
             # ascending; the new one over new axes n1 < n2, i.e. old axes
             # perm[n1], perm[n2].
-            out.append(arr if perm[n1] < perm[n2] else arr.T)
+            out.append(None if arr is None else arr if perm[n1] < perm[n2] else arr.T)
     return out
 
 
@@ -551,7 +597,7 @@ class Result3D:
             qf = np.zeros(side.kind.shape)
             wall = (side.kind == WALL) & side.t_fixed
             qf[wall] = (kk * area / h * (tp - side.t))[wall]
-            flow = (side.kind == INLET) | (side.kind == OPENING)
+            flow = (side.kind == INLET) | (side.kind == OPENING) | (side.kind == NESTED)
             t_out = np.where(un > 0, tp, side.t)
             qf[flow] = (rhocp * un * area * (t_out - fl.t_ref))[flow]
             out.append(qf)
@@ -573,7 +619,7 @@ def _fixed_faces(cs: Case3D, axis: int) -> tuple[np.ndarray, np.ndarray]:
     lo[axis], hi[axis] = 0, -1
     for end, sl in ((0, lo), (1, hi)):
         side = cs.sides[2 * axis + end]
-        fixed[tuple(sl)] = side.kind != OPENING
+        fixed[tuple(sl)] = (side.kind != OPENING) & (side.kind != NESTED)
         val[tuple(sl)] = np.where(side.kind == INLET, side.vn * (1.0 if end == 0 else -1.0), 0.0)
     inner = [slice(None)] * 3
     inner[axis] = slice(1, -1)
@@ -582,7 +628,32 @@ def _fixed_faces(cs: Case3D, axis: int) -> tuple[np.ndarray, np.ndarray]:
     a[axis] = slice(None, -1)
     c[axis] = slice(1, None)
     fixed[tuple(inner)] = cs.solid[tuple(a)] | cs.solid[tuple(c)]
+    if cs.ufix is not None:
+        m = np.isfinite(cs.ufix[axis])
+        fixed |= m
+        val[m] = cs.ufix[axis][m]
     return fixed, val
+
+
+def _perm_side_vt(cs: Case3D, perm: tuple[int, int, int]):
+    """The nested sides' tangential velocities of component ``perm[0]`` in
+    the permuted grid's layout: tS, tN (n0 + 1, n2) and tB, tT (n0 + 1, n1);
+    zeros where none is given."""
+    a = perm[0]
+    s = cs.shape
+    out = []
+    for m in (1, 2):
+        old = perm[m]
+        other = perm[3 - m]            # the permuted axis left on that side
+        shape = (s[a] + 1, s[other])
+        for end in range(2):
+            arr = cs.side_vt.get((2 * old + end, a))
+            if arr is None:
+                out.append(np.zeros(shape))
+                continue
+            # stored over old axes (a, other) ascending
+            out.append(np.ascontiguousarray(arr if a < other else arr.T))
+    return out
 
 
 def _pack_sides(sides: list[Side3D]):
@@ -634,7 +705,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     free = np.isnan(cs.tfix)
     T[~free] = cs.tfix[~free]
 
-    any_open = any((s.kind == OPENING).any() for s in cs.sides)
+    any_open = any(((s.kind == OPENING) | (s.kind == NESTED)).any() for s in cs.sides)
     fluid_cells = np.flatnonzero(~solid.ravel())
     pin = -1 if any_open or not len(fluid_cells) else int(fluid_cells[0])
     L = max(g[-1] - g[0] for g in grids)
@@ -661,8 +732,13 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
         pfix = _permuted(fixes[a][0], perm)
         pval = _permuted(fixes[a][1], perm)
         kinds = _perm_side_arrays(cs.sides, perm, "kind")
-        kS, kN, kB, kT = (np.ascontiguousarray(x) for x in kinds[2:6])
-        perm_static.append((pg, ps, pfix, pval, kS, kN, kB, kT, fl.beta * g[a]))
+        kW, kE, kS, kN, kB, kT = (np.ascontiguousarray(x) for x in kinds)
+        pres = _perm_side_arrays(cs.sides, perm, "p")
+        pW, pE = (np.zeros(kW.shape) if x is None else np.ascontiguousarray(x)
+                  for x in pres[:2])
+        tS, tN, tB, tT = _perm_side_vt(cs, perm)
+        perm_static.append((pg, ps, pfix, pval, kW, kE, pW, pE, kS, kN, kB, kT,
+                            tS, tN, tB, tT, fl.beta * g[a]))
 
     # Turbulence: the eddy viscosity in the momentum equations and its heat
     # diffusion in the energy equation, refreshed every other iteration.
@@ -700,7 +776,8 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
         dvel = 0.0
         new_vel = []
         for a, perm in enumerate(_PERMS):
-            pg, ps, pfix, pval, kS, kN, kB, kT, gb = perm_static[a]
+            pg, ps, pfix, pval, kW, kE, pW, pE, kS, kN, kB, kT, tS, tN, tB, tT, gb = \
+                perm_static[a]
             others = [vel[perm[1]], vel[perm[2]]]
             pu = _permuted(vel[a], perm)
             pv = _permuted(others[0], perm)
@@ -713,8 +790,8 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             b = np.empty(shape)
             d = np.empty(shape)
             lap("permute")
-            _momentum(pg[0], pg[1], pg[2], ps, pfix, pval, pu, pv, pw, pp, pT, kS, kN, kB, kT,
-                      fl.rho, fl.mu, pmue, gb, fl.t_ref, alpha_u, blend, A, b, d)
+            _momentum(pg[0], pg[1], pg[2], ps, pfix, pval, pu, pv, pw, pp, pT, kW, kE, pW, pE,
+                      kS, kN, kB, kT, tS, tN, tB, tT, fl.rho, fl.mu, pmue, gb, fl.t_ref, alpha_u, blend, A, b, d)
             lap("momentum assembly")
             x = pu.copy()
             ls.bicgstab(A, b, x, None, rtol=inner_rtol, maxiter=100)

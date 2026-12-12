@@ -607,7 +607,9 @@ surfaces' temperatures back, until they agree. Each node of the board's faces al
 to what it sees through the grid (the parts beside it, the box's walls, the room through an
 open side). It uses every core of the processor and takes minutes, not seconds; the
 <i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
-times the cells. A run stops once the board's temperatures have settled (averaged over the
+times the cells. With <i>Fine grid only round the board</i> (on by default) those small
+cells fill only a box round the board and its parts, inside a coarse grid over the rest of
+the region: about half the cells, the same answer to a degree or two. A run stops once the board's temperatures have settled (averaged over the
 last few exchanges, as a hot board's plume wanders), and a run after the first starts from
 the last run's air, so a rerun after a change settles sooner. The air under a part that sits
 within 1 mm of the board is left to the board model (the gap's own link, or the part's

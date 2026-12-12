@@ -308,3 +308,145 @@ def _inside_mesh(tris: np.ndarray, xs: np.ndarray, ys: np.ndarray,
         z = a[t, 2] + u[hit] * (b[t, 2] - a[t, 2]) + v[hit] * (c[t, 2] - a[t, 2])
         count[rows] += (z[:, None] < zs[None, :]).astype(np.int32)
     return (count % 2 == 1).reshape(len(xs), len(ys), len(zs))
+
+
+# --- nested grids ----------------------------------------------------------------------
+
+#: How far the fine box reaches past the solids (mm), per side of the region
+#: in :func:`build`'s order (left, right, front, back, above, below): more
+#: above, where the plumes leave.
+NEST_MARGIN_MM = (20.0, 20.0, 20.0, 20.0, 30.0, 20.0)
+#: The coarse grid's cells round the fine box are about this many of the
+#: grid's largest cell; it overlaps the fine box by this many of its cells.
+NEST_OVERLAP = 1
+#: Nest only when the fine box is less than this share of the region's
+#: volume (else one grid is as cheap).
+NEST_MAX_SHARE = 0.6
+
+
+@dataclass
+class Nested:
+    """A fine grid round the solids (:attr:`inner`) nested in a coarse one
+    over the whole region (:attr:`outer`). Inside the fine box the coarse
+    grid's lines are a subset of the fine one's, so each coarse cell there
+    is a block of fine cells (:attr:`maps`). The coarse cells of
+    :attr:`hole` (the box less an overlap on its nested sides) take the
+    fine grid's answer; the fine grid's nested sides (:attr:`nested`, in
+    the solver's order W E S N B T) take the coarse one's."""
+    inner: Grid3D
+    outer: Grid3D
+    #: Per axis: the coarse face indices of the fine box's two ends, and for
+    #: each coarse face between them, the fine face it lies on.
+    box: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    maps: tuple[np.ndarray, np.ndarray, np.ndarray]
+    #: Per axis: the coarse cells of the hole, [start, stop).
+    hole: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    nested: tuple[bool, bool, bool, bool, bool, bool]
+
+    @property
+    def n_cells(self) -> int:
+        """The cells solved: the fine grid's and the coarse grid's outside
+        the hole."""
+        h = int(np.prod([b - a for a, b in self.hole]))
+        return self.inner.n_cells + self.outer.n_cells - h
+
+    def hole_mask(self) -> np.ndarray:
+        m = np.zeros(self.outer.shape, bool)
+        (a0, a1), (b0, b1), (c0, c1) = self.hole
+        m[a0:a1, b0:b1, c0:c1] = True
+        return m
+
+
+def _subset(faces: np.ndarray, step: float) -> np.ndarray:
+    """Faces of *faces* (its two ends kept) about *step* apart: from each one
+    kept, the farthest within 1.3 steps (or the next, if none is)."""
+    f = np.asarray(faces, float)
+    out = [0]
+    n = len(f) - 1
+    while out[-1] < n:
+        last = out[-1]
+        if f[n] - f[last] <= 1.3 * step:
+            break
+        reach = np.flatnonzero((f[last + 1:n] - f[last]) <= 1.3 * step)
+        nxt = last + 1 + int(reach[-1]) if len(reach) else last + 1
+        # don't leave a sliver before the end
+        if f[n] - f[nxt] < 0.5 * step:
+            break
+        out.append(nxt)
+    out.append(n)
+    return f[np.asarray(out)]
+
+
+def build_nested(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
+                 fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
+                 min_cells_gap: int = MIN_CELLS_GAP, walls: Sequence[bool] = (False,) * 6,
+                 margins: Sequence[float] = NEST_MARGIN_MM,
+                 overlap: int = NEST_OVERLAP) -> Nested | None:
+    """A fine grid round *solids* nested in a coarse grid over the region
+    (:class:`Nested`), or None where one grid would do as well (no solids, or
+    the fine box filling most of the region). The fine box reaches *margins*
+    past the solids (left, right, front, back, above, below, as *walls*); a
+    side that would come within two coarse cells of the region's is taken to
+    it (then it is the region's own side, not nested)."""
+    sol = [s for s in solids
+           if all(s.hi[a] > lo[a] and s.lo[a] < hi[a] for a in range(3))]
+    if not sol:
+        return None
+    lo_a, hi_a = np.asarray(lo, float), np.asarray(hi, float)
+    blo = np.max([np.min([s.lo for s in sol], axis=0), lo_a], axis=0)
+    bhi = np.min([np.max([s.hi for s in sol], axis=0), hi_a], axis=0)
+    # margins by axis: (low end, high end); walls' order: left right front
+    # back above below
+    m_lo = (margins[0], margins[2], margins[5])
+    m_hi = (margins[1], margins[3], margins[4])
+    w_lo = (walls[0], walls[2], walls[5])
+    w_hi = (walls[1], walls[3], walls[4])
+    ilo, ihi = blo.copy(), bhi.copy()
+    nest_lo, nest_hi = [True] * 3, [True] * 3
+    for a in range(3):
+        ilo[a] = blo[a] - m_lo[a]
+        ihi[a] = bhi[a] + m_hi[a]
+        if ilo[a] - lo_a[a] < 2.0 * max_mm:
+            ilo[a], nest_lo[a] = lo_a[a], False
+        if hi_a[a] - ihi[a] < 2.0 * max_mm:
+            ihi[a], nest_hi[a] = hi_a[a], False
+    vol_box = float(np.prod(ihi - ilo))
+    if vol_box > NEST_MAX_SHARE * float(np.prod(hi_a - lo_a)):
+        return None
+    inner_walls = (w_lo[0] and not nest_lo[0], w_hi[0] and not nest_hi[0],
+                   w_lo[1] and not nest_lo[1], w_hi[1] and not nest_hi[1],
+                   w_hi[2] and not nest_hi[2], w_lo[2] and not nest_lo[2])
+    inner = build(ilo, ihi, sol, fine_mm=fine_mm, max_mm=max_mm, growth=growth,
+                  min_cells_gap=min_cells_gap, walls=inner_walls)
+    fin = (inner.xf, inner.yf, inner.zf)
+    axes, box, maps, hole = [], [], [], []
+    for a in range(3):
+        mid = _subset(fin[a], max_mm)
+        parts = []
+        if nest_lo[a]:
+            h_in = float(mid[1] - mid[0]) if len(mid) > 1 else max_mm
+            sizes = _fill(ilo[a] - lo_a[a], fine_mm if w_lo[a] else max_mm, h_in, max_mm,
+                          growth, 1)
+            parts.append(lo_a[a] + np.concatenate([[0.0], np.cumsum(sizes)[:-1]]))
+        parts.append(mid)
+        if nest_hi[a]:
+            h_in = float(mid[-1] - mid[-2]) if len(mid) > 1 else max_mm
+            sizes = _fill(hi_a[a] - ihi[a], h_in, fine_mm if w_hi[a] else max_mm, max_mm,
+                          growth, 1)
+            parts.append(ihi[a] + np.cumsum(sizes))
+        f = np.concatenate(parts)
+        f[0], f[-1] = lo_a[a], hi_a[a]
+        axes.append(f)
+        i0 = int(np.searchsorted(f, ilo[a] - 1e-9))
+        i1 = i0 + len(mid) - 1
+        box.append((i0, i1))
+        maps.append(np.searchsorted(fin[a], mid - 1e-9).astype(np.int64))
+        h0 = i0 + (overlap if nest_lo[a] else 0)
+        h1 = i1 - (overlap if nest_hi[a] else 0)
+        hole.append((h0, max(h0, h1)))
+    outer = Grid3D(axes[0], axes[1], axes[2],
+                   np.full((len(axes[0]) - 1, len(axes[1]) - 1, len(axes[2]) - 1), -1, np.int32),
+                   [])
+    nested = (nest_lo[0], nest_hi[0], nest_lo[1], nest_hi[1], nest_lo[2], nest_hi[2])
+    return Nested(inner, outer, (box[0], box[1], box[2]), (maps[0], maps[1], maps[2]),
+                  (hole[0], hole[1], hole[2]), nested)

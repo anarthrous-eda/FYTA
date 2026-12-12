@@ -144,6 +144,9 @@ class ThermalSettings:
     #: Solved air: the most air iterations a run takes (they share out
     #: between the exchanges with the board model).
     air_max_iterations: int = 3000
+    #: Solved air: a fine grid only in a box round the board, nested in a
+    #: coarse one over the region (fyta.cfd.nest), else one grid throughout.
+    air_nest: bool = True
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0

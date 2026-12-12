@@ -61,11 +61,35 @@ def _cell_of(f, x):
     return lo
 
 
+@njit(cache=True)
+def _region_side(x, y, z, dx, dy, dz, rlo, rhi):
+    """The side of the region box *rlo* - *rhi* a ray from (x, y, z) along
+    (dx, dy, dz) leaves it by (W E S N B T as 0 - 5): with no solid outside
+    the grid it is walked on (a fine grid nested in the region), it goes
+    straight there."""
+    best = 1e300
+    side = 5
+    if dx != 0.0:
+        t = ((rhi[0] if dx > 0 else rlo[0]) - x) / dx
+        if t < best:
+            best, side = t, (1 if dx > 0 else 0)
+    if dy != 0.0:
+        t = ((rhi[1] if dy > 0 else rlo[1]) - y) / dy
+        if t < best:
+            best, side = t, (3 if dy > 0 else 2)
+    if dz != 0.0:
+        t = ((rhi[2] if dz > 0 else rlo[2]) - z) / dz
+        if t < best:
+            best, side = t, (5 if dz > 0 else 4)
+    return side
+
+
 @njit(parallel=True, cache=True)
-def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, out):
+def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, rlo, rhi, out):
     """For each start point, the mean T^4 (K^4) its rays see. *t_cell*: the
     held temperature (K) of each solid cell; *side_t*: the six sides' (K),
-    an open side the room's surroundings'."""
+    an open side the room's surroundings'; *rlo*, *rhi*: the region's box,
+    the sides a ray leaving the grid goes on to."""
     nx, ny, nz = owner.shape
     for p in prange(starts.shape[0]):
         acc = 0.0
@@ -91,19 +115,19 @@ def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, out):
                     x, y, z = bx, y + dy * tx, z + dz * tx
                     i += sx
                     if i < 0 or i >= nx:
-                        seen = side_t[0 if sx < 0 else 1]
+                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
                         break
                 elif ty <= tz:
                     x, y, z = x + dx * ty, by, z + dz * ty
                     j += sy
                     if j < 0 or j >= ny:
-                        seen = side_t[2 if sy < 0 else 3]
+                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
                         break
                 else:
                     x, y, z = x + dx * tz, y + dy * tz, bz
                     k += sz
                     if k < 0 or k >= nz:
-                        seen = side_t[4 if sz < 0 else 5]
+                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
                         break
                 if owner[i, j, k] >= 0:
                     seen = t_cell[i, j, k]
@@ -115,14 +139,22 @@ def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, out):
 
 
 def surroundings(grid, t_cell_c: np.ndarray, starts_mm: np.ndarray, up: bool,
-                 side_c: list[float], n_rays: int = N_RAYS) -> np.ndarray:
+                 side_c: list[float], n_rays: int = N_RAYS,
+                 region: tuple | None = None) -> np.ndarray:
     """Each start point's surroundings (deg C), looking up (+z) or down.
     *t_cell_c*: each solid cell's temperature (C); *side_c*: the six sides'
-    (west east south north bottom top, an open side's the room's)."""
+    (west east south north bottom top, an open side's the room's).
+    *region*: ``(lo, hi)`` (mm) of the region round a nested *grid*, whose
+    sides the rays leaving the grid go on to; None: the grid's own."""
+    if region is None:
+        rlo = np.array([grid.xf[0], grid.yf[0], grid.zf[0]], float)
+        rhi = np.array([grid.xf[-1], grid.yf[-1], grid.zf[-1]], float)
+    else:
+        rlo, rhi = (np.asarray(v, float) for v in region)
     dirs = hemisphere_directions(n_rays, 1.0 if up else -1.0)
     out = np.empty(len(starts_mm))
     t_k = np.where(np.isfinite(t_cell_c), t_cell_c + KELVIN, 0.0)
     _cast(np.asarray(grid.xf, float), np.asarray(grid.yf, float), np.asarray(grid.zf, float),
           grid.owner, t_k, np.asarray(starts_mm, float), dirs,
-          np.asarray(side_c, float) + KELVIN, out)
+          np.asarray(side_c, float) + KELVIN, rlo, rhi, out)
     return out ** 0.25 - KELVIN

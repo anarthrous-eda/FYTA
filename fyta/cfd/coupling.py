@@ -60,11 +60,14 @@ K_HELD = 1.0e4
 COUPLE_TOL_K = 0.05
 AIR_ITER_MAX = 3000
 #: Air iterations between two exchanges: the air and the board converge
-#: together, neither waiting for the other.
-EXCHANGE_EVERY = 50
+#: together, neither waiting for the other. How many exchanges a run needs
+#: is set by the coupling (the relaxation), hardly by the air's iterations
+#: between them: 25 settled in the exchanges 50 did, for half the air work.
+EXCHANGE_EVERY = 25
 #: Each exchanged value moves this share of the way to its new value (damps
-#: the coupling's swing).
-EXCHANGE_RELAX = 0.5
+#: the coupling's swing): 0.7 settled the fixture board in 22 exchanges
+#: where 0.5 took 26, to the same answer.
+EXCHANGE_RELAX = 0.7
 #: The board has settled (:func:`settled`) when, over two windows of this
 #: many exchanges, the mean of each watched temperature moved less than
 #: SETTLE_SHARE of its rise over the room, or SETTLE_FLOOR_K if more. A hot
@@ -74,6 +77,10 @@ EXCHANGE_RELAX = 0.5
 SETTLE_WINDOW = 5
 SETTLE_SHARE = 0.005
 SETTLE_FLOOR_K = 0.2
+#: ... and each window at least this many air iterations (so shorter
+#: exchanges don't make the test looser in the air's own time: a fine
+#: grid's board creeps slowly).
+SETTLE_ITERS = 250
 G = 9.80665
 
 
@@ -101,18 +108,56 @@ class AirSolution:
     #: Why it stopped: "settled", "converged" or "limit" (its iterations
     #: ran out).
     stopped: str = "limit"
+    #: Nested grids (:mod:`fyta.cfd.nest`): :attr:`grid` is then the fine
+    #: grid round the board, these the coarse grid over the region and its
+    #: answer. None: one grid.
+    nested: mesh.Nested | None = None
+    outer_case: fv3d.Case3D | None = None
+    outer_result: fv3d.Result3D | None = None
 
     @property
     def t_air_c(self) -> np.ndarray:
         return self.result.T
 
+    @property
+    def n_cells(self) -> int:
+        nested = getattr(self, "nested", None)
+        return nested.n_cells if nested is not None else self.grid.n_cells
+
     def describe(self) -> str:
         g = self.grid
         air = self.result.T[g.owner < 0]
-        return (f"Solved air: {g.n_cells:,} cells ({g.n_air:,} air), {self.exchanges} "
+        nested = getattr(self, "nested", None)
+        how = (f"{self.n_cells:,} cells: a fine grid of {g.n_cells:,} round the board in a "
+               f"coarse one over the region" if nested is not None
+               else f"{g.n_cells:,} cells ({g.n_air:,} air)")
+        return (f"Solved air: {how}, {self.exchanges} "
                 f"exchanges with the board model ({self.air_iterations} air iterations, "
                 f"{self.seconds:.0f} s, {_STOPPED.get(self.stopped, self.stopped)}); the air "
                 f"{float(air.min()):.1f} - {float(air.max()):.1f} C.")
+
+    def slice_cells(self, z_mm: float) -> list[tuple[np.ndarray, np.ndarray, np.ndarray,
+                                                     np.ndarray]]:
+        """The air's temperature on the level plane at *z_mm*: per grid,
+        ``(xf, yf, T (nx, ny), keep (nx, ny))``, keep the air cells to draw
+        (the coarse grid's where the fine one does not reach)."""
+        out = []
+        g = self.grid
+        k = int(np.clip(np.searchsorted(g.zf, z_mm) - 1, 0, len(g.zf) - 2))
+        in_box = g.zf[0] <= z_mm <= g.zf[-1]
+        if in_box:
+            out.append((g.xf, g.yf, self.result.T[:, :, k], g.owner[:, :, k] < 0))
+        nested = getattr(self, "nested", None)
+        res = getattr(self, "outer_result", None)
+        if nested is not None and res is not None:
+            o = nested.outer
+            ko = int(np.clip(np.searchsorted(o.zf, z_mm) - 1, 0, len(o.zf) - 2))
+            keep = np.ones(o.shape[:2], bool)
+            if in_box:
+                (i0, i1), (j0, j1), _ = nested.box
+                keep[i0:i1, j0:j1] = False
+            out.append((o.xf, o.yf, res.T[:, :, ko], keep))
+        return out
 
 
 _STOPPED = {"settled": "the board settled", "converged": "converged",
@@ -178,7 +223,7 @@ def flow_key(region: AirRegion, settings) -> tuple:
 
 
 def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
-               ambient_c: float) -> fv3d.Result3D | None:
+               ambient_c: float, outer: bool = False) -> fv3d.Result3D | None:
     """The air to start a run from: *prev*'s (the last run's), when it is the
     same kind of flow (:func:`flow_key`). On the same grid it is taken as it
     is (the run goes on from where the last stopped); on another (a part
@@ -186,13 +231,17 @@ def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
     temperature are interpolated onto *case*'s, each on its own staggered
     positions, nearest inside where the new grid reaches past the old.
     Temperatures are taken as rises over the ambient, so a warmer room
-    starts from the same rises. None: start from rest."""
+    starts from the same rises. *outer*: *case* is a coarse grid over the
+    region (nested grids): from *prev*'s coarse grid if it had one, else its
+    only grid. None: start from rest."""
     if prev is None or getattr(prev, "flow", ()) != flow or flow == ():
         return None
-    old = prev.result
-    if old is None or not all(np.isfinite(a).all() for a in (old.u, old.v, old.w, old.p, old.T)):
+    old, pc = prev.result, prev.case
+    if outer and getattr(prev, "outer_result", None) is not None:
+        old, pc = prev.outer_result, prev.outer_case
+    if old is None or pc is None or not all(np.isfinite(a).all()
+                                            for a in (old.u, old.v, old.w, old.p, old.T)):
         return None
-    pc = prev.case
     shift = ambient_c - float(pc.fluid.t_ref)
     same = (old.T.shape == case.shape
             and all(len(a) == len(b) and np.allclose(a, b, rtol=0, atol=1e-9)
@@ -442,11 +491,25 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                   ("left", "right", "front", "back", "above", "below"))
     fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
     coarse = max_mm if max_mm is not None else float(getattr(settings, "air_max_mm", 8.0))
-    grid = mesh.build(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
-    say(f"Air grid: {grid.shape[0]} x {grid.shape[1]} x {grid.shape[2]} = "
-        f"{grid.n_cells:,} cells, {grid.n_air:,} of them air")
+    nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
+              if bool(getattr(settings, "air_nest", True)) else None)
+    if nested is not None:
+        grid = nested.inner
+        o = nested.outer
+        say(f"Air grid: a fine box of {grid.shape[0]} x {grid.shape[1]} x {grid.shape[2]} = "
+            f"{grid.n_cells:,} cells round the board, in a coarse grid of {o.shape[0]} x "
+            f"{o.shape[1]} x {o.shape[2]} over the region; {nested.n_cells:,} cells in all")
+    else:
+        grid = mesh.build(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
+        say(f"Air grid: {grid.shape[0]} x {grid.shape[1]} x {grid.shape[2]} = "
+            f"{grid.n_cells:,} cells, {grid.n_air:,} of them air")
     case = build_air_case(grid, region, settings, ambient_c=ambient_c, wall_c=wall_c)
     case.zone = np.where(grid.owner >= 0, grid.owner, -1).astype(np.int64)
+    nest = None
+    if nested is not None:
+        from fyta.cfd.nest import Nest
+        nest = Nest(nested, case, build_air_case(nested.outer, region, settings,
+                                                 ambient_c=ambient_c, wall_c=wall_c))
     # Conducting heatsinks (a generated or STEP sink; a rated one stays a
     # node): their cells conduct at the sink's own k, the heat coming in
     # through the base cells that sit on the part.
@@ -510,6 +573,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         rad_starts[name] = (sc, np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z]), up)
     flow = flow_key(region, settings)
     air_res = start_from(start, case, flow, ambient_c)
+    air_out = (start_from(start, nest.outer, flow, ambient_c, outer=True)
+               if nest is not None and air_res is not None else None)
     warm = air_res is not None
     if warm:
         say("Starting from the last run's air")
@@ -559,7 +624,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 sc, starts, up = rad_starts[name]
                 if not len(sc):
                     continue
-                seen = radiation.surroundings(grid, t_cells, starts, up, side_c)
+                seen = radiation.surroundings(grid, t_cells, starts, up, side_c,
+                                              region=(lo, hi))
                 col = np.full(grid.shape[:2], np.nan)
                 col[sc[:, 0], sc[:, 1]] = seen
                 per_node = col[ci, cj]
@@ -648,15 +714,25 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         case.tfix = tfix
         case.q = q
         stop = (lambda: (check(), False)[1]) if check else None
-        new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
-                             should_stop=stop, turbulence=turbulence)
-        if not np.isfinite(new_air.T).all() and warm and air_its == 0:
+
+        def run_air(init_in, init_out, alpha, stop=stop):
+            if nest is None:
+                return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in, alpha_u=alpha,
+                                  should_stop=stop, turbulence=turbulence), None
+            return nest.solve(every, init_in, init_out, tol=1e-5, alpha_u=alpha,
+                              turbulence=turbulence, should_stop=stop)
+
+        def bad(r_in, r_out) -> bool:
+            return not (np.isfinite(r_in.T).all()
+                        and (r_out is None or np.isfinite(r_out.T).all()))
+
+        new_air, new_out = run_air(air_res, air_out, alpha_u)
+        if bad(new_air, new_out) and warm and air_its == 0:
             # The last run's air was a bad start: from rest instead.
             say("The last run's air did not suit this one; starting the air from rest")
-            air_res, warm = None, False
-            new_air = fv3d.solve(case, max_iter=every, tol=1e-5, alpha_u=alpha_u,
-                                 should_stop=stop, turbulence=turbulence)
-        if not np.isfinite(new_air.T).all():
+            air_res, air_out, warm = None, None, False
+            new_air, new_out = run_air(None, None, alpha_u)
+        if bad(new_air, new_out):
             # Diverged: back to the last good state, gentler from now on.
             alpha_u *= 0.6
             say(f"The air diverged; again from the last good state with momentum relaxed to "
@@ -664,14 +740,20 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             if alpha_u < 0.2:
                 raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
                                   "model) or the correlations will run.")
-            new_air = fv3d.solve(case, max_iter=every, tol=1e-5, init=air_res, alpha_u=alpha_u,
-                                 should_stop=stop, turbulence=turbulence)
-            if not np.isfinite(new_air.T).all():
+            new_air, new_out = run_air(air_res, air_out, alpha_u)
+            if bad(new_air, new_out):
                 raise AirDiverged("The solved air diverged. A coarser grid (Conditions: Air "
                                   "model) or the correlations will run.")
-        air_res = new_air
+        air_res, air_out = new_air, new_out
         if fan and inlet is not None:
-            fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
+            if nest is not None and air_out is not None:
+                fan_q = _fan_step(nest.outer, nest.grids.outer, air_out, inlet, settings,
+                                  fan_q, say)
+                f_in = _FV_ORDER.index(inlet)
+                if not nest.grids.nested[f_in] and (case.sides[f_in].kind == fv3d.INLET).any():
+                    case.sides[f_in].vn[:] = nest.outer.sides[f_in].vn.flat[0]
+            else:
+                fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
         air_its += air_res.iterations
         give_back(air_res)
         # 5. The board model again.
@@ -699,7 +781,7 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             stopped = "converged"
             break
         track.append(watched(result))
-        if settled(track, ambient_c):
+        if settled(track, ambient_c, window=max(SETTLE_WINDOW, -(-SETTLE_ITERS // every))):
             stopped = "settled"
             say(f"The board settled after {air_its} air iterations")
             break
@@ -713,7 +795,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     sink_g = {des: float(fem_sinks[des].solved_g) for k, des in sink_of.items()
               if k in conducting and des in fem_sinks and fem_sinks[des].solved_g is not None}
     sol = AirSolution(grid, region, case, air_res, exchanges, history, air_its,
-                      time.perf_counter() - t0, flow, sink_g, stopped)
+                      time.perf_counter() - t0, flow, sink_g, stopped, nested,
+                      nest.outer if nest is not None else None, air_out)
     if stopped == "limit":
         log.warning("The solved air had not settled after %d air iterations (last change "
                     "%.3g K).", air_its, history[-1] if history else float("nan"))

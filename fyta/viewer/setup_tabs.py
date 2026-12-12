@@ -1412,9 +1412,8 @@ class ConditionsTab(QWidget):
                                 ("Solved air (CFD)", "solved")],
                                "Correlations: textbook formulas for each face and part (seconds). "
                                "Solved air: the air round the board solved on a 3D grid over "
-                               "the air region (Surroundings), exchanged with the board model "
-                               "(minutes; still natural convection only: forced air, fans and "
-                               "radiation between surfaces come later)")
+                               "the air region (Surroundings), still or forced, with radiation "
+                               "by view factor, exchanged with the board model (minutes)")
         f.addRow("Air", self.air_model)
         self.air_fine = spin(0.1, 20, 0.25, 2, du.LENGTH, "Solved air: the grid's smallest "
                              "cells, at the board's and the parts' faces. Halving it makes "
@@ -1430,6 +1429,14 @@ class ConditionsTab(QWidget):
                               "cluttered flow; it overpredicts a long smooth channel's heat "
                               "transfer (by about 45 % in FYTA's check)")
         f.addRow("Turbulence", self.air_turb)
+        self.air_nest = QCheckBox("Fine grid only round the board")
+        self.air_nest.setToolTip("Solved air: the smallest cells only in a box round the board "
+                                 "and its parts, inside a coarse grid over the rest of the "
+                                 "region (about a third of the cells, the same answer to a "
+                                 "per cent or two). Off: one grid, its fine lines running "
+                                 "the whole way across the region")
+        self.air_nest.toggled.connect(self._on_change)
+        f.addRow(self.air_nest)
         lay.addWidget(g)
 
         g = QGroupBox("Convection")
@@ -1784,6 +1791,7 @@ class ConditionsTab(QWidget):
         self.air_fine.setValue(s.air_fine_mm)
         self.air_max.setValue(s.air_max_mm)
         self.air_turb.setCurrentIndex(max(self.air_turb.findData(s.air_turbulence), 0))
+        self.air_nest.setChecked(bool(s.air_nest))
         self.h_mode.setCurrentIndex(max(self.h_mode.findData(s.h_mode), 0))
         self.air_speed.setValue(s.air_speed_m_s)
         self.h_top.setValue(s.h_top)
@@ -1819,6 +1827,7 @@ class ConditionsTab(QWidget):
         self.air_fine.setEnabled(solved)
         self.air_max.setEnabled(solved)
         self.air_turb.setEnabled(solved)
+        self.air_nest.setEnabled(solved)
         mode = self.h_mode.currentData()
         forced = mode == "forced"
         volume = self.air_input.currentData() in ("volume", "fan")
@@ -1929,6 +1938,7 @@ class ConditionsTab(QWidget):
         s.air_fine_mm = self.air_fine.value()
         s.air_max_mm = max(self.air_max.value(), s.air_fine_mm)
         s.air_turbulence = str(self.air_turb.currentData() or "laminar")
+        s.air_nest = self.air_nest.isChecked()
         s.h_mode = str(self.h_mode.currentData())
         s.air_speed_m_s = self.air_speed.value()
         s.h_top = self.h_top.value()

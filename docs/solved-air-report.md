@@ -28,25 +28,31 @@ radiation by view factor and a 3D slice of the air are in.
 * LVEL turbulence overpredicts a smooth channel's heat transfer by 45 %
   (it is off by default);
 * the grid study first showed a 15 K jump at the finest grid. **That was
-  a coupling error, now fixed** (*The grid question*, below). The
-  hottest part now reads 120.7 °C at the default 2 mm grid, 119.0 °C at
-  1 mm and 116.3 °C at 0.5 mm. That is converging, with the default
-  about 4 % of the rise above the finest grid;
+  a coupling error, now fixed** (*The grid question*, below). On the
+  single grid the hottest part then read 120.7 °C at 2 mm, 119.0 °C at
+  1 mm and 116.3 °C at 0.5 mm: converging, with 2 mm about 4 % of the
+  rise above the finest;
 * a plume near transition (a hot board in still air) does not fully settle
   in a steady solve. The board's temperatures wander by about 0.1 K per
   exchange and creep slowly. A run now stops once their averages have
   settled, which is within about 0.8 K of where 3,000 iterations got to;
-* speed: with the gap fixed, the settling stop and warm-started reruns,
-  the 10-minute target is **met at the default grid**. The test board
-  takes 3.6 minutes at 2 mm in still air, 3.1 minutes in forced air, and
-  2.6 minutes for a rerun after a change. 1 mm takes 13 minutes and
-  0.5 mm takes 30. All of these were on this 20-thread machine. The
-  solver itself does about 2 million cell-iterations a second;
-* not done: a STEP chassis model with solved air, local grid refinement,
-  a graphics-card path, the hover readout of a sink's field.
+* speed: the 10-minute target is **met at the default and at 1 mm**. With
+  the nested grids (*Local refinement*, below) the test board takes
+  2.4 minutes at 2 mm in still air, 2.2 minutes in forced air, 1.9 minutes
+  for a rerun after a change, 6.6 minutes at 1 mm and 27 at 0.5 mm, all on
+  this 20-thread machine. That's down from 13, 31 and 102 minutes this
+  morning;
+* **the nested and single grids part at fine cells.** At 2 mm they give
+  the same answer (U1 120.8 °C); at 1 mm 120.7 against 119.2; at 0.5 mm
+  120.1 against about 116.5. I can't tell from runs alone which is nearer
+  the truth (*Local refinement*, below). It is one more reason to check
+  against a measured board;
+* not done: a STEP chassis model with solved air, a graphics-card path,
+  the hover readout of a sink's field.
 
-Twelve commits of mine, each with its tests (the last two include this
-report), plus your roadmap commit. The whole suite passes (587 passed, on the final code).
+Thirteen commits of mine, each with its tests (the last three include
+this report), plus your roadmap commit. The whole suite passes
+(593 passed, on the final code).
 
 ## What you can do now
 
@@ -170,6 +176,63 @@ than the cell count (memory bandwidth). A run now takes 1,100 - 1,900
 iterations instead of 3,000, which is most of the gain. The rest of the
 way to Icepak-like times is fewer cells: local refinement (*What to do
 next*).
+
+### Local refinement: nested grids (step 4)
+
+**What it is.** A fine grid covers only a box round the board and its
+parts: 20 mm past them at the sides and below, 30 mm above. A coarse grid
+at the largest cell size covers the whole region. Inside the box, the coarse
+grid's lines are a subset of the fine grid's, so each coarse cell there is a
+block of fine cells. The two grids take turns, 10 iterations each:
+
+* the coarse cells inside the box (less a one-cell overlap) take the fine
+  grid's answer, averaged over their blocks;
+* the fine grid's sides take the coarse grid's air. Where the coarse air
+  comes in, its velocity is given; where it goes out, the side is open to
+  the coarse grid's pressure. Both take the incoming air's temperature and
+  the velocity along the side;
+* the values passed move halfway each turn.
+
+Two simpler versions blew up on the test board. Giving every side's
+velocity made the fine grid's plume fight the coarse grid's lagged one.
+Making every side open let air coming in through a side run away (the
+region's own openings already guard against this, by treating inflow
+against total pressure; the nested sides now do too).
+
+**Cells.** About half: 2 mm 322k → 138k; 1 mm 909k → 455k; 0.5 mm
+2.46M → 1.36M. The full refinement estimate was 4-5.5 times fewer. The
+fine box is still a Cartesian grid inside, so its own lines still run
+across it.
+
+**Time and answer on the test board**, U1 in °C. Both columns use the new
+exchange settings (decision 24):
+
+| Case | Single grid | Nested grids |
+|---|---|---|
+| Still air, 2 mm | 197 s, 120.85 | 144 s, 120.84 |
+| Still air, 1 mm | 466 s, 119.21 | 396 s, 120.71 |
+| Still air, 0.5 mm | (1,815 s, 116.3, older settings) | 1,630 s, 120.08 |
+| Forced 1 m/s, 2 mm | (188 s, 102.2, older settings) | 133 s, 98.92 |
+| Forced 1 m/s, 1 mm | (1,269 s, 98.8, older code) | 305 s, 95.24 |
+| U1 at 9 W, 2 mm, from the 8 W run's air | - | 112 s, 131.00 (144 s, 130.99 from rest) |
+
+**What this shows:**
+
+* **Speed:** nesting gains 1.2 - 1.4 times at 2 and 1 mm. Most of the
+  day's gain came from the exchange settings (decision 24). The fine grid's
+  own iterations are 3.8 times faster than the single grid's. But the
+  coarse grid's turns cost a fixed share. So does the board model's own
+  solve: 2 s per exchange, about 45 % of a default run now (see *What to
+  do next*).
+* **Answer:** identical at 2 mm. At 1 mm the nested grids read 1.5 K
+  hotter. Twice the box (120.08) or 4 mm coarse cells (120.23) close about
+  0.6 K of that. At 0.5 mm the gap is about 3.5 K: the single grid keeps
+  falling (116.3 - 116.8), the nested grids hardly move (120.1). Either the
+  nested grids miss something outside the box that matters at fine cells,
+  or the single grid's 0.5 mm slivers far from the board (cells 0.5 by 8 mm)
+  bias it. A measured board would settle it.
+* **Forced air** moves 3.7 K from 2 mm to 1 mm on the nested grids, more
+  than in still air: the boundary layers along the flow want finer cells.
 
 ## Decisions for you to review
 
@@ -302,16 +365,41 @@ the order I would look at them in.
     route, which errs on the warm side. Exchanging the edges as the faces
     are exchanged would close it; it is not done yet.
 
+23. **Nested grids on by default** (Conditions: *Fine grid only round the
+    board*). The fine box reaches 20 mm past the solids at the sides and
+    below and 30 mm above. I picked these on a heated plate, where 15 - 20 mm
+    at the sides kept the heat within 1 - 3 % of the single grid and 10 mm
+    did not. The grids overlap by one coarse cell, take 10 iterations a turn,
+    and the values passed move halfway each turn. No nesting when the box
+    would be over 60 % of the region (a tight enclosure), or a box side
+    within two coarse cells of the region's side (that side is the
+    region's own). Off gives the single grid. The open question at 0.5 mm
+    (above) is why I'd look at this one first.
+24. **Exchange every 25 air iterations, moving 70 % of the way** (was
+    50 and 50 %). How many exchanges a run needs is set by the coupling's
+    damping, hardly by the air's iterations between them: every 100 took
+    the same 27 exchanges as every 50, for twice the time. On the test
+    board 25 and 70 % gave the same answer to 0.07 K in about two-thirds
+    of the time. The settling test's windows are now at least 250 air
+    iterations each, so shorter exchanges don't loosen it. This applies to
+    the single grid too (3.6 → 3.3 minutes at 2 mm).
+
 ## What to do next (my recommendation)
 
 1. Validate against something measured: Meinders' heated cubes (forced,
    turbulent) and a natural-convection board with thermocouples.
 2. Decide 1 and 2 above with those results (the default grid; LVEL's
    limit).
-3. Speed: local refinement, so a fine grid near the parts does not run
-   across the whole region (the biggest win left, and Icepak's main
-   advantage); then keeping the axis permutation out of the iteration
-   (about 12 % of each iteration).
+3. Speed:
+   * the board model's solve is now about 45 % of a default run (2 s per
+     exchange). Main has solver speed-ups this branch doesn't have yet
+     (factorising once, starting from an estimated rise). Merging main
+     into `feature/cfd` would bring them in. That's your call: it touches
+     `fem.py` on both sides;
+   * more levels of nesting (a finer box round each hot part), toward
+     Icepak's multi-level grids;
+   * keeping the axis permutation out of the iteration (about 12 % of
+     each).
 4. Exchange the board's edges (decision 22).
 5. STEP chassis with solved air (decision 11).
 6. Try a frozen build.
@@ -334,4 +422,5 @@ All on `feature/cfd`, oldest first. None of them is merged into `main`.
 | 1c4941d | Generated and STEP heatsinks as conducting solids with their own field (your plan) |
 | 44d9860 | Roadmap, Help and assumptions brought up to date |
 | 3c17fe6 | This report |
-| (latest) | Grid question fixed (air under shading parts left to the board model); runs stop once the board settles; reruns start from the last air; this report brought up to date |
+| 23339e9 | Grid question fixed (air under shading parts left to the board model); runs stop once the board settles; reruns start from the last air; report updated |
+| (latest) | Nested grids (local refinement, step 4); exchanges every 25 iterations at 70 %; report, Help and developer guide updated |
