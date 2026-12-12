@@ -92,6 +92,7 @@ from fyta.thermal.fem import (
     SheetLayer,
     SinkNode,
     ThermalModel,
+    start_structure,
 )
 from fyta.thermal.mesh import MODE_COVERAGE, build_mesh, each_layer, quality_area
 
@@ -1040,14 +1041,39 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 bodies: Mapping[str, BodyShape] | None = None,
                 detail: Callable[[str], None] | None = None,
                 chassis_c: float | None = None,
-                check: Callable[[], None] | None = None
-                ) -> tuple[ThermalModel, BuildInfo]:
+                check: Callable[[], None] | None = None,
+                solve_next: bool = False) -> tuple[ThermalModel, BuildInfo]:
     """*progress* hears each stage; *detail*, when given, the lines under
     a stage (the model's size), which otherwise go to *progress*.
     *chassis_c*: the temperature of a chassis contact that gives none
     (None: the ambient; a box's wall when the board is in one).
     *check* is called between the build's steps (and between parts); it
-    raises to stop the build, so Stop needn't wait for the whole model."""
+    raises to stop the build, so Stop needn't wait for the whole model.
+    *solve_next*: the model is solved next as it comes back, so the solve's
+    own preparation starts here (:meth:`ThermalModel.prepare`).
+
+    A coverage mesh's copper shares are worked out while the parts are
+    placed (neither needs the other): they are waited for at the end."""
+    made: list = []
+    try:
+        return _build_model(board, shapes, parts, settings, ply_materials, progress, edits,
+                            bodies, detail, chassis_c, check, solve_next, made)
+    except BaseException:
+        for mesh in made:               # shares still being worked out: not wanted
+            mesh.abandon()
+        raise
+
+
+def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
+                 parts: list[ResolvedPart], settings: ThermalSettings,
+                 ply_materials: Mapping[str, str] | None,
+                 progress: Callable[[str], None] | None,
+                 edits: ModelEdits | None,
+                 bodies: Mapping[str, BodyShape] | None,
+                 detail: Callable[[str], None] | None,
+                 chassis_c: float | None,
+                 check: Callable[[], None] | None,
+                 solve_next: bool, made: list) -> tuple[ThermalModel, BuildInfo]:
     def stop_point() -> None:
         if check is not None:
             check()
@@ -1134,10 +1160,11 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                           simplify_mm=settings.mesh_simplify_mm, keep=keep,
                           refine=near, refine_area_mm2=near_area,
                           mode=settings.mesh_mode, area_scale=size_scale,
-                          timing=mesh_lap)
-        if REUSE_MESH:
-            with _REUSE_LOCK:
-                _REUSE["mesh"] = (key, mesh)
+                          timing=mesh_lap, defer_shares=True)
+        made.append(mesh)
+    # The board's own conduction pattern needs the triangles and the stack
+    # only: found on a thread while the parts are placed.
+    start_structure(mesh, n_l, stack.inner_sheets)
     mi = mesh.info
     say_detail(f"Mesh ({mi['mode']}): {mi['nodes']} nodes, {mi['triangles']} triangles, "
                f"{n_l * mi['nodes']} board unknowns, in {time.perf_counter() - t_mesh:.1f} s")
@@ -1365,6 +1392,14 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         + (f", {len(sinks)} heatsink(s)" if sinks else "")
         + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
         + ".")
+    if solve_next:
+        model.prepare()
+    if made:
+        mesh.finish()                   # the copper shares, worked out meanwhile
+        made.clear()
+        if REUSE_MESH:
+            with _REUSE_LOCK:
+                _REUSE["mesh"] = (key, mesh)
     return model, info
 
 

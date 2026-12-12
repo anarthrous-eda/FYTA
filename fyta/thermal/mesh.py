@@ -48,6 +48,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import shapely
@@ -122,6 +123,24 @@ class ThermalMesh:
 
     #: Per-triangle arrays worked out once (the mesh does not change).
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
+    #: ``(finish, abandon)`` while the copper shares are still being worked
+    #: out (``build_mesh(defer_shares=True)``); None once they are in.
+    _pending: Any = field(default=None, repr=False, compare=False)
+
+    def finish(self) -> None:
+        """Wait for the copper shares still being worked out and put them
+        in (:attr:`copper`, the copper fractions in :attr:`info`); nothing
+        to do on a mesh that has them. What the work raised is raised here."""
+        job, self._pending = self._pending, None
+        if job is not None:
+            job[0]()
+
+    def abandon(self) -> None:
+        """Stop waiting for shares still being worked out (a build stopped):
+        the mesh is then of no use."""
+        job, self._pending = self._pending, None
+        if job is not None:
+            job[1]()
 
     @property
     def tri_area(self) -> np.ndarray:
@@ -268,14 +287,19 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                refine: BaseGeometry | None = None,
                refine_area_mm2: float | None = None,
                mode: str = MODE_AUTO, area_scale: float = 1.0,
-               timing: Callable[[str], None] | None = None) -> ThermalMesh:
+               timing: Callable[[str], None] | None = None,
+               defer_shares: bool = False) -> ThermalMesh:
     """Mesh *outline* conforming to each layer's copper, or by coverage on a
     dense board (see module doc). *keep*: edges a coverage mesh follows too.
     *refine*: where the triangles are no larger than *refine_area_mm2*
     (seeded on a lattice; :func:`_seeds`), for the steep gradients near the
     heat. *area_scale*: the automatic largest triangle is this many times
     its usual area (the mesh quality; a *max_area_mm2* given is used as it
-    is). *timing* hears how long each step took."""
+    is). *timing* hears how long each step took. *defer_shares*: a coverage
+    mesh comes back as soon as it is triangulated, its copper shares still
+    being worked out (on the worker processes, or on threads): the caller
+    goes on with what needs only the triangles and calls
+    :meth:`ThermalMesh.finish` before anything reads the shares."""
     clock = _Clock(timing)
     if outline is None or outline.is_empty or outline.area <= 0:
         raise ValueError("the board outline is empty")
@@ -338,34 +362,73 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     assert xy is not None and tris is not None and extra_idx is not None
     mesh = ThermalMesh(xy=xy, tris=tris, copper=np.zeros((len(copper), len(tris))),
                        layer_ids=list(layer_ids), points=extra_idx)
+    min_edge = _min_edge(xy, tris)
+    mesh.info = {"nodes": len(xy), "triangles": len(tris), "max_area_mm2": area,
+                 "simplify_mm": simplify_mm, "min_edge_mm": min_edge,
+                 "mode": MODE_CONFORMING if conform else MODE_COVERAGE,
+                 "copper_vertices": n_vertices, "why": why}
+
+    def fractions() -> None:
+        mesh.info["copper_fraction"] = [float((mesh.copper[i] * mesh.tri_area).sum()
+                                              / max(mesh.tri_area.sum(), 1e-30))
+                                        for i in range(len(copper))]
+
+    log.info("Thermal mesh (%s): %d nodes, %d triangles (max area %.3g mm^2, "
+             "smallest edge %.3g mm)", mesh.info["mode"], len(xy), len(tris), area, min_edge)
+    drop_handed_pool()                # a conforming mesh had no use for it
+    _CLEANED.clear()
     if conform:
         c = mesh.centroids
         for li, g in enumerate(copper):
             if not g.is_empty:
                 mesh.copper[li] = shapely.contains_xy(g, c[:, 0], c[:, 1]).astype(np.float64)
-    else:
-        corners = xy[tris]
-        a = mesh.tri_area
-        shares = _shares_in_processes(pool, xy, tris, a, copper) if pool is not None else None
-        if shares is None:
+        clock.lap("copper share of each triangle")
+        fractions()
+        return mesh
+    corners = xy[tris]
+    a = mesh.tri_area
+    state = {"abandoned": False}
+
+    def work() -> tuple[list | None, float]:
+        t0 = time.perf_counter()
+        shares = (_shares_in_processes(pool, xy, tris, a, copper, lambda: state["abandoned"])
+                  if pool is not None else None)
+        if shares is None and not state["abandoned"]:
             shares = each_layer(lambda g: None if g.is_empty else
                                 coverage(shapely.polygons(corners), a, g), copper)
+        return shares, time.perf_counter() - t0
+
+    def put(shares: list) -> None:
         for li, share in enumerate(shares):
             if share is not None:
                 mesh.copper[li] = share
-    clock.lap("copper share of each triangle")
-    min_edge = _min_edge(xy, tris)
-    mesh.info = {"nodes": len(xy), "triangles": len(tris), "max_area_mm2": area,
-                 "simplify_mm": simplify_mm, "min_edge_mm": min_edge,
-                 "mode": MODE_CONFORMING if conform else MODE_COVERAGE,
-                 "copper_vertices": n_vertices, "why": why,
-                 "copper_fraction": [float((mesh.copper[i] * mesh.tri_area).sum()
-                                           / max(mesh.tri_area.sum(), 1e-30))
-                                     for i in range(len(copper))]}
-    log.info("Thermal mesh (%s): %d nodes, %d triangles (max area %.3g mm^2, "
-             "smallest edge %.3g mm)", mesh.info["mode"], len(xy), len(tris), area, min_edge)
-    drop_handed_pool()                # a conforming mesh had no use for it
-    _CLEANED.clear()
+        fractions()
+
+    if not defer_shares:
+        put(work()[0] or [])
+        clock.lap("copper share of each triangle")
+        return mesh
+    from concurrent.futures import ThreadPoolExecutor
+    runner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fyta-shares")
+    job = runner.submit(work)
+    runner.shutdown(wait=False)
+
+    def finish() -> None:
+        shares, took = job.result()
+        if shares is None:
+            raise RuntimeError("the copper shares were abandoned")
+        put(shares)
+        msg = f"copper share of each triangle: {took:.1f} s (alongside the placing)"
+        log.debug("Thermal mesh: %s", msg)
+        if timing is not None:
+            timing(msg)
+
+    def abandon() -> None:
+        state["abandoned"] = True
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    mesh._pending = (finish, abandon)
     return mesh
 
 
@@ -507,9 +570,11 @@ def _share_task(xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
 
 
 def _shares_in_processes(pool, xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
-                         copper: list[BaseGeometry]) -> list | None:
+                         copper: list[BaseGeometry],
+                         abandoned: Callable[[], bool] | None = None) -> list | None:
     """Each layer's copper shares from *pool* (largest layers first), or None
-    when the pool fails (the caller then uses threads)."""
+    when the pool fails (the caller then uses threads) or was shut down
+    because the shares are no longer wanted (*abandoned* says so)."""
     try:
         order = sorted(range(len(copper)),
                        key=lambda i: -int(shapely.get_num_coordinates(copper[i])))
@@ -520,6 +585,8 @@ def _shares_in_processes(pool, xy: np.ndarray, tris: np.ndarray, tri_area: np.nd
             out[i] = fut.result()
         return out
     except Exception as e:  # noqa: BLE001 - any pool failure: threads
+        if abandoned is not None and abandoned():
+            return None
         log.warning("Thermal mesh: worker processes failed (%s: %s); using threads.",
                     type(e).__name__, e)
         return None

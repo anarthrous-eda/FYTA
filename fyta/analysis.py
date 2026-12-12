@@ -490,7 +490,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                                   progress=progress, edits=edits, bodies=bodies,
                                   detail=detail,
                                   chassis_c=box.t_wall_in_c if box is not None else None,
-                                  check=check)
+                                  check=check, solve_next=not settings.chassis)
     if box is not None:
         info.notes.append(box.describe())
     info.notes.extend(body_notes)
