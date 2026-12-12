@@ -584,9 +584,12 @@ class ThermalSettings:
                           else "laminar, ")
                        + "constant properties (Boussinesq), exchanged with the board model "
                        "until no surface moves by more than 0.05 K. It carries the board "
-                       "faces' and part bodies' convection; radiation, the board's edges and "
-                       "the heatsinks stay as above. A box's walls are held at the "
-                       "correlations' inner-wall temperature.")
+                       "faces', the part bodies' and the heatsinks' convection (a heatsink's "
+                       "fins resolved, the sink at one temperature); each node of the board's "
+                       "faces radiates to what it sees (view factors by rays through the grid; "
+                       "what it sees taken as black), the bodies and sinks to the face's "
+                       "surroundings; the board's edges keep their correlations. A box's "
+                       "walls are held at the correlations' inner-wall temperature.")
         if self.spread_power_w > 0:
             out.append(f"Spread power: {self.describe_spread()} (the low-power parts' heat "
                        "as one figure, on top of the parts' own power, put into the outer "

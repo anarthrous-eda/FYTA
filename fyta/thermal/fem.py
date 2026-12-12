@@ -177,6 +177,9 @@ class Face:
     #: solve; None: the correlations and the ambient.
     solved_h: np.ndarray | None = None
     solved_air_rise: np.ndarray | None = None
+    #: Solved air's radiation (fyta.cfd.radiation): each node's own
+    #: surroundings (deg C), what it sees by view factor; None: the face's.
+    solved_t_sur: np.ndarray | None = None
 
     def h_conv(self, t_surface_c: float, t_ambient_c: float,
                length_m: float | None = None) -> FaceCoefficient:
@@ -1162,6 +1165,9 @@ class ThermalModel:
                 air_in[name] = air[name].copy()
         face_h: dict[str, FaceCoefficient] = {}
         h_rad_mean: dict[str, float] = {}
+        #: Each face's surroundings as rises over the ambient (a scalar, or
+        #: per node with solved air's view factors).
+        rad_rise: dict[str, Any] = {}
         method = ""
         converged = False
         iterations = 0
@@ -1240,14 +1246,22 @@ class ThermalModel:
                 t_mean = float((t_face * area).sum() / tot) if tot > 0 else ambient_c
                 hc, h_n = face.h_nodes(t_mean, ambient_c, area)
                 face_h[name] = hc
-                hr = (radiation_h(face.emissivity, t_face, sur_of[name])
+                # Each node's surroundings: the face's, or what the node sees
+                # (solved air's view factors) when given and no box node.
+                if face.solved_t_sur is not None and box is None:
+                    t_sur_n = np.asarray(face.solved_t_sur, dtype=np.float64)
+                    rad_rise[name] = t_sur_n - ambient_c
+                else:
+                    t_sur_n = sur_of[name]
+                    rad_rise[name] = rise_of[name]
+                hr = (radiation_h(face.emissivity, t_face, t_sur_n)
                       if face.radiation else np.zeros(nn))
                 h_rad_mean[name] = float((hr * area).sum() / tot) if tot > 0 else 0.0
                 gc = np.broadcast_to(np.asarray(h_n, dtype=np.float64), (nn,)) * area * 1e-6
                 gr = hr * area * 1e-6
                 g_face[name] = (gc, gr)
                 np.add.at(diag, idx, gr)
-                np.add.at(extra, idx, gr * rise_of[name])
+                np.add.at(extra, idx, gr * rad_rise[name])
                 if name not in streamed:
                     np.add.at(diag, idx, gc)
                     if face.solved_air_rise is not None:
@@ -1452,7 +1466,8 @@ class ThermalModel:
             r = rise[self.uid(layer, np.arange(nn))]
             gc, gr = g_face[name]
             routes[f"{name} convection"] = float((gc * (r - air[name])).sum())
-            routes[f"{name} radiation"] = float((gr * (r - rise_of[name])).sum())
+            rr = rad_rise.get(name, rise_of[name]) if box is None else rise_of[name]
+            routes[f"{name} radiation"] = float((gr * (r - rr)).sum())
         if edge_u is not None:
             r = rise[edge_u]
             routes["board edge convection"] = float((g_edge[0] * (r - edge_air)).sum())

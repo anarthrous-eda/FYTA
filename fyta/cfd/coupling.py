@@ -17,9 +17,10 @@ to an air solver):
    ``solved_air_rise``; a body's ``solved_g``), and solves again.
 5. Until no surface moves by more than the tolerance.
 
-The board model keeps its radiation (to the surroundings), its edges'
-correlations and its heatsinks' conductances; the air solve carries the
-convection of the board's two faces and the parts' bodies.
+The air solve carries the convection of the board's two faces, the parts'
+bodies and the heatsinks (fins resolved); each node of the board's faces
+radiates to what it sees through the grid (:mod:`fyta.cfd.radiation`); the
+board's edges keep their correlations.
 
 The grid is the air region's (:mod:`fyta.cfd.region`), built round the
 board and the bodies by :mod:`fyta.cfd.mesh`. Its walls are held at the
@@ -342,6 +343,18 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     pb = owner[tuple(patches.solid.T)] == board_k
     top_p = pb & (patches.axis == 2) & patches.up
     bot_p = pb & (patches.axis == 2) & ~patches.up
+    # Radiation by view factor (fyta.cfd.radiation): from each board patch,
+    # what it sees; the sides as walls (their temperature) or open (the
+    # room's surroundings).
+    rad = bool(getattr(settings, "radiation", True))
+    t_open = ambient_c if t_surround_c is None else float(t_surround_c)
+    t_wall = ambient_c if wall_c is None else float(wall_c)
+    side_c = [t_wall if region.face(sd) == WALL else t_open for sd in _FV_ORDER]
+    rad_starts = {}
+    for name, sel, up in (("top", top_p, True), ("bottom", bot_p, False)):
+        sc = patches.solid[sel]
+        z = (grid.zf[sc[:, 2] + 1] + 1e-6) if up else (grid.zf[sc[:, 2]] - 1e-6)
+        rad_starts[name] = (sc, np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z]), up)
     air_res = None
     history: list[float] = []
     air_its = 0
@@ -418,6 +431,19 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             face.solved_h = blend(face.solved_h, h_col[ci, cj])
             face.solved_air_rise = blend(face.solved_air_rise, a_col[ci, cj] - ambient_c)
             assert len(face.solved_h) == nn
+        if rad:
+            from fyta.cfd import radiation
+            t_cells = np.where(owner >= 0, case.tfix, np.nan)
+            for name, face in (("top", model.top), ("bottom", model.bottom)):
+                sc, starts, up = rad_starts[name]
+                if not len(sc):
+                    continue
+                seen = radiation.surroundings(grid, t_cells, starts, up, side_c)
+                col = np.full(grid.shape[:2], np.nan)
+                col[sc[:, 0], sc[:, 1]] = seen
+                per_node = col[ci, cj]
+                fallback = t_open if face.t_surround_c is None else float(face.t_surround_c)
+                face.solved_t_sur = np.where(np.isfinite(per_node), per_node, fallback)
         so = owner[tuple(patches.solid.T)]
         for k, des in body_of.items():
             b = fem_bodies.get(des)

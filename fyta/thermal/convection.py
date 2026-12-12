@@ -190,9 +190,10 @@ def forced_h_local(air_speed_m_s: float, x_mm, t_surface_c: float, t_ambient_c: 
     return nu * a.k / x
 
 
-def radiation_h(emissivity: float, t_surface_c, t_surround_c: float):
+def radiation_h(emissivity: float, t_surface_c, t_surround_c):
     """Linearised radiation coefficient (Incropera eq. 1.9), W/(m^2 K).
-    Works on scalars and numpy arrays of surface temperature."""
+    Works on scalars and numpy arrays of surface and surroundings
+    temperature (each node its own, with solved air's view factors)."""
     ts = t_surface_c + KELVIN
     tr = t_surround_c + KELVIN
     return emissivity * SIGMA_SB * (ts + tr) * (ts * ts + tr * tr)
