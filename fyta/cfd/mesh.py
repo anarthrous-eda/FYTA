@@ -1,0 +1,193 @@
+"""The solved air's grid: a Cartesian grid over the air region, its lines on
+every face of every solid in it, graded so cells are small at the solids
+and grow away from them.
+
+This is how the electronics cooling tools grid a board (a structured
+Cartesian grid, solids as blocked cells): it needs no meshing skill from
+the user and never fails on awkward geometry. Its weakness is that a fine
+line needed at one solid runs the whole way across the region; the cell
+count reports what that costs.
+
+Along each axis (:func:`axis_faces`):
+
+1. **Key lines**: the region's two ends and both faces of every solid,
+   merged when closer than ``snap_mm`` (so a part sitting on the board
+   shares its face line).
+2. **Each interval between key lines** is filled from both ends: cells of
+   ``fine_mm`` at a key line growing by at most ``growth`` per cell up to
+   ``max_mm``, with at least ``min_cells`` in an interval of air between
+   two solids (the gap under a part, between fins) and one in any other;
+   then scaled to fit the interval exactly.
+
+Cells are then marked (:func:`build`): air (-1), or the index of the solid
+whose box holds the cell's centre (the last listed wins where solids overlap).
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+#: Defaults (mm and ratios). Assumed for a first grid, to be settled by the
+#: grid-sensitivity checks of phase 2.
+FINE_MM = 0.5
+MAX_MM = 5.0
+GROWTH = 1.2
+MIN_CELLS_GAP = 3
+SNAP_MM = 0.01
+
+
+@dataclass(frozen=True)
+class Solid:
+    """A box-shaped solid in the region (mm, board frame), e.g. the board,
+    a part's body, a heatsink's base."""
+    name: str
+    lo: tuple[float, float, float]
+    hi: tuple[float, float, float]
+    kind: str = "solid"
+
+
+@dataclass
+class Grid3D:
+    xf: np.ndarray
+    yf: np.ndarray
+    zf: np.ndarray
+    #: (nx, ny, nz) int: -1 air, else the index into :attr:`solids`.
+    owner: np.ndarray
+    solids: list[Solid]
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        return (len(self.xf) - 1, len(self.yf) - 1, len(self.zf) - 1)
+
+    @property
+    def n_cells(self) -> int:
+        nx, ny, nz = self.shape
+        return nx * ny * nz
+
+    @property
+    def n_air(self) -> int:
+        return int((self.owner < 0).sum())
+
+    def quality(self) -> dict[str, float]:
+        """The largest neighbour-to-neighbour size ratio along any axis,
+        the largest cell aspect ratio, and the smallest and largest cell."""
+        sizes = [np.diff(f) for f in (self.xf, self.yf, self.zf)]
+        growth = max(float(np.max(np.maximum(s[1:] / s[:-1], s[:-1] / s[1:])))
+                     if len(s) > 1 else 1.0 for s in sizes)
+        # The worst aspect ratio of a cell is set by the axes' extremes.
+        aspect = 1.0
+        for a in range(3):
+            for b in range(3):
+                if a != b:
+                    aspect = max(aspect, float(sizes[a].max() / sizes[b].min()))
+        return {"growth": growth, "aspect": aspect,
+                "min_mm": float(min(s.min() for s in sizes)),
+                "max_mm": float(max(s.max() for s in sizes))}
+
+
+def _merge(coords: Sequence[float], snap: float) -> list[float]:
+    out: list[float] = []
+    for c in sorted(coords):
+        if not out or c - out[-1] > snap:
+            out.append(c)
+    return out
+
+
+def _fill(length: float, h_lo: float, h_hi: float, h_max: float, growth: float,
+          min_cells: int) -> np.ndarray:
+    """Cell sizes filling *length*: about *h_lo* at the low end and *h_hi*
+    at the high end, growing by about *growth* per cell to *h_max* towards
+    the middle; at least *min_cells*.
+
+    Cells growing geometrically by r have a size that grows linearly with
+    the distance d from where they start, h = h0 + (r - 1) d. So the wanted
+    size is ``h(x) = min(h_max, h_lo + (r-1) x, h_hi + (r-1) (L - x))`` and
+    the faces are put at equal steps of the integral of ``1 / h``, which
+    keeps the grading smooth through the middle too."""
+    if length <= 0:
+        return np.zeros(0)
+    h_lo, h_hi = min(h_lo, h_max), min(h_hi, h_max)
+    g = max(growth - 1.0, 1e-6)
+    x = np.linspace(0.0, length, 4097)
+    h = np.minimum(np.minimum(h_lo + g * x, h_hi + g * (length - x)), h_max)
+    inv = 1.0 / h
+    cum = np.concatenate([[0.0], np.cumsum(0.5 * (inv[1:] + inv[:-1]) * np.diff(x))])
+    n = max(math.ceil(cum[-1] - 1e-6), min_cells, 1)
+    faces = np.interp(np.linspace(0.0, cum[-1], n + 1), cum, x)
+    faces[0], faces[-1] = 0.0, length
+    return np.diff(faces)
+
+
+def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *,
+               fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
+               min_cells_gap: int = MIN_CELLS_GAP, snap_mm: float | None = None,
+               fine_at_ends: bool = False) -> np.ndarray:
+    """The grid's faces along one axis from *lo* to *hi*, with lines at both
+    ends of every ``(a, b)`` in *intervals* (the solids' extents on this
+    axis) that lies in the region. The region's own ends are fine only with
+    *fine_at_ends* (an enclosure's walls); open faces start coarse.
+
+    Key lines closer than *snap_mm* (default half of *fine_mm*) are merged:
+    two parts' edges 0.01 mm apart would otherwise make a sliver of a cell
+    with huge neighbours. A solid's face moves by at most that much (the
+    grid's least cell size in effect, as the commercial Cartesian tools'
+    minimum cell size)."""
+    snap = SNAP_MM if snap_mm is None and fine_mm <= 0 else (
+        0.5 * fine_mm if snap_mm is None else snap_mm)
+    keys = [lo, hi]
+    for a, b in intervals:
+        keys += [min(max(a, lo), hi), min(max(b, lo), hi)]
+    keys = _merge(keys, snap)
+    keys[0], keys[-1] = lo, hi
+    solid_at = [False] * (len(keys) - 1)
+    for k in range(len(keys) - 1):
+        m = 0.5 * (keys[k] + keys[k + 1])
+        solid_at[k] = any(a <= m <= b for a, b in intervals)
+    faces = [keys[0]]
+    for k in range(len(keys) - 1):
+        a, b = keys[k], keys[k + 1]
+        end_lo = k > 0 or fine_at_ends
+        end_hi = k < len(keys) - 2 or fine_at_ends
+        h_lo = fine_mm if end_lo else max_mm
+        h_hi = fine_mm if end_hi else max_mm
+        # Air between two solids (or a solid and a wall) needs cells across
+        # it; a solid itself needs only to block (one cell will do).
+        n_min = min_cells_gap if (not solid_at[k] and end_lo and end_hi) else 1
+        # ... but no cell smaller than the merging distance.
+        n_min = max(1, min(n_min, int((b - a) / max(snap, 1e-12))))
+        sizes = _fill(b - a, h_lo, h_hi, max_mm, growth, n_min)
+        faces += list(a + np.cumsum(sizes))
+    out = np.asarray(faces, float)
+    out[-1] = hi
+    return out
+
+
+def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
+          fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
+          min_cells_gap: int = MIN_CELLS_GAP, walls: Sequence[bool] = (False,) * 6) -> Grid3D:
+    """The grid over the region *lo* - *hi* (mm) round *solids*. *walls*:
+    which of the region's faces (left, right, front, back, above, below) are
+    walls, graded fine like a solid's face."""
+    sol = [s for s in solids
+           if all(s.hi[a] > lo[a] and s.lo[a] < hi[a] for a in range(3))]
+    fine_lo = (walls[0], walls[2], walls[5])
+    fine_hi = (walls[1], walls[3], walls[4])
+    axes = []
+    for a in range(3):
+        f = axis_faces(lo[a], hi[a], [(s.lo[a], s.hi[a]) for s in sol], fine_mm=fine_mm,
+                       max_mm=max_mm, growth=growth, min_cells_gap=min_cells_gap,
+                       fine_at_ends=fine_lo[a] or fine_hi[a])
+        axes.append(f)
+    xf, yf, zf = axes
+    xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in axes)
+    owner = np.full((len(xc), len(yc), len(zc)), -1, np.int32)
+    for k, s in enumerate(sol):
+        ix = np.flatnonzero((xc > s.lo[0]) & (xc < s.hi[0]))
+        iy = np.flatnonzero((yc > s.lo[1]) & (yc < s.hi[1]))
+        iz = np.flatnonzero((zc > s.lo[2]) & (zc < s.hi[2]))
+        if len(ix) and len(iy) and len(iz):
+            owner[np.ix_(ix, iy, iz)] = k
+    return Grid3D(xf, yf, zf, owner, list(sol))

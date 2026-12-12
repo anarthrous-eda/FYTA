@@ -125,6 +125,11 @@ class ThermalSettings:
     #: floor, for a board lying flat): its standoffs' height. 0: not given.
     #: It moves no temperature; the Checklist judges the box's fit with it.
     box_standoff_mm: float = 0.0
+    #: The air region round the board (:class:`fyta.cfd.region.AirRegion` as
+    #: a dict: its six clearances and face conditions; empty: not set, so
+    #: the box's own size places it). With it set, the box's size and the
+    #: standoff above follow it (:func:`fyta.cfd.region.sync_box`).
+    air_region: dict = field(default_factory=dict)
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
@@ -279,6 +284,8 @@ class ThermalSettings:
         out.contacts = [dict(c) for c in out.contacts if isinstance(c, dict)]
         if not isinstance(out.chassis, dict):
             out.chassis = {}
+        if not isinstance(out.air_region, dict):
+            out.air_region = {}
         if out.orientation not in ORIENTATIONS:
             out.orientation = "horizontal"
         if out.h_mode not in H_MODES:

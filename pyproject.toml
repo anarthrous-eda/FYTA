@@ -38,6 +38,8 @@ dependencies = [
     # Fast direct sparse solver (MKL PARDISO), as FYPA. Optional at run time:
     # fyta.thermal.solve falls back to scipy when it is absent.
     "pypardiso==0.4.7",
+    # --- Solved air (fyta/cfd): compiled loops for the finite-volume air solve ---
+    "numba==0.68.1",
     # --- Design report PDF (Reports > Generate Report..., and `FYTA report`) ---
     "reportlab==4.4.4",
     # --- Excel workbooks for Import Part Data (fyta/importers/tables.py) ---
@@ -131,4 +133,5 @@ exclude = [
     "fyta/viewer/fypa_copies/**",
     "fyta/viewer/recent_panel.py",   # adapted FYPA copy (short Qt enum names)
     "tests/**",
+    "studies/**",   # one-off study scripts (docs/cfd-engine-study.md)
 ]
