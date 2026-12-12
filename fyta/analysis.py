@@ -34,7 +34,7 @@ import numpy as np
 from fyta import display_units as du
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.settings import ThermalSettings
-from fyta.thermal.build import BuildInfo, ModelEdits, build_model
+from fyta.thermal.build import BuildInfo, ModelEdits, board_outline, build_model
 from fyta.thermal.fem import BOARD_PATH_EP, ThermalModel, ThermalResult
 
 log = logging.getLogger(__name__)
@@ -162,6 +162,9 @@ class Analysis:
     #: The 3D model around the board (:class:`fyta.chassis.run.ChassisRun`),
     #: or None.
     chassis: Any = None
+    #: The solved air (:class:`fyta.cfd.coupling.AirSolution`), or None
+    #: with the correlations.
+    air: Any = None
 
     @property
     def room_c(self) -> float:
@@ -479,7 +482,24 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             detail(f"iteration {k}, largest change {change:.3g} K (stops below {tol:g} K)")
         check()
 
-    if chassis_run is not None and chassis_run.solids is not None:
+    air = None
+    if settings.air_model == "solved" and chassis_run is None:
+        # Solved air: the air round the board solved and exchanged with the
+        # board model (fyta.cfd.coupling); in a box, its walls at the
+        # correlations' inner-wall temperature for now.
+        from fyta.cfd.coupling import solve_coupled
+        if progress is not None:
+            progress("Solving the air round the board…")
+        outline = board_outline(board)
+        result, air = solve_coupled(
+            model, settings, board, outline, bodies, ambient_c=solve_settings.ambient_c,
+            t_surround_c=solve_settings.t_surround_c,
+            wall_c=box.t_wall_in_c if box is not None else None, tol_k=tol,
+            on_step=lambda k, ch: detail(f"exchange {k} with the air, largest change "
+                                         f"{ch:.3g} K") if detail is not None else None,
+            detail=detail, check=check)
+        info.notes.append(air.describe())
+    elif chassis_run is not None and chassis_run.solids is not None:
         from fyta.chassis.run import solve as solve_with_chassis
         result = solve_with_chassis(chassis_run, model, settings, solve_settings, board,
                                     tol_k=tol, on_step=on_step, detail=detail)
@@ -500,7 +520,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                    part_rows=_part_rows(parts, result, model, settings.ambient_c),
                    layer_rows=_layer_rows(model, result),
                    elapsed_s=time.perf_counter() - t0, bodies=bodies,
-                   sink_rows=_sink_rows(parts, result), box=box, chassis=chassis_run)
+                   sink_rows=_sink_rows(parts, result), box=box, chassis=chassis_run,
+                   air=air)
     timer.finish(f"{result.info['unknowns']} unknowns, {model.mesh.n_tris} triangles "
                  f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
     out.stage_times = timer.times

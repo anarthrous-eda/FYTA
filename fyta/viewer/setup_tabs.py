@@ -1406,6 +1406,32 @@ class ConditionsTab(QWidget):
         f.addRow("Work it out", row)
         lay.addWidget(g)
 
+        g = QGroupBox("Air model")
+        f = QFormLayout(g)
+        self.air_model = combo([("Correlations (fast)", "correlations"),
+                                ("Solved air (CFD)", "solved")],
+                               "Correlations: textbook formulas for each face and part (seconds). "
+                               "Solved air: the air round the board solved on a 3D grid over "
+                               "the air region (Surroundings), exchanged with the board model "
+                               "(minutes; still natural convection only: forced air, fans and "
+                               "radiation between surfaces come later)")
+        f.addRow("Air", self.air_model)
+        self.air_fine = spin(0.1, 20, 0.25, 2, du.LENGTH, "Solved air: the grid's smallest "
+                             "cells, at the board's and the parts' faces. Halving it makes "
+                             "up to eight times the cells")
+        self.air_max = spin(0.5, 100, 1, 1, du.LENGTH_BIG, "Solved air: the grid's largest "
+                            "cells, far from the board")
+        f.addRow("Smallest cell", self.air_fine)
+        f.addRow("Largest cell", self.air_max)
+        self.air_turb = combo([("Laminar", "laminar"), ("LVEL (turbulent)", "lvel")],
+                              "Solved air: laminar suits still air and most forced air over a "
+                              "board (a 100 mm board at 1 - 2 m/s is laminar). LVEL, the "
+                              "electronics tools' algebraic turbulence model, for fast or "
+                              "cluttered flow; it overpredicts a long smooth channel's heat "
+                              "transfer (by about 45 % in FYTA's check)")
+        f.addRow("Turbulence", self.air_turb)
+        lay.addWidget(g)
+
         g = QGroupBox("Convection")
         f = QFormLayout(g)
         self.h_mode = combo([("Natural (still air)", "natural"), ("Forced (moving air)",
@@ -1754,6 +1780,10 @@ class ConditionsTab(QWidget):
             wdg.setValue(v)
         self._fill_contacts(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
+        self.air_model.setCurrentIndex(max(self.air_model.findData(s.air_model), 0))
+        self.air_fine.setValue(s.air_fine_mm)
+        self.air_max.setValue(s.air_max_mm)
+        self.air_turb.setCurrentIndex(max(self.air_turb.findData(s.air_turbulence), 0))
         self.h_mode.setCurrentIndex(max(self.h_mode.findData(s.h_mode), 0))
         self.air_speed.setValue(s.air_speed_m_s)
         self.h_top.setValue(s.h_top)
@@ -1785,6 +1815,10 @@ class ConditionsTab(QWidget):
                           "they are) to record the conditions in the project file.")
 
     def _enable(self) -> None:
+        solved = self.air_model.currentData() == "solved"
+        self.air_fine.setEnabled(solved)
+        self.air_max.setEnabled(solved)
+        self.air_turb.setEnabled(solved)
         mode = self.h_mode.currentData()
         forced = mode == "forced"
         volume = self.air_input.currentData() in ("volume", "fan")
@@ -1891,6 +1925,10 @@ class ConditionsTab(QWidget):
         s.box_emissivity, s.box_vent_m3_h = self.box_eps.value(), self.box_vent.value()
         s.box_standoff_mm = self.box_standoff.value()
         s.orientation = str(self.orientation.currentData())
+        s.air_model = str(self.air_model.currentData() or "correlations")
+        s.air_fine_mm = self.air_fine.value()
+        s.air_max_mm = max(self.air_max.value(), s.air_fine_mm)
+        s.air_turbulence = str(self.air_turb.currentData() or "laminar")
         s.h_mode = str(self.h_mode.currentData())
         s.air_speed_m_s = self.air_speed.value()
         s.h_top = self.h_top.value()

@@ -75,11 +75,12 @@ class Fluid:
     cp: float                   # J/(kg K)
     k: float                    # W/(m K)
     beta: float = 0.0           # 1/K
-    g: tuple[float, float] = (0.0, 0.0)   # m/s^2
+    #: Gravity, m/s^2: two components for the 2D solver, three for fv3d.
+    g: tuple[float, ...] = (0.0, 0.0)
     t_ref: float = 0.0          # C: where the buoyancy force is zero
 
     @classmethod
-    def air(cls, t_c: float = 25.0, g: tuple[float, float] = (0.0, -9.80665),
+    def air(cls, t_c: float = 25.0, g: tuple[float, ...] = (0.0, -9.80665),
             p_ratio: float = 1.0) -> Fluid:
         """FYTA's air (Incropera Table A.4) at *t_c*, as the correlations use."""
         from fyta.thermal.convection import KELVIN, air_at

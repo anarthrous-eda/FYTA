@@ -172,6 +172,11 @@ class Face:
     #: the part bodies on it (already times each one's absorptivity).
     sun_w_m2: float = 0.0
     body_sun_w_m2: float = 0.0
+    #: Solved air (fyta.cfd.coupling): each node's convection coefficient
+    #: (W/m^2K) and its local air's rise over the ambient (K), from the air
+    #: solve; None: the correlations and the ambient.
+    solved_h: np.ndarray | None = None
+    solved_air_rise: np.ndarray | None = None
 
     def h_conv(self, t_surface_c: float, t_ambient_c: float,
                length_m: float | None = None) -> FaceCoefficient:
@@ -185,9 +190,15 @@ class Face:
 
     def h_nodes(self, t_mean_c: float, t_ambient_c: float, area: np.ndarray
                 ) -> tuple[FaceCoefficient, np.ndarray | float]:
-        """``(the face's coefficient, per node or one value)``: the local
-        coefficient along the flow when the face has one, else the face's
-        mean."""
+        """``(the face's coefficient, per node or one value)``: the solved
+        air's when given, the local coefficient along the flow when the face
+        has one, else the face's mean."""
+        if self.solved_h is not None:
+            h = np.asarray(self.solved_h, dtype=np.float64)
+            tot = float(area.sum())
+            mean = float((h * area).sum() / tot) if tot > 0 else float(h.mean())
+            return (FaceCoefficient(mean, float("nan"), float("nan"), self.length_m,
+                                    "solved air (area mean)", False), h)
         if self.h_mode == H_FORCED and (self.local_x_mm is not None
                                         or self.h_factor is not None):
             if self.local_x_mm is not None:
@@ -460,6 +471,11 @@ class PartBody:
     air_node: int = -1
     air_nodes: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     air_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    #: Solved air (fyta.cfd.coupling): the body's convection conductance to
+    #: its local air (W/K) and that air's rise over the ambient (K); None:
+    #: the correlations and the air at its node.
+    solved_g: float | None = None
+    solved_air_rise: float | None = None
 
 
 @dataclass
@@ -1133,6 +1149,11 @@ class ThermalModel:
         air = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
         air_in = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
         streamed = {name for name, face, _l, _a in faces if face.stream is not None}
+        # Solved air: each node's local air as the air solve left it (held).
+        for name, face, _l, _a in faces:
+            if face.solved_air_rise is not None and face.stream is None:
+                air[name] = np.asarray(face.solved_air_rise, dtype=np.float64).copy()
+                air_in[name] = air[name].copy()
         face_h: dict[str, FaceCoefficient] = {}
         h_rad_mean: dict[str, float] = {}
         method = ""
@@ -1223,6 +1244,8 @@ class ThermalModel:
                 np.add.at(extra, idx, gr * rise_of[name])
                 if name not in streamed:
                     np.add.at(diag, idx, gc)
+                    if face.solved_air_rise is not None:
+                        np.add.at(extra, idx, gc * air[name])
                 if box is not None:
                     np.add.at(g_rad_acc, idx, gr)
                     if name not in streamed:
@@ -1242,13 +1265,22 @@ class ThermalModel:
                 fn = face_of.get(b.layer, "top")
                 g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c + ar,
                                                sur_of[fn])
+                if b.solved_g is not None:
+                    # Solved air: its conductance and its own local air.
+                    g_conv = float(b.solved_g)
+                    if b.solved_air_rise is not None:
+                        ar = float(b.solved_air_rise)
                 body_g[u] = (g_conv, g_rad, ar)
                 diag[u] += g_rad
                 extra[u] += g_rad * rise_of[fn]
-                if fn in streamed and b.air_node >= 0:
+                if fn in streamed and b.air_node >= 0 and b.solved_g is None:
                     on_air.extend(_spread(fn, b, u, g_conv))
                 else:
                     diag[u] += g_conv
+                    # To its local air: solved air's, or a held face's
+                    # (no stream: 0, the ambient, as before).
+                    if fn not in streamed or b.solved_g is not None:
+                        extra[u] += g_conv * ar
                     if box is not None:
                         g_air_acc[u] += g_conv
                 if box is not None:

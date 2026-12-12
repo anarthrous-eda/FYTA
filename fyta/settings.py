@@ -16,6 +16,8 @@ from fyta.thermal import materials as mt
 ORIENTATIONS = ("horizontal", "vertical")
 H_MODES = ("natural", "forced", "fixed")
 AIR_INPUTS = ("speed", "volume", "fan")
+#: The air model (``ThermalSettings.air_model``).
+AIR_MODELS = ("correlations", "solved")
 #: Where the spread power goes: evenly over the whole board, or over the
 #: bodies of the parts with no power of their own (by their area).
 SPREAD_BOARD = "board"
@@ -130,6 +132,18 @@ class ThermalSettings:
     #: the box's own size places it). With it set, the box's size and the
     #: standoff above follow it (:func:`fyta.cfd.region.sync_box`).
     air_region: dict = field(default_factory=dict)
+    #: The air model: "correlations" (the published formulas, fast) or
+    #: "solved" (the air round the board solved, fyta.cfd.coupling).
+    air_model: str = "correlations"
+    #: Solved air's grid: its smallest cell (at the solids' faces) and its
+    #: largest (mm).
+    air_fine_mm: float = 2.0
+    air_max_mm: float = 8.0
+    #: Solved air's turbulence: "laminar" or "lvel" (fyta.cfd.turbulence).
+    air_turbulence: str = "laminar"
+    #: Solved air: the most air iterations a run takes (they share out
+    #: between the exchanges with the board model).
+    air_max_iterations: int = 3000
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
@@ -286,6 +300,16 @@ class ThermalSettings:
             out.chassis = {}
         if not isinstance(out.air_region, dict):
             out.air_region = {}
+        if out.air_model not in AIR_MODELS:
+            out.air_model = "correlations"
+        if out.air_turbulence not in ("laminar", "lvel"):
+            out.air_turbulence = "laminar"
+        if not 50 <= out.air_max_iterations <= 100000:
+            out.air_max_iterations = 3000
+        if not 0.05 <= out.air_fine_mm <= 50:
+            out.air_fine_mm = 2.0
+        if not out.air_fine_mm <= out.air_max_mm <= 500:
+            out.air_max_mm = max(8.0, out.air_fine_mm)
         if out.orientation not in ORIENTATIONS:
             out.orientation = "horizontal"
         if out.h_mode not in H_MODES:
@@ -551,6 +575,18 @@ class ThermalSettings:
                        f"k {self.box_wall_k:g}, emissivity {self.box_emissivity:g}) cool to the "
                        "room by natural convection and radiation; the board sees the box's "
                        "air and radiates to its walls.")
+        if self.air_model == "solved":
+            out.append(f"Solved air: the air round the board solved on a Cartesian grid over "
+                       f"the air region (cells {du.fmt_g(self.air_fine_mm, du.LENGTH)} at the "
+                       f"solids to {du.fmt_g(self.air_max_mm, du.LENGTH_BIG)}), "
+                       + ("turbulent by LVEL (an algebraic model; overpredicts a smooth "
+                          "channel's friction and heat transfer), " if self.air_turbulence == "lvel"
+                          else "laminar, ")
+                       + "constant properties (Boussinesq), exchanged with the board model "
+                       "until no surface moves by more than 0.05 K. It carries the board "
+                       "faces' and part bodies' convection; radiation, the board's edges and "
+                       "the heatsinks stay as above. A box's walls are held at the "
+                       "correlations' inner-wall temperature.")
         if self.spread_power_w > 0:
             out.append(f"Spread power: {self.describe_spread()} (the low-power parts' heat "
                        "as one figure, on top of the parts' own power, put into the outer "
