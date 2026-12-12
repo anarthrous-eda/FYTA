@@ -10,6 +10,9 @@ floating on the view's right edge.
   height and standoff, and a STEP model for its body (offset and rotation in
   the part's own frame). A design part's position is the design's; a placed
   part's position and size can be edited too, or the part deleted.
+* **Snap grid** (:mod:`fyta.viewer.snap_grid`; the dotted button, Ctrl+G
+  for its menu): a part drawn has its corners on the grid, a placed part
+  dragged moves in whole grid steps; Ctrl held draws and moves freely.
 * **Select several parts** (drag a box on bare board, as FYPA's marquee:
   dragged upward, parts wholly inside are taken; dragged downward, every
   part the box touches; Shift adds, Ctrl toggles, with a drag or a
@@ -169,6 +172,24 @@ def _contact_icon() -> QIcon:
         for x in (13, 20, 27):
             p.drawLine(QPointF(x, 23), QPointF(x - 5, 31))
         p.drawLine(QPointF(5, 31), QPointF(35, 31))
+        p.end()
+        icon.addPixmap(pm, QIcon.Mode.Normal, state)
+    return icon
+
+
+def _grid_icon() -> QIcon:
+    """A 4 x 4 array of dots: snap to the grid."""
+    icon = QIcon()
+    for tint, state in (("#d8dee9", QIcon.State.Off), ("#1d2128", QIcon.State.On)):
+        pm = QPixmap(40, 40)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(tint))
+        for i in range(4):
+            for j in range(4):
+                p.drawEllipse(QPointF(8 + 8 * i, 8 + 8 * j), 2.4, 2.4)
         p.end()
         icon.addPixmap(pm, QIcon.Mode.Normal, state)
     return icon
@@ -1088,7 +1109,6 @@ class PartEditor(QObject):
         # The form's values as last shown for the selection: edits not yet
         # applied are what differs from them.
         self._baseline: dict[str, object] | None = None
-        self._drag: tuple[str, float, float] | None = None
         def qss(t: dict[str, str]) -> str:
             return _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
                                "accent": "#9cc3ff"}
@@ -1122,6 +1142,29 @@ class PartEditor(QObject):
         themed_style(self.contact_btn, qss)
         self.contact_btn.toggled.connect(self._on_contact_armed)
         self.contact_btn.hide()
+        # The snap grid (fyta.viewer.snap_grid): this button turns it on or
+        # off, right-click or Ctrl+G opens its spacing menu.
+        from fyta.viewer.snap_grid import GridControl
+        self.grid = GridControl(self)
+        self.grid.changed.connect(self._on_grid_changed)
+        self.grid_btn = QToolButton(v)
+        self.grid_btn.setCheckable(True)
+        self.grid_btn.setChecked(self.grid.on)
+        self.grid_btn.setIcon(_grid_icon())
+        self.grid_btn.setIconSize(QSize(20, 20))
+        self.grid_btn.setFixedSize(_BTN, _BTN)
+        themed_style(self.grid_btn, qss)
+        self.grid_btn.toggled.connect(self.grid.set_on)
+        self.grid_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid_btn.customContextMenuRequested.connect(
+            lambda pos: self.grid.popup(self.grid_btn.mapToGlobal(pos), self.grid_btn))
+        self.grid_btn.hide()
+        self._refresh_grid_tooltip()
+        # The placed part being dragged: (designator, its centre and the
+        # cursor at the press), so it moves in whole grid steps.
+        self._drag: tuple[str, float, float, float, float] | None = None
+        v.editorMarqueeMoved.connect(self._on_band_moved)
+        v.mouseHoveredAt.connect(self._on_hover)
         self.panel = PartPanel(v)
         self.panel.hide()
         self.panel.applied.connect(self.apply)
@@ -1160,9 +1203,11 @@ class PartEditor(QObject):
         self.toggle_btn.move(8, 8)
         self.place_btn.move(8, 8 + _BTN + 6)
         self.contact_btn.move(8, 8 + 2 * (_BTN + 6))
+        self.grid_btn.move(8, 8 + 3 * (_BTN + 6))
         self.toggle_btn.raise_()
         self.place_btn.raise_()
         self.contact_btn.raise_()
+        self.grid_btn.raise_()
         # FYPA's _position_editor_panel: flush right, full height, the width
         # kept within the view; the handle on its left edge (or the view's
         # right edge while collapsed); the legend moved clear.
@@ -1226,6 +1271,10 @@ class PartEditor(QObject):
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
         self.contact_btn.setVisible(on)
+        self.grid_btn.setVisible(on)
+        grid_act = getattr(self.win, "grid_act", None)
+        if grid_act is not None:
+            grid_act.setEnabled(on)
         # Editor mode outlines every part of the side being edited, whatever
         # the active layer, so there is something to click.
         self.win.view.editing = on
@@ -1243,6 +1292,8 @@ class PartEditor(QObject):
             self.panel.clear()
             if carry is not None and carry in self.win.view.part_bodies:
                 self.select(carry)
+        self._drag = None
+        self._sync_snap()
         self.position()
         if not on and carry is not None and carry in self.win.view.part_bodies:
             self.win.show_part(carry, switch=False, frame=False, details=True)
@@ -1301,6 +1352,96 @@ class PartEditor(QObject):
             self.viewer.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.viewer.unsetCursor()
+        self._sync_snap()
+        if self._placing():
+            from fyta.viewer.help_tips import show_tip
+            show_tip(self.win, "snap_grid")
+
+    # --- snap grid --------------------------------------------------------------------
+
+    def _placing(self) -> bool:
+        """Place Part is armed (a part, not a chassis contact)."""
+        return self.active and self.place_btn.isChecked()
+
+    def _sync_snap(self) -> None:
+        """Show the grid on the view as the state asks: the editor grid in
+        multiples of the spacing while snapping is on; its points, and the
+        rubber band on them, while a part is drawn or a placed part dragged;
+        the readout beside the cursor only then."""
+        v = self.viewer
+        on = self.grid.on
+        busy = self._placing() or self._drag is not None
+        v.set_snap_grid(self.grid.pitch_mm if on else None, points=on and busy)
+        v.set_marquee_snap(self.grid.snap if self._placing() else None)
+        if not busy:
+            v.set_cursor_readout(None)
+
+    def _on_grid_changed(self) -> None:
+        if self.grid_btn.isChecked() != self.grid.on:
+            self.grid_btn.blockSignals(True)
+            self.grid_btn.setChecked(self.grid.on)
+            self.grid_btn.blockSignals(False)
+        self._refresh_grid_tooltip()
+        self._sync_snap()
+        if self._placing():
+            self.viewer.set_cursor_readout(None)      # the next move shows it again
+
+    def _refresh_grid_tooltip(self) -> None:
+        from fyta.viewer.snap_grid import describe_pitch
+        state = "on" if self.grid.on else "off"
+        self.grid_btn.setToolTip(
+            f"Snap to Grid ({state}, {describe_pitch(self.grid.pitch_mm)} from the board "
+            "origin): a part drawn has its corners on the grid, and a placed part moves in "
+            "whole grid steps. Hold Ctrl to place freely. Right-click or Ctrl+G for the "
+            "spacing.")
+
+    def open_grid_menu(self) -> None:
+        """Ctrl+G: the grid's menu at the cursor when it is over the board,
+        else under the grid button. Editor mode only."""
+        if not self.active:
+            return
+        from PySide6.QtGui import QCursor
+        v = self.viewer
+        at = QCursor.pos()
+        if not v.rect().contains(v.mapFromGlobal(at)):
+            at = self.grid_btn.mapToGlobal(self.grid_btn.rect().bottomRight())
+        self.grid.popup(at, v)
+
+    def _xy_text(self, x: float, y: float) -> str:
+        return (f"X {du.number(x, du.LENGTH, '.2f')}   Y {du.number(y, du.LENGTH, '.2f')} "
+                f"{du.unit(du.LENGTH)}")
+
+    def _grid_line(self) -> str:
+        """The readout's grid line, with the spacing the points are drawn
+        at when coarser than the grid's own."""
+        from fyta.viewer.snap_grid import describe_pitch
+        text = self.grid.status()
+        step = self.viewer.snap_point_step()
+        if (self.grid.active() and step is not None
+                and step > self.grid.pitch_mm * (1 + 1e-9)):
+            text += f" (dots every {describe_pitch(step)})"
+        return text
+
+    def _on_hover(self, x: float, y: float, inside: bool) -> None:
+        """While Place Part is armed: the point a corner would go to, its
+        coordinates and the grid beside the cursor."""
+        if not self._placing() or self.viewer.marquee_dragging() or self._drag is not None:
+            return
+        if not inside:
+            self.viewer.set_cursor_readout(None)
+            return
+        sx, sy = self.grid.snap(x, y)
+        self.viewer.set_cursor_readout(f"{self._xy_text(sx, sy)}\n{self._grid_line()}",
+                                       (sx, sy))
+
+    def _on_band_moved(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        """A part being drawn: its size on the grid beside the cursor."""
+        if not self._placing():
+            return
+        ax, ay = self.grid.snap(x0, y0)
+        bx, by = self.grid.snap(x1, y1)
+        size = du.fmt_dims((abs(bx - ax), abs(by - ay)), du.LENGTH, ".2f", " × ")
+        self.viewer.set_cursor_readout(f"{size}\n{self._grid_line()}", (bx, by))
 
     # --- selection ------------------------------------------------------------------
 
@@ -1604,7 +1745,14 @@ class PartEditor(QObject):
         if self.contact_btn.isChecked():
             self.place_contact(x0, y0, x1, y1)
         elif self.place_btn.isChecked():
-            self.place(x0, y0, x1, y1)
+            # The corners on the snap grid (unless it is off or Ctrl held),
+            # as the band showed them.
+            x0, y0 = self.grid.snap(x0, y0)
+            x1, y1 = self.grid.snap(x1, y1)
+            self.viewer.set_cursor_readout(None)
+            if self.place(x0, y0, x1, y1) is None and self.place_btn.isChecked():
+                self.win.notify("Too small to place: drag over at least one grid step "
+                                "each way, or hold Ctrl to draw it freely.")
         else:
             hits = self.win.view.parts_in(x0, y0, x1, y1, touching=y0 > y1)
             if additive or toggle:
@@ -1619,20 +1767,37 @@ class PartEditor(QObject):
 
     def _on_drag_start(self, x: float, y: float) -> None:
         p = next((p for p in self._placed() if _inside(p, x, y)), None)
-        self._drag = (p.designator, x - p.x_mm, y - p.y_mm) if p is not None else None
+        self._drag = (p.designator, p.x_mm, p.y_mm, x, y) if p is not None else None
+        self._sync_snap()
+
+    def _dragged_to(self, x: float, y: float) -> tuple[str, float, float]:
+        """The dragged part and where its centre goes for the cursor at
+        (*x*, *y*): moved by the cursor's travel in whole grid steps while
+        the grid snaps, so a part on the grid stays on it."""
+        assert self._drag is not None
+        des, cx, cy, px, py = self._drag
+        dx, dy = self.grid.snap_step(x - px, y - py)
+        return des, cx + dx, cy + dy
 
     def _on_drag_move(self, x: float, y: float) -> None:
         if self._drag is None:
             return
-        des, dx, dy = self._drag
-        self._move(des, x - dx, y - dy, commit=False)
+        des, nx, ny = self._dragged_to(x, y)
+        # Within a grid step of where it is: nothing to redraw.
+        now = next(((d.get("x_mm"), d.get("y_mm")) for d in self.win.project.placed_parts
+                    if d.get("designator") == des), None) if self.win.project else None
+        if now != (round(nx, 4), round(ny, 4)):
+            self._move(des, nx, ny, commit=False)
+        self.viewer.set_cursor_readout(f"{des}: {self._xy_text(nx, ny)}\n{self._grid_line()}",
+                                       (nx, ny))
 
     def _on_drag_end(self, x: float, y: float) -> None:
         if self._drag is None:
             return
-        des, dx, dy = self._drag
+        des, nx, ny = self._dragged_to(x, y)
         self._drag = None
-        self._move(des, x - dx, y - dy, commit=True)
+        self._sync_snap()
+        self._move(des, nx, ny, commit=True)
         self.select(des)
 
     def _move(self, des: str, x: float, y: float, *, commit: bool) -> None:
@@ -1641,7 +1806,7 @@ class PartEditor(QObject):
         for d in self.win.project.placed_parts:
             if d.get("designator") == des:
                 d["x_mm"], d["y_mm"] = round(x, 4), round(y, 4)
-        self.edited.emit() if commit else self.win.preview_placed_parts()
+        self.edited.emit() if commit else self.win.preview_placed_parts(parts_only=True)
 
     # --- apply / delete -------------------------------------------------------------
 

@@ -624,15 +624,43 @@ class BoardView(QWidget):
 
     def set_parts(self, bodies: dict[str, tuple[int, Any, str]],
                   power: dict[str, float] | None = None,
-                  heatsinks: dict[str, tuple[str, ...]] | None = None) -> None:
+                  heatsinks: dict[str, tuple[str, ...]] | None = None,
+                  *, parts_only: bool = False) -> None:
         """*bodies*: :func:`fyta.analysis.part_outlines`. *power* and
         *heatsinks*: what the role markers show (:attr:`part_power`,
-        :attr:`heatsink_parts`)."""
+        :attr:`heatsink_parts`). *parts_only*: only the parts moved (a
+        placed part being dragged): :meth:`redraw_parts`, not a full redraw."""
         self.part_bodies = bodies
-        self._hatch_cache = {}
+        # A hatch is kept while its part keeps the same polygon (the cache
+        # checks that): a dragged part redraws only its own.
+        self._hatch_cache = {d: h for d, h in self._hatch_cache.items() if d in bodies}
         self.part_power = dict(power or {})
         self.heatsink_parts = dict(heatsinks or {})
-        self.redraw()
+        if self.selected is not None:
+            self.set_selected(self.selected)     # its box follows the part
+        if parts_only:
+            self.redraw_parts()
+        else:
+            self.redraw()
+
+    def redraw_parts(self) -> None:
+        """Draw again only what the parts change: their outlines (and the
+        heatsinks'), in 3D the bodies, the role markers and the legend. The
+        field, copper and mesh stay as they were sent: a full redraw sent
+        the whole field again on every move of a dragged part."""
+        if self.outline is None or (self.analysis is not None and self._shown_values is None):
+            self.redraw()
+            return
+        try:
+            z = -self.layer_index * self._z_spacing() if self.three_d else 0.0
+            copper = self.analysis is None or self.mode == MODE_COPPER or self.copper_only
+            self._draw_outlines(z, copper=copper)
+            if self.three_d:
+                self._draw_bodies(self._z_spacing())
+            self.viewer.set_overlay_top_right_legend(self.legend_rows())
+            self.push_markers()
+        finally:
+            self.redrawn.emit()
 
     def set_barrels(self, barrels: list) -> None:
         """The design's barrels as the conditions now make them (their

@@ -342,6 +342,14 @@ class FytaWindow(TitledWindow):
         self._preview_body_cache: dict = {}
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
+        #: fyta.analysis.part_outlines' cache: a part's outline kept while it
+        #: does not move (a dragged placed part redraws only its own).
+        self._outline_cache: dict = {}
+        #: A dragged placed part's redraw, merged over the moves queued.
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(0)
+        self._preview_timer.timeout.connect(lambda: self._preview_placed_now(parts_only=True))
 
         from fyta import log_buffer
         log_buffer.install()
@@ -638,6 +646,15 @@ class FytaWindow(TitledWindow):
         self.editor_act.setToolTip("Place parts by hand and give parts STEP models")
         self.editor_act.toggled.connect(lambda on: self.editor.set_active(on))
         v.addAction(self.editor_act)
+        # Ctrl+G, as Altium's snap grid: the grid's menu (fyta.viewer.snap_grid).
+        # Editor mode only (PartEditor.set_active enables it).
+        self.grid_act = QAction("Placement &Grid…", self)
+        self.grid_act.setShortcut("Ctrl+G")
+        self.grid_act.setToolTip("Editor mode: snap to grid on or off, and its spacing. Parts "
+                                 "drawn and moved by hand go to the grid from the board origin.")
+        self.grid_act.triggered.connect(lambda: self.editor.open_grid_menu())
+        self.grid_act.setEnabled(False)
+        v.addAction(self.grid_act)
 
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
@@ -1352,6 +1369,7 @@ class FytaWindow(TitledWindow):
         self.relief_axis_box.setChecked(load_show_relief_axis())
         self._set_show_board_origin(load_show_board_origin())
         self._set_show_scale_bar(load_show_scale_bar())
+        self.editor.grid.reload()
         check = getattr(self, "setup_chooser_check", None)
         if check is not None:
             check.blockSignals(True)
@@ -1816,6 +1834,7 @@ class FytaWindow(TitledWindow):
         self._shown = None
         self._preview_body_cache = {}
         self._preview_sink_cache = {}
+        self._outline_cache = {}
         self._set_change_mode_offered(False)
         self._set_modes_available(False)
         self._stale = False
@@ -2018,15 +2037,27 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.package_dialog import save_package_interactive
         save_package_interactive(self)
 
-    def preview_placed_parts(self) -> None:
+    def preview_placed_parts(self, parts_only: bool = False) -> None:
         """Rebuild the board with the project's placed parts and redraw the
-        part outlines (no save, results untouched): a part being dragged."""
+        part outlines (no save, results untouched): a part being dragged.
+        *parts_only*: each move of a drag. Only the parts are redrawn, not
+        the field, and once the mouse events already queued are through:
+        moves coming faster than the board redraws are merged into one at
+        the latest position (each was drawn in turn and the part lagged
+        behind the mouse). The drop redraws everything at once."""
+        if parts_only:
+            self._preview_timer.start()
+            return
+        self._preview_timer.stop()
+        self._preview_placed_now()
+
+    def _preview_placed_now(self, parts_only: bool = False) -> None:
         if self.design_board is None or self.project is None:
             return
         self.board = with_placed_parts(self.design_board,
                                        placed_parts(self.project.placed_parts))
         self.view.replace_board(self.board)
-        self._update_part_bodies()
+        self._update_part_bodies(parts_only=parts_only)
 
     def _on_editor_edited(self) -> None:
         """Editor mode changed placed parts or part setups."""
@@ -2516,18 +2547,19 @@ class FytaWindow(TitledWindow):
             return self._shown.analysis, self._shown.analysis.parts
         return self.analysis, self.parts
 
-    def _update_part_bodies(self) -> None:
+    def _update_part_bodies(self, parts_only: bool = False) -> None:
         if self.board is not None:
             a, parts = self._shown_analysis()
             self._update_preview_bodies(redraw=False)     # set_parts redraws
             # Every part, in editor mode or not: the board draws each one's
             # outline (Show Component Outline), a part without a power in grey.
             self.view.set_parts(
-                an.part_outlines(self.board, parts, a, every=True),
+                an.part_outlines(self.board, parts, a, every=True, cache=self._outline_cache),
                 power={p.designator: float(p.power_w or 0.0) for p in parts if p.dissipates},
                 heatsinks={p.designator: tuple(getattr(p.heatsink, "also_on", None) or ())
                            for p in parts
-                           if p.heatsink is not None and p.fitted and not p.excluded})
+                           if p.heatsink is not None and p.fitted and not p.excluded},
+                parts_only=parts_only)
         else:
             self._update_preview_bodies()
 

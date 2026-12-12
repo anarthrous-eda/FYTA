@@ -5,7 +5,10 @@
 # RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
 # fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar). The mesh
 # wireframe is drawn after the after-mesh copper, can be lifted
-# (set_mesh_edges_lift) and is depth-tested with LEQUAL in 3D.
+# (set_mesh_edges_lift) and is depth-tested with LEQUAL in 3D. FYTA adds the
+# editor's snap grid: the editor grid in multiples of its pitch and its points
+# over the board (set_snap_grid), a snapped rubber band (set_marquee_snap,
+# editorMarqueeMoved) and a readout beside the cursor (set_cursor_readout).
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -451,6 +454,17 @@ def _windows_arrow_image(px: int):
                     gdi32.DeleteObject(hbm)
     except Exception:
         return None
+
+
+def grid_multiple(pitch: float, at_least: float) -> float:
+    """FYTA: the smallest of 1, 5, 10, 50, 100 ... times *pitch* that is at
+    least *at_least*, so a coarser grid drawn for the zoom still falls on
+    the snap grid's points (and its every-5th line on whole steps)."""
+    k, five = 1.0, True
+    while pitch * k < at_least and k < 1e9:
+        k *= 5.0 if five else 2.0
+        five = not five
+    return pitch * k
 
 
 def _marker_drop_cursor(color: str, up: bool, dpr: float,
@@ -907,6 +921,10 @@ class GLMeshViewer(OffscreenGLWidget):
     # (past the drag threshold the click is already suppressed).
     #   x0_mm, y0_mm, x1_mm, y1_mm, additive, toggle
     editorMarqueeSelected = Signal(float, float, float, float, bool, bool)
+    # FYTA: the editor-mode rubber band while it is dragged, in world mm,
+    # press corner first, as the cursor gives it (not snapped).
+    #   x0_mm, y0_mm, x1_mm, y1_mm
+    editorMarqueeMoved = Signal(float, float, float, float)
     # The same rubber band in What-If punch mode (set_punch_mode): the box
     # in world mm, press corner first, and whether Shift was held at the
     # press (remove the punched vias in the box rather than add a grid).
@@ -1376,6 +1394,16 @@ class GLMeshViewer(OffscreenGLWidget):
         # else ``None``. Swaps the idle cursor for an arrow badged with the
         # role's triangle so the armed state is visible at the pointer.
         self._armed_marker: tuple[str, str] | None = None
+        # FYTA's snap grid (set_snap_grid): its pitch in mm (None: off) and
+        # whether its points are drawn over the board; the host's callable
+        # snapping the rubber band's corners (set_marquee_snap); the text
+        # and snapped point beside the cursor (set_cursor_readout), hidden
+        # while the cursor is outside the view.
+        self._snap_pitch_mm: float | None = None
+        self._snap_points: bool = False
+        self._marquee_snap = None
+        self._cursor_readout: tuple[str, tuple[float, float] | None] | None = None
+        self._cursor_inside: bool = True
         self._bg_normal = (self._bg_r, self._bg_g, self._bg_b)
         # Editor-mode clear colour, from the coder-tunable _EDITOR_BG_HEX.
         self._bg_editor = QColor(_EDITOR_BG_HEX).getRgbF()[:3]
@@ -3109,6 +3137,73 @@ class GLMeshViewer(OffscreenGLWidget):
         self._apply_editor_cursor("default")
         self.update()
 
+    # FYTA: the snap grid's points are at least this far apart on screen,
+    # and never more than this many are drawn (a coarser multiple of the
+    # pitch is shown instead).
+    _SNAP_POINT_MIN_PX: float = 10.0
+    _SNAP_POINT_MAX: int = 20000
+
+    def set_snap_grid(self, pitch_mm: float | None, *, points: bool = False) -> None:
+        """FYTA: the editor's snap grid, on world (0 mm, 0 mm). The faint
+        editor-mode grid is drawn in whole multiples of *pitch_mm* (None:
+        in its own round 1, 2, 5 steps), and with *points* the grid's
+        points are drawn over the board (2D editor mode only) at the pitch,
+        or a multiple of it when zoomed out (:meth:`snap_point_step`)."""
+        pitch = float(pitch_mm) if pitch_mm and pitch_mm > 0 else None
+        points = bool(points) and pitch is not None
+        if (pitch, points) == (self._snap_pitch_mm, self._snap_points):
+            return
+        self._snap_pitch_mm, self._snap_points = pitch, points
+        self.update()
+
+    def snap_point_step(self) -> float | None:
+        """FYTA: the spacing (mm) the snap grid's points are drawn at now:
+        the pitch, or the smallest of 5, 10, 50, 100 ... times it that keeps
+        them apart and few enough. None when no points are drawn."""
+        pitch = self._snap_pitch_mm
+        if (not self._snap_points or pitch is None or not self._editor_mode
+                or self._view_mode != "2d"):
+            return None
+        mpp = max(float(self._mm_per_pixel), 1e-9)
+        area = max(1, self.width()) * max(1, self.height())
+        min_px = max(self._SNAP_POINT_MIN_PX, math.sqrt(area / self._SNAP_POINT_MAX))
+        return grid_multiple(pitch, min_px * mpp)
+
+    def set_marquee_snap(self, snap) -> None:
+        """FYTA: a callable ``(world_x, world_y) -> (world_x, world_y)``
+        the editor-mode rubber band's corners are drawn through (the host
+        snaps them to its grid), or None to draw the band as dragged. The
+        release still reports the corners as dragged: the host snaps them."""
+        self._marquee_snap = snap
+        if self._marquee_px is not None:
+            self.update()
+
+    def marquee_dragging(self) -> bool:
+        """FYTA: a rubber band is being dragged."""
+        return self._marquee_px is not None
+
+    def set_cursor_readout(self, text: str | None,
+                           at: tuple[float, float] | None = None) -> None:
+        """FYTA: show *text* in a small chip beside the cursor (None: no
+        chip), with a crosshair at the world point *at* (the snapped point)
+        when given. Hidden while the cursor is outside the view."""
+        new = (text, at) if text else None
+        if new == self._cursor_readout:
+            return
+        self._cursor_readout = new
+        self.update()
+
+    def cursor_readout(self) -> str | None:
+        """FYTA: the text of the chip beside the cursor (None: none)."""
+        return self._cursor_readout[0] if self._cursor_readout else None
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802 (Qt override)
+        if self._cursor_inside:
+            self._cursor_inside = False
+            if self._cursor_readout is not None:
+                self.update()
+        super().leaveEvent(ev)
+
     def set_punch_mode(self, on: bool) -> None:
         """What-If via punching (viewer mode): like editor mode for the
         armed cursor and the 2D left-drag rubber band, which then fires
@@ -4588,6 +4683,12 @@ class GLMeshViewer(OffscreenGLWidget):
         if (self._n_bdrl_vertices > 0
                 and self._line_program is not None):
             self._draw_board_outline()
+        # FYTA: the snap grid's points over everything, so they show on the
+        # copper a part is drawn over (2D editor mode, while placing).
+        if in_2d and self._line_program is not None:
+            step = self.snap_point_step()
+            if step:
+                self._draw_snap_points(step)
 
     # ------------------------------------------------------------------
     # GL upload / draw helpers
@@ -5307,6 +5408,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_relief_axis(painter)
         self._draw_measurement_line(painter)
         self._draw_scale_bar(painter)
+        self._draw_cursor_readout(painter)
         self._draw_overlay_chip(
             painter, self._overlay_top_left_html, anchor_right=False
         )
@@ -5335,15 +5437,22 @@ class GLMeshViewer(OffscreenGLWidget):
         Lines are thin world-space quads (1 screen px wide) rather than
         GL_LINES, so they keep the same weight under supersampling. The
         line shader is opaque, so the faint colours are pre-blended with
-        the editor background they are drawn onto."""
+        the editor background they are drawn onto.
+
+        FYTA: with a snap grid (:meth:`set_snap_grid`) the spacing is the
+        smallest whole multiple of its pitch (1, 5, 10, 50 ...) at least
+        40 px apart, so every line falls on snap points."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        raw_mm = 70.0 * mpp
-        base = 10.0 ** math.floor(math.log10(raw_mm))
-        step_mm = base
-        for mult in (1.0, 2.0, 5.0, 10.0):
-            step_mm = base * mult
-            if step_mm / mpp >= 70.0:
-                break
+        if self._snap_pitch_mm:
+            step_mm = grid_multiple(self._snap_pitch_mm, 40.0 * mpp)
+        else:
+            raw_mm = 70.0 * mpp
+            base = 10.0 ** math.floor(math.log10(raw_mm))
+            step_mm = base
+            for mult in (1.0, 2.0, 5.0, 10.0):
+                step_mm = base * mult
+                if step_mm / mpp >= 70.0:
+                    break
         x_min, x_max, y_min, y_max = self.view_range()
         major_every = 5
         bg = np.asarray(self._bg_editor, dtype=np.float32)
@@ -5383,9 +5492,35 @@ class GLMeshViewer(OffscreenGLWidget):
             pos[len(xs):, :, 1] = np.stack([y0, y0, y1, y0, y1, y1], axis=1)
             col[len(xs):] = np.where(
                 (ys % major_every == 0)[:, None, None], thick_c, thin_c)
-        pos = np.ascontiguousarray(pos.reshape(-1, 3))
-        col = np.ascontiguousarray(col.reshape(-1, 3))
+        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 3))
 
+    def _draw_snap_points(self, step_mm: float) -> None:
+        """FYTA: the snap grid's points every *step_mm* across the view, as
+        small light squares (2 px) drawn over the board, so they show on
+        the copper the part is drawn over. 2D only."""
+        mpp = max(float(self._mm_per_pixel), 1e-9)
+        x_min, x_max, y_min, y_max = self.view_range()
+        xs = np.arange(math.ceil(x_min / step_mm),
+                       math.floor(x_max / step_mm) + 1) * step_mm
+        ys = np.arange(math.ceil(y_min / step_mm),
+                       math.floor(y_max / step_mm) + 1) * step_mm
+        if not len(xs) or not len(ys):
+            return
+        gx, gy = np.meshgrid(xs, ys)
+        gx, gy = gx.ravel(), gy.ravel()
+        h = mpp            # half the square: 1 px
+        pos = np.zeros((gx.size, 6, 3), dtype=np.float32)
+        pos[:, :, 0] = gx[:, None] + h * np.array([-1, 1, 1, -1, 1, -1])
+        pos[:, :, 1] = gy[:, None] + h * np.array([-1, -1, 1, -1, 1, 1])
+        col = np.empty_like(pos)
+        col[:] = (0.92, 0.95, 1.0)
+        self._draw_grid_quads(pos.reshape(-1, 3), col.reshape(-1, 3))
+
+    def _draw_grid_quads(self, pos: np.ndarray, col: np.ndarray) -> None:
+        """Draw world-space triangles (*pos*, opaque *col* per vertex)
+        through the line shader, in the grid's own buffers."""
+        pos = np.ascontiguousarray(pos, dtype=np.float32)
+        col = np.ascontiguousarray(col, dtype=np.float32)
         prog = self._line_program
         prog.bind()
         prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
@@ -5442,6 +5577,16 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._marquee_px is None:
             return
         x0, y0, x1, y1 = self._marquee_px
+        if self._marquee_snap is not None and self._editor_mode:
+            # FYTA: the corners on the host's snap grid, as they will be
+            # placed.
+            try:
+                corners = [self._marquee_snap(*self.screen_to_world(px, py))
+                           for px, py in ((x0, y0), (x1, y1))]
+                (x0, y0), (x1, y1) = (self.world_to_screen(wx, wy)
+                                      for wx, wy in corners)
+            except Exception:  # noqa: BLE001 - draw the band as dragged
+                logging.getLogger(__name__).debug("Marquee snap failed", exc_info=True)
         rect = QRectF(QPointF(min(x0, x1), min(y0, y1)),
                       QPointF(max(x0, x1), max(y0, y1)))
         painter.save()
@@ -5716,6 +5861,51 @@ class GLMeshViewer(OffscreenGLWidget):
         y1 = y0 + self._SCALE_BAR_TICK
         painter.drawPolyline(QPolygonF([QPointF(x0, y0), QPointF(x0, y1),
                                         QPointF(x1, y1), QPointF(x1, y0)]))
+        painter.restore()
+
+    def _draw_cursor_readout(self, painter: QPainter) -> None:
+        """FYTA: the chip beside the cursor (see :meth:`set_cursor_readout`):
+        a small crosshair on the snapped point, white over a dark halo, and
+        the text in the scale bar's box below right of it, kept in view."""
+        if self._cursor_readout is None or not self._cursor_inside:
+            return
+        text, at = self._cursor_readout
+        if at is not None:
+            x_px, y_px = self.world_to_screen(at[0], at[1])
+        else:
+            x_px, y_px = self._last_hover_pixel
+        if x_px < -1e8 or y_px < -1e8:
+            return
+        painter.save()
+        if at is not None:
+            arm = 6.0
+            for colour, width in (("#000000", 3.0), ("#ffffff", 1.2)):
+                pen = QPen(QColor(colour))
+                pen.setWidthF(width)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(x_px - arm, y_px), QPointF(x_px + arm, y_px))
+                painter.drawLine(QPointF(x_px, y_px - arm), QPointF(x_px, y_px + arm))
+        font = QFont("Segoe UI", 9)
+        fm = QFontMetricsF(font)
+        lines = text.split("\n")
+        w = max(fm.horizontalAdvance(s) for s in lines) + 12.0
+        h = fm.height() * len(lines) + 6.0
+        x = x_px + 14.0
+        y = y_px + 14.0
+        if x + w > self.width() - self._legend_right_inset - 4.0:
+            x = x_px - 14.0 - w
+        if y + h > self.height() - 4.0:
+            y = y_px - 14.0 - h
+        rect = QRectF(x, y, w, h)
+        painter.setPen(QColor("#666"))
+        painter.setBrush(QBrush(QColor(34, 34, 34, 230)))
+        painter.drawRect(rect)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6e6e6"))
+        for i, s in enumerate(lines):
+            painter.drawText(QRectF(x + 6.0, y + 3.0 + i * fm.height(), w - 12.0, fm.height()),
+                             int(Qt.AlignLeft | Qt.AlignVCenter), s)
         painter.restore()
 
     def _draw_relief_axis(self, painter: QPainter) -> None:
@@ -6372,6 +6562,7 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def mouseMoveEvent(self, ev) -> None:
         pos = ev.position()
+        self._cursor_inside = True
         # Editor-mode free-marker drag - report the cursor world position
         # to the host and skip every pan / hover code path below.
         if self._editor_drag_active:
@@ -6420,6 +6611,11 @@ class GLMeshViewer(OffscreenGLWidget):
                                     float(self._press_origin.y()),
                                     float(pos.x()), float(pos.y()))
                 self.update()
+                if self._editor_mode:
+                    wx0, wy0 = self.screen_to_world(self._marquee_px[0],
+                                                    self._marquee_px[1])
+                    wx1, wy1 = self.screen_to_world(pos.x(), pos.y())
+                    self.editorMarqueeMoved.emit(wx0, wy0, wx1, wy1)
 
         # --- Right-button drag ---
         # 2D: pan the orthographic view.

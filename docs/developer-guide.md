@@ -467,6 +467,23 @@ mode (`viewer/part_editor.py`) uses the GL viewer's FYPA editor hooks: the
 editor look, the marquee (`editorMarqueeSelected`) to draw a part, and the
 drag signals with a hit test to move one.
 
+**Snap grid.** `viewer/snap_grid.py` holds the grid for drawing on the board
+by hand: `SnapGrid` (spacing, on/off, origin; `snap` to the nearest point,
+`snap_step` for a move in whole steps, no Qt) and `GridControl` (the saved
+state from `prefs.load_snap_grid` / `load_grid_pitch_mm`, Ctrl held as a
+suspend through `snap_suspended`, the Ctrl+G menu, a `changed` signal). The
+spacing is kept in mm; only the presets and texts follow the units. The
+editor snaps in the host: `_on_marquee` snaps the corners before `place`, and
+`_dragged_to` rounds the cursor's travel. The GL viewer only draws:
+`set_snap_grid` makes the editor grid lines whole multiples of the spacing
+(`grid_multiple`: 1, 5, 10, 50 ... times) and, with `points`, draws the
+grid's points over the scene in 2D at `snap_point_step`;
+`set_marquee_snap` draws the band through the host's snap;
+`editorMarqueeMoved` reports the band while it is dragged; and
+`set_cursor_readout` draws the chip and crosshair beside the cursor. A later
+tool that draws on the board (an enclosure, the air) makes its own
+`GridControl`, which shares the saved grid, and calls the same viewer hooks.
+
 **Supply rails and Auto Setup.** `PartSetup.sinks` (`fyta/parts.py`) holds a
 part's supply rails (the class is still `Sink` and the saved key `sinks`; the
 screen says "supply rails", as "sink" there would read as a heatsink); `power_mode` switches between them and the single `power_w`,

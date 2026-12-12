@@ -2,8 +2,8 @@
 another computer or another user.
 
 Only the settings worth sharing are written, from the list below
-(:data:`SETTINGS`): theme, units, table export, the 3D view choices, whether the
-setup chooser opens, whether help tips show, the IC designators and the import
+(:data:`SETTINGS`): theme, units, table export, the 3D view choices, the
+editor's snap grid, whether the setup chooser opens, whether help tips show, the IC designators and the import
 heading names. Recent designs, the hidden tips and other personal state stay out. Each setting has a stable name in the file (``units.distance``),
 not the name it is stored under, so the store can change without breaking an
 old file.
@@ -68,6 +68,13 @@ def _str_list(v: Any) -> list[str]:
     if isinstance(v, list) and all(isinstance(s, str) for s in v):
         return [s.strip() for s in v if s.strip()]
     raise ValueError("expected a list of text")
+
+
+def _grid_pitch(v: Any) -> float:
+    from fyta.viewer.snap_grid import MAX_PITCH_MM, MIN_PITCH_MM, valid_pitch
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and valid_pitch(float(v)):
+        return float(v)
+    raise ValueError(f"expected a spacing in mm from {MIN_PITCH_MM:g} to {MAX_PITCH_MM:g}")
 
 
 def _on_off(v: bool) -> str:
@@ -169,6 +176,11 @@ SETTINGS: tuple[Setting, ...] = (
             prefs.load_show_board_origin, prefs.save_show_board_origin, _bool, _on_off),
     Setting("view", "show_scale_bar", "View: scale bar",
             prefs.load_show_scale_bar, prefs.save_show_scale_bar, _bool, _on_off),
+    Setting("editor", "snap_grid", "Editor: snap to grid",
+            prefs.load_snap_grid, prefs.save_snap_grid, _bool, _on_off),
+    Setting("editor", "grid_pitch_mm", "Editor: grid spacing",
+            prefs.load_grid_pitch_mm, prefs.save_grid_pitch_mm, _grid_pitch,
+            lambda v: du.fmt_g(v, du.LENGTH)),
     Setting("startup", "setup_chooser", "Show the setup chooser for a design with no powers",
             prefs.load_show_setup_chooser, prefs.save_show_setup_chooser, _bool, _on_off),
     Setting("help_tips", "show", "Show help tips",

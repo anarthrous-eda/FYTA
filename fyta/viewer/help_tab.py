@@ -272,6 +272,17 @@ It becomes a part (PP1, PP2, …) on the side shown (the bottom layer shown: the
 otherwise the top). Its pads are the copper under it, and the largest piece of that
 copper is its exposed pad when it is clearly the largest, so a part placed over a
 thermal pad works like a QFN. Drag a placed part to move it.</li>
+<li><b>Snap to grid</b> (the dotted button under the editor's tools, on at start): while
+you draw a part its corners go to grid points 1 mm apart (at first) measured from the
+board origin, and dragging a placed part moves it in whole grid steps, so a part on the
+grid stays on it. The grid's points are drawn over the board while you place or drag,
+with the coarser multiples shown when zoomed out, and a box beside the cursor gives the
+point, the size being drawn or the part's new centre. Hold <kbd>Ctrl</kbd> to draw or
+move freely for as long as it is held. <kbd>Ctrl+G</kbd> (or
+<b>View &gt; Placement Grid…</b>, or a right-click on the button) turns the grid on or
+off and sets its spacing: round values in the units shown (0.1 to 5 mm, or 5 to 100
+mil), or any other typed, with a unit if you like (<i>20mil</i>). Remembered, and in
+exported settings. Typed positions in the panel are never rounded to the grid.</li>
 <li><b>Click a part</b> (any part, placed or from the design) to open its panel on the
 right: power, package, θ values, Tj max, its body's height and standoff, and a
 <b>STEP model</b> for its body. The model's origin goes at the part's centre with z up
@@ -295,7 +306,8 @@ them that power; fields left on <b>*</b> are not touched.</li>
 <p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
 3D, <kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd> top, bottom, front, back, left, right,
 isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
-<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>B</kbd> sidebar,
+<kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>Ctrl+G</kbd> placement grid,
+<kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D the layers are pulled apart for legibility,

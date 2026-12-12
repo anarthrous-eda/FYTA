@@ -78,7 +78,9 @@ much margin each part's junction has, in still or moving air.
   solid, and keep it in your own library (under "Custom", or the maker of a sink you
   found and modelled); rated sinks from a data sheet are added to it the same way.
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
-  the copper under them, move them, and give any part a STEP model.
+  the copper under them, move them, and give any part a STEP model. Parts drawn and
+  moved by hand snap to a grid from the board origin (1 mm at first; Ctrl+G sets it,
+  Ctrl held places freely).
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
   (with X2/X3 attributes and the `.gbrjob` stackup when there are), and parts from
   a pick-and-place file with their BOM values and part numbers.
