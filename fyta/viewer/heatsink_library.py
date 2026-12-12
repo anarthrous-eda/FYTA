@@ -6,7 +6,11 @@ table that sorts on any column and filters on any from its header's funnel, as
 the Parts tab's does; the pane beside it shows the picked sink (a
 sketch from its size and fins, its rating and curve, where the figures came
 from, and links to its data sheet and 3D model). *Near the part's size* fills
-the size filters from the part the sink is for.
+the size filters from the part the sink is for. Sinks the user made in the
+heatsink generator are listed under their manufacturer ("Custom" for one of
+their own), their θSA computed from their shape. *Add Rated Heatsink…* enters
+a rated sink from its data sheet into the user's library; *Edit…* and
+*Delete* change or remove one of the user's own (never FYTA's).
 """
 from __future__ import annotations
 
@@ -158,6 +162,9 @@ def details_html(e: LibraryEntry, speed_m_s: float | None = None) -> str:
              + " (along the fins × across × high)")]
     if e.style:
         rows.append(("Style", e.style))
+    if e.user:
+        rows.append(("Library", "yours: " + ("made in the heatsink generator" if e.computed
+                                             else "entered from its data sheet")))
     if e.fits:
         rows.append(("Made for", e.fits))
     if e.attach:
@@ -165,17 +172,37 @@ def details_html(e: LibraryEntry, speed_m_s: float | None = None) -> str:
     if hs.fin_count >= 2:
         rows.append(("Fins", f"{hs.fin_count}, {du.fmt_g(hs.fin_thickness_mm, du.LENGTH_BIG)} "
                              f"thick, on a {du.fmt_g(hs.base_mm, du.LENGTH_BIG)} base"))
+    elif hs.kind in (hsm.KIND_PIN, hsm.KIND_ELLIPTIC):
+        size = (du.fmt_g(hs.pin_diameter_mm, du.LENGTH_BIG) if hs.kind == hsm.KIND_PIN else
+                f"{du.fmt_g(hs.pin_diameter_mm, du.LENGTH_BIG)} x "
+                f"{du.fmt_g(hs.pin_minor_mm, du.LENGTH_BIG)}")
+        rows.append(("Pins", f"{hs.pins_x} x {hs.pins_y}, {size}, on a "
+                             f"{du.fmt_g(hs.base_mm, du.LENGTH_BIG)} base"))
+    if hs.kind == hsm.KIND_CROSSCUT:
+        rows.append(("Cuts", f"{hs.cuts}, {du.fmt_g(hs.cut_mm, du.LENGTH_BIG)} wide"))
     rows.append(("Material", f"{hs.material}; {hs.finish}"))
-    rows.append(("θSA in still air", du.fmt_g(hs.theta_sa, du.TRES, "not given")))
-    if hs.curve:
-        pts = ", ".join(f"{du.fmt_g(th, du.TRES)} at {du.fmt(sp, du.SPEED, '.3g')}"
-                        for sp, th in hs.curve)
-        rows.append(("In moving air", pts))
+    if e.computed:
+        rise = du.fmt(hsm.BROWSE_RISE_K, du.DTEMP, ".0f")
+        rows.append(("θSA in still air", du.fmt(e.theta_at(None), du.TRES, ".3g",
+                                                  "not complete")
+                     + f" (computed by FYTA at a {rise} rise)"))
         if speed_m_s is not None:
             rows.append((f"At {du.fmt(speed_m_s, du.SPEED, '.3g')}",
-                         du.fmt(e.theta_at(speed_m_s), du.TRES, ".3g")))
+                         du.fmt(e.theta_at(speed_m_s), du.TRES, ".3g", "not complete")
+                         + " (computed, along the fins)"))
+        if hs.approximated:
+            rows.append(("Approximation", hs.approximated))
     else:
-        rows.append(("In moving air", "no curve given"))
+        rows.append(("θSA in still air", du.fmt_g(hs.theta_sa, du.TRES, "not given")))
+        if hs.curve:
+            pts = ", ".join(f"{du.fmt_g(th, du.TRES)} at {du.fmt(sp, du.SPEED, '.3g')}"
+                            for sp, th in hs.curve)
+            rows.append(("In moving air", pts))
+            if speed_m_s is not None:
+                rows.append((f"At {du.fmt(speed_m_s, du.SPEED, '.3g')}",
+                             du.fmt(e.theta_at(speed_m_s), du.TRES, ".3g")))
+        else:
+            rows.append(("In moving air", "no curve given"))
     out = [f"<h3>{html.escape(e.manufacturer)} {html.escape(e.part_number)}</h3>", "<table>"]
     out += [f"<tr><td><b>{html.escape(k)}</b>&nbsp;&nbsp;</td><td>{html.escape(v)}</td></tr>"
             for k, v in rows]
@@ -216,12 +243,7 @@ class HeatsinkLibraryDialog(QDialog):
         self.search.setClearButtonEnabled(True)
         self.maker = QComboBox()
         self.style_box = QComboBox()
-        for combo, what, values in (
-                (self.maker, "manufacturers", [e.manufacturer for e in self.entries]),
-                (self.style_box, "styles", [e.style for e in self.entries if e.style])):
-            combo.addItem(f"All {what}", "")
-            for v in sorted(set(values), key=str.casefold):
-                combo.addItem(f"{v} ({values.count(v)})", v)
+        self._fill_choices()
         row = QHBoxLayout()
         row.addWidget(QLabel("Find"))
         row.addWidget(self.search, 1)
@@ -342,6 +364,21 @@ class HeatsinkLibraryDialog(QDialog):
 
         bottom = QHBoxLayout()
         bottom.addWidget(self.col_filter.make_clear_button())
+        self.add_btn = QPushButton("Add Rated Heatsink…")
+        self.add_btn.setToolTip("Enter a heatsink from its maker's data sheet (θSA, its curve, "
+                                "its size) into your library, under its maker's name")
+        self.add_btn.clicked.connect(self.add_rated)
+        bottom.addWidget(self.add_btn)
+        self.edit_btn = QPushButton("Edit…")
+        self.edit_btn.setToolTip("Change one of your own heatsinks: a rated one in its data-sheet "
+                                 "form, a generated one in the heatsink generator")
+        self.edit_btn.clicked.connect(self.edit_picked)
+        bottom.addWidget(self.edit_btn)
+        self.delete_btn = QPushButton("Delete")
+        self.delete_btn.setToolTip("Take one of your own heatsinks out of the library (FYTA's "
+                                   "own cannot be)")
+        self.delete_btn.clicked.connect(self._delete_user)
+        bottom.addWidget(self.delete_btn)
         self.count = QLabel("")
         bottom.addWidget(self.count, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
@@ -435,7 +472,7 @@ class HeatsinkLibraryDialog(QDialog):
                 *((du.number(v, du.LENGTH_BIG, "g"), v)
                   for v in (hs.length_mm, hs.width_mm, hs.height_mm)),
                 *((du.number(v, du.TRES, ".3g") if v is not None else "", v)
-                  for v in (hs.theta_sa, e.theta_at(speed))),
+                  for v in (e.theta_at(None), e.theta_at(speed))),
                 (e.fits, None), ("STEP" if e.model_url else "", None)]
             for c, (text, value) in enumerate(cells):
                 it = SortItem(text)
@@ -485,9 +522,86 @@ class HeatsinkLibraryDialog(QDialog):
         it = self.table.item(r, 0) if r >= 0 and not self.table.isRowHidden(r) else None
         return str(it.data(_NAME_ROLE)) if it is not None and it.isSelected() else ""
 
+    # --- the user's own heatsinks ----------------------------------------------------------
+
+    def _fill_choices(self) -> None:
+        """The manufacturer and style lists, from the entries."""
+        for combo, what, values in (
+                (self.maker, "manufacturers", [e.manufacturer for e in self.entries]),
+                (self.style_box, "styles", [e.style for e in self.entries if e.style])):
+            keep = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(f"All {what}", "")
+            for v in sorted(set(values), key=str.casefold):
+                combo.addItem(f"{v} ({values.count(v)})", v)
+            combo.setCurrentIndex(max(combo.findData(keep), 0))
+            combo.blockSignals(False)
+
+    def reload(self, select: str = "") -> None:
+        """Read the library again (after the user's own changed) and pick *select*."""
+        self.entries = hsm.library_entries()
+        self._by_name = {e.name: e for e in self.entries}
+        self._fill_choices()
+        self.refresh()
+        if select and not self.select(select):
+            # Narrowed out by a filter: clear them so the new entry shows.
+            self.clear_filters()
+            self.select(select)
+
+    def add_rated(self) -> str:
+        """Enter a rated sink from its data sheet; its library name ("" if not)."""
+        from fyta.viewer.heatsink_rated import RatedHeatsinkDialog
+        dlg = RatedHeatsinkDialog(None, self, keep=True, settings=self.settings)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return ""
+        self.reload(dlg.library_name)
+        return dlg.library_name
+
+    def edit_picked(self) -> str:
+        """Change the picked user heatsink in the form it was made in."""
+        name = self.current_name()
+        e = self._by_name.get(name)
+        if e is None or not e.user:
+            return ""
+        if e.computed:
+            from fyta.viewer.heatsink_generator import HeatsinkGeneratorDialog
+            dlg = HeatsinkGeneratorDialog(e.heatsink, self.settings, self, name=name,
+                                          keep=True)
+            dlg.keep.setEnabled(False)
+        else:
+            from fyta.viewer.heatsink_rated import RatedHeatsinkDialog
+            dlg = RatedHeatsinkDialog(e.heatsink, self, name=name, keep=True,
+                                      settings=self.settings)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return ""
+        self.reload(dlg.library_name)
+        return dlg.library_name
+
+    def delete_user(self, name: str) -> bool:
+        """Take the user's heatsink *name* out of the library and the table."""
+        if not hsm.delete_user(name):
+            return False
+        self.reload()
+        return True
+
+    def _delete_user(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        name = self.current_name()
+        e = self._by_name.get(name)
+        if e is None or not e.user:
+            return
+        ask = QMessageBox.question(self, "Delete Heatsink",
+                                   f"Take {name} out of the heatsink library? Projects that "
+                                   "use it keep their own copy.")
+        if ask == QMessageBox.StandardButton.Yes:
+            self.delete_user(name)
+
     def _on_select(self) -> None:
         e = self._by_name.get(self.current_name())
         self.use_btn.setEnabled(e is not None)
+        self.delete_btn.setEnabled(e is not None and e.user)
+        self.edit_btn.setEnabled(e is not None and e.user)
         if e is None:
             self.sketch.set_heatsink(None)
             self.details.setHtml("<p>No heatsink matches. Loosen a filter, or press "

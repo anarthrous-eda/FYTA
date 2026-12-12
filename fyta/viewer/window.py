@@ -495,6 +495,15 @@ class FytaWindow(TitledWindow):
             lambda: self._set_show_board_origin(not self.view.viewer.show_board_origin()))
         self._refresh_board_origin_label(load_show_board_origin())
         v.addAction(self.board_origin_act)
+        from fyta.viewer.prefs import load_show_scale_bar
+        self.scale_bar_act = QAction(self)
+        self.scale_bar_act.setToolTip(
+            "Draw a scale bar at the bottom of the 2D board view, a round 1, 2 or 5 mm "
+            "(or mil, in) that follows the zoom. Not in 3D. Remembered.")
+        self.scale_bar_act.triggered.connect(
+            lambda: self._set_show_scale_bar(not self.view.viewer.show_scale_bar()))
+        self._refresh_scale_bar_label(load_show_scale_bar())
+        v.addAction(self.scale_bar_act)
         v.addSeparator()
         act = QAction("&Fit to board", self)
         act.setShortcut("Home")
@@ -629,8 +638,11 @@ class FytaWindow(TitledWindow):
         # Toasts stack from the board view's corner; FYPA's toast bar looks
         # for this name.
         self._gl_viewer = self.view.viewer
-        from fyta.viewer.prefs import load_show_board_origin
+        from fyta import display_units as du
+        from fyta.viewer.prefs import load_show_board_origin, load_show_scale_bar
         self.view.viewer.set_show_board_origin(load_show_board_origin())
+        self.view.viewer.set_show_scale_bar(load_show_scale_bar())
+        self.view.viewer.set_scale_bar_imperial(du.current().distance == du.IMPERIAL)
         self.view.viewer.set_projection(
             "orthographic" if self.ortho_act.isChecked() else "perspective")
         try:
@@ -827,7 +839,9 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.chassis_ui import ChassisController
         self.chassis = ChassisController(self)
         side.addWidget(self.chassis.panel)
-        self.view3d_act.toggled.connect(lambda _on: QTimer.singleShot(0, self.chassis.refresh))
+        # The window as the timer's context: a deleted window drops the call.
+        self.view3d_act.toggled.connect(
+            lambda _on: QTimer.singleShot(0, self, self.chassis.refresh))
 
         # Design or scenario: hidden until the Scenarios tab has a solved
         # scenario to offer (_refresh_sources shows it).
@@ -1071,6 +1085,7 @@ class FytaWindow(TitledWindow):
             load_orthographic_3d,
             load_show_board_origin,
             load_show_relief_axis,
+            load_show_scale_bar,
             load_show_setup_chooser,
         )
         try:
@@ -1082,6 +1097,7 @@ class FytaWindow(TitledWindow):
         self.ortho_act.setChecked(load_orthographic_3d())
         self.relief_axis_box.setChecked(load_show_relief_axis())
         self._set_show_board_origin(load_show_board_origin())
+        self._set_show_scale_bar(load_show_scale_bar())
         check = getattr(self, "setup_chooser_check", None)
         if check is not None:
             check.blockSignals(True)
@@ -1155,6 +1171,7 @@ class FytaWindow(TitledWindow):
                 combo.blockSignals(True)
                 combo.setCurrentIndex(k)
                 combo.blockSignals(False)
+        self.view.viewer.set_scale_bar_imperial(u.distance == du.IMPERIAL)
         self.view.units_changed()
         self._update_scale(reset=True)
         if self.project is None:
@@ -1314,14 +1331,18 @@ class FytaWindow(TitledWindow):
             f"{n} item(s) of high or medium priority open: results rest on defaults until "
             "they are set." if n else "Every result has what it needs.")
 
-    def _go_to_tab(self, name: str) -> None:
-        pages = {"Board": self.board_page, "Parts": self.parts_tab,
-                 "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
-                 "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab,
-                 "3D Model": self.chassis.tab}
-        page = pages.get(name)
-        if page is not None:
-            self.tabs.setCurrentWidget(page)
+    def _go_to_tab(self, name: str, page: str = "") -> None:
+        """Show the tab called *name*; *page*, for a tab with pages
+        (Conditions), the page of it to open."""
+        tabs = {"Board": self.board_page, "Parts": self.parts_tab,
+                "Stackup": self.stackup_tab, "Conditions": self.conditions_tab,
+                "Temperatures": self.temps_tab, "Scenarios": self.scenarios_tab,
+                "3D Model": self.chassis.tab}
+        tab = tabs.get(name)
+        if tab is not None:
+            self.tabs.setCurrentWidget(tab)
+        if page and tab is self.conditions_tab:
+            self.conditions_tab.show_page(page)
 
     # ======================================================================
     # Opening a design
@@ -2619,6 +2640,17 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_show_board_origin(on)
         self._refresh_board_origin_label(on)
 
+    def _refresh_scale_bar_label(self, on: bool) -> None:
+        self.scale_bar_act.setText("Scale bar [shown]" if on else "Scale bar [hidden]")
+
+    def _set_show_scale_bar(self, on: bool) -> None:
+        """View > Scale bar: persist and apply the 2D scale bar."""
+        from fyta.viewer.prefs import save_show_scale_bar
+        on = bool(on)
+        save_show_scale_bar(on)
+        self.view.viewer.set_show_scale_bar(on)
+        self._refresh_scale_bar_label(on)
+
     def _on_relief_axis(self, on: bool) -> None:
         from fyta.viewer.prefs import save_show_relief_axis
         save_show_relief_axis(on)
@@ -2658,6 +2690,8 @@ class FytaWindow(TitledWindow):
         margin = 12
         bar.move(margin, max(margin, gl.height() - bar.height() - margin))
         bar.raise_()
+        # The 2D scale bar keeps clear of the strip while it shows.
+        gl.set_bottom_left_inset(bar.x() + bar.width() if bar.isVisibleTo(gl) else 0.0)
 
     def _update_scale(self, reset: bool = False) -> None:
         mode = self.view.mode
@@ -2666,8 +2700,7 @@ class FytaWindow(TitledWindow):
         shown = self.view.analysis is not None and mode != MODE_COPPER
         self.scale.setVisible(shown)
         self._scale_overlay.setVisible(shown)
-        if shown:
-            self._position_scale_overlay()
+        self._position_scale_overlay()    # also tells the scale bar where it is
         if not shown:
             return
         lo, hi = self.view.data_range()

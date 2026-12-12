@@ -3,7 +3,8 @@
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
 # marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
 # RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
-# fade their lines). AGPL-3.0-or-later; see NOTICE.
+# fade their lines); FYTA adds the 2D scale bar (set_show_scale_bar).
+# AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -1290,6 +1291,15 @@ class GLMeshViewer(OffscreenGLWidget):
         # world (0 mm, 0 mm) - the board's user origin, since every
         # coordinate is already relative to it.
         self._show_board_origin: bool = False
+        # FYTA: View > Scale bar - a round length (1, 2 or 5 x 10^n, see
+        # fyta.viewer.scale_bar) in a chip at the bottom centre, 2D only
+        # (a tilted or perspective view has no one scale). Imperial picks
+        # mil / in. ``_bottom_left_inset`` is how far the host's own widget
+        # in the bottom-left corner (the colour scale) reaches, so the bar
+        # keeps clear of it.
+        self._show_scale_bar: bool = True
+        self._scale_bar_imperial: bool = False
+        self._bottom_left_inset: float = 0.0
 
         # --- Background (clear) colour - dark theme to match the rest ---
         self._bg_r = 0x1f / 255.0
@@ -3013,6 +3023,34 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def show_board_origin(self) -> bool:
         return self._show_board_origin
+
+    def set_show_scale_bar(self, on: bool) -> None:
+        """FYTA: show or hide the scale bar (drawn in 2D only)."""
+        on = bool(on)
+        if on == self._show_scale_bar:
+            return
+        self._show_scale_bar = on
+        self.update()
+
+    def show_scale_bar(self) -> bool:
+        return self._show_scale_bar
+
+    def set_scale_bar_imperial(self, on: bool) -> None:
+        """FYTA: label the scale bar in mil / in rather than µm / mm / m."""
+        on = bool(on)
+        if on == self._scale_bar_imperial:
+            return
+        self._scale_bar_imperial = on
+        self.update()
+
+    def set_bottom_left_inset(self, px: float) -> None:
+        """FYTA: the host's widget in the bottom-left corner reaches *px*
+        from the left edge (0: none); the scale bar keeps clear of it."""
+        inset = max(0.0, float(px))
+        if inset == self._bottom_left_inset:
+            return
+        self._bottom_left_inset = inset
+        self.update()
 
     def set_editor_mode(self, on: bool) -> None:
         """Toggle the editor-mode look - bluish background + faint world-mm
@@ -5202,6 +5240,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_board_origin(painter)
         self._draw_relief_axis(painter)
         self._draw_measurement_line(painter)
+        self._draw_scale_bar(painter)
         self._draw_overlay_chip(
             painter, self._overlay_top_left_html, anchor_right=False
         )
@@ -5530,6 +5569,87 @@ class GLMeshViewer(OffscreenGLWidget):
                              QPointF(x_px + arm, y_px))
             painter.drawLine(QPointF(x_px, y_px - arm),
                              QPointF(x_px, y_px + arm))
+        painter.restore()
+
+    # Scale bar chip (FYTA): the same box as the title and legend chips, the
+    # length above a bracket.
+    _SCALE_BAR_MARGIN: float = 8.0
+    _SCALE_BAR_PAD_X: float = 8.0
+    _SCALE_BAR_PAD_TOP: float = 3.0
+    _SCALE_BAR_GAP: float = 3.0
+    _SCALE_BAR_TICK: float = 6.0
+    _SCALE_BAR_PAD_BOTTOM: float = 6.0
+
+    def scale_bar_layout(self) -> tuple[QRectF, float, str] | None:
+        """FYTA: ``(chip rect in widget px, bar length in px, label)`` for
+        the scale bar, or None when it isn't drawn: hidden, in 3D, or
+        with nothing loaded.
+
+        The chip is centred along the bottom of the view (left of a right
+        inset), moved sideways to stay clear of the host's bottom-left
+        widget and the bottom-right title chip; with no room between them
+        it sits above the title chip, right-aligned with it."""
+        if (not self._show_scale_bar or self._view_mode != "2d"
+                or self._data_bounds is None):
+            return None
+        from fyta.viewer.scale_bar import pick_length
+        picked = pick_length(float(self._mm_per_pixel), self._scale_bar_imperial)
+        if picked is None:
+            return None
+        length_mm, label = picked
+        bar_px = length_mm / float(self._mm_per_pixel)
+        fm = QFontMetricsF(QFont("Segoe UI", 9))
+        text_w = fm.horizontalAdvance(label)
+        chip_w = max(bar_px, text_w) + 2 * self._SCALE_BAR_PAD_X
+        chip_h = (self._SCALE_BAR_PAD_TOP + fm.height() + self._SCALE_BAR_GAP
+                  + self._SCALE_BAR_TICK + self._SCALE_BAR_PAD_BOTTOM)
+        m = self._SCALE_BAR_MARGIN
+        view_w = self.width() - self._legend_right_inset
+        left = m + (self._bottom_left_inset if self._bottom_left_inset > 0 else 0.0)
+        right = view_w - m
+        title = self.bottom_right_chip_rect()
+        if title is not None:
+            right = min(right, title.left() - m)
+        bottom = self.height() - m
+        if right - left >= chip_w:
+            x = min(max((view_w - chip_w) / 2.0, left), right - chip_w)
+            y = bottom - chip_h
+        else:
+            x = (title.right() if title is not None else view_w - m) - chip_w
+            y = (title.top() - m if title is not None else bottom) - chip_h
+        return QRectF(x, y, chip_w, chip_h), bar_px, label
+
+    def _draw_scale_bar(self, painter: QPainter) -> None:
+        """FYTA: draw the scale bar chip (see :meth:`scale_bar_layout`)."""
+        layout = self.scale_bar_layout()
+        if layout is None:
+            return
+        rect, bar_px, label = layout
+        font = QFont("Segoe UI", 9)
+        fm = QFontMetricsF(font)
+        painter.save()
+        painter.setPen(QColor("#666"))
+        painter.setBrush(QBrush(QColor(34, 34, 34, 240)))
+        painter.drawRect(rect)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6e6e6"))
+        text_top = rect.top() + self._SCALE_BAR_PAD_TOP
+        painter.drawText(QRectF(rect.left(), text_top, rect.width(), fm.height()),
+                         int(Qt.AlignHCenter | Qt.AlignVCenter), label)
+        # The bracket: a tick at each end joined along the bottom, its
+        # ends exactly *bar_px* apart.
+        pen = QPen(QColor("#ffffff"))
+        pen.setWidthF(1.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        x0 = rect.center().x() - bar_px / 2.0
+        x1 = x0 + bar_px
+        y0 = text_top + fm.height() + self._SCALE_BAR_GAP
+        y1 = y0 + self._SCALE_BAR_TICK
+        painter.drawPolyline(QPolygonF([QPointF(x0, y0), QPointF(x0, y1),
+                                        QPointF(x1, y1), QPointF(x1, y0)]))
         painter.restore()
 
     def _draw_relief_axis(self, painter: QPainter) -> None:

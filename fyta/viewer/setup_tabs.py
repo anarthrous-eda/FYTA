@@ -25,10 +25,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
+    QStyle,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -55,7 +59,6 @@ from fyta.settings import (
     FILL_MODE_LABELS,
     FILL_MODES,
     FILL_NONE,
-    SPREAD_KEYS,
     ThermalSettings,
 )
 from fyta.thermal import materials as mt
@@ -68,6 +71,7 @@ from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.stackup_view import (
+    ASYM_KEY,
     ASYM_ROLE,
     CHOICE_ROLE,
     CHOOSABLE_ROLE,
@@ -78,8 +82,10 @@ from fyta.viewer.stackup_view import (
     CrossSection,
     DrawnPly,
     KindKey,
+    PlyTable,
     StackupDelegate,
 )
+from fyta.viewer.toggle_switch import ToggleSwitch
 from fyta.viewer.unit_widgets import UNIT_ROLE, UnitSpinBox, headers, item_si, unit_item
 
 log = logging.getLogger(__name__)
@@ -889,9 +895,19 @@ class _Tile(QFrame):
         self.value.setText(f"{value}{small}")
 
 
+#: In the project's viewer settings: True while the Stackup tab's Auto mirror
+#: is on.
+AUTO_MIRROR_KEY = "stackup_auto_mirror"
+
+
 class StackupTab(QWidget):
     """The plies with the thermal material of each, drawn beside the table
-    as a cross-section, with the whole board's figures above."""
+    as a cross-section, with the whole board's figures above.
+
+    An edit to a row of a selection of several is made to every row of it
+    (the key below the table selects the plies of a kind, or those that
+    differ from their mirror), and with Auto mirror on to each one's
+    mirror too."""
 
     changed = Signal()
     COLS = ["Ply", ("Thickness", du.LENGTH), "Material", "k in-plane (W/m·K)",
@@ -904,6 +920,8 @@ class StackupTab(QWidget):
         self.main = window
         self._filling = False
         self._plies: list = []
+        #: Rows whose ply differs from its mirror.
+        self._asym_rows: set[int] = set()
         self._design_mm: dict[str, float] = {}
         lay = QVBoxLayout(self)
 
@@ -931,18 +949,10 @@ class StackupTab(QWidget):
             strip.addWidget(tile, 1)
         lay.addLayout(strip)
 
-        info = QLabel("Pick a material for each laminate and soldermask ply, and edit any "
-                      "thickness (↺ puts the design's back). Copper conductivity is set on "
-                      "the <a href='conditions'>Conditions tab</a>.")
-        info.setWordWrap(True)
-        info.setToolTip("'default' marks a ply on the default dielectric of the Conditions "
-                        "tab (soldermask plies: LPI soldermask). 'edited' marks a thickness "
-                        "you changed from the design's.")
-        info.linkActivated.connect(self._go_conditions)
-        # The table's buttons sit at the end of this line (added below, once
-        # the table exists).
+        # The table's buttons, right-aligned on a line of their own (added
+        # below, once the table exists).
         top_row = QHBoxLayout()
-        top_row.addWidget(info, 1)
+        top_row.addStretch(1)
         lay.addLayout(top_row)
 
         body = QSplitter(Qt.Orientation.Horizontal)
@@ -957,29 +967,28 @@ class StackupTab(QWidget):
         head.addStretch(1)
         self.section_info = HelpBadge(
             f"To scale; plies too thin to see are drawn {CrossSection.MIN_PX} px thick. "
-            "Click a ply to select its row; hover one for its name and thickness.")
+            "Click a ply to select its row, Ctrl-click to add it to the selection or take "
+            "it out; hover one for its name and thickness.")
         head.addWidget(self.section_info, 0, Qt.AlignmentFlag.AlignBottom)
         ll.addLayout(head)
         self.section = CrossSection()
         self.section.setToolTip("")
         self.section.plyClicked.connect(self.table_select)
+        self.section.plyToggled.connect(self._toggle_row)
         ll.addWidget(self.section, 1)
         body.addWidget(left)
 
-        self.table = QTableWidget(0, len(self.COLS))
+        self.table = PlyTable(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(headers(self.COLS))
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.delegate = StackupDelegate(
             {"ply": self.C_PLY, "thickness": self.C_TH, "material": self.C_MAT,
              "share": self.C_SHARE},
             self._material_choices, self.DEFAULT, self._reset_row, self.table)
         self.table.setItemDelegate(self.delegate)
         self.table.itemChanged.connect(self._on_edit)
-        self.table.itemSelectionChanged.connect(
-            lambda: self.section.set_selected(self.table.currentRow()))
+        self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.clicked.connect(self._on_click)
         tips = {self.C_TH: "Double-click to type a thickness (with a unit if you like: "
                            "0.035mm, 1.4mil, 1oz). Copper also shows its weight",
@@ -996,6 +1005,7 @@ class StackupTab(QWidget):
         rl.setSpacing(4)
         rl.addWidget(self.table, 1)
         self.key = KindKey()
+        self.key.picked.connect(self._on_key)
         rl.addWidget(self.key)
         body.addWidget(right_side)
         body.setStretchFactor(0, 0)
@@ -1003,6 +1013,16 @@ class StackupTab(QWidget):
         body.setSizes([250, 900])
         lay.addWidget(body, 1)
 
+        self.mirror_btn = ToggleSwitch("Auto mirror")
+        self.mirror_btn.setToolTip(
+            "While on, a thickness or material you change (or put back with ↺) is "
+            "changed on the ply's mirror too: the first ply with the last, and so on "
+            "inwards. A mirror of another kind is left as it is, and the middle ply of "
+            "an odd stack has none. Kept with the project.")
+        self.mirror_btn.toggled.connect(self._on_mirror_toggled)
+        top_row.addWidget(self.mirror_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        # A setting, apart from the two actions after it.
+        top_row.addSpacing(12)
         self.reset_btn = QPushButton("Reset thicknesses")
         self.reset_btn.setToolTip("Put the design's thickness back on every ply")
         self.reset_btn.clicked.connect(self._on_reset)
@@ -1019,17 +1039,102 @@ class StackupTab(QWidget):
             notify=notify)
         top_row.addWidget(self.export.make_button(), 0, Qt.AlignmentFlag.AlignBottom)
 
-    def _go_conditions(self, _link: str = "") -> None:
-        go = getattr(self.main, "_go_to_tab", None)
-        if go is not None:
-            go("Conditions")
-
     def table_select(self, row: int) -> None:
+        """Select the one row *row*."""
         if 0 <= row < self.table.rowCount():
-            self.table.selectRow(row)
+            self.table.select_rows({row}, row)
             item = self.table.item(row, 0)
             if item is not None:
                 self.table.scrollToItem(item)
+
+    def _toggle_row(self, row: int) -> None:
+        """Add *row* to the selection, or take it out."""
+        sel = self.table.selected_rows()
+        if 0 <= row < self.table.rowCount():
+            self.table.select_rows(sel ^ {row}, row)
+
+    def _key_rows(self, key: str) -> set[int]:
+        """The rows a key entry stands for: the plies of a kind, or those
+        that differ from their mirror."""
+        if key == ASYM_KEY:
+            return set(self._asym_rows)
+        return {r for r, p in enumerate(self._plies) if p.kind == key}
+
+    def _on_key(self, key: str, add: bool) -> None:
+        """A click on the key selects its plies (again: clears the
+        selection); a Ctrl-click adds them or, all in already, takes them
+        out."""
+        rows = self._key_rows(key)
+        if not rows:
+            return
+        sel = self.table.selected_rows()
+        if add:
+            new = sel - rows if rows <= sel else sel | rows
+        else:
+            new = set() if sel == rows else rows
+        self.table.select_rows(new, self.table.currentRow())
+
+    def _on_selection(self) -> None:
+        if self._filling:
+            return
+        rows = self.table.selected_rows()
+        self.section.set_selected(rows)
+        keys = [k for k, _ in KindKey.ENTRIES]
+        avail = {k for k in keys if self._key_rows(k)}
+        self.key.set_state({k for k in avail if self._key_rows(k) <= rows}, avail)
+
+    def _on_mirror_toggled(self, on: bool) -> None:
+        w = self.main
+        if self._filling or w.project is None:
+            return
+        if bool(w.project.viewer_settings.get(AUTO_MIRROR_KEY)) == on:
+            return
+        if on:
+            w.project.viewer_settings[AUTO_MIRROR_KEY] = True
+        else:
+            w.project.viewer_settings.pop(AUTO_MIRROR_KEY, None)
+        save = getattr(w, "_save_project", None)
+        if save is not None:
+            save()
+
+    def _targets(self, row: int) -> tuple[list[int], list[tuple[int, int]]]:
+        """The rows an edit of *row* goes to: the selection when *row* is in
+        it (else *row* alone) and, with Auto mirror on, each one's mirror of
+        the same kind; then the ``(row, mirror)`` pairs left out because
+        the mirror is of another kind."""
+        sel = self.table.selected_rows()
+        base = sel if row in sel else {row}
+        rows = set(base)
+        skipped = []
+        if self.mirror_btn.isChecked():
+            n = len(self._plies)
+            for b in sorted(base):
+                m = n - 1 - b
+                if m in base or not 0 <= m < n:
+                    continue
+                if self._plies[m].kind != self._plies[b].kind:
+                    skipped.append((b, m))
+                    continue
+                rows.add(m)
+        return sorted(rows), skipped
+
+    def _report(self, done: str, n: int, skipped: list[tuple[int, int]],
+                copper: int = 0) -> None:
+        """Say on the status bar what an edit of several plies did and what
+        it left alone; an edit of one ply that touched nothing else says
+        nothing."""
+        lines = []
+        if n > 1:
+            lines.append(f"{done} {n} plies.")
+        for b, m in skipped:
+            pb, pm = self._plies[b], self._plies[m]
+            lines.append(f"{pm.name}, the mirror of {pb.name}, is {pm.kind}, not "
+                         f"{pb.kind}: left as it was.")
+        if copper:
+            lines.append(f"{copper} copper {'ply' if copper == 1 else 'plies'} left as "
+                         "they were: copper's conductor is set on the Conditions tab.")
+        if lines:
+            self.main.statusBar().showMessage(" ".join(lines), 8000)
 
     def _material_choices(self, row: int) -> list[str]:
         if 0 <= row < len(self._plies) and self._plies[row].kind == STACK_PLY_COPPER:
@@ -1055,10 +1160,18 @@ class StackupTab(QWidget):
         from fyta.thermal.build import ply_material
         w = self.main
         if w.board is None or w.project is None:
+            self._plies, self._asym_rows = [], set()
             self.table.setRowCount(0)
             self.section.set_plies([])
+            self._on_selection()
             return
+        # The selection outlives the refill an edit brings: kept by ply name.
+        names = [p.name for p in self._plies]
+        keep = {names[r] for r in self.table.selected_rows() if r < len(names)}
+        cur = self.table.currentRow()
+        cur_name = names[cur] if 0 <= cur < len(names) else None
         self._filling = True
+        self.mirror_btn.setChecked(bool(w.project.viewer_settings.get(AUTO_MIRROR_KEY)))
         settings = ThermalSettings.from_dict(w.project.thermal_settings)
         cu = mt.conductors().get(settings.conductor) or mt.conductors()[mt.DEFAULT_CONDUCTOR]
         stack = w.board.stackup
@@ -1163,7 +1276,9 @@ class StackupTab(QWidget):
         t.horizontalHeader().setSectionResizeMode(self.C_SRC, QHeaderView.ResizeMode.Stretch)
         self.section.set_plies([DrawnPly(p.name, p.kind, p.thickness_mm, i in asym)
                                 for i, p in enumerate(plies)])
-        self.section.set_selected(t.currentRow())
+        self._asym_rows = set(asym)
+        rows = [r for r, p in enumerate(plies) if p.name in keep]
+        t.select_rows(rows, next((r for r in rows if plies[r].name == cur_name), None))
 
         n_cu = len(stack.copper)
         others = [p for p in plies if p.kind != STACK_PLY_COPPER]
@@ -1191,15 +1306,18 @@ class StackupTab(QWidget):
                                else "Reset thicknesses")
         self.reset_btn.setEnabled(bool(n_edit))
         self._filling = False
+        self._on_selection()
 
     def _on_edit(self, item: QTableWidgetItem) -> None:
+        """A thickness typed or a material chosen: made to every row
+        :meth:`_targets` gives, with one save and one refill."""
         w = self.main
         if self._filling or w.project is None or w.board is None:
             return
         r = item.row()
         if not 0 <= r < len(self._plies):
             return
-        ply = self._plies[r]
+        copper = 0
         if item.column() == self.C_TH:
             raw = item.text().replace("✎", "").strip()
             held = item.data(UNIT_ROLE)
@@ -1211,39 +1329,72 @@ class StackupTab(QWidget):
                     "unit: 0.035mm, 1.4mil, 1oz)", 6000)
                 QTimer.singleShot(0, self.fill)
                 return
-            if isinstance(held, (tuple, list)) and v == held[1]:
-                return
-            w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
-            w.board.set_stackup_overrides(w.project.stackup_overrides)
+            rows, skipped = self._targets(r)
+            changed = 0
+            for row in rows:
+                ply = self._plies[row]
+                was = (held[1] if row == r and isinstance(held, (tuple, list))
+                       else ply.thickness_mm)
+                if v == was:
+                    continue
+                w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
+                changed += 1
+            if changed:
+                w.board.set_stackup_overrides(w.project.stackup_overrides)
+            done = "Thickness set on"
         elif item.column() == self.C_MAT:
             name = item.data(CHOICE_ROLE)
             if not name:
                 return
-            was = None if item.data(DEFAULT_ROLE) else item.text()
             now = None if name == self.DEFAULT else name
-            if now == was or (now is not None and now not in mt.dielectrics()):
+            if now is not None and now not in mt.dielectrics():
                 return
-            if now is None:
-                w.project.ply_materials.pop(ply.name, None)
-            else:
-                w.project.ply_materials[ply.name] = now
+            rows, skipped = self._targets(r)
+            changed = 0
+            for row in rows:
+                ply = self._plies[row]
+                if ply.kind == STACK_PLY_COPPER:
+                    copper += 1
+                    continue
+                if w.project.ply_materials.get(ply.name) == now:
+                    continue
+                if now is None:
+                    w.project.ply_materials.pop(ply.name, None)
+                else:
+                    w.project.ply_materials[ply.name] = now
+                changed += 1
+            done = "Material set on"
         else:
             return
+        if not changed:
+            # Nothing to change: show the cell as it was (and forget the choice,
+            # so choosing it again for a wider selection still counts).
+            QTimer.singleShot(0, self.fill)
+            return
+        self._report(done, changed, skipped, copper)
         self.changed.emit()
 
     def _reset_row(self, row: int) -> None:
-        """Put the design's thickness back on one ply."""
+        """Put the design's thickness back on one ply: on every row
+        :meth:`_targets` gives for it."""
         w = self.main
         if w.project is None or w.board is None or not 0 <= row < len(self._plies):
             return
-        name = self._plies[row].name
-        ov = w.project.stackup_overrides.get(name)
-        if not ov or "thickness_mm" not in ov:
+        rows, skipped = self._targets(row)
+        changed = 0
+        for r in rows:
+            name = self._plies[r].name
+            ov = w.project.stackup_overrides.get(name)
+            if not ov or "thickness_mm" not in ov:
+                continue
+            del ov["thickness_mm"]
+            if not ov:
+                del w.project.stackup_overrides[name]
+            changed += 1
+        if not changed:
             return
-        del ov["thickness_mm"]
-        if not ov:
-            del w.project.stackup_overrides[name]
         w.board.set_stackup_overrides(w.project.stackup_overrides)
+        self._report("Design thickness put back on", changed, skipped)
         self.changed.emit()
 
     def _on_reset(self) -> None:
@@ -1257,8 +1408,43 @@ class StackupTab(QWidget):
 
 # --- Conditions ----------------------------------------------------------------------
 
+#: On a row of the Conditions tab's page list: the page's key, and a word on
+#: how it is set.
+PAGE_ROLE = int(Qt.ItemDataRole.UserRole)
+STATUS_ROLE = PAGE_ROLE + 1
+
+
+class _PageDelegate(QStyledItemDelegate):
+    """A row of the Conditions tab's page list: the page's name and, at the
+    right and dimmed, a word on how it is set."""
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)
+        status = index.data(STATUS_ROLE)
+        if not status:
+            return
+        fm = option.fontMetrics
+        name_w = fm.horizontalAdvance(str(index.data(Qt.ItemDataRole.DisplayRole))) + 18
+        rect = option.rect.adjusted(name_w, 0, -8, 0)
+        if rect.width() <= 0:
+            return
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setPen(QColor(_T()["fg" if selected else "fg_dim"]))
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                         fm.elidedText(str(status), Qt.TextElideMode.ElideRight, rect.width()))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(max(size.height(), 28))
+        return size
+
+
 class ConditionsTab(QWidget):
-    """Ambient, orientation, airflow, radiation, plating and the mesh."""
+    """Ambient, orientation, airflow, radiation, plating and the mesh: seven
+    pages behind a list on the left, each row of it saying how its page is
+    set."""
 
     changed = Signal()
 
@@ -1266,14 +1452,23 @@ class ConditionsTab(QWidget):
         super().__init__(parent)
         self.main = window
         self._filling = False
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QWidget()
-        lay = QVBoxLayout(body)
-        scroll.setWidget(body)
-        outer.addWidget(scroll)
+        outer = QHBoxLayout(self)
+        outer.setSpacing(8)
+        self.pages = QListWidget()
+        self.pages.setFixedWidth(220)
+        self.pages.setItemDelegate(_PageDelegate(self.pages))
+        self.pages.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        themed_style(self.pages, lambda t: (
+            f"QListWidget {{ background-color: {t['bg_input']}; color: {t['fg']};"
+            f"              border: 1px solid {t['border']}; outline: 0; }}"
+            f"QListWidget::item {{ padding: 0 6px; }}"
+            f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}"
+            f"QListWidget::item:selected {{ background-color: {t['bg_selection']};"
+            f"                              color: {t['fg']}; }}"))
+        outer.addWidget(self.pages)
+        self.stack = QStackedWidget()
+        outer.addWidget(self.stack, 1)
+        self.pages.currentRowChanged.connect(self.stack.setCurrentIndex)
 
         def spin(lo: float, hi: float, step: float, decimals: int, suffix: str,
                  tip: str) -> QDoubleSpinBox:
@@ -1300,8 +1495,9 @@ class ConditionsTab(QWidget):
             c.currentIndexChanged.connect(self._on_change)
             return c
 
-        g = QGroupBox("Surroundings")
-        f = QFormLayout(g)
+        lay = self._add_page("surroundings", "Surroundings")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.ambient = spin(-60, 200, 1, 1, du.TEMP, "Air temperature far from the board; the "
                             "surroundings it radiates to are taken at the same temperature")
         f.addRow("Ambient", self.ambient)
@@ -1328,9 +1524,24 @@ class ConditionsTab(QWidget):
         self.altitude = spin(-400, 11000, 250, 0, " m", "Height above sea level: thinner air "
                              "convects less (ISA atmosphere)")
         f.addRow("Altitude", self.altitude)
-        lay.addWidget(g)
+        lay.addStretch(1)
 
+        lay = self._add_page("radiation", "Radiation")
+        f = QFormLayout()
+        lay.addLayout(f)
+        self.radiation = QCheckBox("Radiate to the surroundings")
+        self.radiation.toggled.connect(self._on_change)
+        f.addRow(self.radiation)
+        self.emissivity = spin(0.01, 1.0, 0.05, 2, "", "Emissivity of both board faces")
+        f.addRow("Emissivity", self.emissivity)
+        self.emis_pick = QComboBox()
+        self.emis_pick.addItem("Pick a surface…", None)
+        for name, e in mt.emissivities().items():
+            self.emis_pick.addItem(f"{name} ({e.value:g})", e.value)
+        self.emis_pick.activated.connect(self._on_emis_pick)
+        f.addRow("", self.emis_pick)
         g = QGroupBox("Sun and hot objects")
+        lay.addWidget(g)
         f = QFormLayout(g)
         self.sun = QCheckBox("Sun (or a lamp) on the board; on the box when it is in one")
         self.sun.setToolTip("A fixed heat input: the irradiance landing on each face times "
@@ -1404,10 +1615,11 @@ class ConditionsTab(QWidget):
             row.addWidget(wdg)
         self.hot_calc = [self.hot_area, self.hot_dist, to_top, to_bot]
         f.addRow("Work it out", row)
-        lay.addWidget(g)
+        lay.addStretch(1)
 
-        g = QGroupBox("Convection")
-        f = QFormLayout(g)
+        lay = self._add_page("convection", "Convection")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.h_mode = combo([("Natural (still air)", "natural"), ("Forced (moving air)",
                                                                  "forced"),
                              ("Fixed coefficients", "fixed")],
@@ -1421,9 +1633,8 @@ class ConditionsTab(QWidget):
         self.h_bottom = spin(0, 10000, 1, 2, " W/m²K", "Bottom-face convection coefficient")
         f.addRow("h top (fixed)", self.h_top)
         f.addRow("h bottom (fixed)", self.h_bottom)
+        g = QGroupBox("Moving air")
         lay.addWidget(g)
-
-        g = QGroupBox("Moving air (forced convection)")
         f = QFormLayout(g)
         self.flow_angle = spin(-360, 360, 45, 0, " °", "Where the air flows to, in the "
                                "board's plane: 0 along +x, 90 along +y, 180 along -x")
@@ -1516,10 +1727,11 @@ class ConditionsTab(QWidget):
         f.addRow("Wake factors", row)
         self.speed_note = QLabel("")
         f.addRow("", self.speed_note)
-        lay.addWidget(g)
+        lay.addStretch(1)
 
-        g = QGroupBox("Enclosure")
-        f = QFormLayout(g)
+        lay = self._add_page("enclosure", "Enclosure")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.enclosure = QCheckBox("The board is in a box (one air temperature inside)")
         self.enclosure.setToolTip("All the board's heat leaves through the box's walls (and "
                                   "any air through it): the box's air, warmer than the room, "
@@ -1556,14 +1768,15 @@ class ConditionsTab(QWidget):
                                  "given (the Checklist then takes the best case)")
         self.box_standoff.setSpecialValueText("not given")
         f.addRow("Board standoff", self.box_standoff)
-        lay.addWidget(g)
+        lay.addStretch(1)
 
-        g = QGroupBox("Chassis contacts")
-        v = QVBoxLayout(g)
-        v.addWidget(QLabel("Where a board face touches a chassis, a cold plate or a gap pad: "
-                           "a rectangle or a part's footprint (a mounting hole), held at "
-                           "a temperature or joined through an area resistance (as gap-pad "
-                           "data sheets give). Blank temperature: the ambient."))
+        v = self._add_page("contacts", "Contacts")
+        intro = QLabel("Where a board face touches a chassis, a cold plate or a gap pad: "
+                       "a rectangle or a part's footprint (a mounting hole), held at "
+                       "a temperature or joined through an area resistance (as gap-pad "
+                       "data sheets give). Blank temperature: the ambient.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
         self.contacts = QTableWidget(0, len(self.CONTACT_COLS))
         self.contacts.setHorizontalHeaderLabels(headers(self.CONTACT_COLS))
         self.contacts.verticalHeader().setVisible(False)
@@ -1573,7 +1786,7 @@ class ConditionsTab(QWidget):
             4, _ComboDelegate(lambda _r: ["resistance", "fixed"], self.contacts))
         self.contacts.itemChanged.connect(self._on_contact_edit)
         self.contacts.setMinimumHeight(110)
-        v.addWidget(self.contacts)
+        v.addWidget(self.contacts, 1)
         row = QHBoxLayout()
         add = QPushButton("Add Contact")
         add.clicked.connect(self._add_contact)
@@ -1583,25 +1796,10 @@ class ConditionsTab(QWidget):
         row.addWidget(rem)
         row.addStretch(1)
         v.addLayout(row)
-        lay.addWidget(g)
 
-        g = QGroupBox("Radiation")
-        f = QFormLayout(g)
-        self.radiation = QCheckBox("Radiate to the surroundings")
-        self.radiation.toggled.connect(self._on_change)
-        f.addRow(self.radiation)
-        self.emissivity = spin(0.01, 1.0, 0.05, 2, "", "Emissivity of both board faces")
-        f.addRow("Emissivity", self.emissivity)
-        self.emis_pick = QComboBox()
-        self.emis_pick.addItem("Pick a surface…", None)
-        for name, e in mt.emissivities().items():
-            self.emis_pick.addItem(f"{name} ({e.value:g})", e.value)
-        self.emis_pick.activated.connect(self._on_emis_pick)
-        f.addRow("", self.emis_pick)
-        lay.addWidget(g)
-
-        g = QGroupBox("Materials and vias")
-        f = QFormLayout(g)
+        lay = self._add_page("materials", "Materials and vias")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.dielectric = combo([(n, n) for n in mt.dielectrics()],
                                 "Material of every laminate ply without its own choice on "
                                 "the Stackup tab")
@@ -1672,10 +1870,11 @@ class ConditionsTab(QWidget):
             "thick core cool. On adds unknowns, so a 2-layer board solves slower")
         self.laminate_sheets.toggled.connect(self._on_change)
         f.addRow(self.laminate_sheets)
-        lay.addWidget(g)
+        lay.addStretch(1)
 
-        g = QGroupBox("Mesh")
-        f = QFormLayout(g)
+        lay = self._add_page("mesh", "Mesh")
+        f = QFormLayout()
+        lay.addLayout(f)
         self.mesh_mode = combo([("Automatic", "auto"),
                                 ("Follow every copper edge", "conforming"),
                                 ("Copper share of each triangle", "coverage")],
@@ -1692,15 +1891,78 @@ class ConditionsTab(QWidget):
         self.simplify = spin(0.0, 0.5, 0.005, 3, du.LENGTH, "Copper edges are simplified by "
                              "this much before meshing")
         f.addRow("Simplify copper by", self.simplify)
-        lay.addWidget(g)
-        self.note = QLabel("")
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
         lay.addStretch(1)
+        self.pages.setCurrentRow(0)
 
     CONTACT_COLS = ["Name", "Face", "Part (or blank)", ("Rectangle x0 y0 x1 y1", du.LENGTH),
                     "Mode", ("Area resistance", du.CONTACT_RES), ("Chassis", du.TEMP)]
     FAN_COLS = [("Flow", du.FLOW), ("Pressure", du.PRESSURE)]
+
+    def _add_page(self, key: str, title: str) -> QVBoxLayout:
+        """A page of the tab: its row in the list on the left and, on the
+        right, a title bar over a scrolling body, whose layout is returned."""
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(4)
+        bar = QLabel(title)
+        font = bar.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() + 1)
+        bar.setFont(font)
+        themed_style(bar, lambda t: (
+            f"QLabel {{ background-color: {t['bg_header']}; color: {t['fg']};"
+            f"          border: 1px solid {t['border']}; padding: 6px 10px; }}"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        scroll.setWidget(body)
+        m = lay.contentsMargins()
+        head = QHBoxLayout()
+        head.setContentsMargins(m.left(), 0, m.right(), 0)    # lined up with the form
+        head.addWidget(bar)
+        pl.addLayout(head)
+        pl.addWidget(scroll, 1)
+        self.stack.addWidget(page)
+        item = QListWidgetItem(title)
+        item.setData(PAGE_ROLE, key)
+        self.pages.addItem(item)
+        return lay
+
+    def show_page(self, key: str) -> None:
+        """Open the page called *key*: ``"surroundings"``, ``"radiation"``,
+        ``"convection"``, ``"enclosure"``, ``"contacts"``, ``"materials"`` or
+        ``"mesh"``."""
+        for i in range(self.pages.count()):
+            if self.pages.item(i).data(PAGE_ROLE) == key:
+                self.pages.setCurrentRow(i)
+                return
+
+    def _show_status(self) -> None:
+        """A word beside each page's name on how it is set, so a page need not
+        be opened to see that it is off or what mode it is in."""
+        radiation = ["on" if self.radiation.isChecked() else "off"]
+        if self.sun.isChecked():
+            radiation.append("sun")
+        if self.hot_object.isChecked():
+            radiation.append("hot object")
+        modes = {"natural": "natural", "forced": "forced", "fixed": "fixed h"}
+        meshes = {"auto": "automatic", "conforming": "copper edges", "coverage": "copper share"}
+        n = self.contacts.rowCount()
+        status = {
+            "surroundings": du.fmt(self.ambient.value(), du.TEMP, ".3g"),
+            "radiation": ", ".join(radiation),
+            "convection": modes.get(str(self.h_mode.currentData()), ""),
+            "enclosure": "in a box" if self.enclosure.isChecked() else "none",
+            "contacts": str(n) if n else "none",
+            "materials": self.dielectric.currentText().split(" (")[0],
+            "mesh": meshes.get(str(self.mesh_mode.currentData()), ""),
+        }
+        for i in range(self.pages.count()):
+            item = self.pages.item(i)
+            item.setData(STATUS_ROLE, status.get(item.data(PAGE_ROLE), ""))
 
     def fill(self) -> None:
         w = self.main
@@ -1778,13 +2040,9 @@ class ConditionsTab(QWidget):
         self.simplify.setValue(s.mesh_simplify_mm)
         self._filling = False
         self._enable()
-        given = [k for k in (w.project.thermal_settings if w.project else {})
-                 if k not in SPREAD_KEYS]
-        self.note.setText("" if given else
-                          "These are FYTA's defaults: change any of them (or set them as "
-                          "they are) to record the conditions in the project file.")
 
     def _enable(self) -> None:
+        self._show_status()
         mode = self.h_mode.currentData()
         forced = mode == "forced"
         volume = self.air_input.currentData() in ("volume", "fan")
@@ -2060,5 +2318,4 @@ class ConditionsTab(QWidget):
         if self._filling or self.main.project is None:
             return
         self.main.project.thermal_settings = self.settings().to_dict()
-        self.note.setText("")
         self.changed.emit()

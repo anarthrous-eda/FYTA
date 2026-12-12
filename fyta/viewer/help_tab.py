@@ -161,9 +161,9 @@ of the active layer (in editor mode, of the side being edited). Hovering a part 
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
 parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
 Hold <kbd>Shift</kbd> over the board (2D, outside editor mode; as in FYPA) to anchor a
-thin white line at the cursor: while Shift is held the readout adds the difference of
-the Mode quantity at the cursor from its value there, temperatures in the unit chosen in
-the settings. Release Shift to clear it.
+thin white line at the cursor: while Shift is held the readout adds the cursor's offset
+from there (dx, dy) and the difference (Δ) of the Mode quantity at the cursor from its value
+there, temperatures in the unit chosen in the settings. Release Shift to clear it.
 The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
 within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
@@ -190,6 +190,11 @@ moving the camera. <kbd>Esc</kbd> closes the bar and leaves the part selected.</
 <p><i>View &gt; Board origin</i> marks the board origin (0 mm, 0 mm), the design's user
 origin that every coordinate shown is measured from, with a circle and cross. It is
 remembered for the next launch.</p>
+<p><i>View &gt; Scale bar</i> shows a bar at the bottom of the 2D board view with its
+length above it, to judge the size of things by. The length is always a round 1, 2 or 5
+(0.5 mm, 1 mm, 2 mm, 5 mm, 10 mm and so on; µm below 0.1 mm; mil, then inches, in
+imperial units) and changes as you zoom. It is not drawn in 3D, where a tilted board
+has no single scale. It is on by default and remembered.</p>
 <p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
 each point of the board is raised by its value on the colour scale, so a hotspot is a
 peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
@@ -372,43 +377,86 @@ package or enter θJC and θJB); without one it takes heat from the part's body,
 the board under the part (the Checklist says so). <b>Board-mounted</b>: the part itself is
 the heatsink (a clip-on or board-level extrusion), joined to the copper under its pads;
 give it no power.</p>
-<p>How it reaches the air: <b>Rated</b> takes the data sheet's θSA, and its curve against
-air speed when you give one (used in moving air; the single θSA otherwise). <b>Plate
-fins</b> and <b>pin fins</b> are computed from the shape: Teertstra et al.'s channel model
-for plate fins in moving air, Bar-Cohen and Rohsenow's in still air, cylinders for pins,
-with fin efficiency and radiation from the sink's envelope. Against a manufacturer's
-ratings (docs/validation.md) the plate-fin model came within 8 % ducted and within 6 %
-in still air; an open (unducted) sink in moving air comes out 10 - 30 % conservative, as
-some air goes round it. Pin fins are not validated. The dialog previews the θSA it will
-use. Tick <i>Ducted</i> when all the air is forced between the fins.</p>
-<p>The <b>library</b> holds manufacturers' rated sinks with their sources. <i>Browse
-Library…</i> opens it as a table you can sort on any column and narrow by a word (a part
-number, maker, style or the package it is made for; * and ? are wildcards), by
-manufacturer and style, by length,
-width and height (<i>Either way round</i> also finds a sink that fits turned 90°), and by
-the most θSA you can accept, in still air or at an air speed (from each sink's curve; it
-starts at the Conditions tab's speed). <i>Near the part's size</i> fills the size limits
-from the part the sink is for. Each column's header also has a funnel, as in the Parts
-tab: click it (or right-click the header) to keep only some of that column's values, or a
-range of its numbers; <i>Clear Filters</i> clears these as well. The pane beside the table
-sketches the picked sink and
+<p><b>Choosing the sink.</b> The dialog's <b>Heatsink</b> box says which sink it is, where it
+came from and whether its θSA is <b>rated</b> (a data sheet's figure, and its curve
+against air speed: used in moving air, the single θSA otherwise) or <b>computed</b> from
+its shape. The sink is not typed in here: <i>Browse Library…</i> picks one,
+<i>Create…</i> designs one, and <i>Edit…</i> changes the one chosen in the form it was
+made in (the generator for a computed sink, the data-sheet form for a rated one). The
+rest of the dialog is about this part: how the sink is mounted, <i>Turned</i> (0° lays
+its fins along the part's X; the words beside it say which way they run), its offset,
+the parts it is <i>Also on</i>, its name in the report, the air and base, the interface,
+and the model it is drawn with.</p>
+<p>Computed sinks: Teertstra et al.'s channel model for plate fins in moving air,
+Bar-Cohen and Rohsenow's in still air, cylinders for pins, with fin efficiency and
+radiation from the sink's envelope. Against a manufacturer's ratings (docs/validation.md)
+the plate-fin model came within 8 % ducted and within 6 % in still air; an open
+(unducted) sink in moving air comes out 10 - 30 % conservative, as some air goes round
+it. Pin fins are not validated; elliptical pins and cross-cut fins are approximated
+(below). A rated sink whose plate fins are described can be computed instead (<i>Compute
+θSA from its fins instead of its rating</i>), to check one against the other. The dialog
+previews the θSA it will use. Tick <i>Ducted</i> when all the air is forced between the
+fins (it and the still-air factor apply only to a computed sink: a rating already
+includes the air it was measured in).</p>
+<p>The <b>library</b> holds manufacturers' rated sinks with their sources, and your own.
+<i>Browse Library…</i> opens it as a table you can sort on any column and narrow by a
+word (a part number, maker, style or the package it is made for; * and ? are wildcards),
+by manufacturer and style, by length, width and height (<i>Either way round</i> also
+finds a sink that fits turned 90°), and by the most θSA you can accept, in still air or
+at an air speed (from each sink's curve; it starts at the Conditions tab's speed).
+<i>Near the part's size</i> fills the size limits from the part the sink is for. Each
+column's header also has a funnel, as in the Parts tab: click it (or right-click the
+header) to keep only some of that column's values, or a range of its numbers; <i>Clear
+Filters</i> clears these as well. The pane beside the table sketches the picked sink and
 gives its rating, where the figures came from, and links to its data sheet and 3D model
-where its maker publishes them. <i>Use This Heatsink</i> (or a double-click) fills the
-dialog; what you then change is yours. Each entry's note says what its maker leaves
-unstated (a rating's test condition, for one); the dialog repeats it under the preview.
-A sink rated only in moving air has no still-air figure: used in still air it is
-over-credited, and the Checklist says so.</p>
+where its maker publishes them. <i>Use This Heatsink</i> (or a double-click) chooses it.
+Each entry's note says what its maker leaves unstated (a rating's test condition, for
+one); the dialog repeats it under the preview. A sink rated only in moving air has no
+still-air figure: used in still air it is over-credited, and the Checklist says so.</p>
+<p><b>Your own sinks.</b> <i>Add Rated Heatsink…</i> in the library enters a sink from its
+maker's data sheet: maker and part number, size (and its fins, for drawing), material
+and finish, θSA and its curve, what it is made for, how it is attached and links to its
+data sheet and model (<i>Read Size from STEP…</i> takes the size and fins from the maker's
+model). It is listed under its maker's name, marked as yours. <i>Edit…</i> and
+<i>Delete</i> change or remove one of yours; FYTA's own entries cannot be changed (keep an
+edited copy under another part number). Your sinks are kept in
+<i>custom_heatsinks.json</i> in FYTA's folder of your application data, not in the
+project: a project keeps its own copy of every sink it uses.</p>
+<p><b>Create…</b> opens the <b>heatsink generator</b>: the properties on the left, a 3D
+preview on the right that follows them as you type. The preview's mouse works as on the
+board's 3D view: <i>right-drag</i> moves it, <i>Shift + right-drag</i> turns it, the wheel
+or <i>middle-drag</i> zooms, a double-click fits it; <i>Iso</i>, <i>Top</i>, <i>Front</i>
+and <i>Side</i> are above it. Give the base's <b>Length</b> (along the part's X),
+<b>Width</b> (its Y), the overall <b>Height</b> and the <b>Base thickness</b> (<i>Match</i>
+takes the part's size; a new sink starts at 30 x 30 x 30 mm on a 5 mm base with 5 fins),
+the material and finish, and the fins: <b>plate fins</b>, <b>round pins</b>,
+<b>elliptical pins</b> or <b>cross-cut fins</b> (plate fins cut across by evenly spaced
+slots), the fins (or an elliptical pin's long axis) running along the Length or the
+Width. Plate fins are set by two of count, thickness and gap, the third following (the
+outer fins sit flush with the base's sides); pins by their counts, or by their size and
+the gap between them (an even grid, half a gap in from the edges). <i>Import Shape from
+STEP…</i> starts from a maker's model (its size, base and plate fins or round pins).
+Under the preview: the gaps and pitch these make, the surface in the air and the θSA FYTA
+will compute. <i>Export STEP…</i> writes the sink as one solid, as the preview shows it
+(mm, X along the Length, the base centred on the origin). <i>Create</i>
+chooses it, turned on the part as designed. With <i>Keep in the heatsink library</i>
+ticked it is listed in <i>Browse Library…</i> under its <b>Manufacturer</b>:
+<b>Custom</b> for a sink of your own, or the maker of one you found and modelled here
+(pick a maker the library knows or type a new one; <i>Link</i> keeps where you found
+it). Its θSA in the library is computed. Elliptical pins and cross-cut fins are
+<b>approximated</b> for now (elliptical pins as round pins of the same perimeter,
+cross-cut fins as plate fins on the area the cuts leave): the dialog and the Checklist
+say so.</p>
 <p><b>3D models.</b> The library does not hold the makers' STEP models (they are theirs to
 give out); where a maker publishes one, the dialog's <i>Get the maker's STEP model</i>
 opens it, and you choose the saved file as the sink's <i>Model</i>. Makers draw their models
 about any origin with any axis up, so FYTA <b>fits</b> a chosen model to the sink: stood on
-its base, centred, its longer side along the sink's. It goes by the size entered, so pick
-the library sink (or enter the size) first; <i>Fit Model to Sink</i> does it again. The
-model is for drawing only: the rating is what is solved.</p>
-<p><b>Read Shape from STEP</b> takes the size, base and fins (or pins) from the
-sink's model. <b>Also on</b> lists other parts the same sink sits on (a bar along a row of
-TO-220s), each joined through its own interface. The interface can come from the library
-of materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
+its base, centred, its longer side along the sink's (<i>Fit Model to Sink</i> does it
+again). The model is for drawing only: the sink's size, fins and rating are what is
+solved.</p>
+<p><b>Also on</b> lists other parts the same sink sits on (a bar along a row of TO-220s),
+each joined through its own interface. The interface can come from the library of
+materials (as K·cm²/W). <i>Base conductivity</i> gives a heat-pipe or vapour-chamber base
 its maker's effective value; <i>Still-air factor</i> corrects the still-air coefficient if
 you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
@@ -507,8 +555,25 @@ another; double-click a thickness to type a new one. An edited thickness is mark
 inwards): a different kind, a thickness more than 1 % apart or a different material is
 shown in amber in the table, with an amber mark beside both plies in the cross-section,
 and counted in the Symmetry figure. An unbalanced stack warps as it heats and cools.</p>
+<p><b>Several plies at once.</b> The key below the table also selects: click
+<i>Copper</i>, <i>Dielectric</i> or <i>Soldermask</i> for every ply of that kind, or
+<i>Differs from its mirror</i> for the plies flagged amber. Click the same entry again to
+clear the selection; Ctrl-click an entry to add its plies or take them out. Ctrl- and
+Shift-click in the table, or Ctrl-click in the cross-section, pick plies one by one. With
+several plies selected, a thickness typed, a material chosen or a ↺ on any one of them is
+made to all of them (copper plies keep the Conditions tab's conductor).</p>
+<p><b>Auto mirror</b>, the switch beside <i>Reset thicknesses</i> (green while on), makes
+each such change to the ply's mirror too, so a symmetric stack stays symmetric. A mirror of another kind is left
+as it is (the status bar says so), and the middle ply of an odd stack has none. Turning
+it on changes nothing by itself: it applies to the changes that follow. It is kept with
+the project.</p>
 """),
     ("Conditions", """
+<p>The tab is in pages, listed on the left: <b>Surroundings</b>, <b>Radiation</b> (with the
+sun and hot objects), <b>Convection</b> (with the moving air), <b>Enclosure</b>,
+<b>Contacts</b>, <b>Materials and vias</b> and <b>Mesh</b>. Beside each name is a word on
+how it is set (the ambient, on or off, the mode, how many contacts), so a page need not be
+opened to see what it holds.</p>
 <p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
 (Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
 hot-face-up and hot-face-down plate correlations with the length scale area / perimeter,
@@ -567,7 +632,7 @@ hardly circulates and the board runs warmer than computed. <b>Board standoff</b>
 gap between the board's bottom face and the wall it faces (the floor, for a board lying
 flat); it moves no temperature, but with it the Checklist judges each face's gap where the
 board really sits, not the best case.</p>
-<p><b>Chassis contacts</b> are regions of a board face that touch a chassis, a cold plate
+<p><b>Contacts</b> are regions of a board face that touch a chassis, a cold plate
 or a gap pad: a rectangle in board millimetres, or a part's footprint (a mounting hole, a
 standoff), held at a temperature or joined through an area resistance in K·cm²/W (what
 gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The face there

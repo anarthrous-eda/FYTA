@@ -45,8 +45,9 @@ each heatsink. The readout gives their watts, and a chassis contact's.
 
 Shift measure (2D, as FYPA's Shift probe, fypa/viewer/probes.py): holding
 Shift over the board anchors a thin white line at the cursor, and while it is
-held the readout adds the shown quantity's difference from that point (a
-temperature in the chosen unit). Releasing Shift clears it.
+held the readout adds the cursor's offset from that point (dx, dy) and the
+shown quantity's difference from it (a temperature in the chosen unit).
+Releasing Shift clears it.
 """
 from __future__ import annotations
 
@@ -2544,8 +2545,10 @@ class BoardView(QWidget):
 
     def measure_bits(self, x: float, y: float, val: float | None) -> list[str]:
         """The readout's words for the Shift measure to (x, y), where the
-        shown value is *val*: the value's difference from the anchor's (read
-        now, so a change of units or mode while Shift is held reads right)."""
+        shown value is *val*: the offset from the anchor (dx, dy in the length
+        unit) and, after a run, the value's difference from the anchor's
+        (read now, so a change of units or mode while Shift is held reads
+        right)."""
         if self._measure_anchor is None:
             return []
         if not self.measure_allowed():
@@ -2553,16 +2556,18 @@ class BoardView(QWidget):
             return []
         ax, ay = self._measure_anchor
         self.viewer.set_measurement_line(ax, ay, x, y)
+        bits = [f"dx {du.number(x - ax, du.LENGTH, '+.2f')}  "
+                f"dy {du.number(y - ay, du.LENGTH, '+.2f')} {du.unit(du.LENGTH)}"]
         if self.analysis is None or self.mode == MODE_COPPER:
-            return []
+            return bits
         a_val = self.value_at(ax, ay)
         if val is None or a_val is None:
-            return ["difference n/a"]
+            return bits + ["Δ n/a"]
         # Temperatures in the chosen temperature unit (°C, °F or K), as the
         # readout's own temperature; others in the mode's unit.
         unit = (du.unit(du.TEMP) if MODE_KIND.get(self.mode) is not None
                 else _MODE_LABEL[self.mode][1])
-        return [f"difference {val - a_val:+.4g} {unit}"]
+        return bits + [f"Δ {val - a_val:+.4g} {unit}"]
 
     def _on_hover(self, x: float, y: float, inside: bool) -> None:
         self._last_hover = (x, y, inside)
@@ -2573,7 +2578,7 @@ class BoardView(QWidget):
             return
         x, y = self.pick(x, y)
         self._last_pick = (x, y)
-        bits = [f"x {du.number(x, du.LENGTH, '8.2f')}  y {du.number(y, du.LENGTH, '8.2f')} "
+        bits = [f"x {du.number(x, du.LENGTH, '.2f')}  y {du.number(y, du.LENGTH, '.2f')} "
                 f"{du.unit(du.LENGTH)}"]
         if self.layers:
             bits.append(self.layers[self.layer_index][1])

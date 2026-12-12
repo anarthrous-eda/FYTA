@@ -172,7 +172,25 @@ class TitledWindow(FramelessMainWindow):
             result = _client_area(int(message))
             if result is not None:
                 return True, result
+            if self._first_erase(int(message)):
+                return True, 1
         return super().nativeEvent(eventType, message)
+
+    def _first_erase(self, message: int) -> bool:
+        """A new native window's first WM_ERASEBKGND: fill it with the theme's
+        window colour. Until Qt's first paint lands (most of a second for a
+        project window), that fill is all Windows shows, and Qt's own takes
+        the colour from Windows' palette, white in light mode, not FYTA's
+        theme. Later erases go to Qt, which ignores them (as Qt does its own
+        first one only), so a resize does not flash the colour over the window."""
+        from ctypes import wintypes
+        msg = wintypes.MSG.from_address(message)
+        if (msg.message != _WM_ERASEBKGND or msg.hWnd is None
+                or msg.hWnd == getattr(self, "_erased_hwnd", None)):
+            return False
+        self._erased_hwnd = msg.hWnd
+        _fill_client(msg.hWnd, msg.wParam, self.palette().color(QPalette.ColorRole.Window))
+        return True
 
     def event(self, e) -> bool:
         # A rebuilt native window (Qt makes a new one when the window flags
@@ -208,6 +226,23 @@ class TitledWindow(FramelessMainWindow):
 
 
 _WM_NCCALCSIZE = 0x0083
+_WM_ERASEBKGND = 0x0014
+
+
+def _fill_client(hwnd: int, hdc: int, color: QColor) -> None:
+    """Fill *hwnd*'s client area on the device context *hdc* with *color*."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
+    gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+    user32.FillRect.argtypes = (wintypes.HDC, wintypes.LPRECT, wintypes.HBRUSH)
+    rect = wintypes.RECT()
+    user32.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(rect))
+    brush = gdi32.CreateSolidBrush(color.red() | (color.green() << 8) | (color.blue() << 16))
+    user32.FillRect(hdc, ctypes.byref(rect), brush)
+    gdi32.DeleteObject(brush)
 
 
 def _client_area(message: int) -> int | None:

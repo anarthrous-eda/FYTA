@@ -385,17 +385,22 @@ def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
     v._on_hover(bx, by, True)
     text = v.readout.text()
     assert "from Shift point" not in text and "distance" not in text
+    assert "dx +3.00  dy +4.00 mm" in text
     va, vb = v.value_at(ax, ay), v.value_at(bx, by)
     assert va is not None and vb is not None
-    assert f"difference {vb - va:+.4g} °C" in text
+    assert f"Δ {vb - va:+.4g} °C" in text
     # In the settings' temperature unit: °F reads the difference in °F.
     from fyta import display_units as du
     with du.using(temperature=du.FAHRENHEIT):
         v.units_changed()
         v._on_hover(bx, by, True)
         fa, fb = v.value_at(ax, ay), v.value_at(bx, by)
-        assert f"difference {fb - fa:+.4g} °F" in v.readout.text()
+        assert f"Δ {fb - fa:+.4g} °F" in v.readout.text()
         assert fb - fa == pytest.approx(1.8 * (vb - va), rel=1e-6)
+    # In the settings' length unit: imperial reads mil.
+    with du.using(distance=du.IMPERIAL):
+        v._on_hover(bx, by, True)
+        assert "dx +118  dy +157 mil" in v.readout.text()
     v.units_changed()
     v._on_hover(bx, by, True)
     assert gl._measurement_line == (ax, ay, bx, by)
@@ -403,7 +408,8 @@ def test_shift_measure_reads_offset_and_difference(window, monkeypatch):
     v.eventFilter(w, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Shift,
                                Qt.KeyboardModifier.NoModifier))
     assert v._measure_anchor is None and gl._measurement_line is None
-    assert "difference" not in v.readout.text() and v.readout.text()
+    assert "Δ" not in v.readout.text() and "dx " not in v.readout.text()
+    assert v.readout.text()
     # Not in 3D, nor in editor mode (Shift adds parts there).
     v.editing = True
     v.begin_measure(ax, ay)
@@ -433,6 +439,44 @@ def test_board_origin_menu(window):
     assert act.text() == "Board origin (0, 0) [hidden]"
 
 
+def test_scale_bar_menu(window):
+    """View > Scale bar: on by default, 2D only, a round length whose bracket
+    matches the zoom, mil in imperial, clear of the colour strip, says its
+    state and is remembered."""
+    from fyta import display_units as du
+    from fyta.viewer.prefs import load_show_scale_bar
+    w, gl, act = window, window.view.viewer, window.scale_bar_act
+    w.view3d_act.setChecked(False)
+    assert gl.show_scale_bar() and load_show_scale_bar()
+    assert act.text() == "Scale bar [shown]"
+    rect, bar_px, label = gl.scale_bar_layout()
+    assert label.endswith((" mm", " µm"))
+    value = float(label.split()[0]) * (0.001 if label.endswith("µm") else 1.0)
+    assert bar_px == pytest.approx(value / gl._mm_per_pixel)
+    assert 0 <= rect.left() and rect.right() <= gl.width()
+    assert rect.bottom() <= gl.height()
+    gl.grabFramebuffer()                    # paints the bar without error
+    # Clear of a wide bottom-left widget.
+    gl.set_bottom_left_inset(gl.width() / 2)
+    rect2, _, _ = gl.scale_bar_layout()
+    assert rect2.left() >= gl.width() / 2 or rect2.bottom() < rect.top()
+    w._position_scale_overlay()             # the window puts back the real inset
+    # Imperial.
+    with du.using(distance=du.IMPERIAL):
+        assert gl.scale_bar_layout()[2].split()[1] in ("mil", "in")
+    assert gl.scale_bar_layout()[2].split()[1] in ("mm", "µm")
+    # Not in 3D, orthographic or not.
+    w.view3d_act.setChecked(True)
+    assert gl.scale_bar_layout() is None
+    w.view3d_act.setChecked(False)
+    assert gl.scale_bar_layout() is not None
+    act.trigger()
+    assert not gl.show_scale_bar() and not load_show_scale_bar()
+    assert act.text() == "Scale bar [hidden]" and gl.scale_bar_layout() is None
+    act.trigger()
+    assert gl.show_scale_bar() and load_show_scale_bar()
+
+
 def test_view_menu_order(window):
     """The View menu follows FYPA's: its display entries, a separator, then
     Fit and Find; FYTA's camera and window entries in groups below."""
@@ -442,7 +486,7 @@ def test_view_menu_order(window):
              for a in menu.actions()]
     assert texts == [
         "3D View", "Relief View", "Relief axis", "Part Bodies in 3D", "Animate Air Flow",
-        "Board origin (0, 0)", "---",
+        "Board origin (0, 0)", "Scale bar", "---",
         "Fit to board", "Find part…", "---",
         "Reset 3D View", "Standard 3D Views", "Orthographic 3D", "---",
         "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode"]
@@ -1733,10 +1777,16 @@ def test_heatsink_and_air_conditions(window):
     w = window
     saved = dict(w.project.thermal_settings)
     dlg = HeatsinkDialog("U1", None)
-    dlg.kind.setCurrentIndex(dlg.kind.findData(hsm.KIND_PLATE))
-    dlg.fin_count.setValue(6)
+    # Nothing chosen yet: nothing to confirm, nothing to edit.
+    assert not dlg.ok_btn.isEnabled() and not dlg.edit_btn.isEnabled()
+    assert "No heatsink chosen" in dlg.summary.text()
+    dlg.use_generated(Heatsink(kind=hsm.KIND_PLATE, fin_count=6), "P6")
     assert dlg.heatsink().kind == hsm.KIND_PLATE and not dlg.heatsink().problems()
-    assert "θSA" in dlg.preview.text() and not dlg.rated_box.isVisible() or True
+    assert dlg.ok_btn.isEnabled() and dlg.label.text() == "P6"
+    assert "θSA" in dlg.preview.text() and "computed" in dlg.summary.text()
+    assert dlg.ducted.isEnabled() and "fins along the part's X" in dlg.turn_hint.text()
+    dlg.rotation.setValue(90.0)
+    assert "along the part's Y" in dlg.turn_hint.text()
     dlg.close()
 
     w.project.parts.setdefault("U1", {})["power_w"] = 0.75
@@ -1905,7 +1955,14 @@ def test_coefficient_view_contacts_particles_and_box(window):
     # The sink dialog's library and interface pickers.
     dlg = HeatsinkDialog("U1", None)
     assert dlg.use_library("MyHeatSinks S819-220-18-100") and not dlg.use_library("no such")
-    assert dlg.lib_label.text() == "MyHeatSinks S819-220-18-100" == dlg.label.text()
+    assert dlg.label.text() == "MyHeatSinks S819-220-18-100" in dlg.summary.text()
+    assert "from FYTA's library" in dlg.summary.text() and "rated" in dlg.summary.text()
+    # Rated, its plate fins described: computed instead to check one against the other.
+    assert dlg.compute_box.isVisibleTo(dlg) and not dlg.ducted.isEnabled()
+    dlg.compute_box.setChecked(True)
+    assert dlg.heatsink().kind == hsm.KIND_PLATE and dlg.heatsink().theta_sa == 2.98
+    assert dlg.ducted.isEnabled() and "computed" in dlg.summary.text()
+    dlg.compute_box.setChecked(False)
     hs = dlg.heatsink()
     assert hs.library == "MyHeatSinks S819-220-18-100" and hs.theta_sa == 2.98
     assert hs.curve[0] == [1.0, 0.43] and hs.length_mm == 100
@@ -1980,9 +2037,9 @@ def test_coefficient_view_contacts_particles_and_box(window):
     assert dlg.heatsink().curve[0] == [1.016, 4.95] and not dlg.fit_model()
     from pathlib import Path
     model = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
-    dlg.size_l.setValue(10.0)
-    dlg.size_w.setValue(6.0)
-    dlg.size_h.setValue(2.0)
+    from dataclasses import replace
+    dlg.set_sink(replace(dlg.heatsink(), length_mm=10.0, width_mm=6.0, height_mm=2.0),
+                 dlg.library_name)
     dlg.step.setText(str(model))
     dlg._on_step_edited()
     assert dlg.fit_btn.isEnabled() and "10 x 6 x 2" in dlg.fit_note.text()
@@ -2414,10 +2471,6 @@ def test_spread_power_from_every_entry(window, tmp_path):
     f.power.setText("lots")
     f.power.editingFinished.emit()
     assert spread().spread_power_w == 2.5 and "Not a power" in f.status.text()
-    # The Conditions tab does not count it as conditions set.
-    w.conditions_tab.fill()
-    if not [k for k in w.project.thermal_settings if not k.startswith("spread_")]:
-        assert w.conditions_tab.note.text()
     # The board editor: the same values with no part selected, and edits go back.
     w.editor.set_active(True)
     try:
@@ -2646,7 +2699,7 @@ def test_stackup_tab(window):
     assert st.t_copper.value.text().startswith(str(len(w.board.stackup.copper)))
     # The cross-section follows the table's selection, and a click on it selects.
     st.table_select(d)
-    assert st.section._selected == d
+    assert st.section._selected == {d}
     st.section.plyClicked.emit(0)
     assert t.currentRow() == 0
     # A material picked from the drop-down is saved; back to the default clears it.
@@ -2679,3 +2732,212 @@ def test_stackup_tab(window):
     # The export keeps the kind and the full source.
     csv = st.export.csv_text(full=True)
     assert f"{name} (dielectric)" in csv and "Azar and Graebner, " in csv
+
+
+def test_heatsink_generator(qapp, tmp_path, monkeypatch):
+    """The generator from the heatsink dialog's Create…: its defaults, the
+    preview and readout following the entries, the mouse as on the board's
+    3D view, a STEP export, the sink kept in the library under a maker of the
+    user's choosing, the dialog filled from it and reopened as made; a rated
+    sink entered from its data sheet; the user's own edited and deleted in
+    the browser, FYTA's not."""
+    import math
+
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from fyta import heatsink_shape as hshape
+    from fyta import heatsinks as hsm
+    from fyta.geometry.step_model import read_step
+    from fyta.viewer import heatsink_generator as hg
+    from fyta.viewer.heatsink_dialog import HeatsinkDialog
+    from fyta.viewer.heatsink_library import HeatsinkLibraryDialog
+    from fyta.viewer.heatsink_rated import RatedHeatsinkDialog
+    monkeypatch.setenv(hsm.USER_LIBRARY_ENV, str(tmp_path / "mine.json"))
+    dlg = HeatsinkDialog("U1", None, part_size=(27.0, 25.0))
+    assert dlg.create_btn.text() == "Create…"
+    gen = hg.HeatsinkGeneratorDialog(dlg.heatsink(), dlg.settings, dlg, fresh=True,
+                                     part_size=(27.0, 25.0), part_name="U1")
+    # A new sink starts small: 30 x 30 x 30 mm on a 5 mm base, 5 fins.
+    d = gen.design()
+    assert (d.kind, d.length, d.width, d.height, d.base, d.fin_count) == (
+        hsm.KIND_PLATE, 30.0, 30.0, 30.0, 5.0, 5)
+    assert gen.view.triangle_count() == 12 * (1 + 5)
+    assert "5</b> fins" in gen.readout.text() and "θSA" in gen.readout.text()
+    gen.match_part()
+    gen.refresh()
+    assert (gen.length_box.value(), gen.width_box.value()) == (27.0, 25.0)
+    # Set by thickness and gap: the count follows and is shown, not typed.
+    gen.fin_mode.setCurrentIndex(gen.fin_mode.findData(hg.FINS_THICK_GAP))
+    gen.fin_gap.setValue(2.0)
+    gen.refresh()
+    assert not gen.fin_count.isEnabled()
+    t = gen.fin_t.value()
+    assert gen.fin_count.value() == math.floor((25 + 2.0) / (t + 2.0))
+    # Elliptical pins, long axis along Y.
+    gen.style_box.setCurrentIndex(gen.style_box.findData(hsm.KIND_ELLIPTIC))
+    gen.along.setCurrentIndex(gen.along.findData(hg.ALONG_WIDTH))
+    gen.pins_x.setValue(6)
+    gen.pins_y.setValue(5)
+    gen.pin_long.setValue(3.0)
+    gen.pin_short.setValue(1.5)
+    gen.refresh()
+    assert gen.pin_long.isVisibleTo(gen) and not gen.fin_count.isVisibleTo(gen)
+    assert gen.along_label.text() == "Long axis along"
+    assert gen.view.triangle_count() == 12 + 30 * 24 * 3
+    assert "6 x 5</b> = 30 pins" in gen.readout.text()
+    assert "Approximation" in gen.readout.text() and gen.use_btn.isEnabled()
+    gen.pin_mode.setCurrentIndex(gen.pin_mode.findData(hg.PINS_GAP))
+    gen.pin_gap.setValue(2.0)
+    gen.refresh()
+    assert not gen.pins_x.isEnabled()
+    assert (gen.pins_x.value(), gen.pins_y.value()) == (math.floor(27 / 3.5), 25 // 5)
+    # Something impossible: said, and nothing to use or export.
+    gen.base_box.setValue(40.0)
+    gen.refresh()
+    assert "Not complete" in gen.readout.text() and not gen.use_btn.isEnabled()
+    gen.base_box.setValue(5.0)
+    gen.refresh()
+    # The preview draws (OpenGL, or the sketch without it), and the mouse
+    # works as on the board's 3D view.
+    gen.show()
+    qapp.processEvents()
+    v = gen.view
+    assert not v.grab().isNull()
+
+    def drag(button, dx, dy, shift=False):
+        mods = (Qt.KeyboardModifier.ShiftModifier if shift
+                else Qt.KeyboardModifier.NoModifier)
+        p0 = QPointF(120.0, 120.0)
+        p1 = p0 + QPointF(dx, dy)
+        for kind, pos, b, held in (
+                (QEvent.Type.MouseButtonPress, p0, button, button),
+                (QEvent.Type.MouseMove, p1, Qt.MouseButton.NoButton, button),
+                (QEvent.Type.MouseButtonRelease, p1, button, Qt.MouseButton.NoButton)):
+            QApplication.sendEvent(v, QMouseEvent(kind, pos, v.mapToGlobal(pos), b, held, mods))
+
+    yaw, pitch, target, dist = v.yaw, v.pitch, v.target.copy(), v.distance
+    drag(Qt.MouseButton.LeftButton, 40, 20)                 # nothing, as on the board
+    assert (v.yaw, v.pitch, v.distance) == (yaw, pitch, dist)
+    drag(Qt.MouseButton.RightButton, 40, 20, shift=True)    # turns
+    assert v.yaw == pytest.approx((yaw - 40 / hg.ROTATE_PX_PER_DEG) % 360)
+    assert v.pitch == pytest.approx(pitch + 20 / hg.ROTATE_PX_PER_DEG)
+    assert v.target == pytest.approx(target)
+    drag(Qt.MouseButton.RightButton, 40, 20)                # moves
+    assert v.target != pytest.approx(target) and v.distance == dist
+    drag(Qt.MouseButton.MiddleButton, 0, -hg.MIDDLE_ZOOM_PX)    # up: zooms in
+    assert v.distance == pytest.approx(dist / 2)
+    v.set_view("Top")
+    assert v.pitch == hg.VIEWS["Top"][1]
+    # STEP, as the preview shows it: X along the Length.
+    step = tmp_path / "gen.step"
+    gen.export_step(step)
+    lo, hi = read_step(step).bounds
+    assert hi - lo == pytest.approx([27.0, 25.0, 30.0], abs=1e-6)
+    # Kept in the library under the maker it came from, with where it was found.
+    assert gen.maker.currentText() == hsm.CUSTOM_MAKER and gen.maker.isVisibleTo(gen)
+    gen.keep.setChecked(False)
+    assert not gen.maker.isVisibleTo(gen) and not gen.link.isVisibleTo(gen)
+    gen.keep.setChecked(True)
+    assert gen.maker.findText("MyHeatSinks") >= 0          # the library's makers offered
+    gen.maker.setCurrentText("Acme Thermal")
+    gen.link.setText("https://example.com/acme-u1")
+    gen.name.setText("U1 elliptic")
+    gen.accept()
+    name = "Acme Thermal U1 elliptic"
+    assert gen.library_name == name and name in hsm.library()
+    assert hsm.library_meta(name)["product_url"] == "https://example.com/acme-u1"
+    assert "Acme Thermal" in hsm.manufacturers()
+    dlg.use_generated(gen.heatsink(), gen.part_number, gen.library_name)
+    hs = dlg.heatsink()
+    assert hs.kind == hsm.KIND_ELLIPTIC and hs.rotation_deg == 90.0
+    assert (hs.length_mm, hs.width_mm, hs.pins_x, hs.pins_y) == (25.0, 27.0, 5, 7)
+    assert (hs.pin_diameter_mm, hs.pin_minor_mm) == (3.0, 1.5)
+    assert dlg.label.text() == "U1 elliptic" and name in dlg.summary.text()
+    assert "from your library" in dlg.summary.text() and "computed" in dlg.summary.text()
+    assert "long axis along the part's Y" in dlg.turn_hint.text()
+    assert "Approximation" in dlg.preview.text() and not dlg.compute_box.isVisibleTo(dlg)
+    # Reopened for Edit…: as it was made, under its maker.
+    again = hg.HeatsinkGeneratorDialog(hs, dlg.settings, dlg, name=name, keep=True)
+    d = again.design()
+    assert (d.kind, d.along, d.length, d.width) == (hsm.KIND_ELLIPTIC, hg.ALONG_WIDTH, 27, 25)
+    assert (d.pins_x, d.pins_y) == (7, 5)
+    assert again.maker.currentText() == "Acme Thermal" and again.name.text() == "U1 elliptic"
+    again.reject()
+    # A rated sink from its data sheet, its size and fins read from the maker's model.
+    plate = tmp_path / "plate.step"
+    hshape.write_step(hshape.shape_of(hsm.Heatsink(
+        kind=hsm.KIND_PLATE, length_mm=40, width_mm=30, height_mm=12, base_mm=3,
+        fin_count=7, fin_thickness_mm=1.3)), plate)
+    rd = RatedHeatsinkDialog(None, dlg, keep=True)
+    assert not rd.ok_btn.isEnabled()                        # no rating yet
+    rd.maker.setCurrentText("Acme Thermal")
+    rd.part_number.setText("AT-40")
+    rd.read_step(plate)
+    assert rd.fin_count.value() == 7 and rd.length_box.value() == pytest.approx(40)
+    rd.theta.setText("6.5")
+    rd.set_curve([[1.0, 3.2], [2.0, 2.4]])
+    rd.datasheet.setText("https://example.com/at-40.pdf")
+    assert rd.ok_btn.isEnabled()
+    rd.accept()
+    assert rd.library_name == "Acme Thermal AT-40"
+    entry = hsm.from_library("Acme Thermal AT-40")
+    assert entry.kind == hsm.KIND_RATED and entry.theta_sa == 6.5 and len(entry.curve) == 2
+    assert hsm.library_meta("Acme Thermal AT-40")["datasheet"].endswith("at-40.pdf")
+    dlg.use_rated(rd.heatsink(), rd.library_name)
+    assert "rated" in dlg.summary.text() and dlg.compute_box.isVisibleTo(dlg)
+    # The browser: the user's own can be edited and deleted, FYTA's cannot.
+    lib = HeatsinkLibraryDialog(None, dlg, current=name)
+    assert lib.current_name() == name
+    assert lib.edit_btn.isEnabled() and lib.delete_btn.isEnabled()
+    assert "made in the heatsink generator" in lib.details.toPlainText()
+    assert "computed by FYTA" in lib.details.toPlainText()
+    assert lib.maker.findData("Acme Thermal") >= 0
+    assert lib.select("MyHeatSinks S819-220-18-100")
+    assert not lib.edit_btn.isEnabled() and not lib.delete_btn.isEnabled()
+    assert lib.delete_user(name) and not lib.delete_user("MyHeatSinks S819-220-18-100")
+    assert name not in lib.shown() and name not in hsm.library()
+    assert lib.delete_user("Acme Thermal AT-40")
+    assert lib.maker.findData("Acme Thermal") < 0           # gone with its last sink
+    lib.reject()
+    gen.close()
+    dlg.close()
+
+
+
+def test_conditions_pages(window):
+    """The Conditions tab's pages: the list opens them, each row says how its
+    page is set, and the Checklist's links land on a page."""
+    from fyta.checklist import Gap
+    from fyta.viewer.setup_tabs import PAGE_ROLE, STATUS_ROLE
+    w = window
+    tab = w.conditions_tab
+    saved = dict(w.project.thermal_settings)
+    keys = [tab.pages.item(i).data(PAGE_ROLE) for i in range(tab.pages.count())]
+    assert keys == ["surroundings", "radiation", "convection", "enclosure", "contacts",
+                    "materials", "mesh"]
+    assert tab.stack.count() == len(keys)
+    tab.show_page("mesh")
+    assert tab.pages.currentRow() == keys.index("mesh")
+    assert tab.stack.currentIndex() == tab.pages.currentRow()
+
+    def status(key: str) -> str:
+        return tab.pages.item(keys.index(key)).data(STATUS_ROLE)
+
+    w.project.thermal_settings = {**saved, "h_mode": "forced", "enclosure": True,
+                                  "radiation": False, "ambient_c": 40.0}
+    tab.fill()
+    assert status("convection") == "forced" and status("enclosure") == "in a box"
+    assert status("radiation") == "off" and status("surroundings").startswith("40")
+    tab.h_mode.setCurrentIndex(tab.h_mode.findData("natural"))
+    assert status("convection") == "natural"
+    n = tab.contacts.rowCount()
+    assert status("contacts") == (str(n) if n else "none")
+    # Links into the tab land on a page.
+    w._go_to_tab("Conditions", "contacts")
+    assert w.tabs.currentWidget() is tab and tab.pages.currentRow() == keys.index("contacts")
+    assert Gap("no-fan-curve", "high", "", "", (), "Conditions", "").page == "convection"
+    assert Gap("no-power", "high", "", "", (), "Parts", "").page == ""
+    w.project.thermal_settings = saved
+    tab.fill()

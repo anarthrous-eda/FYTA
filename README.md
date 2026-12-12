@@ -71,6 +71,10 @@ much margin each part's junction has, in still or moving air.
   source) that you browse by maker, style, size and rating, and of interface materials;
   a maker's STEP model fitted to the sink for drawing; sinks shared by several parts,
   sinks read from their STEP model, heat-pipe bases.
+- **Heatsink generator**: design a plate-fin, round-pin, elliptical-pin or cross-cut
+  sink by its size, material and fins with a live 3D preview, export it as a STEP
+  solid, and keep it in your own library (under "Custom", or the maker of a sink you
+  found and modelled); rated sinks from a data sheet are added to it the same way.
 - **Editor mode** (as in FYPA): place parts by hand as rectangles whose pads are
   the copper under them, move them, and give any part a STEP model.
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files

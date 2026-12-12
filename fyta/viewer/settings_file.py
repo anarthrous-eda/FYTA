@@ -165,6 +165,8 @@ SETTINGS: tuple[Setting, ...] = (
             prefs.load_show_relief_axis, prefs.save_show_relief_axis, _bool, _on_off),
     Setting("view", "show_board_origin", "View: board origin",
             prefs.load_show_board_origin, prefs.save_show_board_origin, _bool, _on_off),
+    Setting("view", "show_scale_bar", "View: scale bar",
+            prefs.load_show_scale_bar, prefs.save_show_scale_bar, _bool, _on_off),
     Setting("startup", "setup_chooser", "Show the setup chooser for a design with no powers",
             prefs.load_show_setup_chooser, prefs.save_show_setup_chooser, _bool, _on_off),
     Setting("parts", "ic_designators", "IC designators", prefs.load_ic_designators,

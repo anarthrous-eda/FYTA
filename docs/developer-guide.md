@@ -134,7 +134,10 @@ fyta/
   settings.py           operating conditions (ambient, airflow and its direction,
                         warming air, surroundings, altitude, radiation, contacts, mesh)
   heatsinks.py          a part's heatsink: rating or fins, interface, spreading,
-                        sink-to-air conductance, placement and drawing
+                        sink-to-air conductance, placement and drawing; the user's
+                        own (Custom) sinks kept beside the library
+  heatsink_shape.py     a sink's solid shape: the triangles drawn, and its STEP export
+                        (one closed B-rep written directly, no geometry kernel)
   contacts.py           chassis contacts: board-face regions held at a temperature
                         or joined through a contact resistance
   chassis/              3D models around the board: model.py (STEP read part by
@@ -250,7 +253,11 @@ The CPU side mirrors that lift wherever it must agree with the drawn surface:
 the star (`relief_surface_z`), the outlines (mesh edges with the node values,
 part bodies cut short and sampled) and the hover pick (a ray march, FYPA's
 `_relief_ray_hit`). The colour strip is the sidebar's `ScaleController`'s
-own bar, moved onto the view's corner as FYPA does.
+own bar, moved onto the view's corner as FYPA does. The 2D scale bar
+(*View > Scale bar*) is FYTA's addition to the copied viewer
+(`scale_bar_layout`, `_draw_scale_bar`); `viewer/scale_bar.py` picks its
+round length, and the window tells the viewer the distance units and how far
+the colour strip reaches (`set_bottom_left_inset`) so the bar keeps clear.
 
 **Heatsinks and the air.** A part's `PartSetup.heatsink` (a
 `heatsinks.Heatsink` dict) becomes a `fem.SinkNode` in `build._sinks`: one
@@ -269,6 +276,41 @@ sinks exchange over the nodes under them (`air_nodes` / `air_weights`).
 explicit in stable sub-steps). `Face.h_factor` carries the wakes
 (`build.wake_factors`). A shared sink is one `SinkNode` with `extra_links`
 (`SinkLink`s); `ThermalResult.sink_parts` gives each part's heat into it.
+
+**The heatsink dialog** (`viewer/heatsink_dialog.py`) holds no sink fields:
+it keeps the chosen `Heatsink` (`set_sink`) and edits only what belongs to the
+part (mounting, turn, offset, also-on, air, interface, drawing model).
+`heatsink()` lays those over the chosen sink. A sink comes from the library
+(`use_library`), the generator (`use_generated`) or the data-sheet form
+(`viewer/heatsink_rated.py`, `use_rated`); *Edit…* reopens the generator
+for a sink with no rating and the data-sheet form for one with. A rated sink
+whose plate fins are described can be switched to computed (`compute_box`:
+`kind` becomes `plate fin`, the rating kept in the dict).
+
+**The heatsink generator** (`viewer/heatsink_generator.py`, *Create…* in
+the heatsink dialog) works in the part's frame (`Design`: Length along X,
+fins along either side) and hands the dialog a `Heatsink` in the sink's own
+frame (x along the fins), turned 90° when the fins run along the Width
+(`Design.heatsink`, `design_from`). Shape, drawing and STEP all come from
+`heatsink_shape.shape_of`, so they cannot disagree. The STEP writer builds
+the boundary itself: the base's top is the base less the fins' footprints
+(shapely), and every edge where the base and a fin meet is split at every
+corner on it, so each straight edge is used once each way
+(`heatsink_shape.open_edges` checks; the tests also read each style back
+through OpenCASCADE and compare volume and area). Elliptical-pin and
+cross-cut sinks are `heatsinks.APPROXIMATED` until a sourced correlation for
+each is in: the Checklist's *sink-approximated* gap says so. Its preview
+(`SinkView`, on `OffscreenGLWidget`) takes the board view's mouse: right-drag
+pans, Shift + right-drag orbits at `ROTATE_PX_PER_DEG`, middle-drag and the
+wheel dolly.
+
+**The user's library.** What the generator keeps, and rated sinks entered
+from a data sheet, go to `custom_heatsinks.json` in the user's application
+data (`heatsinks.save_user`, `user_library_path`; `FYTA_CUSTOM_HEATSINKS`
+overrides it, and `tests/conftest.py` points it at a temporary file), merged
+into `library()` after FYTA's own under each entry's manufacturer (`Custom`
+by default for a generated one). `save_user` refuses a name FYTA's library
+has (`builtin_library`), and `replaces` renames an entry in place.
 
 **3D models (chassis).** `ThermalModel.extras` holds add-ons with unknowns of
 their own after the hidden sheets' (`fem.Extra`: `size`, `conduction`,

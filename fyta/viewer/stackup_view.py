@@ -1,18 +1,36 @@
 """The Stackup tab's drawing: tinted rows by ply kind, the cells the table
 paints itself (a ply's kind under its name, an edited thickness's badge and
-reset, the material drop-down mark, the resistance-share bar) and the
-cross-section beside the table.
+reset, the material drop-down mark, the resistance-share bar), the key below
+the table (which also selects the plies of a kind), the table's selection
+rules and the cross-section beside the table.
 
 Colours are read when painting, so a theme switch shows at once.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QComboBox, QStyle, QStyledItemDelegate, QToolTip, QWidget
+from PySide6.QtCore import (
+    QEvent,
+    QItemSelection,
+    QItemSelectionModel,
+    QPoint,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import (
+    QComboBox,
+    QStyle,
+    QStyledItemDelegate,
+    QTableWidget,
+    QToolTip,
+    QWidget,
+)
 
 from fyta import display_units as du
 from fyta.importers.altium.extract import (
@@ -37,6 +55,10 @@ CHOOSABLE_ROLE = Qt.ItemDataRole.UserRole + 65
 #: Ply, thickness and material cells: what differs from the mirror ply
 #: (``"kind"``, ``"thickness"``, ``"material"``); empty when it matches.
 ASYM_ROLE = Qt.ItemDataRole.UserRole + 66
+
+#: The key's entry for the plies that differ from their mirror (the others
+#: are ply kinds).
+ASYM_KEY = "asym"
 
 #: One ounce of copper per square foot, in mm.
 OZ_MM = 0.0348
@@ -278,43 +300,179 @@ class StackupDelegate(QStyledItemDelegate):
 class KindKey(QWidget):
     """The key to the row tints (a swatch and a name per ply kind) and to
     the cross-section's amber mark beside a ply that differs from its
-    mirror."""
+    mirror. Each entry is also a button: a click emits :attr:`picked` with
+    its key (a ply kind or :data:`ASYM_KEY`) and whether Ctrl was held. An
+    entry whose plies are all selected is drawn selected; one with no plies
+    is dimmed and does nothing."""
 
+    picked = Signal(str, bool)
     KINDS = ((STACK_PLY_COPPER, "Copper"), (STACK_PLY_DIELECTRIC, "Dielectric"),
              (STACK_PLY_SOLDERMASK, "Soldermask"))
-    SWATCH = 12
     ASYM = "Differs from its mirror"
+    ENTRIES = (*KINDS, (ASYM_KEY, ASYM))
+    SWATCH = 12
+    #: The asymmetry mark's width, as the cross-section draws it.
+    MARK = 3
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._active: frozenset[str] = frozenset()
+        self._available: frozenset[str] = frozenset(k for k, _ in self.ENTRIES)
+        self._hover: str | None = None
+        self.setMouseTracking(True)
         fm = self.fontMetrics()
         self.setFixedHeight(fm.height() + 8)
-        self.setMinimumWidth(sum(self.SWATCH + 6 + fm.horizontalAdvance(n) + 16
-                                 for _, n in self.KINDS)
-                             + 3 + 6 + fm.horizontalAdvance(self.ASYM) + 4)
+        self.setMinimumWidth(self._layout(fm)[-1][3].right() + 4)
+
+    def set_state(self, active: Iterable[str], available: Iterable[str]) -> None:
+        """Draw the *active* entries selected and let only the *available*
+        ones (those with plies) be clicked."""
+        active, available = frozenset(active), frozenset(available)
+        if (active, available) != (self._active, self._available):
+            self._active, self._available = active, available
+            self.update()
+
+    def _layout(self, fm: QFontMetrics) -> list[tuple[str, str, QRect, QRect]]:
+        """Each entry's key, name, swatch and whole clickable area."""
+        out = []
+        x, cy = 4, self.height() // 2
+        for key, name in self.ENTRIES:
+            sw = self.MARK if key == ASYM_KEY else self.SWATCH
+            box = QRect(x, cy - self.SWATCH // 2, sw, self.SWATCH)
+            text_w = fm.horizontalAdvance(name)
+            whole = QRect(x - 4, 1, sw + 6 + text_w + 8, self.height() - 2)
+            out.append((key, name, box, whole))
+            x = whole.right() + 1 + 10
+        return out
+
+    def _entry_at(self, pos: QPoint) -> str | None:
+        for key, _name, _box, whole in self._layout(self.fontMetrics()):
+            if whole.contains(pos):
+                return key
+        return None
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
         t = _T()
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         fm = p.fontMetrics()
-        x, cy = 2, self.height() // 2
-        for kind, name in self.KINDS:
-            box = QRect(x, cy - self.SWATCH // 2, self.SWATCH, self.SWATCH)
-            p.fillRect(box, tint(kind) or QColor(t["bg"]))
-            p.setPen(QPen(QColor(t["fg_dim"]), 1))
-            p.drawRect(box.adjusted(0, 0, -1, -1))
-            x = box.right() + 6
-            p.setPen(QColor(t["fg_muted"]))
-            p.drawText(QRect(x, 0, fm.horizontalAdvance(name) + 2, self.height()),
-                       Qt.AlignmentFlag.AlignVCenter, name)
-            x += fm.horizontalAdvance(name) + 16
-        # The asymmetry mark, as the cross-section draws it.
-        p.fillRect(QRect(x, cy - self.SWATCH // 2, 3, self.SWATCH), QColor(t["warn"]))
-        x += 3 + 6
-        p.setPen(QColor(t["fg_muted"]))
-        p.drawText(QRect(x, 0, fm.horizontalAdvance(self.ASYM) + 2, self.height()),
-                   Qt.AlignmentFlag.AlignVCenter, self.ASYM)
+        for key, name, box, whole in self._layout(fm):
+            on, live = key in self._active, key in self._available
+            if on:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(t["bg_selection"]))
+                p.drawRoundedRect(QRectF(whole), 3, 3)
+            elif live and key == self._hover:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(t["bg_hover"]))
+                p.drawRoundedRect(QRectF(whole), 3, 3)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if key == ASYM_KEY:
+                p.fillRect(box, QColor(t["warn"]))
+            else:
+                p.fillRect(box, tint(key) or QColor(t["bg"]))
+                p.setPen(QPen(QColor(t["fg_dim"]), 1))
+                p.drawRect(box.adjusted(0, 0, -1, -1))
+            p.setPen(QColor(t["fg_strong"] if on else t["fg"] if key == self._hover and live
+                            else t["fg_muted"] if live else t["fg_dim"]))
+            p.drawText(QRect(box.right() + 1 + 6, 0, fm.horizontalAdvance(name) + 2,
+                             self.height()), Qt.AlignmentFlag.AlignVCenter, name)
         p.end()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        key = self._entry_at(event.position().toPoint())
+        live = key in self._available
+        self.setCursor(Qt.CursorShape.PointingHandCursor if live
+                       else Qt.CursorShape.ArrowCursor)
+        if key != self._hover:
+            self._hover = key
+            self.update()
+
+    def leaveEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        if self._hover is not None:
+            self._hover = None
+            self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        key = self._entry_at(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and key in self._available:
+            self.picked.emit(key, bool(event.modifiers()
+                                       & Qt.KeyboardModifier.ControlModifier))
+
+    def tip(self, key: str) -> str:
+        """The tooltip of one entry."""
+        if key == ASYM_KEY:
+            if key not in self._available:
+                return "Every ply matches its mirror"
+            what = "every ply that differs from its mirror"
+        else:
+            name = dict(self.KINDS)[key].lower()
+            if key not in self._available:
+                return f"No {name} plies in this stack"
+            what = f"every {name} ply"
+        return (f"Click to select {what}, then edit one of them to change them all. "
+                "Ctrl-click adds them to the selection or takes them out; click again "
+                "to clear it.")
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.Type.ToolTip:
+            key = self._entry_at(e.pos())
+            if key is not None:
+                QToolTip.showText(e.globalPos(), self.tip(key), self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(e)
+
+
+class PlyTable(QTableWidget):
+    """The Stackup tab's table: whole rows, any number at a time. A plain
+    click on a row inside a selection of several keeps the selection and
+    only moves the current row, so a cell of it can be edited for all of
+    them; Ctrl and Shift clicks and the keys work as usual."""
+
+    def __init__(self, rows: int, cols: int, parent=None) -> None:
+        super().__init__(rows, cols, parent)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        #: The press now under way landed inside a selection of several.
+        self._keep = False
+
+    def selected_rows(self) -> set[int]:
+        return {i.row() for i in self.selectionModel().selectedRows()}
+
+    def select_rows(self, rows: Iterable[int], current: int | None = None) -> None:
+        """Select exactly *rows*; the current row becomes *current* when it is
+        one of them, else the first of them."""
+        rows = sorted(r for r in set(rows) if 0 <= r < self.rowCount())
+        sm, m = self.selectionModel(), self.model()
+        if rows:
+            cur = current if current in rows else rows[0]
+            sm.setCurrentIndex(m.index(cur, 0), QItemSelectionModel.SelectionFlag.NoUpdate)
+        sel = QItemSelection()
+        last = self.columnCount() - 1
+        for r in rows:
+            sel.select(m.index(r, 0), m.index(r, last))
+        sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                  | QItemSelectionModel.SelectionFlag.Rows)
+
+    def selectionCommand(self, index, event=None):  # noqa: N802 - Qt override
+        kind = event.type() if event is not None else None
+        if isinstance(event, QMouseEvent) and kind == QEvent.Type.MouseButtonPress:
+            sm = self.selectionModel()
+            self._keep = (event.button() == Qt.MouseButton.LeftButton
+                          and not event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                                       | Qt.KeyboardModifier.ShiftModifier)
+                          and index.isValid() and sm.isRowSelected(index.row())
+                          and len(sm.selectedRows()) > 1)
+        if self._keep and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                                   QEvent.Type.MouseButtonRelease):
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().mouseReleaseEvent(event)
+        self._keep = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,15 +487,16 @@ class DrawnPly:
 class CrossSection(QWidget):
     """The plies drawn to scale, top face up; a ply too thin to see is drawn
     :attr:`MIN_PX` tall. Clicking a ply emits :attr:`plyClicked` with its
-    row."""
+    row, and Ctrl-clicking one :attr:`plyToggled`."""
 
     plyClicked = Signal(int)
+    plyToggled = Signal(int)
     MIN_PX = 8
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._plies: list[DrawnPly] = []
-        self._selected = -1
+        self._selected: frozenset[int] = frozenset()
         self._rects: list[QRect] = []
         self.setMinimumWidth(200)
         self.setMouseTracking(True)
@@ -346,9 +505,11 @@ class CrossSection(QWidget):
         self._plies = list(plies)
         self.update()
 
-    def set_selected(self, row: int) -> None:
-        if row != self._selected:
-            self._selected = row
+    def set_selected(self, rows: Iterable[int]) -> None:
+        """Outline the plies of *rows*."""
+        rows = frozenset(rows)
+        if rows != self._selected:
+            self._selected = rows
             self.update()
 
     def heights(self, avail: int) -> list[int]:
@@ -428,10 +589,11 @@ class CrossSection(QWidget):
                                fm.elidedText(pl.name, Qt.TextElideMode.ElideRight, label_w))
                     last_label = cy
             y += h
-        if 0 <= self._selected < len(self._rects):
-            p.setPen(QPen(QColor(t["accent"]), 2))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(self._rects[self._selected].adjusted(1, 1, -1, -1))
+        p.setPen(QPen(QColor(t["accent"]), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for i in sorted(self._selected):
+            if 0 <= i < len(self._rects):
+                p.drawRect(self._rects[i].adjusted(1, 1, -1, -1))
         p.end()
 
     def _ply_at(self, pos: QPoint) -> int:
@@ -443,7 +605,10 @@ class CrossSection(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
         i = self._ply_at(event.position().toPoint())
         if i >= 0:
-            self.plyClicked.emit(i)
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.plyToggled.emit(i)
+            else:
+                self.plyClicked.emit(i)
 
     def event(self, e) -> bool:
         if e.type() == QEvent.Type.ToolTip:

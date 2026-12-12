@@ -37,6 +37,20 @@ ANALYSIS_LABEL = {BOARD: "Board temperatures", JUNCTIONS: "Part margins"}
 TAB_PARTS = "Parts"
 TAB_STACKUP = "Stackup"
 TAB_CONDITIONS = "Conditions"
+#: The page of the Conditions tab (which is in pages) each item is set on.
+CONDITIONS_PAGES = {
+    "conditions-default": "surroundings",
+    "plating-assumed": "materials",
+    "via-fill-assumed": "materials",
+    "sun-steady": "radiation",
+    "sun-light-finish": "radiation",
+    "contact-no-region": "contacts",
+    "no-fan-curve": "convection",
+    "enclosure-mixed": "enclosure",
+    "air-not-warming": "convection",
+    "box-too-small": "enclosure",
+    "box-tight": "enclosure",
+}
 TAB_CHASSIS = "3D Model"
 
 
@@ -54,6 +68,11 @@ class Gap:
     #: The parts or plies concerned (a few, for display).
     items: tuple[str, ...] = ()
     dismissed: bool = False
+
+    @property
+    def page(self) -> str:
+        """The page of the tab to open, for a tab that has pages (Conditions)."""
+        return CONDITIONS_PAGES.get(self.id, "") if self.tab == TAB_CONDITIONS else ""
 
     def to_dict(self) -> dict:
         return {"id": self.id, "priority": self.priority, "title": self.title,
@@ -344,6 +363,15 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                        "rating, where there is one, is the better number.", (JUNCTIONS,),
                        TAB_PARTS, "Check against the sink's data sheet, or enter its "
                        "rating instead.", _few(computed)))
+    approx = [p.designator for p in sunk if p.heatsink.approximated]
+    if approx:
+        out.append(Gap("sink-approximated", MEDIUM, "Heatsinks modelled by an approximation",
+                       "Elliptical-pin and cross-cut sinks have no correlation of their own "
+                       "in FYTA yet: elliptical pins are taken as round pins of the same "
+                       "perimeter, cross-cut fins as plate fins on the area the cuts leave. "
+                       "Their θSA may be off either way.", (JUNCTIONS,), TAB_PARTS,
+                       "Enter the sink's data-sheet rating if it has one; else treat its "
+                       "temperatures as estimates.", _few(approx)))
     if settings.contacts:
         from fyta.contacts import contact_region, load_contacts
         missing = []
