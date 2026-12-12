@@ -36,6 +36,10 @@ SPREAD_SIDE_LABELS = {SPREAD_BY_AREA: "By part area on each side", SPREAD_HALF: 
 #: them: they are entered with the parts' power).
 SPREAD_KEYS = ("spread_power_w", "spread_region", "spread_sides")
 
+#: How fine the mesh is (the names :mod:`fyta.thermal.mesh` sizes it by).
+MESH_QUALITIES = ("draft", "standard", "fine")
+MESH_QUALITY_LABELS = {"draft": "Draft", "standard": "Standard", "fine": "Fine"}
+
 #: Plated barrel wall thickness assumed when the design gives none (mm), by
 #: the kind of hole: through vias and plated component holes, blind vias,
 #: buried vias, microvias. These are FYPA's defaults (fypa/altium/loader.py),
@@ -208,6 +212,12 @@ class ThermalSettings:
     #: "coverage" (each triangle its share of copper); "conforming" always
     #: follows every edge.
     mesh_mode: str = "auto"
+    #: How fine the mesh is: "draft" (larger triangles, for quick runs while
+    #: setting a design up), "standard" or "fine" (smaller, to check that an
+    #: answer no longer moves with the mesh). It sizes the automatic largest
+    #: triangle and the triangles near the hot parts
+    #: (:data:`fyta.thermal.mesh.QUALITY_AREA`).
+    mesh_quality: str = "standard"
     #: Iteration tolerance on the temperature (K).
     tolerance_k: float = 1e-3
     #: The spread ("peanut butter") power (W): the low-power parts' heat as
@@ -251,6 +261,8 @@ class ThermalSettings:
             out.air_input = "speed"
         if out.mesh_mode not in ("auto", "conforming", "coverage"):
             out.mesh_mode = "auto"
+        if out.mesh_quality not in MESH_QUALITIES:
+            out.mesh_quality = "standard"
         if not 0 < out.spread_power_w < 1e6:    # negative, NaN or inf: none
             out.spread_power_w = 0.0
         if not 0 < out.box_standoff_mm < 1e6:   # negative, NaN or inf: not given
@@ -556,7 +568,9 @@ class ThermalSettings:
                }.get(self.mesh_mode, "following every copper edge unless the board is too "
                      "dense for it, then each triangle a mix of copper and laminate by its "
                      "copper share")
-        out.append(f"Mesh: {how}; copper edges simplified by "
+        quality = {"draft": "Draft quality (larger triangles, for quick runs): ",
+                   "fine": "Fine quality (smaller triangles): "}.get(self.mesh_quality, "")
+        out.append(f"Mesh: {quality}{how}; copper edges simplified by "
                    f"{du.fmt_g(self.mesh_simplify_mm, du.LENGTH)}"
                    + (f", triangles up to {self.mesh_max_area_mm2:g} mm^2."
                       if self.mesh_max_area_mm2 > 0 else ", automatic size."))

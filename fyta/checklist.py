@@ -50,6 +50,7 @@ CONDITIONS_PAGES = {
     "air-not-warming": "convection",
     "box-too-small": "enclosure",
     "box-tight": "enclosure",
+    "mesh-draft": "mesh",
 }
 TAB_CHASSIS = "3D Model"
 
@@ -205,6 +206,14 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            (BOARD, JUNCTIONS), TAB_CONDITIONS,
                            "Choose the fill on the Conditions tab (Materials and vias), or "
                            "name it in the design's via fill material."))
+    if settings.mesh_quality == "draft":
+        out.append(Gap("mesh-draft", LOW, "The mesh is at Draft quality",
+                       "Its triangles are larger over the board and near the hot parts, so "
+                       "a run is quicker and the hot parts read a little cool: up to about "
+                       "1 % of their rise under Standard on the JEDEC test board.",
+                       (BOARD, JUNCTIONS),
+                       TAB_CONDITIONS, "Set the mesh's quality to Standard for the "
+                       "figures you keep, or to Fine to check they hold."))
     dismissed = set(project.dismissed_gaps) if project else set()
     out = [replace(g, dismissed=g.id in dismissed) for g in out]
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}

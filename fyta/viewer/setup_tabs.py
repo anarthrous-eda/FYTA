@@ -54,6 +54,8 @@ from fyta.settings import (
     FILL_MODE_LABELS,
     FILL_MODES,
     FILL_NONE,
+    MESH_QUALITIES,
+    MESH_QUALITY_LABELS,
     ThermalSettings,
 )
 from fyta.thermal import materials as mt
@@ -1821,6 +1823,12 @@ class ConditionsTab(PagedTab):
         lay = self.add_page("mesh", "Mesh")
         f = QFormLayout()
         lay.addLayout(f)
+        self.mesh_quality = combo(
+            [(MESH_QUALITY_LABELS[q], q) for q in MESH_QUALITIES],
+            "Draft: larger triangles over the board and near the hot parts, for quick runs "
+            "while setting a design up. Fine: smaller ones, to check that the answer no "
+            "longer moves with the mesh. The Checklist notes a Draft mesh")
+        f.addRow("Quality", self.mesh_quality)
         self.mesh_mode = combo([("Automatic", "auto"),
                                 ("Follow every copper edge", "conforming"),
                                 ("Copper share of each triangle", "coverage")],
@@ -1831,7 +1839,8 @@ class ConditionsTab(PagedTab):
         f.addRow("Copper in the mesh", self.mesh_mode)
         self.mesh_area = spin(0, 100, 0.1, 3, " mm²", "Largest triangle; 0 picks one for "
                               "about 30 000 triangles over the board (40 000 when meshed "
-                              "by copper share)")
+                              "by copper share) at Standard quality, larger at Draft and "
+                              "smaller at Fine")
         self.mesh_area.setSpecialValueText("automatic")
         f.addRow("Largest triangle", self.mesh_area)
         self.simplify = spin(0.0, 0.5, 0.005, 3, du.LENGTH, "Copper edges are simplified by "
@@ -1862,7 +1871,10 @@ class ConditionsTab(PagedTab):
             "enclosure": "in a box" if self.enclosure.isChecked() else "none",
             "contacts": str(n) if n else "none",
             "materials": self.dielectric.currentText().split(" (")[0],
-            "mesh": meshes.get(str(self.mesh_mode.currentData()), ""),
+            "mesh": ", ".join(w for w in (
+                meshes.get(str(self.mesh_mode.currentData()), ""),
+                {"draft": "draft", "fine": "fine"}.get(str(self.mesh_quality.currentData()), ""))
+                if w),
         }
         self.set_status(status)
 
@@ -1937,6 +1949,7 @@ class ConditionsTab(PagedTab):
         self.part_bodies.setChecked(s.part_bodies)
         self.board_edges.setChecked(s.board_edges)
         self.laminate_sheets.setChecked(s.laminate_sheets)
+        self.mesh_quality.setCurrentIndex(max(self.mesh_quality.findData(s.mesh_quality), 0))
         self.mesh_mode.setCurrentIndex(max(self.mesh_mode.findData(s.mesh_mode), 0))
         self.mesh_area.setValue(s.mesh_max_area_mm2)
         self.simplify.setValue(s.mesh_simplify_mm)
@@ -2070,6 +2083,7 @@ class ConditionsTab(PagedTab):
         s.part_bodies = self.part_bodies.isChecked()
         s.board_edges = self.board_edges.isChecked()
         s.laminate_sheets = self.laminate_sheets.isChecked()
+        s.mesh_quality = self.mesh_quality.currentData() or "standard"
         s.mesh_mode = self.mesh_mode.currentData() or "auto"
         s.mesh_max_area_mm2 = self.mesh_area.value()
         s.mesh_simplify_mm = self.simplify.value()

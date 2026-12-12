@@ -171,7 +171,8 @@ fyta/
                         geometry/step_model.py (STEP -> triangles, via cascadio)
   thermal/
     mesh.py             one Triangle mesh: conforming to every layer's copper, or by
-                        copper share on a dense board; refined near the heat
+                        copper share on a dense board; refined near the heat;
+                        QUALITY_AREA sizes Draft, Standard and Fine
     fem.py              the layered P1 model, faces, barrels, 2R parts, solver
     barrels.py          vias and plated holes: kind, plating, fill -> BarrelSpec
     build.py            board + parts + settings -> ThermalModel
@@ -205,7 +206,11 @@ fingerprint) and the file naming are meant to be the same in FYPA and FYSA.
 **The model.** `thermal/mesh.py` meshes the board outline once, with every
 copper edge of every layer as a constraint (so a triangle is either copper
 or not on each layer) and every barrel's centre as a node, with a lattice of
-seed vertices for small triangles within 3 mm of each hot part. A board too
+seed vertices for small triangles within 3 mm of each hot part. The mesh's
+quality (`settings.mesh_quality`: Draft, Standard, Fine) multiplies the area
+of the automatic largest triangle and of the seeded triangles
+(`mesh.QUALITY_AREA`: 8 and 2 for Draft, a half each for Fine); a largest
+triangle that is given is used as it is. A board too
 dense for that (more than 40 000 copper edge vertices: many layers with
 thousands of vias make millions of triangles) is meshed by coverage instead:
 the mesh follows the outline, the vias and the hot parts' pads and bodies,

@@ -271,7 +271,8 @@ run: `--power U1=0.8` (repeatable), `--package U1=SOT-223`, `--ambient 40`,
 `--air-heating 20` (the air warms in a 20 mm channel), `--surround 40`,
 `--altitude 2000`, `--heatsink U1=6:0.5` (a rated θSA and interface, °C/W;
 repeatable), `--enclosure 200x150x60` (a closed box, mm), `--wakes`,
-`--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`. `run` and `gaps` take `--json` (the whole result, with its
+`--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`, `--mesh-quality draft`
+(or `fine`). `run` and `gaps` take `--json` (the whole result, with its
 assumptions, as one JSON document on stdout; progress on stderr). With
 `--fail-exit`, `run` exits with status 1 when a part is over its limit
 (`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`

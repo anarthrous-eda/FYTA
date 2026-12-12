@@ -93,7 +93,7 @@ from fyta.thermal.fem import (
     SinkNode,
     ThermalModel,
 )
-from fyta.thermal.mesh import MODE_COVERAGE, build_mesh, each_layer
+from fyta.thermal.mesh import MODE_COVERAGE, build_mesh, each_layer, quality_area
 
 log = logging.getLogger(__name__)
 
@@ -382,7 +382,7 @@ def _geom_token(g: BaseGeometry | None, known: set[int]) -> bytes:
 
 
 def _mesh_key(outline, copper, layer_ids, points, settings: ThermalSettings, keep, refine,
-              refine_area) -> bytes:
+              refine_area, area_scale: float = 1.0) -> bytes:
     """Everything :func:`fyta.thermal.mesh.build_mesh` makes the mesh from,
     as one digest: the outline, each layer's copper, the barrels' points,
     the edges and zone it follows, the settings and the mesher's limits."""
@@ -394,7 +394,9 @@ def _mesh_key(outline, copper, layer_ids, points, settings: ThermalSettings, kee
     known = {id(g) for g in last[1]} if last is not None else set()
     h = hashlib.blake2b(digest_size=20)
     h.update(repr((list(layer_ids), settings.mesh_max_area_mm2, settings.mesh_simplify_mm,
-                   settings.mesh_mode, refine_area, tm.GRID_MM, tm.MIN_ANGLE_DEG,
+                   settings.mesh_mode, refine_area,
+                   1.0 if settings.mesh_max_area_mm2 else area_scale, tm.GRID_MM,
+                   tm.MIN_ANGLE_DEG,
                    tm.DEFAULT_TARGET_TRIANGLES, tm.MAX_CONFORMING_VERTICES,
                    tm.MAX_CONFORMING_TRIANGLES, tm.DENSE_TARGET_TRIANGLES,
                    tm._PIECE_VERTICES)).encode())
@@ -1112,13 +1114,17 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             keep.append(b.outline)
     near = _near_heat(keep)
     near_area = None
+    # The mesh quality: Draft's triangles larger, Fine's smaller, both over
+    # the board (the automatic size) and near the heat.
+    size_scale, near_scale = quality_area(settings.mesh_quality)
     if near is not None:
         near = shapely.intersection(near, outline)
-        near_area = max(NEAR_HEAT_AREA_MM2, near.area / NEAR_HEAT_TRIANGLES)
+        near_area = near_scale * max(NEAR_HEAT_AREA_MM2, near.area / NEAR_HEAT_TRIANGLES)
     say(f"Meshing the board ({n_l} layers, {len(barrels)} barrels)…")
     t_mesh = time.perf_counter()
     points = [(b.x_mm, b.y_mm) for b in barrels]
-    key = _mesh_key(outline, copper, layer_ids, points, settings, keep, near, near_area)
+    key = _mesh_key(outline, copper, layer_ids, points, settings, keep, near, near_area,
+                    size_scale)
     mesh = _reused_mesh(key)
     if mesh is not None:
         say_detail("mesh: the last run's, reused (nothing it is made from has changed)")
@@ -1127,7 +1133,8 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                           max_area_mm2=settings.mesh_max_area_mm2 or None,
                           simplify_mm=settings.mesh_simplify_mm, keep=keep,
                           refine=near, refine_area_mm2=near_area,
-                          mode=settings.mesh_mode, timing=mesh_lap)
+                          mode=settings.mesh_mode, area_scale=size_scale,
+                          timing=mesh_lap)
         if REUSE_MESH:
             with _REUSE_LOCK:
                 _REUSE["mesh"] = (key, mesh)

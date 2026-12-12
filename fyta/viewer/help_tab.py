@@ -712,7 +712,9 @@ fitted through-hole parts are taken as full of solder (their leads soldered in) 
 you switch it off. On the board each barrel's drilled hole is a ring on the layers it
 reaches, and in 3D a tube between them, coloured by its ends' temperature after a run;
 hover one to read its kind, drill, wall and fill. The <b>mesh</b> follows every copper edge and is fine near
-the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
+the hot parts; a smaller largest triangle refines it. Its <i>Quality</i> sizes both: Draft
+for quick runs while you set a design up (the Checklist says so while it is on), Standard
+for the figures you keep, Fine to check that they no longer move with the mesh. On a dense board (many layers of fine
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
 the mesh</i> chooses. Either way a part's pads, bodies, heatsinks and contacts are laid on

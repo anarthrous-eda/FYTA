@@ -38,7 +38,7 @@ from pathlib import Path
 from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.project_file import ProjectFile, load_beside
-from fyta.settings import SPREAD_REGIONS, SPREAD_SIDES
+from fyta.settings import MESH_QUALITIES, SPREAD_REGIONS, SPREAD_SIDES
 from fyta.thermal import materials as mt
 
 _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
@@ -186,6 +186,7 @@ def _apply_overrides(args, project: ProjectFile):
                        ("h_mode", args.h_mode),
                        ("air_speed_m_s", _quantity(args.air_speed, du.SPEED, "--air-speed")),
                        ("mesh_max_area_mm2", args.mesh_area),
+                       ("mesh_quality", args.mesh_quality),
                        ("flow_angle_deg", args.flow_angle), ("altitude_m", args.altitude)):
         if value is not None:
             setattr(settings, key, value)
@@ -369,6 +370,9 @@ def cmd_scenarios(board: Board, project: ProjectFile, args) -> tuple[str, int]:
     if args.mesh_area is not None:
         project.thermal_settings = {**project.thermal_settings,
                                     "mesh_max_area_mm2": args.mesh_area}
+    if args.mesh_quality is not None:
+        project.thermal_settings = {**project.thermal_settings,
+                                    "mesh_quality": args.mesh_quality}
     copper = load_or_build_copper(board, project_cache_dir(board.path),
                                   read_cache=not args.clean, progress=progress)
     base = run_analysis(board, copper.shapes, project, progress=progress)
@@ -566,6 +570,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="A rated heatsink on a part: θSA and optionally the interface, "
                          "C/W (F/W with --temp F) (repeatable)")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
+    sp.add_argument("--mesh-quality", choices=MESH_QUALITIES,
+                    help="How fine the mesh is: draft for a quick run, fine to check "
+                         "that the answer holds")
     sp.add_argument("--power", action="append", metavar="DES=W",
                     help="A part's power for this run, e.g. U1=0.8 or U1=800mW (repeatable)")
     sp.add_argument("--package", action="append", metavar="DES=NAME",
@@ -584,6 +591,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
+    sp.add_argument("--mesh-quality", choices=MESH_QUALITIES,
+                    help="How fine the mesh is: draft for a quick run, fine to check "
+                         "that the answer holds")
     sp = design_cmd("autosetup", "Find each part's supply rails and thermal values from the "
                     "design and a data-sheet folder")
     sp.add_argument("--datasheets", type=Path, help="Folder of PDF data sheets")

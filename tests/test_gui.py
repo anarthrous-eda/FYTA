@@ -3305,6 +3305,12 @@ def test_conditions_pages(window):
     assert status("convection") == "natural"
     n = tab.contacts.rowCount()
     assert status("contacts") == (str(n) if n else "none")
+    # The mesh's quality: said beside the page's name unless Standard, and saved.
+    assert status("mesh") == "automatic" and tab.mesh_quality.currentData() == "standard"
+    tab.mesh_quality.setCurrentIndex(tab.mesh_quality.findData("draft"))
+    assert status("mesh") == "automatic, draft"
+    assert tab.settings().mesh_quality == "draft"
+    tab.mesh_quality.setCurrentIndex(tab.mesh_quality.findData("standard"))
     # Links into the tab land on a page.
     w._go_to_tab("Conditions", "contacts")
     assert w.tabs.currentWidget() is tab and tab.pages.currentRow() == keys.index("contacts")

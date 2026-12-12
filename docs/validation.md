@@ -373,6 +373,31 @@ The means agree exactly (both conserve energy: `P / (2 h A)`). The peaks
 agree to 0.04 % once FYPA's cells are 0.5 mm or smaller; at 1 mm FYPA's cell
 averaging over the patch edge raises its peak by 7 %.
 
+## Mesh quality
+
+The mesh's quality (Conditions > Mesh) sizes the automatic largest triangle
+and the triangles within 3 mm of the hot parts: against Standard, Draft's
+areas are 8 and 2 times larger, Fine's half in both. One part on the JEDEC
+board (natural convection, 2 W) and the QFN 10 W example, each junction's
+rise against the same board meshed at a quarter of Standard's areas:
+
+| Junction rise | Draft nodes | Draft | Standard nodes | Standard | Fine nodes | Fine |
+|---|---|---|---|---|---|---|
+| TO-263 (D2PAK), 37.4 K | 20 846 | −0.42 % | 57 334 | −0.15 % | 114 269 | −0.05 % |
+| VQFN-20 5x5, 69.4 K | 12 763 | −1.09 % | 38 477 | −0.48 % | 74 074 | −0.18 % |
+| SOT-23-5, 327.7 K | 7 982 | −0.63 % | 31 789 | −0.37 % | 63 113 | −0.13 % |
+| QFN 10 W example, 144.2 K | 46 705 | −0.87 % | 76 033 | −0.34 % | 124 287 | −0.12 % |
+
+A coarser mesh reads cool. Draft is 0.3 to 0.6 % of the rise under Standard
+and ran in 0.36 to 0.74 of its time; Fine is 0.1 to 0.3 % over it and took
+1.6 to 2.3 times as long. The reference is itself a mesh, not a limit: by
+the trend its own error is a third to a half of Fine's.
+
+The two sizes do not matter alike. On the three JEDEC cases, 4 times the
+area over the board alone moved the rise by 0.03 to 0.07 % with 29 to 53 %
+fewer nodes; 4 times the area near the heat alone moved it by 0.4 to 1.8 %.
+So Draft gives up much over the board and little near the heat.
+
 ## A real layout end to end
 
 The public Sandbox (240 × 130 mm, four layers, two internal planes, 31

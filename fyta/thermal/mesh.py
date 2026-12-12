@@ -77,6 +77,26 @@ MAX_CONFORMING_TRIANGLES = 600_000
 #: Triangles aimed for by a coverage mesh when no maximum size is given.
 DENSE_TARGET_TRIANGLES = 40_000
 
+QUALITY_DRAFT = "draft"
+QUALITY_STANDARD = "standard"
+QUALITY_FINE = "fine"
+MESH_QUALITIES = (QUALITY_DRAFT, QUALITY_STANDARD, QUALITY_FINE)
+#: Mesh quality: how many times Standard's area a triangle may be, for
+#: (the automatic largest triangle, the triangles near the heat). Draft is
+#: for quick runs while a design is being set up, Fine for checking that an
+#: answer no longer moves with the mesh. The size near the heat is what an
+#: answer depends on (the size over the rest of the board hardly at all),
+#: so Draft gives up little there and much elsewhere; docs/validation.md
+#: (Mesh quality) has what each costs and gives.
+QUALITY_AREA = {QUALITY_DRAFT: (8.0, 2.0), QUALITY_STANDARD: (1.0, 1.0),
+                QUALITY_FINE: (0.5, 0.5)}
+
+
+def quality_area(quality: str) -> tuple[float, float]:
+    """*quality*'s area factors (:data:`QUALITY_AREA`); Standard's for a
+    name not known."""
+    return QUALITY_AREA.get(quality, QUALITY_AREA[QUALITY_STANDARD])
+
 
 @dataclass
 class ThermalMesh:
@@ -247,13 +267,15 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                keep: list[BaseGeometry] | None = None,
                refine: BaseGeometry | None = None,
                refine_area_mm2: float | None = None,
-               mode: str = MODE_AUTO,
+               mode: str = MODE_AUTO, area_scale: float = 1.0,
                timing: Callable[[str], None] | None = None) -> ThermalMesh:
     """Mesh *outline* conforming to each layer's copper, or by coverage on a
     dense board (see module doc). *keep*: edges a coverage mesh follows too.
     *refine*: where the triangles are no larger than *refine_area_mm2*
     (seeded on a lattice; :func:`_seeds`), for the steep gradients near the
-    heat. *timing* hears how long each step took."""
+    heat. *area_scale*: the automatic largest triangle is this many times
+    its usual area (the mesh quality; a *max_area_mm2* given is used as it
+    is). *timing* hears how long each step took."""
     clock = _Clock(timing)
     if outline is None or outline.is_empty or outline.area <= 0:
         raise ValueError("the board outline is empty")
@@ -282,7 +304,8 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
         why = (f"{n_vertices} copper edge vertices, over {MAX_CONFORMING_VERTICES}")
     xy = tris = extra_idx = None
     if conform:
-        area = max_area_mm2 if max_area_mm2 is not None else default_max_area(outline)
+        area = (max_area_mm2 if max_area_mm2 is not None
+                else default_max_area(outline) * area_scale)
         edges = [shapely.boundary(outline)] + [shapely.boundary(c) for c in copper
                                                if not c.is_empty]
         xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg, clock,
@@ -295,7 +318,7 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     pool = None
     if not conform:
         area = (max_area_mm2 if max_area_mm2 is not None
-                else default_max_area(outline, DENSE_TARGET_TRIANGLES))
+                else default_max_area(outline, DENSE_TARGET_TRIANGLES) * area_scale)
         # A large job's copper shares go to worker processes, started now so
         # they are ready by the time the mesh is.
         n_est = outline.area / max(area, 1e-12)
