@@ -584,8 +584,10 @@ class ThermalSettings:
                           else "laminar, ")
                        + "constant properties (Boussinesq), exchanged with the board model "
                        "until no surface moves by more than 0.05 K. It carries the board "
-                       "faces', the part bodies' and the heatsinks' convection (a heatsink's "
-                       "fins resolved, the sink at one temperature); each node of the board's "
+                       "faces', the part bodies' and the heatsinks' convection (a generated or "
+                       "STEP heatsink conducts through its base and fins, joined to its part "
+                       "through the interface; a rated one keeps its rating, at one "
+                       "temperature); each node of the board's "
                        "faces radiates to what it sees (view factors by rays through the grid; "
                        "what it sees taken as black), the bodies and sinks to the face's "
                        "surroundings; the board's edges keep their correlations. A box's "

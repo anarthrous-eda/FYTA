@@ -58,10 +58,17 @@ checked in [cfd-engine-study.md](cfd-engine-study.md). Phases:
 1. The air region (done): one object with the enclosure, placed by
    clearances, drawn in 2D and 3D, edited in editor mode; the Cartesian
    grid round the board, bodies and heatsinks.
-2. Laminar natural convection in 3D, coupled to the board model.
+2. Laminar natural convection in 3D, coupled to the board model (done:
+   `fyta/cfd/fv3d.py`, `coupling.py`; the 3D cube matches Tric et al.).
 3. Fans, inlets, vents; turbulence (an LVEL-type model), validated
-   against Meinders' heated cubes.
+   against Meinders' heated cubes. (Done but the validation: forced air
+   through an inlet face, a fan's operating point from the solved pressure,
+   LVEL as an option; LVEL overpredicts a smooth channel by 45 %, and the
+   Meinders comparison is still to do.)
 4. Radiation with view factors; STEP enclosures; heatsinks as solids.
+   (Done: view factors from the board's faces; conducting sinks as below,
+   coloured by their field in 3D. Still to do: STEP enclosures with solved
+   air, and the hover readout of a sink's field.)
    Today a sink is one isothermal node, its fins and base allowed for by fin
    efficiency and the base's spreading resistance, so it reads one
    temperature everywhere. Solved, its base and fins become conducting cells
@@ -70,7 +77,9 @@ checked in [cfd-engine-study.md](cfd-engine-study.md). Phases:
    part, coolest at the fin tips. Generated sinks from their geometry, a
    STEP sink from its solid; a rated sink (θSA only) stays a node. The
    hover readout and the 3D colouring then show the sink's own field.
-5. Speed (multithreading, multigrid, local refinement).
+5. Speed (multithreading, multigrid, local refinement). (Multithreading
+   and multigrid done, inner solves tuned; local refinement and a graphics
+   card path not done. See docs/solved-air-report.md.)
 
 It would answer most of "Still open" above: blockage, the stratified box,
 and the wake and mixing factors would come out of the solve.

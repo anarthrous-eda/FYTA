@@ -597,7 +597,10 @@ board really sits, not the best case.</p>
 each face, part and heatsink, in seconds. <i>Solved air (CFD)</i> solves the air round the
 board instead, on a 3D grid over the air region (Surroundings, and editor mode to size it):
 the air's flow and temperature, laminar or with LVEL turbulence, round the board, the
-parts' bodies and the heatsinks' fins. It is exchanged with the board model, which keeps
+parts' bodies and the heatsinks' fins. A generated or STEP heatsink becomes conducting
+cells of the grid, joined to its part through the interface, so it has its own temperature
+everywhere (hottest in the base over the part, coolest at the fin tips; its 3D colouring
+shows it); a rated heatsink (θSA only) keeps its rating. It is exchanged with the board model, which keeps
 its copper and vias: the air solve gives each node of the board's faces, each body and each
 heatsink its convection and the temperature of the air beside it, the board model gives the
 surfaces' temperatures back, until they agree. Each node of the board's faces also radiates
