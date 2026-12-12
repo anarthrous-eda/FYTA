@@ -177,6 +177,23 @@ def test_altium_bottom_model_is_the_top_seen_through_the_board():
     assert bounds(-90.0, True) == pytest.approx((3, 5, 9, 15))   # mirrored in x
 
 
+def test_design_model_keeps_its_colours():
+    """A design's model brings its STEP colours, one per triangle, for the
+    3D view (View > Model Colours); a model without any brings none."""
+    from fyta.bodies import _design_model
+
+    def body(name):
+        rec = _altium_rec(str(STEP_DIR / name), (0.0,) * 7)
+        return _design_model(None, "U1", rec, None, 0.0, 0.0, 0.0, False, STEP_DIR, [])
+
+    b = body("box_coloured.step")
+    assert b.mesh_rgb is not None and len(b.mesh_rgb) == len(b.mesh_tris)
+    reds = np.isclose(b.mesh_rgb[:, 0], 0.8, atol=2e-3)
+    blues = np.isclose(b.mesh_rgb[:, 2], 0.9, atol=2e-3)
+    assert reds.sum() == 10 and blues.sum() == 2
+    assert body("box_10x6x2.step").mesh_rgb is None
+
+
 def test_altium_extruded_pieces_make_one_body():
     """A chip drawn as two end caps and a middle is one body over all three,
     not one of its caps."""

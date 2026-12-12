@@ -129,6 +129,8 @@ def test_load_and_before_run(window):
     w._cycle_mode(+1)
     w._cycle_mode(-1)
     assert c.currentData() == MODE_COPPER
+    # No thermal mesh before a run: View > Show Mesh is greyed.
+    assert not w.show_mesh_act.isEnabled()
 
 
 def test_part_bodies_in_3d_before_a_run(window):
@@ -159,6 +161,90 @@ def test_part_bodies_in_3d_before_a_run(window):
         w.analysis, w._shown = saved_a, saved_shown
         w.view.set_analysis(saved_a)
     assert not w.view.preview_bodies
+
+
+def test_model_colours_toggle(window):
+    """View > Model Colours: a STEP model's own colours on its body in 3D,
+    plain grey when off; remembered."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from fyta.viewer.prefs import load_model_colours
+    w = window
+    step = Path(__file__).parent / "data" / "step" / "box_coloured.step"
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+
+    def colours():
+        cols = w.view._body_fills(1.0)[1]
+        return np.concatenate(cols) if cols else np.zeros((0, 4))
+
+    try:
+        w.project.parts.setdefault("U1", {})["step_model"] = str(step)
+        w._on_parts_changed()
+        w.view3d_act.setChecked(True)
+        assert w.model_colours_act.isChecked() and w.view.model_colours
+        c = colours()
+        assert len(c)
+        assert (c[:, 0] - c[:, 2] > 0.3).any()           # the red body
+        assert (c[:, 2] - c[:, 0] > 0.3).any()           # its blue top
+        w.model_colours_act.setChecked(False)
+        assert not w.view.model_colours and not load_model_colours()
+        c = colours()
+        assert np.abs(c[:, 0] - c[:, 2]).max() < 0.1     # all grey
+        # The selection tint still shows over a model's colours.
+        w.model_colours_act.setChecked(True)
+        w.view.set_solid_style(set(), {}, "body:U1")
+        assert (colours()[:, :3] != c[:, :3]).any()
+    finally:
+        w.view.set_solid_style(set(), {}, None)
+        w.model_colours_act.setChecked(True)
+        w.view3d_act.setChecked(False)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
+    assert load_model_colours()
+
+
+def test_3d_bodies_kept_between_switches(window):
+    """The bodies' triangles and hover pick index are built once and kept
+    over a switch to 2D and back; a selection recolours without rebuilding
+    them; a part's new body rebuilds them."""
+    w = window
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+    try:
+        w.project.parts.setdefault("U1", {})["body_height_mm"] = 1.5
+        w._on_parts_changed()
+        w.view3d_act.setChecked(True)
+        geo, pick = w.view._body_geo, w.view._pick_solids
+        assert geo is not None and pick is not None and geo["fills"] is not None
+        w.view3d_act.setChecked(False)
+        assert w.view._pick_solids is None                 # no pick in 2D
+        w.view3d_act.setChecked(True)
+        assert w.view._body_geo is geo and w.view._pick_solids is pick
+        fills = geo["fills"]
+        w.view.set_solid_style(set(), {}, "body:U1")
+        assert w.view._body_geo is geo and geo["fills"] is not fills
+        assert w.view._pick_solids is pick
+        w.project.parts["U1"]["body_height_mm"] = 2.5          # a new body
+        w._on_parts_changed()
+        assert w.view._body_geo is not geo
+        pos, _owner = w.view.body_triangles(w.view._z_spacing())
+        assert float(pos[:, 2].max()) == pytest.approx(2.5, abs=1e-6)
+    finally:
+        w.view.set_solid_style(set(), {}, None)
+        w.view3d_act.setChecked(False)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
 
 
 def test_enter_power_and_run(window, design):
@@ -495,6 +581,40 @@ def test_scale_bar_menu(window):
     assert gl.show_scale_bar() and load_show_scale_bar()
 
 
+def test_show_mesh_menu(window):
+    """View > Show Mesh, as FYPA's: after a run the thermal mesh's triangles
+    drawn over the picture as a wireframe, the item saying what a click does.
+    In the Copper view it shows over the copper (drawn after it), and in 3D
+    it is lifted onto the lifted copper."""
+    from fyta.viewer.board_view import MODE_COPPER
+    w, gl, act = window, window.view.viewer, window.show_mesh_act
+    assert w.analysis is not None and act.isEnabled()
+    assert act.text() == "Show Mesh" and not w.view.show_mesh and not gl.show_mesh_edges()
+    mode = w.mode_combo.currentIndex()
+    w.view3d_act.setChecked(False)
+    try:
+        for m in (w.mode_combo.currentData(), MODE_COPPER):
+            w.mode_combo.setCurrentIndex(w.mode_combo.findData(m))
+            act.trigger()
+            assert act.text() == "Hide Mesh" and gl.show_mesh_edges()
+            gl.grabFramebuffer()                # paints the wireframe without error
+            assert gl._mesh_edges_lift == 0.0
+            act.trigger()
+            assert act.text() == "Show Mesh" and not gl.show_mesh_edges()
+        act.trigger()
+        w.view3d_act.setChecked(True)               # Copper view, 3D
+        assert gl.show_mesh_edges() and gl._mesh_edges_lift > 0.0
+        gl.grabFramebuffer()
+        w.view3d_act.setChecked(False)
+        assert gl._mesh_edges_lift == 0.0
+    finally:
+        if w.view.show_mesh:
+            act.trigger()
+        w.view3d_act.setChecked(False)
+        w.mode_combo.setCurrentIndex(mode)
+    assert not gl.show_mesh_edges()
+
+
 def test_view_menu_order(window):
     """The View menu follows FYPA's: its display entries, a separator, then
     Fit and Find; FYTA's camera and window entries in groups below."""
@@ -503,7 +623,8 @@ def test_view_menu_order(window):
     texts = ["---" if a.isSeparator() else a.text().split(" [")[0].replace("&", "")
              for a in menu.actions()]
     assert texts == [
-        "3D View", "Relief View", "Relief axis", "Part Bodies in 3D", "Animate Air Flow",
+        "3D View", "Relief View", "Relief axis", "Show Mesh", "Part Bodies in 3D", "Model Colours",
+        "Animate Air Flow",
         "Board origin (0, 0)", "Scale bar", "---",
         "Fit to board", "Find part…", "---",
         "Reset 3D View", "Standard 3D Views", "Orthographic 3D", "---",
@@ -689,6 +810,25 @@ def test_view_cube(window):
     cube._set_hover(None)
     w.view3d_act.setChecked(False)
     assert not cube.isVisible()
+
+
+def test_sidebar_sections_collapse(window):
+    """The Physical layers, Board Features and 3D models titles collapse and
+    expand their panels on a click, remembered across launches."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from fyta.viewer.prefs import load_sidebar_section_collapsed
+    w = window
+    for key, title, panel in (("layers", w.layers_section, w.layers_panel),
+                              ("features", w.features_section, w.features_panel),
+                              ("models", w.models_section, w.chassis.panel)):
+        assert title.is_expanded() and panel.isVisible()
+        QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+        assert not title.is_expanded() and not panel.isVisible()
+        assert title.arrow.text() == "▸" and load_sidebar_section_collapsed(key)
+        QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+        assert title.is_expanded() and panel.isVisible()
+        assert title.arrow.text() == "▾" and not load_sidebar_section_collapsed(key)
 
 
 def test_physical_layers_panel(window):
@@ -1389,28 +1529,44 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     tb = w.view_toolbar
     assert w.bodies_act.shortcut().toString() == "Shift+Z"
     assert tb.bodies_btn.isVisible() and tb.relief_btn.isVisible()
-    assert tb.view3d_btn.isChecked() and tb.bodies_btn.isChecked()
+    # A button's state is its mode's index: which icon it draws and which pip is lit.
+    assert tb.view3d_btn.state == 1 and tb.bodies_btn.state == 1
+    assert not tb.view3d_btn.isCheckable()          # a mode, not an on / off
     tb.bodies_btn.click()
     assert not w.bodies_act.isChecked() and gl._n_ovl_vertices == 0
+    assert tb.bodies_btn.state == 0 and "hidden" in tb.bodies_btn.toolTip()
     w.bodies_act.setChecked(True)
-    assert tb.bodies_btn.isChecked() and gl._n_ovl_vertices > 0
+    assert tb.bodies_btn.state == 1 and gl._n_ovl_vertices > 0
     tb.relief_btn.click()
-    assert w.relief_combo.currentIndex() == 1 and tb.relief_btn.isChecked()
+    assert w.relief_combo.currentIndex() == 1 and tb.relief_btn.state == 1
     tb.relief_btn.click()
+    assert w.relief_combo.currentIndex() == 2 and tb.relief_btn.state == 2
+    assert "ignoring layers" in tb.relief_btn.toolTip()
     tb.relief_btn.click()
-    assert w.relief_combo.currentIndex() == 0 and not tb.relief_btn.isChecked()
+    assert w.relief_combo.currentIndex() == 0 and tb.relief_btn.state == 0
+    # Every mode has its own picture, and the lit pip moves with it.
+    def picture(button, state):
+        button.set_state(state)
+        return button.grab().toImage()
+    for button, modes in ((tb.view3d_btn, 2), (tb.relief_btn, 3), (tb.bodies_btn, 2),
+                          (tb.ortho_btn, 2)):
+        was = button.state
+        shots = [picture(button, s) for s in range(modes)]
+        assert all(a != b for i, a in enumerate(shots) for b in shots[i + 1:])
+        button.set_state(was)
     # Orthographic: the button and View > Orthographic 3D follow each other.
-    assert tb.ortho_btn.isVisible() and not tb.ortho_btn.isChecked()
+    assert tb.ortho_btn.isVisible() and tb.ortho_btn.state == 0
     tb.ortho_btn.click()
     assert w.ortho_act.isChecked() and gl.projection() == "orthographic"
+    assert tb.ortho_btn.state == 1
     w.ortho_act.setChecked(False)
-    assert not tb.ortho_btn.isChecked() and gl.projection() == "perspective"
+    assert tb.ortho_btn.state == 0 and gl.projection() == "perspective"
     tb.view3d_btn.click()
-    assert not w.view3d_act.isChecked()
+    assert not w.view3d_act.isChecked() and tb.view3d_btn.state == 0
     assert tb.view3d_btn.isVisible() and not tb.bodies_btn.isVisible()
     assert not tb.relief_btn.isVisible() and not tb.ortho_btn.isVisible()
     tb.view3d_btn.click()
-    assert w.view3d_act.isChecked()
+    assert w.view3d_act.isChecked() and tb.view3d_btn.state == 1
     w.view3d_act.setChecked(False)
     # Delete the placed part; leave editor mode.
     ed.select("PP1")
@@ -2823,10 +2979,32 @@ def test_last_solve_reopens(qapp, tmp_path):
 
     w = opened(clean=True)
     assert w.analysis is None
+    # Before a run the board has no heatmap to raise: no relief button in 3D.
+    tb = w.view_toolbar
+    w.view3d_act.setChecked(True)
+    assert tb.bodies_btn.isVisible() and tb.ortho_btn.isVisible()
+    assert not tb.relief_btn.isVisible()
+    # Nor the sidebar's Relief list (the layer spacing stays); the View menu's
+    # entry is off and Z does nothing, from 3D or from 2D.
+    assert not w.relief_row.isVisible() and w.layer_spacing_slider.isVisible()
+    assert not w.relief_act.isEnabled()
+    w._hotkey_toggle_relief()
+    assert w.relief_combo.currentIndex() == 0
+    w.view3d_act.setChecked(False)
+    w._hotkey_toggle_relief()
+    assert not w.view3d_act.isChecked() and w.relief_combo.currentIndex() == 0
+    w.view3d_act.setChecked(True)
     t = w.parts_tab.table
     t.item(_row(t, "U1"), w.parts_tab.C_P).setText("750mW")
     w.run()
     assert w.wait_solved(120000)
+    assert tb.relief_btn.isVisible() and w.relief_row.isVisible()
+    assert w.relief_act.isEnabled()
+    w._hotkey_toggle_relief()
+    assert w.relief_combo.currentIndex() == 1 and w.view.relief_active()
+    w._hotkey_toggle_relief()
+    w._hotkey_toggle_relief()
+    w.view3d_act.setChecked(False)
     t_max = w.analysis.result.t_max_c
     closed(w)
 
@@ -3134,3 +3312,68 @@ def test_conditions_pages(window):
     assert Gap("no-power", "high", "", "", (), "Parts", "").page == ""
     w.project.thermal_settings = saved
     tab.fill()
+
+
+def test_settings_pages(window):
+    """The Settings tab's pages, as the Conditions tab's: the list opens them
+    and each row says how its page is set."""
+    from fyta import display_units as du
+    from fyta.viewer.page_list import STATUS_ROLE
+    w = window
+    tab = w.settings_tab
+    keys = tab.page_keys()
+    assert keys == ["appearance", "units", "startup", "tips", "variant", "import", "share"]
+    assert tab.stack.count() == len(keys)
+    tab.show_page("import")
+    assert tab.pages.currentRow() == keys.index("import")
+    assert tab.stack.currentIndex() == tab.pages.currentRow()
+    # Every setting is still on the window, now on its page.
+    page = tab.stack.widget(keys.index("import"))
+    for wdg in (w.ic_designators_editor, w.spread_names_editor, w.import_headings_editor):
+        assert page.isAncestorOf(wdg)
+    assert tab.stack.widget(keys.index("units")).isAncestorOf(w.distance_units)
+    assert tab.stack.widget(keys.index("variant")).isAncestorOf(w.variant_combo)
+    assert tab.stack.widget(keys.index("tips")).isAncestorOf(w.help_tips_switch)
+
+    def status(key: str) -> str:
+        return tab.pages.item(keys.index(key)).data(STATUS_ROLE)
+
+    assert status("appearance") in ("dark", "light")
+    assert status("share") is None
+    was = w.setup_chooser_check.isChecked()
+    w.setup_chooser_check.setChecked(True)
+    assert status("startup") == "chooser on"
+    w.setup_chooser_check.setChecked(False)
+    assert status("startup") == "chooser off"
+    w.setup_chooser_check.setChecked(was)
+    assert status("variant") == {None: "design default", "": "none"}.get(
+        w.project.variant, w.project.variant)
+    u = du.current()
+    try:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(du.IMPERIAL))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.FAHRENHEIT))
+        assert status("units") == "imperial, °F"
+    finally:
+        w.distance_units.setCurrentIndex(w.distance_units.findData(u.distance))
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(u.temperature))
+    from fyta.viewer import prefs
+    saved = (prefs.load_ic_designators(), prefs.load_spread_names(),
+             prefs.load_import_headings())
+    try:
+        for save in (prefs.save_ic_designators, prefs.save_spread_names,
+                     prefs.save_import_headings):
+            save(None)
+        w.apply_saved_prefs()
+        assert status("import") == "defaults"
+        ed = w.ic_designators_editor
+        ed.set_items(["U?", "Q?"])
+        ed.changed.emit(ed.items())
+        assert status("import") == "edited"
+        ed.set_items(list(prefs.DEFAULT_IC_DESIGNATORS))
+        ed.changed.emit(ed.items())
+        assert status("import") == "defaults"
+    finally:
+        prefs.save_ic_designators(saved[0])
+        prefs.save_spread_names(saved[1])
+        prefs.save_import_headings(saved[2])
+        w.apply_saved_prefs()

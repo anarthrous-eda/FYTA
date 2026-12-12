@@ -24,9 +24,18 @@ dense to follow every edge (many layers of fine copper) the mesh follows only
 the outline, the vias and the hot parts' pads and bodies, and each triangle's
 copper share is the exact fraction of its area that is copper (between 0
 and 1). Neighbouring layers are joined node to node through the plies between
-them (`A / R''`, with `R'' = Σ t / k_z` plus half of each copper layer).
-Plated barrels join the layers they span (`k_Cu A_wall / dz`), each spread
-over the nodes inside its drilled hole by area. The outer faces lose heat by convection
+them (`A / R''`, with `R'' = Σ t / k_z` plus half of each copper layer);
+laminate thicker than 0.4 mm between two copper layers is cut by up to three
+hidden sheets, so heat spreads through it as well as across it (see
+Spreading resistance). Plated barrels join the layers they span
+(`k_Cu A_wall / dz`), each spread over the nodes inside its drilled hole by
+area. A part's heat (or, with a package model, its junction's link to the
+board) goes in through its pads, each triangle taking the share of the pads'
+area it covers, so every pad gets its own area's share on any mesh; what a
+body, heatsink or chassis contact covers is taken by area the same way. The
+board's edges (perimeter × thickness) lose heat by convection (a vertical
+strip as tall as the board is thick, or the faces' coefficient in moving
+air) and radiation. The outer faces lose heat by convection
 (a correlation or a fixed `h`) and by radiation, linearised as
 `h_r = ε σ (T_s + T_∞)(T_s² + T_∞²)`, which is exact for `q = h_r (T_s − T_∞)`;
 the coefficients depend on the face temperature, so the solve repeats until
@@ -68,6 +77,13 @@ elements are linear (P1).
   radiation, solved with `brentq`. This checks the **iteration** (it converges
   to the temperature at which the correlation and radiation carry the power
   away), not the correlation itself.
+* **Board edges**: the slab again (40 × 30 mm, near-isothermal) with edges
+  1.6 mm tall at the same fixed `h`: the edge strip takes `A_edge / (2 A_face
+  + A_edge)` of the heat and the rise is `P / (h (2 A_face + A_edge))`, to
+  0.2 %. On a board the edges are a few per cent of the area (a 100 × 80 mm,
+  1.6 mm board: 3.6 %), more on a small one. Their natural-convection
+  coefficient (a vertical strip as tall as the board is thick, Churchill–Chu)
+  is not validated: the faces' boundary layers meet at the edge.
 
 ## Spreading resistance
 
@@ -110,13 +126,45 @@ What this means for a board: FYTA has one sheet per copper layer, so the
 laminate between two copper layers is one "cut". Spreading *within* a layer
 is exact to the mesh. Spreading *through* a thick laminate from a source
 smaller than the laminate is thick is represented coarsely: with one sheet
-the error here is 5 %, and it falls below 1 % from four sheets. On a
-typical board the copper layers are 0.1–0.5 mm apart and a part's pads are
-larger than that, which is the regime where the layered model is close; a
-small hot source over a thick core (a 1 mm pad over 1.5 mm of FR-4 with no
-copper between) is where it is coarsest. The 16-sheet row's −0.22 % is the
-in-plane mesh again (the 1 mm source needs a finer mesh as the sheets
-thin).
+the error here is 5 %, and it falls below 1 % from four sheets. The 16-sheet
+row's −0.22 % is the in-plane mesh again (the 1 mm source needs a finer mesh
+as the sheets thin).
+
+**Copper on both faces, as on a board.** The cases above put each sheet's
+node at its mid-depth. On a board the copper sheets are the faces
+themselves, and the laminate between two of them was one step, its in-plane
+share carried half by each face's sheet. That is coarser than the table
+suggests: the same disc (1.6 mm, k 1, 1 mm source) with sheets on both faces
+and the exact answer read at the top face (mesh 0.05 mm²):
+
+| Hidden sheets in the 1.6 mm | FYTA, mean source rise | Exact | Error |
+|---|---|---|---|
+| 0 (one step, as before) | 363.2 K | 427.2 K | −15.0 % |
+| 1 | 396.9 K | 427.2 K | −7.1 % |
+| 2 | 408.2 K | 427.2 K | −4.5 % |
+| 3 | 413.2 K | 427.2 K | −3.3 % |
+
+On a 2-layer FR-4 board (k_xy 0.81, k_z 0.29, 35 µm copper, h 10 on both
+faces, 0.5 W into a pad with a 0.3 mm trace leaving it), against the same
+model with eight hidden sheets (itself still a little low), the rise at the
+pad's centre:
+
+| Board | 0 hidden | 1 | 2 | 3 |
+|---|---|---|---|---|
+| 1.5 mm, 1 mm pad, bottom plane | −29.5 % | −15.5 % | −9.3 % | −5.8 % |
+| 1.5 mm, 3 mm pad, bottom plane | −18.6 % | −8.6 % | −4.8 % | −2.9 % |
+| 1.5 mm, 1 mm pad, no bottom copper | −25.2 % | −13.3 % | −8.0 % | −5.0 % |
+| 1.0 mm, 1 mm pad, bottom plane | −23.2 % | −11.1 % | −6.2 % | −3.7 % |
+
+So FYTA now cuts laminate thicker than 0.4 mm between two copper layers by
+hidden sheets into slabs of at most 0.4 mm, at most three (a 1.5 mm core:
+three; a 0.5 mm one: one; thin prepreg: none). Each is a full set of mesh
+nodes inside the solve, not a layer: results, views and the report show the
+copper layers only. A small hot pad over a thick core still runs a few per
+cent cool; the setting (Conditions, "Heat spreads through thick laminate")
+turns them off for the old, faster model. `tests/test_fem_closed_form.py`
+checks the disc with three hidden sheets to 4 % and with none to more than
+10 % low.
 
 ## JEDEC θJA
 

@@ -2,8 +2,10 @@
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 """The example designs that ship with FYTA.
 
-``ExampleDesigns/`` holds a small Altium board and its KiCad twin (FYPA's
-sandboxes). They sit beside the ``fyta`` package: at the repository root in
+``ExampleDesigns/`` holds the QFN 10 W board as an Altium project and its
+KiCad twin (``tools/make_thermal_example.py`` writes both). FYPA's sandboxes
+sit there too, for the tests, but are not offered as examples. The examples
+sit beside the ``fyta`` package: at the repository root in
 a working copy, and in the application folder of a packaged build
 (``packaging/FYTA.spec`` copies them). The launcher's Board card and the
 board window's File menu open them, so FYTA can be tried without a design
@@ -16,10 +18,10 @@ from pathlib import Path
 
 #: ``(label, path under ExampleDesigns, what it is)``
 _EXAMPLES = (
-    ("Sandbox (Altium)", "Sandbox/Sandbox.PrjPcb",
-     "A four-layer Altium board of test traces, pours and vias"),
-    ("Sandbox (KiCad)", "KiCad_Sandbox/KiCad_Sandbox.kicad_pcb",
-     "The same kind of test board as a KiCad project"),
+    ("QFN 10 W (Altium)", "QFN_10W/QFN_10W.PrjPcb",
+     "A 100 x 100 mm four-layer board with one 10 W QFN-68 in the middle"),
+    ("QFN 10 W (KiCad)", "KiCad_QFN_10W/KiCad_QFN_10W.kicad_pcb",
+     "The same board as a KiCad project"),
 )
 
 

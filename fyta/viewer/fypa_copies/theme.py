@@ -82,6 +82,13 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "toast_stripe":    "#ffffff",
         "toast_close":     "#d5dbe5",   # the dismiss button, at rest
         "toast_hover":     "#5d6a80",   # the dismiss button's hover fill
+        # Help tip cards (ToastBar.tip): the toast's slate under a darker
+        # strip with TIP in amber, and an amber Got it button.
+        "tip_head":        "#3c4657",
+        "tip_accent":      "#f6c453",
+        "tip_accent_fg":   "#222428",   # text on the amber button
+        "tip_btn_fg":      "#e6eaf0",
+        "tip_btn_border":  "#7a879c",
     },
     "light": {
         # Core surfaces
@@ -132,6 +139,11 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "toast_stripe":    "#ffffff",
         "toast_close":     "#d5dbe5",
         "toast_hover":     "#5d6a80",
+        "tip_head":        "#3c4657",
+        "tip_accent":      "#f6c453",
+        "tip_accent_fg":   "#222428",
+        "tip_btn_fg":      "#e6eaf0",
+        "tip_btn_border":  "#7a879c",
     },
 }
 

@@ -87,6 +87,9 @@ it anywhere, open the <kbd>.fyta</kbd> and press Run (the last run is not in the
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
 outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
 <kbd>Shift+M</kbd> step through them):</p>
+<p>The sidebar's <b>Physical layers</b>, <b>Board Features</b> and <b>3D models</b> sections
+collapse and expand when their title is clicked (the arrow beside it shows which); each is
+remembered across launches.</p>
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
 (Shift+click: only this layer; again: the rest), the transparency button fades it a
 quarter at a click, and the wire-mesh / solid button draws it as its copper outline
@@ -211,7 +214,14 @@ length above it, to judge the size of things by. The length is always a round 1,
 (0.5 mm, 1 mm, 2 mm, 5 mm, 10 mm and so on; µm below 0.1 mm; mil, then inches, in
 imperial units) and changes as you zoom. It is not drawn in 3D, where a tilted board
 has no single scale. It is on by default and remembered.</p>
-<p><b>Relief</b> (3D only; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
+<p><i>View &gt; Show Mesh</i> draws the thermal mesh, the triangles the board is solved
+on, over the picture as a fine dark wireframe, as FYPA does, so you can judge how finely
+each place is meshed: the triangles follow the copper's edges (on a dense board only
+those of the hot parts) and are kept small round the hot parts. It is there after a run (greyed out
+before one, when there is no mesh yet) and not in relief, and it is not remembered; click
+<i>Hide Mesh</i> to take it away again. With <i>Copper only</i> the Copper view draws no
+board, so no mesh, and the other views show the triangles cut to the copper's edges.</p>
+<p><b>Relief</b> (3D only, after a run; <kbd>Z</kbd> cycles it, and from 2D switches to 3D):
 each point of the board is raised by its value on the colour scale, so a hotspot is a
 peak and the slopes show how fast heat spreads. <i>Per layer</i> raises each layer from
 its own plane; <i>Ignoring layers</i> raises every layer from one base, so height is the
@@ -219,7 +229,9 @@ value alone, and <i>Show relief axis</i> stands a ruler beside the board that re
 height as a value. The height follows the colour scale (narrowing Min / Max clips the
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
 board's larger side. In the change view no change is half way up. Hovering reads the
-surface under the cursor. As in FYPA, which the relief view comes from.</p>
+surface under the cursor. Before a run there is no heatmap to raise, so the Relief list
+and the toolbar's relief button are hidden and <kbd>Z</kbd> does nothing. As in FYPA,
+which the relief view comes from.</p>
 <p>With <b>moving air</b>, cyan arrows inside the board's leading edge show the way it
 flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
@@ -228,11 +240,18 @@ coloured by the air's temperature. Chassis contacts are outlined in green.</p>
 in 3D, or the box button above the board), coloured by their temperature in the
 Temperature view (grey before a run, or in the other views): a STEP model's own shape,
 else the body extruded to its height. Heatsinks appear after a run. They are hidden in
-the relief.</p>
-<p>The <b>buttons along the top of the board</b> switch the view: the cube toggles 2D /
-3D; in 3D the peak cycles the relief (as <kbd>Z</kbd>), the box shows or hides the part
-bodies (as <kbd>Shift+Z</kbd>) and the parallel lines switch Orthographic 3D on and
-off.</p>
+the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its file
+gives it (a black package, silver leads) wherever the body is not coloured by its
+temperature; off, bodies are plain grey. A model whose file has no colours stays grey.
+Remembered.</p>
+<p>The <b>buttons along the top of the board</b> switch the view. Each shows its current
+mode: the icon changes with the mode, and the dots under it (one per mode) have the
+current one lit. The first switches 2D (a flat sheet) and 3D (a cube); in 3D the next
+cycles the relief (as <kbd>Z</kbd>: flat lines for off, a peak on each layer for
+<i>Per layer</i>, one tall peak for <i>Ignoring layers</i>), the box shows or hides the
+part bodies (as <kbd>Shift+Z</kbd>; dashed when hidden) and the last switches between
+perspective (lines fanning out) and Orthographic 3D (parallel lines). The relief button
+appears once a run has given the board a heatmap to raise.</p>
 <p><b>Standard 3D views</b> (View &gt; Standard 3D Views) turn the board to face you from
 the top, bottom, front, back, left or right, or from the front right at an isometric
 angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch to 3D
@@ -352,7 +371,7 @@ its share by its area, which puts the heat where those parts are. <i>Side</i> sp
 between the top and the bottom by the area of the parts with no power on each (the
 default), half each, or puts it all on one side. The summary beside the buttons adds it
 to the parts' total. A row named OTHER, MISC or REST in an imported sheet sets it (the
-names are in Settings &gt; Spread power rows); a scenario can change it, and its power
+names are in Settings &gt; Part import); a scenario can change it, and its power
 multiplier scales it with the parts. A spread is a smear: the hot spots of the parts it
 stands for do not show, so the Checklist suggests entering the warmest of them when the
 spread is more than 30 % of the board's power.</p>
@@ -512,7 +531,7 @@ and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the
 Parts are matched by designator (a cell may list several: <kbd>U1, U3-U5</kbd>). Nothing
 changes until you press Apply.</p>
 <p><b>Spread power rows.</b> A row whose designator is OTHER, MISC, REST, REMAINING (and a
-few more: Settings &gt; Spread power rows) is not a part: its power, or its rails' sum,
+few more: Settings &gt; Part import) is not a part: its power, or its rails' sum,
 is the spread power. Several such rows are added up. The review shows them as one line,
 <i>Spread power</i>, against the spread there is now, to edit or untick like a part.</p>
 <p><b>Columns.</b> The first step shows what each column was taken to hold, by its
@@ -533,7 +552,7 @@ chosen in Settings.</p>
 from the sheet, else from the rail the part already has, else from the net's name; type
 it where the name carries none.</p>
 <p><b>Heading names.</b> Each value has a list of the headings its column may go by
-(<i>Heading Names…</i>, also on the Settings tab). Case, spaces and punctuation are
+(<i>Heading Names…</i>, also on Settings &gt; Part import). Case, spaces and punctuation are
 ignored. A heading can belong to one value only. A column you point at a value by hand
 has its heading added to that value's list on Apply, unless you untick <i>Remember</i>,
 so the same sheet is read by itself next time. The <i>Part number</i> list is also the
@@ -696,7 +715,9 @@ hover one to read its kind, drill, wall and fill. The <b>mesh</b> follows every 
 the hot parts; a smaller largest triangle refines it. On a dense board (many layers of fine
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
-the mesh</i> chooses. Messages lists how long each stage of a run took.</p>
+the mesh</i> chooses. Either way a part's pads, bodies, heatsinks and contacts are laid on
+the board by the area they cover, so each pad gets its own area's share of the heat.
+Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
 <p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
@@ -747,6 +768,17 @@ there already); they are empty unless you give them a fill, and are drawn pink o
 board.</p>
 """),
     ("Units", """
+<p>The Settings tab is in pages, listed on the left as on the Conditions tab:
+<b>Appearance</b> (the theme), <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
+<b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
+designators, spread power rows and import heading names) and <b>Share settings</b> (export
+and import them). Beside each name is a word on how it is set.</p>
+<p>Help tips are the cards under an amber <b>TIP</b> strip, with notes on how to use FYTA
+as you reach each part of it. <b>Got it</b> or the &times; closes one; <b>Don't show
+again</b> hides that tip for good (the card offers <b>Undo</b> for a few seconds); <b>Hide
+all tips</b> turns them all off, after asking. Settings &gt; Help tips turns them back on,
+and lists the hidden tips, each with <b>Show again</b>. A tip stays while the mouse is over
+it. Status messages and errors are never tips, and always show.</p>
 <p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
 project files keep SI values (mm, °C) whatever is chosen, so a project opens the same for
 everyone.</p>
@@ -771,7 +803,11 @@ joined through the laminate and the vias. On closed-form cases (a slab, a fin, a
 annular fin, a convecting and radiating plate, spreading from a small source in a thin
 plate) it agrees to better than 0.2 %, and with FYPA's thermal solver to 0.04 % on a
 shared case. Spreading through a thick slab needs the slab cut into several sheets: with
-eight it matches the exact answer to 0.1 %. On a JEDEC 2s2p test board its θJA came
+eight it matches the exact answer to 0.1 %. FYTA cuts laminate thicker than 0.4 mm between
+two copper layers by up to three hidden sheets (<i>Heat spreads through thick laminate</i>
+in Conditions): without them a small hot pad on a 2-layer board ran 20-30 % cool, with
+them a few per cent. The board's edges lose heat too (<i>Board edges lose heat</i>).
+On a JEDEC 2s2p test board its θJA came
 within about 20 % of the data sheets for most packages checked; see
 <kbd>docs/validation.md</kbd>.</p>
 <p>The answer is only as good as its inputs: the convection coefficients (empirical

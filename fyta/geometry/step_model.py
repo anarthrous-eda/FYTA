@@ -25,6 +25,10 @@ What cascadio 0.1.1 emits (checked against the synthetic models in
   all triangle primitives are merged into one :class:`Mesh`.
 * **Tolerances** (``tol_linear``) are in millimetres whatever the file's own
   unit (OpenCASCADE meshes in its mm working unit).
+* **Colours** of the STEP's styled items (a solid's colour, and a face's
+  own over it) become glTF materials, one primitive per colour, with
+  ``baseColorFactor`` in linear light (0.8 comes out as 0.604). They are
+  returned per triangle in sRGB (:attr:`Mesh.colors`), as the STEP gave them.
 * Unreadable input gives an empty GLB (OpenCASCADE prints its parse error to
   the process's stdout; it is not catchable here), raised as
   :class:`StepReadError`.
@@ -123,10 +127,14 @@ class StepReadError(Exception):
 
 @dataclass(frozen=True)
 class Mesh:
-    """A triangle mesh in millimetres."""
+    """A triangle mesh in millimetres, with the model's own colours when it
+    has any."""
 
     vertices: np.ndarray  # (N, 3) float64, mm
     triangles: np.ndarray  # (M, 3) int64 indices into vertices
+    #: (M, 3) float32 sRGB 0..1, each triangle's colour from the STEP file
+    #: (NaN where its face has none); None when the model has no colours.
+    colors: np.ndarray | None = None
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -215,7 +223,8 @@ def read_step(
 
 
 #: Bump when the conversion or its rounding changes, so old files are not read.
-_DISK_SCHEMA = 1
+#: 2: triangle colours.
+_DISK_SCHEMA = 2
 
 
 def _disk_path(key: tuple[str, float, float]) -> Path | None:
@@ -242,9 +251,11 @@ def _disk_get(key: tuple[str, float, float]) -> Mesh | None:
         with np.load(path, allow_pickle=False) as z:
             v = np.array(z["vertices"], dtype=np.float64)
             t = np.array(z["triangles"])
-        v.setflags(write=False)
-        t.setflags(write=False)
-        return Mesh(vertices=v, triangles=t)
+            c = np.array(z["colors"], dtype=np.float32) if "colors" in z.files else None
+        for a in (v, t, c):
+            if a is not None:
+                a.setflags(write=False)
+        return Mesh(vertices=v, triangles=t, colors=c)
     except Exception:  # noqa: BLE001 - a damaged file is converted again
         log.debug("Unreadable STEP mesh cache %s", path, exc_info=True)
         return None
@@ -258,7 +269,8 @@ def _disk_put(key: tuple[str, float, float], mesh: Mesh) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
         with open(tmp, "wb") as f:
-            np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles)
+            extra = {} if mesh.colors is None else {"colors": mesh.colors}
+            np.savez(f, vertices=mesh.vertices, triangles=mesh.triangles, **extra)
         os.replace(tmp, path)
     except OSError:
         log.debug("Could not write the STEP mesh cache %s", path, exc_info=True)
@@ -283,15 +295,18 @@ def _convert(data: bytes, label: str, tol_linear: float, tol_angular: float) -> 
     if not glb:
         raise StepReadError(f"{label} could not be read as a STEP model")
     try:
-        vertices, triangles = _glb_triangles(glb)
+        vertices, triangles, colors = _glb_mesh(glb)
     except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
         raise StepReadError(f"{label}: unexpected mesh data from the converter: {e}") from e
     if len(triangles) == 0:
         raise StepReadError(f"{label} holds no solid or surface geometry")
     vertices = np.round(vertices * (_M_TO_MM / _ROUND_MM)) * _ROUND_MM
-    vertices.setflags(write=False)
-    triangles.setflags(write=False)
-    return Mesh(vertices=vertices, triangles=triangles)
+    if colors is not None and np.isnan(colors).all():
+        colors = None
+    for a in (vertices, triangles, colors):
+        if a is not None:
+            a.setflags(write=False)
+    return Mesh(vertices=vertices, triangles=triangles, colors=colors)
 
 
 # --------------------------------------------------------------------------
@@ -409,9 +424,37 @@ def _primitive_triangles(doc: dict, binary: bytes, prim: dict) -> tuple[np.ndarr
     return pos, tri.astype(np.int64)
 
 
+def _linear_to_srgb(c: np.ndarray) -> np.ndarray:
+    """glTF's linear-light colour components to sRGB, 0..1."""
+    c = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
+    return np.where(c <= 0.0031308, 12.92 * c, 1.055 * np.power(c, 1.0 / 2.4) - 0.055)
+
+
+def _material_rgb(doc: dict) -> list[np.ndarray | None]:
+    """Each material's base colour in sRGB (None without one)."""
+    out: list[np.ndarray | None] = []
+    for mat in doc.get("materials", []):
+        f = (mat.get("pbrMetallicRoughness") or {}).get("baseColorFactor")
+        try:
+            out.append(_linear_to_srgb(np.asarray(f, dtype=np.float64)[:3])
+                       if f is not None and len(f) >= 3 else None)
+        except (TypeError, ValueError):
+            out.append(None)
+    return out
+
+
 def _glb_triangles(glb: bytes) -> tuple[np.ndarray, np.ndarray]:
     """All triangles of the GLB's scene, in its world frame (glTF units)."""
+    v, t, _c = _glb_mesh(glb)
+    return v, t
+
+
+def _glb_mesh(glb: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """All triangles of the GLB's scene, in its world frame (glTF units), and
+    each one's material colour in sRGB (NaN without one; None when no
+    triangle has one)."""
     doc, binary = _glb_chunks(glb)
+    mat_rgb = _material_rgb(doc)
     nodes = doc.get("nodes", [])
     meshes = doc.get("meshes", [])
     scenes = doc.get("scenes", [])
@@ -423,6 +466,8 @@ def _glb_triangles(glb: bytes) -> tuple[np.ndarray, np.ndarray]:
 
     verts: list[np.ndarray] = []
     tris: list[np.ndarray] = []
+    cols: list[np.ndarray] = []
+    coloured = False
     base = 0
     prim_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
     stack = [(i, np.eye(4), 0) for i in roots]
@@ -447,10 +492,17 @@ def _glb_triangles(glb: bytes) -> tuple[np.ndarray, np.ndarray]:
                 verts.append(p)
                 tris.append(tri + base)
                 base += len(p)
+                mat = prim.get("material")
+                rgb = (mat_rgb[mat] if isinstance(mat, int) and 0 <= mat < len(mat_rgb)
+                       else None)
+                coloured = coloured or rgb is not None
+                cols.append(np.tile(np.asarray(rgb if rgb is not None else [np.nan] * 3,
+                                               dtype=np.float32), (len(tri), 1)))
         stack.extend((c, world, depth + 1) for c in node.get("children", []))
     if not tris:
-        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
-    return np.concatenate(verts), np.concatenate(tris)
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), None
+    return (np.concatenate(verts), np.concatenate(tris),
+            np.concatenate(cols) if coloured else None)
 
 
 # --------------------------------------------------------------------------
@@ -508,6 +560,7 @@ def transform(mesh: Mesh, matrix: np.ndarray) -> Mesh:
 
     A mirroring matrix (negative determinant, e.g. a bottom-side flip)
     reverses the triangles' winding too, so outward faces stay outward.
+    The triangles keep their order, so their colours carry over.
     """
     m = np.asarray(matrix, dtype=np.float64)
     if m.shape not in ((4, 4), (3, 4)):
@@ -516,7 +569,7 @@ def transform(mesh: Mesh, matrix: np.ndarray) -> Mesh:
     triangles = np.array(mesh.triangles)
     if np.linalg.det(m[:3, :3]) < 0:
         triangles = triangles[:, ::-1].copy()
-    return Mesh(vertices=vertices, triangles=triangles)
+    return Mesh(vertices=vertices, triangles=triangles, colors=mesh.colors)
 
 
 # --------------------------------------------------------------------------

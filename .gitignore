@@ -29,7 +29,8 @@ dist/
 ExampleDesigns/*
 ExampleProjects/
 
-# ...except FYPA's two shipped sandboxes (copied from FYPA; source files only)
+# ...except FYPA's two sandboxes, kept as test boards (copied from FYPA;
+# source files only; not offered or shipped as examples)
 !ExampleDesigns/Sandbox/
 ExampleDesigns/Sandbox/*
 !ExampleDesigns/Sandbox/*.SchDoc
@@ -43,6 +44,26 @@ ExampleDesigns/KiCad_Sandbox/*
 !ExampleDesigns/KiCad_Sandbox/*.kicad_pcb
 !ExampleDesigns/KiCad_Sandbox/*.kicad_sch
 !ExampleDesigns/KiCad_Sandbox/*.kicad_pro
+
+# ...and the QFN 10 W example and its KiCad twin (tools/make_thermal_example.py
+# writes both)
+!ExampleDesigns/QFN_10W/
+ExampleDesigns/QFN_10W/*
+!ExampleDesigns/QFN_10W/*.SchDoc
+!ExampleDesigns/QFN_10W/*.SchLib
+!ExampleDesigns/QFN_10W/*.PcbDoc
+!ExampleDesigns/QFN_10W/*.PcbLib
+!ExampleDesigns/QFN_10W/*.PrjPcb
+!ExampleDesigns/KiCad_QFN_10W/
+ExampleDesigns/KiCad_QFN_10W/*
+!ExampleDesigns/KiCad_QFN_10W/*.kicad_pcb
+!ExampleDesigns/KiCad_QFN_10W/*.kicad_sch
+!ExampleDesigns/KiCad_QFN_10W/*.kicad_pro
+!ExampleDesigns/KiCad_QFN_10W/*.kicad_sym
+!ExampleDesigns/KiCad_QFN_10W/fp-lib-table
+!ExampleDesigns/KiCad_QFN_10W/sym-lib-table
+!ExampleDesigns/KiCad_QFN_10W/QFN_10W.pretty/
+!ExampleDesigns/KiCad_QFN_10W/3dmodels/
 
 # Editor metadata
 .vscode/

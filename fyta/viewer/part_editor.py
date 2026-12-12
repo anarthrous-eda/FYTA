@@ -1288,8 +1288,10 @@ class PartEditor(QObject):
         self.contact_btn.setChecked(False)
         w.conditions_tab.fill()
         w._on_conditions_changed()
-        w.notify(f"{name} on the {side} face: set it on the Conditions tab (1 K·cm²/W to a "
-                 "chassis at the ambient until you do).")
+        w.notify(f"{name} on the {side} face: 1 K·cm²/W to a chassis at the ambient until "
+                 "it is set.")
+        from fyta.viewer.help_tips import show_tip
+        show_tip(w, "contacts")
         return name
 
     def _on_place_armed(self, on: bool) -> None:

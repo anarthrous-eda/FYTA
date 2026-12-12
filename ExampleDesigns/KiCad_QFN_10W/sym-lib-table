@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "QFN_10W")(type "KiCad")(uri "${KIPRJMOD}/QFN_10W.kicad_sym")(options "")(descr "QFN 10 W example"))
+)

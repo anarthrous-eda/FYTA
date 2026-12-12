@@ -116,12 +116,13 @@ After editing the spec, re-run `packaging\build_dist.bat` to rebuild.
 > FYTA has not yet been packaged: the spec follows FYSA's, which is built
 > and released, with FYTA's data files and solver libraries added, but it
 > has not been run. Check a first build on a machine without Python
-> (open the Sandbox, Run, and look in Messages for "pardiso").
+> (open the QFN 10 W example, Run, and look in Messages for "pardiso").
 
 ## Architecture
 
 ```
-FYTA.py                 thin entry point -> fyta.cli.main
+FYTA.py                 thin entry point -> fyta.cli.main; syncs .venv first when
+                        pyproject.toml / uv.lock changed (not in a frozen build)
 fyta/
   cli.py, cli_json.py   command line; JSON documents for --json
   analysis.py           the compute core: resolve parts, build, solve, rows, margins
@@ -218,11 +219,21 @@ the bore's fill as the copper that conducts the same (`A_bore k_fill / k_Cu`;
 fills in `fyta/data/materials.json`, `via_fills`). The fill comes from the
 via's IPC-4761 type and fill material, or a setting; a fitted through-hole
 part's holes are solder-filled. `BuildInfo.barrels` keeps the specs, in the
-model's order, for the board view (rings and 3D tubes) and the notes. `thermal/fem.py` assembles
-one sheet per copper layer (copper plus half of each neighbouring ply in the
-plane), couples neighbouring layers node by node through the plies, adds
+model's order, for the board view (rings and 3D tubes) and the notes. Anything
+laid on the board by a region (a part's pads, an exposed pad, a body, a
+heatsink, a chassis contact) is taken by the area of each triangle it covers
+(`build.area_weights`, `mesh.tri_share`), never by triangle centres, so the
+result does not depend on how the mesh falls. `thermal/fem.py` assembles
+one sheet per copper layer (copper plus its share of each neighbouring ply in
+the plane), couples neighbouring layers node by node through the plies, adds
 barrels and the two-resistor part nodes, and solves for the rise over
-ambient. The convection and radiation coefficients depend on the face
+ambient. Laminate thicker than `build.LAMINATE_SLAB_MM` between two layers
+gets hidden sheets (`ThermalModel.inner_sheets`): unknowns after the
+heatsinks', chained through the gap's resistance in equal steps, each with
+a slab's in-plane conductance; they are not layers, and only
+`ThermalResult.t_hidden` and `part_routes` see them. The board's edges
+(`ThermalModel.edge_height_mm`, each layer's share of the thickness) lose
+heat on the mesh's boundary nodes. The convection and radiation coefficients depend on the face
 temperature, so the solve repeats: the first two steps factorise the matrix
 (MKL PARDISO through pypardiso, SciPy's SuperLU otherwise), later steps run
 conjugate gradients preconditioned by that factorisation, to a relative
@@ -246,6 +257,33 @@ adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
 
+**Paged tabs.** The Conditions and Settings tabs are `PagedTab`s
+(`viewer/page_list.py`): a list of pages on the left and a stack on the
+right. `add_page(key, title)` returns a page's scrolling layout, `show_page`
+opens one by its key (the Checklist's *Open* goes through
+`FytaWindow._go_to_tab`), and `set_status` puts the dimmed word beside each
+name (`ConditionsTab._show_status`, `FytaWindow._show_settings_status`; the
+Settings words are looked at again each time the tab is shown, as another
+window may have changed a setting). A setting's widget stays an attribute of
+the window (`theme_combo`, `distance_units`, `ic_designators_editor`, ...)
+whatever page holds it.
+
+**Toasts and help tips.** `window.statusBar()` is a `ToastBar`
+(`viewer/fypa_copies/toast.py`): status messages and `notify` cards stack in
+the board view's bottom-right corner. `ToastBar.tip(key, text, ...)` adds a
+help tip card, under an amber TIP strip, with *Don't show again* (the card
+turns into "Tip hidden. Undo"), *Hide all tips* and *Got it*. It is as wide as a
+status card with the same text (`card_width`), so the stack lines up. Its
+timeout waits while the mouse is over it. The tips themselves, and what hiding
+does, are in `viewer/help_tips.py`. `TIPS` maps a fixed key to the text, so
+rewording a tip does not bring it back for someone who hid it. `show_tip(window,
+key)` shows one unless tips are off or it is hidden; hiding all asks first. The
+prefs are `load_help_tips` / `load_hidden_tips`; Settings > Help tips
+(`FytaWindow._build_help_tips_page`, refreshed by `help_tips_changed`) turns
+them on or off and lists the hidden ones. Only how-to notes are tips. A
+message that says what happened, or why an action did nothing, stays a status
+message: hiding it would leave the action silently doing nothing.
+
 **Board view.** `viewer/board_view.py` drives FYPA's GL viewer
 (`viewer/fypa_copies/gl_mesh_viewer.py`), whose shaders draw the heatmap and,
 in 3D, the relief: each vertex is raised by its place on the colour scale.
@@ -258,12 +296,27 @@ heatsinks as drawn: `_body_fills` keeps their triangles and per-solid boxes
 (`_pick_index`), and `_solid_hit` tests the boxes the ray crosses, nearest
 first, then their triangles (Moller-Trumbore). A hit counts only in front of
 the shown layer's plane where the ray meets it inside the board outline
-(`_body_pick`), so the board hides what is behind it. The colour strip is the sidebar's `ScaleController`'s
+(`_body_pick`), so the board hides what is behind it. The bodies' triangles,
+model colours and facing light (`_body_geometry`) are kept in `_body_geo`
+while the drawn solids are the same objects (a part's changed body or sink
+is a new one) at the same layer spacing with the same outer layers shown;
+the entry also keeps the pick index (while the same solids are pickable)
+and the vertex colours drawn (while each solid's colour, opacity and
+showing, the selection and Model Colours are the same), so a switch back to
+3D or a recolour does not rebuild them. The colour strip is the sidebar's `ScaleController`'s
 own bar, moved onto the view's corner as FYPA does. The 2D scale bar
 (*View > Scale bar*) is FYTA's addition to the copied viewer
 (`scale_bar_layout`, `_draw_scale_bar`); `viewer/scale_bar.py` picks its
 round length, and the window tells the viewer the distance units and how far
 the colour strip reaches (`set_bottom_left_inset`) so the bar keeps clear.
+*View > Show Mesh* is FYPA's wireframe (`set_show_mesh_edges`,
+`_draw_mesh_wireframe`: the shown triangles again with `GL_LINE`, dark grey);
+`BoardView._push_mesh_edges` turns it on only after a run, as the board
+before one is the outline's triangulation, not the thermal mesh. FYTA draws
+it after the after-mesh copper, where FYPA draws it just after the mesh,
+because the Copper view puts the exact copper over the meshed board; in 3D
+that copper is lifted a hair, so the wireframe is too
+(`set_mesh_edges_lift`) and is depth-tested with `LEQUAL`.
 
 **Heatsinks and the air.** A part's `PartSetup.heatsink` (a
 `heatsinks.Heatsink` dict) becomes a `fem.SinkNode` in `build._sinks`: one
@@ -361,7 +414,13 @@ JEDEC comparison in docs/validation.md moved 10 to 25 % low). A body is a
 two-resistor part's case node, else an unknown of its own after the parts'
 (`ThermalModel.body_nodes`). STEP models are tessellated by cascadio
 (OpenCASCADE) to GLB and read in `step_model`; the conversions are cached by
-content hash, so a model used by fifty parts is read once.
+content hash, so a model used by fifty parts is read once. The STEP's colours
+(a solid's styled item, a face's over it) come through as glTF materials in
+linear light; `step_model` turns each back to sRGB per triangle
+(`Mesh.colors`, NaN where a face has none), `bodies` keeps them as
+`BodyShape.mesh_rgb`, and `BoardView._body_fills` draws them when View > Model
+Colours is on (`BoardView.model_colours`) and the body is not coloured by its
+temperature.
 
 **Placed parts and editor mode.** A placed part is a dict in the project's
 `placed_parts`; `placed.with_placed_parts` returns a board copy with each as a
@@ -414,7 +473,7 @@ window share it), and `PartsTab.paste_text` the paste: a block without
 headings is given a `ColumnMap` from the table columns it lands on. The
 pencil on an edited value is FYPA's (`fyta/viewer/edit_mark.py`).
 A row whose designator cell is a spread name (`DEFAULT_SPREAD_NAMES`, or the
-caller's list: Settings > Spread power rows, `prefs.load_spread_names`) is
+caller's list: Settings > Part import, `prefs.load_spread_names`) is
 not a part: `extract` keeps each as its own `PartRow` with `spread` set,
 `plan` adds them up into one `PartPlan` (`SPREAD_PART`, `spread_rows`) first
 in the list, `apply` skips it and `spread_power` gives the watts to write

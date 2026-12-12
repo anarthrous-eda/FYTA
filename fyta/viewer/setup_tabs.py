@@ -25,14 +25,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPushButton,
-    QScrollArea,
     QSplitter,
-    QStackedWidget,
-    QStyle,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -66,6 +61,7 @@ from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.page_list import PAGE_ROLE, STATUS_ROLE, PagedTab  # noqa: F401 (re-exported)
 from fyta.viewer.fypa_copies.widgets import HelpBadge
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
@@ -1408,40 +1404,7 @@ class StackupTab(QWidget):
 
 # --- Conditions ----------------------------------------------------------------------
 
-#: On a row of the Conditions tab's page list: the page's key, and a word on
-#: how it is set.
-PAGE_ROLE = int(Qt.ItemDataRole.UserRole)
-STATUS_ROLE = PAGE_ROLE + 1
-
-
-class _PageDelegate(QStyledItemDelegate):
-    """A row of the Conditions tab's page list: the page's name and, at the
-    right and dimmed, a word on how it is set."""
-
-    def paint(self, painter, option, index) -> None:
-        super().paint(painter, option, index)
-        status = index.data(STATUS_ROLE)
-        if not status:
-            return
-        fm = option.fontMetrics
-        name_w = fm.horizontalAdvance(str(index.data(Qt.ItemDataRole.DisplayRole))) + 18
-        rect = option.rect.adjusted(name_w, 0, -8, 0)
-        if rect.width() <= 0:
-            return
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        painter.save()
-        painter.setPen(QColor(_T()["fg" if selected else "fg_dim"]))
-        painter.drawText(rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                         fm.elidedText(str(status), Qt.TextElideMode.ElideRight, rect.width()))
-        painter.restore()
-
-    def sizeHint(self, option, index):
-        size = super().sizeHint(option, index)
-        size.setHeight(max(size.height(), 28))
-        return size
-
-
-class ConditionsTab(QWidget):
+class ConditionsTab(PagedTab):
     """Ambient, orientation, airflow, radiation, plating and the mesh: seven
     pages behind a list on the left, each row of it saying how its page is
     set."""
@@ -1452,23 +1415,6 @@ class ConditionsTab(QWidget):
         super().__init__(parent)
         self.main = window
         self._filling = False
-        outer = QHBoxLayout(self)
-        outer.setSpacing(8)
-        self.pages = QListWidget()
-        self.pages.setFixedWidth(220)
-        self.pages.setItemDelegate(_PageDelegate(self.pages))
-        self.pages.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        themed_style(self.pages, lambda t: (
-            f"QListWidget {{ background-color: {t['bg_input']}; color: {t['fg']};"
-            f"              border: 1px solid {t['border']}; outline: 0; }}"
-            f"QListWidget::item {{ padding: 0 6px; }}"
-            f"QListWidget::item:hover {{ background-color: {t['bg_hover']}; }}"
-            f"QListWidget::item:selected {{ background-color: {t['bg_selection']};"
-            f"                              color: {t['fg']}; }}"))
-        outer.addWidget(self.pages)
-        self.stack = QStackedWidget()
-        outer.addWidget(self.stack, 1)
-        self.pages.currentRowChanged.connect(self.stack.setCurrentIndex)
 
         def spin(lo: float, hi: float, step: float, decimals: int, suffix: str,
                  tip: str) -> QDoubleSpinBox:
@@ -1495,7 +1441,7 @@ class ConditionsTab(QWidget):
             c.currentIndexChanged.connect(self._on_change)
             return c
 
-        lay = self._add_page("surroundings", "Surroundings")
+        lay = self.add_page("surroundings", "Surroundings")
         f = QFormLayout()
         lay.addLayout(f)
         self.ambient = spin(-60, 200, 1, 1, du.TEMP, "Air temperature far from the board; the "
@@ -1526,7 +1472,7 @@ class ConditionsTab(QWidget):
         f.addRow("Altitude", self.altitude)
         lay.addStretch(1)
 
-        lay = self._add_page("radiation", "Radiation")
+        lay = self.add_page("radiation", "Radiation")
         f = QFormLayout()
         lay.addLayout(f)
         self.radiation = QCheckBox("Radiate to the surroundings")
@@ -1617,7 +1563,7 @@ class ConditionsTab(QWidget):
         f.addRow("Work it out", row)
         lay.addStretch(1)
 
-        lay = self._add_page("convection", "Convection")
+        lay = self.add_page("convection", "Convection")
         f = QFormLayout()
         lay.addLayout(f)
         self.h_mode = combo([("Natural (still air)", "natural"), ("Forced (moving air)",
@@ -1729,7 +1675,7 @@ class ConditionsTab(QWidget):
         f.addRow("", self.speed_note)
         lay.addStretch(1)
 
-        lay = self._add_page("enclosure", "Enclosure")
+        lay = self.add_page("enclosure", "Enclosure")
         f = QFormLayout()
         lay.addLayout(f)
         self.enclosure = QCheckBox("The board is in a box (one air temperature inside)")
@@ -1770,7 +1716,7 @@ class ConditionsTab(QWidget):
         f.addRow("Board standoff", self.box_standoff)
         lay.addStretch(1)
 
-        v = self._add_page("contacts", "Contacts")
+        v = self.add_page("contacts", "Contacts")
         intro = QLabel("Where a board face touches a chassis, a cold plate or a gap pad: "
                        "a rectangle or a part's footprint (a mounting hole), held at "
                        "a temperature or joined through an area resistance (as gap-pad "
@@ -1797,7 +1743,7 @@ class ConditionsTab(QWidget):
         row.addStretch(1)
         v.addLayout(row)
 
-        lay = self._add_page("materials", "Materials and vias")
+        lay = self.add_page("materials", "Materials and vias")
         f = QFormLayout()
         lay.addLayout(f)
         self.dielectric = combo([(n, n) for n in mt.dielectrics()],
@@ -1872,7 +1818,7 @@ class ConditionsTab(QWidget):
         f.addRow(self.laminate_sheets)
         lay.addStretch(1)
 
-        lay = self._add_page("mesh", "Mesh")
+        lay = self.add_page("mesh", "Mesh")
         f = QFormLayout()
         lay.addLayout(f)
         self.mesh_mode = combo([("Automatic", "auto"),
@@ -1898,48 +1844,6 @@ class ConditionsTab(QWidget):
                     "Mode", ("Area resistance", du.CONTACT_RES), ("Chassis", du.TEMP)]
     FAN_COLS = [("Flow", du.FLOW), ("Pressure", du.PRESSURE)]
 
-    def _add_page(self, key: str, title: str) -> QVBoxLayout:
-        """A page of the tab: its row in the list on the left and, on the
-        right, a title bar over a scrolling body, whose layout is returned."""
-        page = QWidget()
-        pl = QVBoxLayout(page)
-        pl.setContentsMargins(0, 0, 0, 0)
-        pl.setSpacing(4)
-        bar = QLabel(title)
-        font = bar.font()
-        font.setBold(True)
-        font.setPointSizeF(font.pointSizeF() + 1)
-        bar.setFont(font)
-        themed_style(bar, lambda t: (
-            f"QLabel {{ background-color: {t['bg_header']}; color: {t['fg']};"
-            f"          border: 1px solid {t['border']}; padding: 6px 10px; }}"))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        body = QWidget()
-        lay = QVBoxLayout(body)
-        scroll.setWidget(body)
-        m = lay.contentsMargins()
-        head = QHBoxLayout()
-        head.setContentsMargins(m.left(), 0, m.right(), 0)    # lined up with the form
-        head.addWidget(bar)
-        pl.addLayout(head)
-        pl.addWidget(scroll, 1)
-        self.stack.addWidget(page)
-        item = QListWidgetItem(title)
-        item.setData(PAGE_ROLE, key)
-        self.pages.addItem(item)
-        return lay
-
-    def show_page(self, key: str) -> None:
-        """Open the page called *key*: ``"surroundings"``, ``"radiation"``,
-        ``"convection"``, ``"enclosure"``, ``"contacts"``, ``"materials"`` or
-        ``"mesh"``."""
-        for i in range(self.pages.count()):
-            if self.pages.item(i).data(PAGE_ROLE) == key:
-                self.pages.setCurrentRow(i)
-                return
-
     def _show_status(self) -> None:
         """A word beside each page's name on how it is set, so a page need not
         be opened to see that it is off or what mode it is in."""
@@ -1960,9 +1864,7 @@ class ConditionsTab(QWidget):
             "materials": self.dielectric.currentText().split(" (")[0],
             "mesh": meshes.get(str(self.mesh_mode.currentData()), ""),
         }
-        for i in range(self.pages.count()):
-            item = self.pages.item(i)
-            item.setData(STATUS_ROLE, status.get(item.data(PAGE_ROLE), ""))
+        self.set_status(status)
 
     def fill(self) -> None:
         w = self.main

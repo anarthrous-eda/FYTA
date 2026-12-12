@@ -18,6 +18,7 @@ STEPPED = DATA / "stepped_block.step"  # 10 x 6 L-shape minus a 4 x 3 notch, z 0
 ASSEMBLY = DATA / "assembly_two_boxes.step"  # two placed 4 x 2 x 1 boxes
 INCH = DATA / "box_inch.step"  # 1 x 0.5 x 0.25 inch
 CYLINDER = DATA / "cylinder_r2_h1.step"  # r 2 mm, z 0..1
+COLOURED = DATA / "box_coloured.step"  # BOX's box, red, its top face blue
 
 TOL = 1e-6
 
@@ -62,6 +63,33 @@ def test_assembly_node_transforms_and_merge():
     assert m.top_area_mm2 == pytest.approx(16.0, abs=1e-6)
     assert m.side_area_mm2 == pytest.approx(24.0, abs=1e-6)
     assert m.fallback_area_fraction == 0.0
+
+
+def test_model_colours_per_triangle(box):
+    """The STEP's colours come back per triangle in sRGB: the solid's colour,
+    and a face's own over it. A model without colours has none."""
+    assert box.colors is None
+    mesh = sm.read_step(COLOURED)
+    assert mesh.colors is not None and mesh.colors.shape == (len(mesh.triangles), 3)
+    assert mesh.colors.dtype == np.float32 and not mesh.colors.flags.writeable
+    z = mesh.vertices[mesh.triangles][:, :, 2]
+    top = np.all(np.abs(z - 3.0) < 1e-9, axis=1)
+    assert top.sum() == 2
+    # The GLB holds float32 linear light: back to sRGB within a hair.
+    assert np.allclose(mesh.colors[top], [0.1, 0.2, 0.9], atol=2e-3)
+    assert np.allclose(mesh.colors[~top], [0.8, 0.1, 0.1], atol=2e-3)
+    # Placement keeps the triangles' order, so their colours.
+    moved = sm.transform(mesh, sm.placement_matrix(scale=(-1, 1, 1)))
+    assert moved.colors is mesh.colors
+    # And the disk cache keeps them.
+    sm.cache_clear()
+    again = sm.read_step(COLOURED)
+    assert again.colors is not None and np.array_equal(again.colors, mesh.colors)
+
+
+def test_linear_to_srgb_round_trips_the_converter():
+    assert sm._linear_to_srgb(np.array([0.0, 0.6038273572921753, 1.0])) == \
+        pytest.approx([0.0, 0.8, 1.0], abs=1e-6)
 
 
 # --------------------------------------------------------------------------

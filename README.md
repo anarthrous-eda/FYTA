@@ -17,7 +17,8 @@ much margin each part's junction has, in still or moving air.
   layer as it is drawn (traces, pours, planes), the laminate between them and
   the vias, cooled by natural or forced convection and by radiation. Shown as
   a GPU heatmap per layer you can pan, zoom, probe and stack in 3D, or raise
-  into a relief where each hotspot is a peak.
+  into a relief where each hotspot is a peak, with the thermal mesh drawn over
+  it as a wireframe if you want to see how finely each place is meshed.
 - **Heat flow and power density** views that show the paths the heat takes.
 - **Part margins**: with a part's θJC and θJB (the JEDEC two-resistor model)
   FYTA estimates its junction temperature and the share of its thermal budget
@@ -44,7 +45,8 @@ much margin each part's junction has, in still or moving air.
   the board under it is covered and joined to it across the air gap. Bodies come
   from STEP models (the design's own, embedded or linked, or one you assign), an
   Altium extruded body, a Gerber X3 height or a height you enter, and are drawn
-  on the board in 3D coloured by their temperature.
+  on the board in 3D coloured by their temperature, or in the STEP model's own
+  colours (View > Model Colours).
 - **Heatsinks** on any part: rated (a data sheet's θSA, or its curve against air
   speed) or computed from plate or pin fins, on the part's case through an interface
   or board-mounted, with the base's spreading resistance; drawn in 3D from the fins or
@@ -143,8 +145,12 @@ version keeps its own last run), *Save a Copy…* saves a snapshot, and
 *Save Package…* zips the design, its setup and the files they read for someone
 who doesn't have the design. *File > Open Design…* opens any `.fyta`.
 
-To try it without your own board, open *File > Open Example* (the public
-Sandbox boards in [`ExampleDesigns/`](ExampleDesigns)).
+To try it without your own board, open *File > Open Example*: *QFN 10 W*, a
+100 × 100 mm four-layer board with one 10 W QFN-68 in the middle, as an Altium
+project and as its KiCad twin (in [`ExampleDesigns/`](ExampleDesigns);
+[`tools/make_thermal_example.py`](tools/make_thermal_example.py) writes both).
+In still air its junction is well over its limit: a place to try heatsinks,
+airflow and What-If scenarios.
 
 ## Documentation
 
@@ -179,8 +185,11 @@ and a `<design>.heta` project file is still opened (the next save writes
 
 Each copper layer is a conducting sheet on one triangle mesh that follows
 every copper edge on every layer, so a 0.2 mm trace is a 0.2 mm strip of
-copper. Neighbouring layers are joined through the laminate between them,
-and plated vias and through-hole pads join the layers they span. The faces
+copper. Neighbouring layers are joined through the laminate between them
+(thick laminate cut by hidden sheets, so heat spreads through it), and
+plated vias and through-hole pads join the layers they span. A part's heat
+goes in through its pads, each pad by its own area. The board's edges lose
+heat as well as its faces. The faces
 lose heat by convection, from textbook correlations at the face temperature
 (Incropera; natural or forced air, optionally local along the flow) or from a
 coefficient you give, to air that may warm as it crosses the board, and by
@@ -234,6 +243,11 @@ uv run pytest                                         # tests
 uv run ruff check .                                   # lint
 uv run ty check                                       # type check
 ```
+
+`uv run` brings `.venv\` up to date before each run. When `FYTA.py` is run
+with `.venv\Scripts\python.exe` directly (as VS Code's Run button does), it
+runs `uv sync --inexact` itself if `pyproject.toml` or `uv.lock` has changed
+since the last sync, so a pull that adds a dependency does not stop it starting.
 
 ## Command line
 
