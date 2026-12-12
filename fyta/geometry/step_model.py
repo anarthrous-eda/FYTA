@@ -73,6 +73,7 @@ slivers under 1e-3 mm^2 removed and simplified by 0.002 mm. About 0.1 s for
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -227,15 +228,21 @@ def read_step(
 _DISK_SCHEMA = 2
 
 
+@functools.cache
+def _converter_version() -> str:
+    """cascadio's version (looked up once: a metadata scan per model read
+    was most of a cached read's time)."""
+    from importlib.metadata import version
+    try:
+        return version("cascadio")
+    except Exception:  # noqa: BLE001 - not installed: nothing to convert with
+        return "none"
+
+
 def _disk_path(key: tuple[str, float, float]) -> Path | None:
     try:
-        from importlib.metadata import version
-
         from fyta.board import _writable_cache_root
-        try:
-            conv = version("cascadio")
-        except Exception:  # noqa: BLE001 - not installed: nothing to convert with
-            conv = "none"
+        conv = _converter_version()
         name = f"{key[0]}_{key[1]:g}_{key[2]:g}_{conv}_{_DISK_SCHEMA}.npz"
         return _writable_cache_root() / "step-meshes" / name
     except Exception:  # noqa: BLE001 - a cache, never a failure

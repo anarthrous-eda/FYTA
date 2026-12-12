@@ -212,6 +212,40 @@ def save_find_zoom(enabled: bool) -> None:
     _save(_FIND_ZOOM_QS_KEY, bool(enabled))
 
 
+# --- snap grid -------------------------------------------------------------------
+#
+# The editor's grid for drawing on the board by hand (fyta.viewer.snap_grid):
+# whether it snaps, and its spacing, always in mm whatever units are shown.
+
+_SNAP_GRID_QS_KEY = "editor/snap_grid"
+_GRID_PITCH_QS_KEY = "editor/grid_pitch_mm"
+
+
+def load_snap_grid() -> bool:
+    """Whether drawing in editor mode snaps to the grid. Default: yes."""
+    return _load_bool(_SNAP_GRID_QS_KEY, True)
+
+
+def save_snap_grid(enabled: bool) -> None:
+    _save(_SNAP_GRID_QS_KEY, bool(enabled))
+
+
+def load_grid_pitch_mm() -> float:
+    """The snap grid's spacing in mm. Default 1 mm; a saved value out of
+    range (fyta.viewer.snap_grid's limits) reads as the default."""
+    from fyta.viewer.snap_grid import DEFAULT_PITCH_MM, valid_pitch
+    try:
+        val = float(_settings().value(_GRID_PITCH_QS_KEY, DEFAULT_PITCH_MM))
+    except Exception as e:  # noqa: BLE001 - a bad setting must not stop the app
+        log.debug("Could not read the grid spacing (%s); using the default.", e)
+        return DEFAULT_PITCH_MM
+    return val if valid_pitch(val) else DEFAULT_PITCH_MM
+
+
+def save_grid_pitch_mm(pitch_mm: float) -> None:
+    _save(_GRID_PITCH_QS_KEY, float(pitch_mm))
+
+
 # --- units ---------------------------------------------------------------------
 #
 # What numbers are shown and typed in (fyta.display_units). For the app, not

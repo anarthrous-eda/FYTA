@@ -628,7 +628,7 @@ def test_view_menu_order(window):
         "Board origin (0, 0)", "Scale bar", "---",
         "Fit to board", "Find part…", "---",
         "Reset 3D View", "Standard 3D Views", "Orthographic 3D", "---",
-        "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode"]
+        "Cursor Tooltip", "Show / Hide Sidebar", "Editor Mode", "Placement Grid…"]
 
 
 def _wait_view_animation(gl, timeout_ms: int = 3000) -> None:
@@ -1482,12 +1482,13 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert w.project.parts["PP1"]["body_height_mm"] == pytest.approx(1.5)
     saved = ProjectFile.load(design.with_suffix(".fyta"))
     assert saved.placed_parts[0]["designator"] == "PP1"
-    # Drag it: placed parts move.
+    # Drag it: placed parts move (a whole grid step here: the snap grid is on).
     assert ed._hit_placed(x, y)
+    x_was = w.project.placed_parts[0]["x_mm"]
     gl.editorDragStarted.emit(x, y)
     gl.editorDragMoved.emit(x + 0.5, y)
     gl.editorDragReleased.emit(x + 1.0, y)
-    assert w.project.placed_parts[0]["x_mm"] == pytest.approx(x + 1.0)
+    assert w.project.placed_parts[0]["x_mm"] == pytest.approx(x_was + 1.0)
     # A design part: its position is the design's; a STEP model for its body.
     step = Path(__file__).parent / "data" / "step" / "box_10x6x2.step"
     ed.select("U1")
@@ -1575,6 +1576,142 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert not any(c.designator == "PP1" for c in w.board.components)
     w.editor_act.setChecked(False)
     assert not ed.active and not ed.place_btn.isVisible() and not gl._editor_mode
+
+
+def test_editor_snap_grid(window, monkeypatch):
+    """The snap grid in editor mode: a part drawn has its corners on the grid
+    from the board origin, a placed part moves in whole steps, Ctrl held
+    (or the grid off) places freely, and Ctrl+G's menu sets the spacing in
+    the shown units. Remembered, and in exported settings."""
+    from fyta import display_units as du
+    from fyta.viewer import prefs
+    from fyta.viewer import settings_file as sf
+    from fyta.viewer import snap_grid as sg
+    w = window
+    ed, gl = w.editor, w.view.viewer
+    assert not w.grid_act.isEnabled()                    # editor mode only
+    w.editor_act.setChecked(True)
+    assert w.grid_act.isEnabled() and w.grid_act.shortcut().toString() == "Ctrl+G"
+    assert ed.grid_btn.isVisible() and ed.grid_btn.isChecked()
+    assert ed.grid.on and ed.grid.pitch_mm == pytest.approx(1.0)
+    # Not placing: nothing of the grid shows (the editor's background grid
+    # is its own), and toggling it changes nothing on the view.
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
+    ed.grid_btn.click()
+    ed.grid_btn.click()
+    assert ed.grid.on and gl._snap_pitch_mm is None and gl.cursor_readout() is None
+    x, y = (float(round(v)) for v in _top_copper_point(w.board))     # a grid point
+    ed.place_btn.setChecked(True)
+    assert gl.snap_line_step() is not None and gl._marquee_snap is not None
+    # The step drawn is a 1, 5, 10 ... multiple of the spacing, never too dense.
+    step = gl.snap_line_step()
+    assert any(math.isclose(step, k) for k in (1, 5, 10, 50, 100, 500, 1000))
+    assert step / gl._mm_per_pixel >= gl._SNAP_LINE_MIN_PX - 1e-6
+    # Hover: the snapped point and the grid beside the cursor.
+    gl.mouseHoveredAt.emit(x + 0.3, y - 0.2, True)
+    text = gl.cursor_readout()
+    assert text is not None and "Grid 1 mm" in text
+    assert gl._cursor_readout[1] == pytest.approx((x, y))
+    # Dragging the band: its size on the grid.
+    gl.editorMarqueeMoved.emit(x - 2.2, y - 1.4, x + 2.1, y + 1.6)
+    assert gl.cursor_readout().startswith("4.00 × 3.00 mm")
+    gl.editorMarqueeSelected.emit(x - 2.2, y - 1.4, x + 2.1, y + 1.6, False, False)
+    des = ed.selected
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert (pp["w_mm"], pp["h_mm"]) == pytest.approx((4.0, 3.0))
+    for c, half in ((pp["x_mm"], 2.0), (pp["y_mm"], 1.5)):
+        assert (c - half) == pytest.approx(round(c - half))       # corners on the grid
+    assert gl.cursor_readout() is None and gl.snap_line_step() is None
+    # Moved in whole steps: 1.4 mm of travel is one step, 1.6 two.
+    cx, cy = pp["x_mm"], pp["y_mm"]
+    gl.editorDragStarted.emit(cx, cy)
+    assert gl.snap_line_step() is not None
+    gl.editorDragMoved.emit(cx + 1.4, cy + 0.2)
+    assert gl.cursor_readout().startswith(des)
+    gl.editorDragReleased.emit(cx + 1.4, cy + 1.6)
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert (pp["x_mm"], pp["y_mm"]) == pytest.approx((cx + 1.0, cy + 2.0))
+    assert gl.cursor_readout() is None
+    # Ctrl held: free.
+    monkeypatch.setattr(sg, "snap_suspended", lambda: True)
+    assert "free while Ctrl is held" in ed.grid.status()
+    gl.editorDragStarted.emit(cx + 1.0, cy + 2.0)
+    gl.editorDragReleased.emit(cx + 1.3, cy + 2.0)
+    pp = next(d for d in w.project.placed_parts if d["designator"] == des)
+    assert pp["x_mm"] == pytest.approx(cx + 1.3)
+    monkeypatch.undo()
+    ed.select(des)
+    ed.delete()
+    # Too small for the grid: nothing placed, and said why.
+    notes = []
+    monkeypatch.setattr(w, "notify", lambda text, *a, **k: notes.append(text))
+    n = len(w.project.placed_parts)
+    ed.place_btn.setChecked(True)
+    gl.editorMarqueeSelected.emit(x + 0.1, y + 0.1, x + 0.3, y + 0.3, False, False)
+    assert len(w.project.placed_parts) == n and notes and "grid step" in notes[0]
+    monkeypatch.undo()
+    # The button turns snapping off (remembered): drawn as dragged.
+    ed.grid_btn.click()
+    assert not ed.grid.on and not prefs.load_snap_grid()
+    assert gl._snap_pitch_mm is None and gl.snap_line_step() is None
+    assert ed.grid.snap(x + 0.3, y + 0.3) == (x + 0.3, y + 0.3)
+    gl.mouseHoveredAt.emit(x, y, True)
+    assert "Grid off" in gl.cursor_readout()
+    # Ctrl+G's menu: a preset turns it back on with that spacing.
+    m = ed.grid.menu()
+    names = [a.text() for a in m.actions() if a.isCheckable()]
+    assert names[0] == "Snap to Grid" and "0.25 mm" in names and "2.5 mm" in names
+    next(a for a in m.actions() if a.text() == "0.5 mm").trigger()
+    assert ed.grid.on and ed.grid_btn.isChecked() and ed.grid.pitch_mm == pytest.approx(0.5)
+    assert prefs.load_grid_pitch_mm() == pytest.approx(0.5)
+    assert "0.5 mm" in ed.grid_btn.toolTip()
+    # Any other spacing, typed with a unit; out of range is refused.
+    from PySide6.QtWidgets import QLineEdit
+    m = ed.grid.menu()
+    field = m.findChild(QLineEdit, "snapGridOther")
+    field.setText("20mil")
+    field.returnPressed.emit()
+    assert ed.grid.pitch_mm == pytest.approx(0.508)
+    m = ed.grid.menu()
+    field = m.findChild(QLineEdit, "snapGridOther")
+    assert field.text() == "0.508"                       # not a preset: shown
+    field.setText("500")
+    field.returnPressed.emit()
+    assert ed.grid.pitch_mm == pytest.approx(0.508) and "e05050" in field.styleSheet()
+    # G turns snapping off and on again, with a short note.
+    keys = {sc.key().toString(): sc for sc in w._shortcuts}
+    assert "G" in keys
+    notes = []
+    monkeypatch.setattr(w, "notify", lambda text, *a, **k: notes.append(text))
+    keys["G"].activated.emit()
+    assert not ed.grid.on and not ed.grid_btn.isChecked() and notes[-1] == "Snap to grid off"
+    keys["G"].activated.emit()
+    assert ed.grid.on and ed.grid_btn.isChecked() and notes[-1].startswith("Snap to grid on")
+    monkeypatch.undo()
+    # Imperial: presets in mil.
+    with du.using(distance=du.IMPERIAL):
+        names = [a.text() for a in ed.grid.menu().actions() if a.isCheckable()]
+        assert "50 mil" in names and "100 mil" in names
+    # Exported settings carry it; an imported change reaches the editor.
+    assert sf.current_settings()["editor"] == {"snap_grid": True,
+                                               "grid_pitch_mm": pytest.approx(0.508)}
+    prefs.save_grid_pitch_mm(2.5)
+    w.apply_saved_prefs()
+    assert ed.grid.pitch_mm == pytest.approx(2.5) and gl._snap_pitch_mm == pytest.approx(2.5)
+    ed.grid.set_pitch(1.0)
+    # Ctrl+G opens the menu at once (not modal).
+    from PySide6.QtWidgets import QMenu
+    w.grid_act.trigger()
+    menus = [m for m in gl.findChildren(QMenu, "snapGridMenu") if m.isVisible()]
+    assert menus
+    for m in menus:
+        m.close()
+    ed.place_btn.setChecked(False)
+    w.editor_act.setChecked(False)
+    assert not ed.grid_btn.isVisible() and not w.grid_act.isEnabled()
+    assert gl.cursor_readout() is None
+    ed.toggle_grid()                                     # G does nothing out of editor mode
+    assert ed.grid.on
 
 
 def test_editor_marquee_selects_parts_and_sets_them_together(window, monkeypatch):

@@ -339,32 +339,63 @@ def _layer_rows(model: ThermalModel, result: ThermalResult) -> list[LayerRow]:
 
 
 def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = None,
-                  *, every: bool = False) -> dict[str, tuple[int, Any, str]]:
+                  *, every: bool = False, cache: dict | None = None,
+                  ) -> dict[str, tuple[int, Any, str]]:
     """The body outline of each part with a power, of each placed part, and
     with *every* (editor mode) of every part, for pictures: designator ->
     ``(mounting layer index, polygon, status)`` (status ``unchecked``
-    before a run, :data:`NO_POWER` for a part without a power)."""
+    before a run, :data:`NO_POWER` for a part without a power).
+
+    *cache* (a dict the caller keeps): a part whose place, turn, side and
+    body size are unchanged keeps its polygon from the last call, the same
+    object, so the board view's hatch for it is not drawn again (a placed
+    part being dragged: only it changes). Emptied when the design's pads or
+    copper change (another design, or the copper read again)."""
     from fyta.placed import is_placed
-    from fyta.thermal.build import _mount_index, _part_geometry
+    from fyta.thermal.build import _mount_index, pads_by_component, part_shapes
     status = {r.designator: r.status for r in analysis.part_rows} if analysis else {}
-    comps = board.extract.pcb_components
+    x = board.extract
+    comps = x.pcb_components
     comp_index = {c.designator: i for i, c in enumerate(comps)}
     layers = board.stackup.copper
     out: dict[str, tuple[int, Any, str]] = {}
+    if cache is not None and (cache.get("pads") is not x.pads
+                              or cache.get("copper") is not board.copper_shapes):
+        cache.clear()
+        cache.update(pads=x.pads, copper=board.copper_shapes, bodies={})
+    known: dict = cache["bodies"] if cache is not None else {}
+    pads_of = None
     for p in parts:
         ci = comp_index.get(p.designator)
         if ci is None or not layers:
             continue
-        if not (p.dissipates or every or is_placed(comps[ci].parameters)):
+        comp = comps[ci]
+        placed = is_placed(comp.parameters)
+        if not (p.dissipates or every or placed):
             continue
         li = _mount_index(p.side, len(layers))
-        try:
-            _pads, body = _part_geometry(board, ci, layers[li].layer_id, p.body_mm)
-        except Exception:  # noqa: BLE001 - a picture, not a result
-            log.exception("Part outline of %s", p.designator)
-            continue
+        lid = layers[li].layer_id
+        # What the polygon is made from: a placed part's rectangle too.
+        outline = tuple((q.x, q.y) for b in x.component_bodies
+                        if b.component_index == ci for q in b.outline) if placed else ()
+        key = (lid, p.body_mm, comp.center.x, comp.center.y, comp.rotation_deg, placed, outline)
+        hit = known.get(p.designator)
+        if hit is not None and hit[0] == key:
+            body = hit[1]
+        else:
+            if pads_of is None:
+                pads_of = pads_by_component(board)
+            try:
+                _pads, body, _ep = part_shapes(board, ci, lid, p.body_mm, pads_of)
+            except Exception:  # noqa: BLE001 - a picture, not a result
+                log.exception("Part outline of %s", p.designator)
+                continue
+            known[p.designator] = (key, body)
         out[p.designator] = (li, body, status.get(p.designator, UNCHECKED)
                              if p.dissipates else NO_POWER)
+    if cache is not None:
+        for des in [d for d in known if d not in out]:
+            del known[des]
     return out
 
 

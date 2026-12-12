@@ -10,3 +10,5 @@ tests/data/chassis/*.kicad_pcb -text
 tests/data/chassis/*.kicad_pro -text
 tests/data/chassis/*.json -text
 tests/data/chassis/*.fyta -text
+# The git hooks are shell scripts: CRLF line ends would break them.
+.githooks/* text eol=lf

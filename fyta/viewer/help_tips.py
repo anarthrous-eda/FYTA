@@ -42,6 +42,9 @@ TIPS: dict[str, Tip] = {t.key: t for t in (
     Tip("contacts", "Chassis contacts",
         "A chassis contact is set on Conditions > Contacts: held at a temperature, or "
         "joined to the chassis through an area resistance."),
+    Tip("snap_grid", "Placing on the grid",
+        "Place Part: the corners go to the grid shown, measured from the board origin. "
+        "Hold Ctrl to draw freely; G turns the grid on or off, Ctrl+G sets its spacing."),
 )}
 
 

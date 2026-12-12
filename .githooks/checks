@@ -1,0 +1,14 @@
+#!/bin/sh
+# CI's checks (.github/workflows/ci.yml) bar pytest, which takes minutes:
+# lint (ruff) and type check (ty), about a second each. Run by pre-commit and
+# pre-push, so a commit or push that would fail them is stopped here rather
+# than on GitHub. $1 says which ("Commit" or "Push") for the message.
+# Enabled once per clone with:  git config core.hooksPath .githooks
+
+what="${1:-Commit}"
+
+echo "== Lint (ruff) =="
+uv run ruff check . || { echo "$what stopped: ruff found problems (above)."; exit 1; }
+
+echo "== Type check (ty) =="
+uv run ty check || { echo "$what stopped: ty found problems (above)."; exit 1; }

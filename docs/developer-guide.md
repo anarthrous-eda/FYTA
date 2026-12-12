@@ -99,6 +99,15 @@ type check and tests on every push to `main` and every pull request. Tests
 marked `private` need a design that is not in the repository and skip
 themselves there.
 
+The same lint and type check run locally before every commit and push
+(`.githooks/pre-commit`, `.githooks/pre-push`, both running
+`.githooks/checks`; about a second each). The tests are left to CI: they
+take minutes. Switch the hooks on once per clone:
+
+```
+git config core.hooksPath .githooks
+```
+
 ### Customising the build
 
 All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:
@@ -441,6 +450,15 @@ expanded and `.wrl` looked for as `.step`), the design's extruded body or a
 height entered, and for a two-resistor part the package's size. Areas come
 from `step_model.body_metrics` (up-, side- and down-facing area by outward
 normal); the gap is the area-weighted height of the downward faces.
+They are worked out on the mesh before it is placed on the board
+(`bodies._from_mesh`): turning, moving and mirroring in the board's plane
+changes no area or height, so parts sharing a model and its 3D rotation
+are measured once and only the outline is placed (`_place_outline`, the
+same transform as `_place`). They are kept by the unplaced mesh's content
+in memory and on disk (`.cache/body-metrics/<key>.json`); the key mixes in
+the source of `step_model` and `_down_face_height` (FYTA's version in a
+frozen build), so a change to how they are worked out is never answered
+from old files.
 `build._part_body` turns one into a `fem.PartBody`: the board's open share
 under it set to 0, and the shaded nodes joined to the body node by
 `convection.gap_h` (still air plus parallel-plate radiation) unless it is a
@@ -467,6 +485,25 @@ the placed parts change; the board view's mesh and copper are reused. Editor
 mode (`viewer/part_editor.py`) uses the GL viewer's FYPA editor hooks: the
 editor look, the marquee (`editorMarqueeSelected`) to draw a part, and the
 drag signals with a hit test to move one.
+
+**Snap grid.** `viewer/snap_grid.py` holds the grid for drawing on the board
+by hand: `SnapGrid` (spacing, on/off, origin; `snap` to the nearest point,
+`snap_step` for a move in whole steps, no Qt) and `GridControl` (the saved
+state from `prefs.load_snap_grid` / `load_grid_pitch_mm`, Ctrl held as a
+suspend through `snap_suspended`, the Ctrl+G menu, a `changed` signal). The
+spacing is kept in mm; only the presets and texts follow the units. The
+editor snaps in the host: `_on_marquee` snaps the corners before `place`, and
+`_dragged_to` rounds the cursor's travel. The GL viewer only draws:
+`set_snap_grid` draws the grid over the scene in 2D as thin white lines
+(the RGBA overlay shader, blended) at `snap_line_step`, the spacing or the
+smallest whole multiple of it (`grid_multiple`: 1, 5, 10, 50 ... times) that
+keeps them apart, and only while the editor is placing or dragging with the
+grid on (the editor-mode background grid never changes);
+`set_marquee_snap` draws the band through the host's snap;
+`editorMarqueeMoved` reports the band while it is dragged; and
+`set_cursor_readout` draws the chip and crosshair beside the cursor. A later
+tool that draws on the board (an enclosure, the air) makes its own
+`GridControl`, which shares the saved grid, and calls the same viewer hooks.
 
 **Supply rails and Auto Setup.** `PartSetup.sinks` (`fyta/parts.py`) holds a
 part's supply rails (the class is still `Sink` and the saved key `sinks`; the
