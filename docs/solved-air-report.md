@@ -638,6 +638,17 @@ the order I would look at them in.
     at a time, arrows only after a solved-air run (the correlations have no
     air movement).*
 
+37. **Layer spacing is for the eye only (your instruction).** It never
+    changed the stored region, the settings or a solve, but the 3D view drew
+    the region's bottom face (and the air slice, the velocity arrows and the
+    3D models) moved down with the pulled-apart stack, so the box looked
+    taller as the spacing grew; dragging the slider also stretched the
+    whole view. Now the surroundings are drawn at their true heights, the
+    layers (with the parts' bodies and heatsinks on them) alone move apart,
+    and the drag redraws the stack (at most every 60 ms) instead of
+    stretching everything. At a large spacing the lower layers can reach
+    below the box's bottom face: that is the exaggeration, not the box.
+
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples

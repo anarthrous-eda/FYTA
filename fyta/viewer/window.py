@@ -1050,12 +1050,13 @@ class FytaWindow(TitledWindow):
         self.layer_spacing_slider.setToolTip(
             "3D only. Higher = more room between the layers. The layers are pulled apart "
             "for legibility, not to scale: each step is 0.8 % of the board's larger side "
-            "(10× at start).")
+            "(10× at start). It is for the eye only: the air region, the 3D models and "
+            "every result stay at the stackup's true size.")
         self.layer_spacing_slider.valueChanged.connect(self._on_layer_spacing)
         side.addWidget(self.layer_spacing_slider)
         self._spacing_timer = QTimer(self)
         self._spacing_timer.setSingleShot(True)
-        self._spacing_timer.setInterval(150)
+        self._spacing_timer.setInterval(60)
         self._spacing_timer.timeout.connect(
             lambda: self.view.set_layer_spacing(self.layer_spacing_slider.value()))
         # Relief view (FYPA's fypa/viewer/ui_build.py, e37b443): 3D only; the
@@ -3009,12 +3010,12 @@ class FytaWindow(TitledWindow):
             self.view.redraw()
 
     def _on_layer_spacing(self, value: int) -> None:
-        """Live drag: the stack stretches at once; it is rebuilt (bodies
-        back to their true height) when the slider rests."""
+        """Live drag: the stack is rebuilt at most every 60 ms and once more
+        when the slider rests. (No stretch of the whole view meanwhile: that
+        would stretch the air region and the models with the layers.)"""
         self.layer_spacing_label.setText(f"Layer spacing: {value}×")
-        if self.view.three_d:
-            self.view.preview_layer_spacing(value)
-        self._spacing_timer.start()
+        if not self._spacing_timer.isActive():
+            self._spacing_timer.start()
 
     def _on_relief_height(self, value: int) -> None:
         """Live drag: one uniform for the mesh; the star (which carries its

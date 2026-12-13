@@ -1097,16 +1097,13 @@ class BoardView(QWidget):
         x0, y0, x1, y1 = self.outline.bounds
         return LAYER_SPACING_STEP * self.layer_spacing * max(x1 - x0, y1 - y0)
 
-    def preview_layer_spacing(self, value: int) -> None:
-        """While the slider is dragged: stretch the drawn stack by the GL
-        viewer's z scale (one uniform, no rebuild). The part bodies stretch
-        with it until :meth:`set_layer_spacing` redraws them at their true
-        height; the relief keeps its height (the viewer divides it out)."""
-        self.viewer.set_vertical_exaggeration(value / max(self.layer_spacing, 1))
-
     def set_layer_spacing(self, value: int) -> None:
-        """Rebuild the 3D stack at *value* (x) and drop the preview stretch."""
-        self.viewer.set_vertical_exaggeration(1.0)
+        """Rebuild the 3D stack at *value* (x). The spacing is for the eye
+        only: it moves the layers (and what sits on them, the parts' bodies
+        and heatsinks) apart, nothing else. The air region, the air slice,
+        the velocity arrows and the 3D models round the board are drawn at
+        their true heights whatever it is, and no setting or solve reads
+        it."""
         if value == self.layer_spacing:
             return
         self.layer_spacing = value
@@ -1686,15 +1683,15 @@ class BoardView(QWidget):
 
     def region_drawn(self) -> tuple[tuple[float, float, float],
                                     tuple[float, float, float]] | None:
-        """The region's corners as drawn: in 3D with z on the drawn
-        (pulled-apart) stack, in 2D flat on the board's plane."""
+        """The region's corners as drawn: in 3D at their true heights (the
+        layer spacing does not stretch it), in 2D flat on the board's
+        plane."""
         if self.air_region is None or self.board is None:
             return None
         lo, hi = self.air_region
         if not self.three_d:
             return (lo[0], lo[1], 0.0), (hi[0], hi[1], 0.0)
-        z = self._model_z(np.array([lo[2], hi[2]], float), self._z_spacing())
-        return (lo[0], lo[1], float(z[0])), (hi[0], hi[1], float(z[1]))
+        return (lo[0], lo[1], float(lo[2])), (hi[0], hi[1], float(hi[2]))
 
     def region_line_groups(self) -> list[tuple[np.ndarray, tuple[float, ...]]]:
         """``(segments (2k, 3), RGBA)``: the region's edges (yellow when
@@ -1786,7 +1783,7 @@ class BoardView(QWidget):
         t = float(self.board.stackup.total_thickness_mm)
         h = float(getattr(st, "height_mm", 5.0))
         z_true = h if h >= 0 else -t + h
-        z_drawn = float(self._model_z(np.array([z_true]), self._z_spacing())[0])
+        z_drawn = z_true                       # true height: not the layer spacing
         d0 = du.to_display(0.0, du.TEMP)
         d1 = du.to_display(1.0, du.TEMP)
         parts = []
@@ -1813,7 +1810,7 @@ class BoardView(QWidget):
     def air_arrows(self) -> tuple[np.ndarray, np.ndarray, float]:
         """``(GL_LINES vertices (6k, 3), RGB per vertex, fastest m/s)``:
         after a run with solved air, the Surroundings panel's velocity
-        arrows on its plane, as drawn (3D: z on the pulled-apart stack; the
+        arrows on its plane, as drawn (3D: at their true heights; the
         plan view: the level plane, flat, each arrow the air's in-plane
         part). Each arrow's length and colour is its speed on the Air speed
         scale; none where the air is still (under 2 % of that scale)."""
@@ -1857,9 +1854,7 @@ class BoardView(QWidget):
         if not keep.any():
             return np.zeros((0, 3)), np.zeros((0, 3)), fastest
         drawn = pts[keep].copy()
-        if self.three_d:
-            drawn[:, 2] = self._model_z(drawn[:, 2], self._z_spacing())
-        else:
+        if not self.three_d:
             drawn[:, 2] = 0.0
         normal = np.zeros(3)
         normal[arv.ARROW_PLANES[plane]] = 1.0
@@ -1956,17 +1951,6 @@ class BoardView(QWidget):
         if self.three_d:
             self._draw_bodies(self._z_spacing())
 
-    def _model_z(self, z: np.ndarray, dz: float) -> np.ndarray:
-        """The board's frame (true z, the board from -t to 0) to the drawn
-        one, where the stack is pulled apart: above the top face as is,
-        through the board stretched to the drawn stack, below the bottom
-        face moved down with it."""
-        n_l = len(self.layers or ())
-        drawn = max(n_l - 1, 0) * dz
-        t = float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
-        t = max(t, 1e-3)
-        return np.where(z >= 0, z, np.where(z >= -t, z * drawn / t, z + t - drawn))
-
     def _model_fills(self, dz: float, lut, lo: float, hi: float
                      ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray],
                                 list[np.ndarray]]:
@@ -1975,8 +1959,7 @@ class BoardView(QWidget):
         for m in getattr(self, "models", []):
             if m.key in self.hidden_solids or (m.replaced and m.key not in self.shown_replaced):
                 continue
-            tri = np.array(m.tris, dtype=np.float64)
-            tri[:, :, 2] = self._model_z(tri[:, :, 2], dz)
+            tri = np.array(m.tris, dtype=np.float64)   # true heights
             k = len(tri)
             base = np.array(_MODEL_RGB.get(m.role, _MODEL_RGB["other"]), np.float32)
             col = np.tile(np.append(base, 1.0).astype(np.float32), (k, 1))

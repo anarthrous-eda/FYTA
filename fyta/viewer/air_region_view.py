@@ -5,8 +5,8 @@ mode), and the solved air's velocity arrows on a plane through it. No Qt
 here.
 
 Positions are the board's frame (mm): x and y as the design, z up from the
-top face (the bottom face at -thickness). The board view maps z to its
-drawn (pulled-apart) stack before drawing in 3D.
+top face (the bottom face at -thickness), drawn at those true heights in
+3D too: the layer spacing only pulls the layers apart.
 """
 from __future__ import annotations
 

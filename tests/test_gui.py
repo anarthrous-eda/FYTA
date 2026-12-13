@@ -441,17 +441,22 @@ def test_enter_power_and_run(window, design):
     w.relief_axis_box.setChecked(False)
     w._hotkey_toggle_relief()                     # -> off
     assert gl.relief_z_span() == 0.0 and not w.relief_height_slider.isVisible()
-    # Layer spacing (FYPA's): the drag stretches the stack by the z scale at
-    # once; when it rests the stack is rebuilt at the new gap, scale back to 1.
+    # Layer spacing: the stack is rebuilt at the new gap (at most every
+    # 60 ms while dragged); the view is never stretched as a whole, and the
+    # air region is drawn at its true size whatever the spacing.
     assert w.layer_spacing_slider.isVisible() and w.layer_spacing_label.text() == "Layer spacing: 10×"
     dz10 = w.view._z_spacing()
     assert dz10 == pytest.approx(0.08 * max(x1 - x0, y1 - y0))
+    box10 = w.view.region_drawn()
     w.layer_spacing_slider.setValue(30)
     assert w.layer_spacing_label.text() == "Layer spacing: 30×"
-    assert gl.vertical_exaggeration() == pytest.approx(3.0)
+    assert gl.vertical_exaggeration() == 1.0
     w._spacing_timer.timeout.emit()
     assert gl.vertical_exaggeration() == 1.0
     assert w.view._z_spacing() == pytest.approx(3 * dz10)
+    assert w.view.region_drawn() == box10
+    if box10 is not None:
+        assert box10[0][2] == pytest.approx(w.view.air_region[0][2])
     w.layer_spacing_slider.setValue(10)
     w._spacing_timer.timeout.emit()
     w.view3d_act.setChecked(True)
