@@ -121,14 +121,14 @@ def test_checklist_notes_a_draft_mesh():
 
 def test_cli_takes_the_quality(capsys):
     from fyta.cli import main
-    from tests.conftest import KICAD_SANDBOX
+    from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
     nodes = {}
     for q in ("draft", "standard"):
-        code = main(["run", str(KICAD_SANDBOX), "--json", "--power", "U1=500mW",
+        code = main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--json", "--power", "U1=500mW",
                      "--mesh-area", "4", "--mesh-quality", q])
         assert code == 0
         doc = json.loads(capsys.readouterr().out)
         nodes[q] = doc["solver"]["nodes"]
     assert nodes["draft"] < nodes["standard"]
     with pytest.raises(SystemExit):
-        main(["run", str(KICAD_SANDBOX), "--mesh-quality", "coarse"])
+        main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--mesh-quality", "coarse"])

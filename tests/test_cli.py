@@ -1,4 +1,4 @@
-"""The command line on the public sandboxes: output, JSON and exit codes."""
+"""The command line on the internal test designs: output, JSON and exit codes."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ import json
 import pytest
 
 from fyta.cli import main
-from tests.conftest import KICAD_SANDBOX, SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN, INTERNAL_TEST_DESIGN
 
 
 def test_missing_design_exits_2(capsys, tmp_path):
@@ -21,14 +21,14 @@ def test_bad_arguments_exit_2():
 
 
 def test_summary(capsys):
-    assert main(["summary", str(SANDBOX)]) == 0
+    assert main(["summary", str(INTERNAL_TEST_DESIGN)]) == 0
     out = capsys.readouterr().out
     assert "240.0 x 130.0 mm" in out
     assert "Copper layers: 4" in out
 
 
 def test_gaps_json_and_fail_exit(capsys):
-    assert main(["gaps", str(SANDBOX), "--json", "--fail-exit"]) == 1
+    assert main(["gaps", str(INTERNAL_TEST_DESIGN), "--json", "--fail-exit"]) == 1
     doc = json.loads(capsys.readouterr().out)
     assert doc["command"] == "gaps"
     assert doc["verdict"] == "FAIL"
@@ -36,7 +36,7 @@ def test_gaps_json_and_fail_exit(capsys):
 
 
 def test_run_json(capsys):
-    code = main(["run", str(KICAD_SANDBOX), "--json", "--power", "U1=500mW",
+    code = main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--json", "--power", "U1=500mW",
                  "--mesh-area", "4", "--fail-exit"])
     doc = json.loads(capsys.readouterr().out)
     assert code == 0  # U1 has no junction model: unchecked, not a failure
@@ -52,7 +52,7 @@ def test_run_json(capsys):
 
 def test_run_fail_exit_on_hot_part(capsys):
     # 3 W in a SOT-223 (the library example's Tj max is 150 C): far over its limit.
-    code = main(["run", str(KICAD_SANDBOX), "--power", "U1=3", "--package", "U1=SOT-223",
+    code = main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--power", "U1=3", "--package", "U1=SOT-223",
                  "--mesh-area", "4", "--fail-exit"])
     out = capsys.readouterr().out
     assert code == 1
@@ -61,10 +61,10 @@ def test_run_fail_exit_on_hot_part(capsys):
 
 def test_report_html_and_json(tmp_path, capsys):
     import shutil
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
-    design = tmp_path / KICAD_SANDBOX.name
+    design = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
     # The setup comes from the project file beside the design.
     from fyta.project_file import load_beside, save_beside
     pf = load_beside(design)
@@ -83,15 +83,15 @@ def test_report_html_and_json(tmp_path, capsys):
 
 def test_import_placement_then_run(tmp_path, capsys):
     """import-placement adds a pick-and-place file's parts to the project file;
-    run then solves with them (on a private copy of the KiCad sandbox)."""
+    run then solves with them (on a private copy of the KiCad internal test design)."""
     import shutil
 
     from fyta.board import load_board
     from fyta.copper import build_copper
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
-    design = tmp_path / KICAD_SANDBOX.name
+    design = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
     board = load_board(design, use_cache=False)
     best = max((p for (lid, _n), g in build_copper(board).shapes.items() if lid == 1
                 for p in getattr(g, "geoms", [g])), key=lambda g: g.area)
@@ -111,7 +111,7 @@ def test_import_placement_then_run(tmp_path, capsys):
 def test_run_with_heatsink_and_air(capsys):
     """A rated heatsink on the SOT-223 and moving air that warms: cooler than
     without, and the sink and the air are in the JSON."""
-    base = ["run", str(KICAD_SANDBOX), "--json", "--power", "U1=1.5", "--package",
+    base = ["run", str(KICAD_INTERNAL_TEST_DESIGN), "--json", "--power", "U1=1.5", "--package",
             "U1=SOT-223", "--mesh-area", "4", "--h-mode", "forced", "--air-speed", "1"]
     assert main(base) == 0
     bare = json.loads(capsys.readouterr().out)

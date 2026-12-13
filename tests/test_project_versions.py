@@ -1,5 +1,5 @@
 """Project files saved away from the design (File > Save Project As… / Save a
-Copy…) and packages (File > Save Package…), on a copy of the KiCad sandbox:
+Copy…) and packages (File > Save Package…), on a copy of the KiCad internal test design:
 the saved runs per version, paths rewritten relative to the new file, and a
 package that opens from wherever it is unzipped."""
 from __future__ import annotations
@@ -15,17 +15,17 @@ from fyta import package as pk
 from fyta import solve_cache as sc
 from fyta import project_file as pf
 from fyta.project_file import ProjectFile
-from tests.conftest import KICAD_SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
 
 @pytest.fixture
 def design(tmp_path) -> Path:
     d = tmp_path / "work" / "board"
     d.mkdir(parents=True)
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, d / f.name)
-    return d / KICAD_SANDBOX.name
+    return d / KICAD_INTERNAL_TEST_DESIGN.name
 
 
 class _Board:
@@ -87,7 +87,7 @@ def test_set_aside_beside(design, tmp_path, monkeypatch):
     project.save(pf.fallback_path_for(design))
     beside.with_name(beside.name + pf.BACKUP_SUFFIX).write_text("older")
     baks = pf.set_aside_beside(design)
-    assert [b.name for b in baks] == ["KiCad_Sandbox.fyta.bak", "KiCad_Sandbox.heta.bak",
+    assert [b.name for b in baks] == ["KiCad_InternalTestDesign.fyta.bak", "KiCad_InternalTestDesign.heta.bak",
                                       "project.fyta.bak"]
     assert not any(p.is_file() for p in (beside, pf.legacy_project_path_for(design),
                                          pf.fallback_path_for(design)))
@@ -178,7 +178,7 @@ def test_package_round_trip(design, tmp_path):
     names = {f.arcname for f in plan.files}
     # The design's folder is the package's; files from outside it go in external/.
     assert plan.project_arcname == "hot_day.fyta"
-    assert {"KiCad_Sandbox.kicad_pcb", "KiCad_Sandbox.kicad_pro", "pnp.csv",
+    assert {"KiCad_InternalTestDesign.kicad_pcb", "KiCad_InternalTestDesign.kicad_pro", "pnp.csv",
             "external/u1.step", "external/box.step", "report/board_report.html"} <= names
     assert any("gone.csv" in n for n in plan.notes)
 
@@ -207,5 +207,5 @@ def test_package_of_the_design_beside_file(design, tmp_path):
     """Without a version, the .fyta is the one beside the design (opening the
     design in the package picks it up too)."""
     plan = pk.plan_package(ProjectFile(design_path=str(design)), design, None)
-    assert plan.project_arcname == "KiCad_Sandbox.fyta"
+    assert plan.project_arcname == "KiCad_InternalTestDesign.fyta"
     assert all(not f.arcname.startswith("external/") for f in plan.files)

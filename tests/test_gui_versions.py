@@ -1,5 +1,5 @@
 """File > Save Project As… / Save a Copy… / Save Package… in the window, off
-screen, on a copy of the KiCad sandbox: a version keeps its own setup and
+screen, on a copy of the KiCad internal test design: a version keeps its own setup and
 its own last run, opening a .fyta opens its design with it, and a package
 opens from where it is unzipped."""
 from __future__ import annotations
@@ -12,7 +12,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from tests.conftest import KICAD_SANDBOX  # noqa: E402
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -64,10 +64,10 @@ def test_versions_keep_their_own_setup_and_run(qapp, tmp_path):
     from fyta.project_file import ProjectFile, project_path_for
     work = tmp_path / "design"
     work.mkdir()
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, work / f.name)
-    design = work / KICAD_SANDBOX.name
+    design = work / KICAD_INTERNAL_TEST_DESIGN.name
     beside = project_path_for(design)
 
     w = _opened(design)

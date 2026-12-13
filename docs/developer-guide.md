@@ -679,7 +679,7 @@ board rather than every save of the `.fyta`. The stackups offered are
 tab's ply thicknesses into the board and clears them from
 `stackup_overrides`, then reloads.
 
-**Tests.** `uv run pytest` runs everything on the public sandboxes and on
+**Tests.** `uv run pytest` runs everything on the internal test designs and on
 synthetic cases (about 15 s). The GUI tests run off screen
-(`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad sandbox, so no
+(`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad internal test design, so no
 project file is written into the repository.

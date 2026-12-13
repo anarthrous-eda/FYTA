@@ -402,7 +402,7 @@ So Draft gives up much over the board and little near the heat.
 
 ## A real layout end to end
 
-The public Sandbox (240 × 130 mm, four layers, two internal planes, 31
+The Altium internal test design (240 × 130 mm, four layers, two internal planes, 31
 barrels) with 0.5 W and 1 W in two parts meshes to 75 628 nodes × 4 layers
 (302 516 unknowns with the junction nodes) and solves in about 4 s on the
 development machine (MKL PARDISO, six coefficient iterations, energy balance error
@@ -558,7 +558,7 @@ the junction the way they should.
   some 15 - 40 K above the room (the 5 W hand estimate above, scaled). Warm
   surroundings now heat the box and a cold sky cools it below the room; the
   earlier model drove the walls' radiation by the room's temperature.
-* **End to end**: on the KiCad sandbox, sun on the board raises the hottest
+* **End to end**: on the KiCad internal test design, sun on the board raises the hottest
   point and the routes balance; in a box the board takes no sun and the box's
   air warms.
 

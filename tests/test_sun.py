@@ -153,29 +153,29 @@ def test_box_radiates_to_its_own_surroundings():
     assert hot.walls_w + hot.vents_w == pytest.approx(5.0, rel=1e-4)
 
 
-# --- the whole analysis, on the public KiCad sandbox ----------------------------------
+# --- the whole analysis, on the KiCad internal test design ----------------------------------
 
 
 @pytest.fixture(scope="module")
-def sandbox():
+def internal_test_design():
     from fyta.board import load_board
     from fyta.copper import build_copper
-    from tests.conftest import KICAD_SANDBOX
-    board = load_board(KICAD_SANDBOX, use_cache=False)
+    from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
+    board = load_board(KICAD_INTERNAL_TEST_DESIGN, use_cache=False)
     return board, build_copper(board).shapes
 
 
-def _run(sandbox, **ts):
+def _run(internal_test_design, **ts):
     from fyta.analysis import run_analysis
-    board, shapes = sandbox
+    board, shapes = internal_test_design
     settings = ThermalSettings.from_dict({"mesh_max_area_mm2": 4.0, **ts})
     return run_analysis(board, shapes, None, settings=settings,
                         part_setups={"U1": {"power_w": 1.0, "package": "SOT-223"}})
 
 
-def test_sun_on_the_board_and_on_its_box(sandbox):
-    base = _run(sandbox)
-    sun = _run(sandbox, sun=True, sun_top_w_m2=1000.0)
+def test_sun_on_the_board_and_on_its_box(internal_test_design):
+    base = _run(internal_test_design)
+    sun = _run(internal_test_design, sun=True, sun_top_w_m2=1000.0)
     r = sun.result
     assert r.sun_w > 0
     assert r.power_in_w == pytest.approx(base.result.power_in_w)
@@ -188,21 +188,21 @@ def test_sun_on_the_board_and_on_its_box(sandbox):
     a_top = float(sun.model.face_areas()[0].sum()) * 1e-6
     assert r.sun_w > 0.8 * 1000.0 * a_top
     # In a box: the board is shaded, the box's walls take the sun.
-    boxed = _run(sandbox, sun=True, enclosure=True, box_sun_lid_w_m2=1000.0)
-    plain_box = _run(sandbox, enclosure=True)
+    boxed = _run(internal_test_design, sun=True, enclosure=True, box_sun_lid_w_m2=1000.0)
+    plain_box = _run(internal_test_design, enclosure=True)
     assert boxed.result.sun_w == 0.0
     assert boxed.box.sun_w > 0
     assert boxed.box.t_air_c > plain_box.box.t_air_c + 3.0
     assert boxed.result.t_max_c > plain_box.result.t_max_c + 3.0
 
 
-def test_hot_object_and_split_surroundings_in_the_analysis(sandbox):
-    base = _run(sandbox)
-    hot = _run(sandbox, hot_object=True, hot_object_c=150.0, hot_view_top=0.5)
+def test_hot_object_and_split_surroundings_in_the_analysis(internal_test_design):
+    base = _run(internal_test_design)
+    hot = _run(internal_test_design, hot_object=True, hot_object_c=150.0, hot_view_top=0.5)
     assert hot.result.surround_faces_c["top"] > 100.0
     assert hot.result.surround_faces_c["bottom"] == pytest.approx(25.0)
     assert hot.result.t_max_c > base.result.t_max_c + 5.0
-    night = _run(sandbox, surround_same=False, surround_c=-15.0, surround_split=True,
+    night = _run(internal_test_design, surround_same=False, surround_c=-15.0, surround_split=True,
                  surround_bottom_c=20.0)
     assert night.result.surround_faces_c == {"top": -15.0, "bottom": 20.0}
     assert night.result.t_max_c < base.result.t_max_c

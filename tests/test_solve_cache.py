@@ -1,4 +1,4 @@
-"""The saved solve (fyta.solve_cache) on a copy of the KiCad sandbox: it reads
+"""The saved solve (fyta.solve_cache) on a copy of the KiCad internal test design: it reads
 back the same, leaves the solve it saved alone, keys the setup and the
 design apart, and notices a changed STEP file."""
 from __future__ import annotations
@@ -13,16 +13,16 @@ from fyta.analysis import run_analysis
 from fyta.board import load_board
 from fyta.copper import build_copper
 from fyta.project_file import ProjectFile
-from tests.conftest import KICAD_SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
 
 @pytest.fixture(scope="module")
 def solved(tmp_path_factory):
     d = tmp_path_factory.mktemp("kicad")
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, d / f.name)
-    board = load_board(d / KICAD_SANDBOX.name, use_cache=False)
+    board = load_board(d / KICAD_INTERNAL_TEST_DESIGN.name, use_cache=False)
     board.attach_copper(build_copper(board).shapes)
     project = ProjectFile(parts={"U1": {"power_w": 0.75}})
     a = run_analysis(board, board.copper_shapes, project)

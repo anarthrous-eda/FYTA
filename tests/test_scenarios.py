@@ -1,4 +1,4 @@
-"""Scenarios (PLAN phase 3) on the public KiCad sandbox: what they change, and
+"""Scenarios (PLAN phase 3) on the KiCad internal test design: what they change, and
 that the comparison and the per-part heat routes add up."""
 from __future__ import annotations
 
@@ -9,28 +9,28 @@ import pytest
 
 from fyta.analysis import ROUTE_KEYS
 from fyta.scenarios import Scenario, ViaArray, run_scenario, scenario_part_setups
-from tests.conftest import KICAD_SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
 MESH = 4.0
 
 
 @pytest.fixture(scope="module")
-def sandbox():
+def internal_test_design():
     from fyta.board import load_board
     from fyta.copper import build_copper
     from fyta.project_file import ProjectFile
-    board = load_board(KICAD_SANDBOX, use_cache=False)
+    board = load_board(KICAD_INTERNAL_TEST_DESIGN, use_cache=False)
     copper = build_copper(board)
-    pf = ProjectFile(design_path=str(KICAD_SANDBOX))
+    pf = ProjectFile(design_path=str(KICAD_INTERNAL_TEST_DESIGN))
     pf.parts = {"U1": {"power_w": 1.0, "package": "SOT-223"}}
     pf.thermal_settings = {"mesh_max_area_mm2": MESH}
     return board, copper.shapes, pf
 
 
 @pytest.fixture(scope="module")
-def base(sandbox):
+def base(internal_test_design):
     from fyta.analysis import run_analysis
-    board, shapes, pf = sandbox
+    board, shapes, pf = internal_test_design
     return run_analysis(board, shapes, pf)
 
 
@@ -58,8 +58,8 @@ def test_routes_add_up_to_the_power(base):
     assert row.routes["case to air"] > 0 and row.routes["sideways"] > 0
 
 
-def test_ambient_and_power(sandbox, base):
-    board, shapes, pf = sandbox
+def test_ambient_and_power(internal_test_design, base):
+    board, shapes, pf = internal_test_design
     r = run_scenario(board, shapes, pf, Scenario(conditions={"ambient_c": 45.0}), base=base)
     (u1,) = r.rows
     # Hotter air: the junction rises by about the ambient change (a little
@@ -70,8 +70,8 @@ def test_ambient_and_power(sandbox, base):
     assert r2.rows[0].t_c - 25.0 == pytest.approx(2 * base_rise, rel=0.15)
 
 
-def test_thermal_vias_help_and_carry_heat(sandbox, base):
-    board, shapes, pf = sandbox
+def test_thermal_vias_help_and_carry_heat(internal_test_design, base):
+    board, shapes, pf = internal_test_design
     sc = Scenario(name="vias", via_arrays=[ViaArray("U1", 3, 3, 1.0, 0.3)])
     r = run_scenario(board, shapes, pf, sc, base=base)
     (u1,) = r.rows
@@ -86,8 +86,8 @@ def test_thermal_vias_help_and_carry_heat(sandbox, base):
     assert not any(b.label == "scenario via" for b in r.base.model.barrels)
 
 
-def test_thicker_copper_and_filled_layer(sandbox, base):
-    board, shapes, pf = sandbox
+def test_thicker_copper_and_filled_layer(internal_test_design, base):
+    board, shapes, pf = internal_test_design
     top = board.stackup.copper[0]
     r = run_scenario(board, shapes, pf, Scenario(stackup={top.name: {"thickness_mm": 0.105}}),
                      base=base)
@@ -102,10 +102,10 @@ def test_thicker_copper_and_filled_layer(sandbox, base):
 def test_cli_scenarios_and_report(tmp_path, capsys):
     from fyta.cli import main
     from fyta.project_file import load_beside, save_beside
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
-    design = tmp_path / KICAD_SANDBOX.name
+    design = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
     pf = load_beside(design)
     pf.parts["U1"] = {"power_w": 1.0, "package": "SOT-223"}
     pf.thermal_settings = {"mesh_max_area_mm2": MESH}

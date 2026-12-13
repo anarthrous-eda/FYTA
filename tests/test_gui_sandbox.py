@@ -191,8 +191,8 @@ def test_the_example_runs_in_the_window(qapp, tmp_path):
 
 
 def test_another_design_has_no_edit_sandbox_entry(qapp):
-    from tests.conftest import KICAD_SANDBOX
-    w = _opened(KICAD_SANDBOX)
+    from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
+    w = _opened(KICAD_INTERNAL_TEST_DESIGN)
     try:
         assert not w.edit_sandbox_act.isVisible()
     finally:

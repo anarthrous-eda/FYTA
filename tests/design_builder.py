@@ -1,7 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) tests/design_builder.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 """Build small synthetic designs in code, for tests that need parts or
-routing the shipped sandboxes don't have."""
+routing the internal test designs don't have."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

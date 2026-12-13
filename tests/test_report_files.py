@@ -11,16 +11,16 @@ import pytest
 
 from fyta.report import ReportSettings
 from fyta.report import files as rf
-from tests.conftest import KICAD_SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
 DAY = dt.date(2026, 12, 6)
 
 
 def _copy_design(folder):
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, folder / f.name)
-    return folder / KICAD_SANDBOX.name
+    return folder / KICAD_INTERNAL_TEST_DESIGN.name
 
 
 def _setup(design):
@@ -85,7 +85,7 @@ def test_design_fingerprint_follows_the_files_not_the_folder(tmp_path):
     da, db = _copy_design(a), _copy_design(b)
     ha, files = rf.design_fingerprint(da)
     assert ha == rf.design_fingerprint(db)[0]
-    assert KICAD_SANDBOX.name in {f["name"] for f in files}
+    assert KICAD_INTERNAL_TEST_DESIGN.name in {f["name"] for f in files}
     assert all(len(f["sha256"]) == 64 for f in files)
     with open(db, "ab") as f:
         f.write(b"\n")

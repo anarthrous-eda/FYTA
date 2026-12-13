@@ -1,4 +1,4 @@
-"""The sidebar's Board Features panel on a copy of the Altium sandbox, off
+"""The sidebar's Board Features panel on a copy of the Altium internal test design, off
 screen: its rows, the one eye per row (shown where the Physical layers show
 their copper), what the board view draws for them, the via sub-rows and
 saving the state."""
@@ -11,7 +11,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from tests.conftest import SANDBOX  # noqa: E402
+from tests.conftest import INTERNAL_TEST_DESIGN  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -32,12 +32,12 @@ def qapp(tmp_path_factory):
 def window(qapp, tmp_path_factory):
     from fyta.viewer.window import FytaWindow
 
-    d = tmp_path_factory.mktemp("sandbox")
-    for f in SANDBOX.parent.iterdir():
+    d = tmp_path_factory.mktemp("internal_test_design")
+    for f in INTERNAL_TEST_DESIGN.parent.iterdir():
         shutil.copy(f, d / f.name)
     w = FytaWindow()
     w.show()
-    w.open_design(d / SANDBOX.name)
+    w.open_design(d / INTERNAL_TEST_DESIGN.name)
     assert w.wait_loaded(120000)
     yield w
     w.editor._baseline = None
@@ -73,7 +73,7 @@ def test_rows_and_defaults(window):
 
     p = window.features_panel
     labels = _labels(p)
-    # What the sandbox has: pads, designators, vias, plated holes, the outline;
+    # What the internal test design has: pads, designators, vias, plated holes, the outline;
     # no Components row, no silkscreen.
     assert "Pads" in labels and "Designators" in labels and "Vias" in labels
     assert "Board outline" in labels and "Components" not in labels

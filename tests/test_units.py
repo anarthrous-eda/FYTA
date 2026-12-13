@@ -160,8 +160,8 @@ def test_line_edit_and_table_cell(qapp):
 
 def test_cli_units_flags(capsys):
     from fyta.cli import main
-    from tests.conftest import SANDBOX
-    assert main(["summary", str(SANDBOX), "--units", "imperial"]) == 0
+    from tests.conftest import INTERNAL_TEST_DESIGN
+    assert main(["summary", str(INTERNAL_TEST_DESIGN), "--units", "imperial"]) == 0
     out = capsys.readouterr().out
     assert "9.45 x 5.12 in" in out and "Top Layer          1.40 mil" in out
     assert du.current() == du.Units(du.IMPERIAL, du.CELSIUS)
@@ -169,8 +169,8 @@ def test_cli_units_flags(capsys):
 
 def test_run_and_report_in_fahrenheit(tmp_path, capsys):
     from fyta.cli import main
-    from tests.conftest import KICAD_SANDBOX
-    code = main(["run", str(KICAD_SANDBOX), "--power", "U1=500mW", "--mesh-area", "4",
+    from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
+    code = main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--power", "U1=500mW", "--mesh-area", "4",
                  "--temp", "F", "--ambient", "77"])
     out = capsys.readouterr().out
     assert code == 0
@@ -179,8 +179,8 @@ def test_run_and_report_in_fahrenheit(tmp_path, capsys):
     from fyta.board import load_board
     from fyta.project_file import load_beside
     from fyta.report import build_report, write_report
-    board = load_board(KICAD_SANDBOX)
-    project = load_beside(KICAD_SANDBOX)
+    board = load_board(KICAD_INTERNAL_TEST_DESIGN)
+    project = load_beside(KICAD_INTERNAL_TEST_DESIGN)
     project.parts["U1"] = {"power_w": 0.5}
     project.thermal_settings = {"mesh_max_area_mm2": 4.0}
     with du.using(du.IMPERIAL, du.FAHRENHEIT):

@@ -1,6 +1,6 @@
 """The spread power (the "peanut butter"): the low-power parts' heat as one
 figure, spread over the board (:func:`fyta.thermal.build.spread_heat`), on
-the public KiCad sandbox; with the settings, the Checklist, scenarios and the
+the KiCad internal test design; with the settings, the Checklist, scenarios and the
 command line."""
 from __future__ import annotations
 
@@ -11,36 +11,36 @@ import pytest
 
 from fyta.settings import ThermalSettings
 from fyta.thermal.build import spread_shares
-from tests.conftest import KICAD_SANDBOX
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
 MESH = 4.0
 
 
 @pytest.fixture(scope="module")
-def sandbox():
+def internal_test_design():
     from fyta.board import load_board
     from fyta.copper import build_copper
-    board = load_board(KICAD_SANDBOX, use_cache=False)
+    board = load_board(KICAD_INTERNAL_TEST_DESIGN, use_cache=False)
     return board, build_copper(board).shapes
 
 
 def _project(**ts):
     from fyta.project_file import ProjectFile
-    pf = ProjectFile(design_path=str(KICAD_SANDBOX))
+    pf = ProjectFile(design_path=str(KICAD_INTERNAL_TEST_DESIGN))
     pf.parts = {"U1": {"power_w": 1.0, "package": "SOT-223"}}
     pf.thermal_settings = {"mesh_max_area_mm2": MESH, **ts}
     return pf
 
 
-def _run(sandbox, **ts):
+def _run(internal_test_design, **ts):
     from fyta.analysis import run_analysis
-    board, shapes = sandbox
+    board, shapes = internal_test_design
     return run_analysis(board, shapes, _project(**ts))
 
 
 @pytest.fixture(scope="module")
-def base(sandbox):
-    return _run(sandbox)
+def base(internal_test_design):
+    return _run(internal_test_design)
 
 
 def test_settings_round_trip_and_cleaning():
@@ -72,8 +72,8 @@ def test_shares():
     assert spread_shares(ThermalSettings(spread_sides="half"), {0: [sq]}, 1)[0] == {0: 1.0}
 
 
-def test_spread_over_the_board_adds_its_power(sandbox, base):
-    a = _run(sandbox, spread_power_w=2.0, spread_sides="half")
+def test_spread_over_the_board_adds_its_power(internal_test_design, base):
+    a = _run(internal_test_design, spread_power_w=2.0, spread_sides="half")
     r = a.result
     assert r.power_in_w == pytest.approx(3.0)
     assert abs(r.balance_error_w) < 1e-6
@@ -94,19 +94,19 @@ def test_spread_over_the_board_adds_its_power(sandbox, base):
     assert a.to_dict()["spread_power_w"] == a.info.spread_w
 
 
-def test_spread_by_part_area_and_over_the_unpowered_parts(sandbox):
+def test_spread_by_part_area_and_over_the_unpowered_parts(internal_test_design):
     from fyta.thermal.build import unpowered_bodies
-    a = _run(sandbox, spread_power_w=2.0, spread_region="unpowered", spread_sides="bottom")
+    a = _run(internal_test_design, spread_power_w=2.0, spread_region="unpowered", spread_sides="bottom")
     q = a.model.node_heat_w
     assert q[-1].sum() == pytest.approx(2.0) and q[0].sum() == pytest.approx(0.0)
-    board, _shapes = sandbox
+    board, _shapes = internal_test_design
     ids = [lay.layer_id for lay in a.model.layers]
     bodies = unpowered_bodies(board, a.parts, ids)
     assert "U1" not in {p.designator for p in a.parts if not p.dissipates}
     if not bodies[len(ids) - 1]:
         # No part without power on the bottom: evenly over the board instead.
         assert any("spread evenly over the board" in n for n in a.info.notes)
-    a = _run(sandbox, spread_power_w=2.0, spread_region="unpowered")
+    a = _run(internal_test_design, spread_power_w=2.0, spread_region="unpowered")
     top = shapely_union(bodies[0])
     hot = np.nonzero(a.model.node_heat_w[0])[0]
     xy = a.model.mesh.xy[hot]
@@ -125,9 +125,9 @@ def shapely_union(geoms):
     return shapely.union_all(geoms)
 
 
-def test_scenarios_scale_and_change_the_spread(sandbox, base):
+def test_scenarios_scale_and_change_the_spread(internal_test_design, base):
     from fyta.scenarios import Scenario, run_scenario
-    board, shapes = sandbox
+    board, shapes = internal_test_design
     pf = _project(spread_power_w=1.0)
     r = run_scenario(board, shapes, pf, Scenario(power_scale=2.0))
     assert r.analysis.result.power_in_w == pytest.approx(4.0)       # (1 + 1) x 2
@@ -139,11 +139,11 @@ def test_scenarios_scale_and_change_the_spread(sandbox, base):
     assert Scenario.from_dict(sc.to_dict()).conditions == sc.conditions
 
 
-def test_checklist(sandbox):
+def test_checklist(internal_test_design):
     from fyta.checklist import find_gaps
     from fyta.project_file import ProjectFile
-    board, _shapes = sandbox
-    pf = ProjectFile(design_path=str(KICAD_SANDBOX))
+    board, _shapes = internal_test_design
+    pf = ProjectFile(design_path=str(KICAD_INTERNAL_TEST_DESIGN))
     ids = {g.id for g in find_gaps(board, pf)}
     assert {"no-power", "conditions-default"} <= ids
     pf.thermal_settings = {"spread_power_w": 2.0}
@@ -157,7 +157,7 @@ def test_checklist(sandbox):
 
 def test_cli_spread(capsys):
     from fyta.cli import main
-    code = main(["run", str(KICAD_SANDBOX), "--json", "--power", "U1=500mW", "--spread",
+    code = main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--json", "--power", "U1=500mW", "--spread",
                  "1.5", "--spread-side", "top", "--mesh-area", "4"])
     doc = json.loads(capsys.readouterr().out)
     assert code == 0
@@ -165,4 +165,4 @@ def test_cli_spread(capsys):
     assert doc["spread_power_w"] == {"top": pytest.approx(1.5)}
     assert any("Spread power" in a for a in doc["assumptions"])
     with pytest.raises(SystemExit, match="--spread wants watts"):
-        main(["run", str(KICAD_SANDBOX), "--spread", "lots"])
+        main(["run", str(KICAD_INTERNAL_TEST_DESIGN), "--spread", "lots"])

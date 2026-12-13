@@ -1,4 +1,4 @@
-"""The window and launcher on a copy of the public KiCad sandbox, off screen:
+"""The window and launcher on a copy of the KiCad internal test design, off screen:
 load, enter a part's power, run, the results tabs, stale marking, the board
 view's readout and the report."""
 from __future__ import annotations
@@ -11,7 +11,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from tests.conftest import KICAD_SANDBOX  # noqa: E402
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -33,10 +33,10 @@ def qapp(tmp_path_factory):
 def design(tmp_path_factory):
     """A private copy, so the project file written beside it stays out of the repo."""
     d = tmp_path_factory.mktemp("kicad")
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, d / f.name)
-    return d / KICAD_SANDBOX.name
+    return d / KICAD_INTERNAL_TEST_DESIGN.name
 
 
 @pytest.fixture(scope="module")
@@ -1348,7 +1348,7 @@ def test_ics_only_filter(window):
 
     assert load_ic_designators() == ["U?", "IC?"]
     everything = shown()
-    assert {"U1", "U2"} <= everything                 # the sandbox has only U1, U2
+    assert {"U1", "U2"} <= everything                 # the internal test design has only U1, U2
     tab.only_ics.setChecked(True)
     assert shown() == everything
     # Settings: the list editor saves for the app and the filter follows.
@@ -3182,10 +3182,10 @@ def test_last_solve_reopens(qapp, tmp_path):
     clean), up to date; out of date when the setup changed after the run;
     and not at all from clean."""
     from fyta.viewer.window import FytaWindow
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
-    design = tmp_path / KICAD_SANDBOX.name
+    design = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
 
     def opened(clean: bool):
         w = FytaWindow()
@@ -3260,10 +3260,10 @@ def test_clean_open_sets_the_setup_aside(qapp, tmp_path):
     """Open Design (Clean) opens with no setup, the one beside the design kept
     as a .bak (as FYPA's clean import); Reload Design keeps the setup."""
     from fyta.viewer.window import FytaWindow
-    for f in KICAD_SANDBOX.parent.iterdir():
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
             shutil.copy(f, tmp_path / f.name)
-    design = tmp_path / KICAD_SANDBOX.name
+    design = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
     beside = design.with_suffix(".fyta")
     bak = beside.with_name(beside.name + ".bak")
 
@@ -3288,7 +3288,7 @@ def test_clean_open_sets_the_setup_aside(qapp, tmp_path):
         w.open_design(design, clean=True)
         assert w.wait_loaded(120000)
         assert power(w) is None and bak.is_file()
-        assert "set aside as KiCad_Sandbox.fyta.bak" in w.statusBar().currentMessage()
+        assert "set aside as KiCad_InternalTestDesign.fyta.bak" in w.statusBar().currentMessage()
 
         # Taken off .bak and reloaded, it is back.
         bak.replace(beside)

@@ -1,5 +1,5 @@
 """The Stackup tab on several plies at once, on a copy of the public Altium
-sandbox (a symmetric nine-ply stack: soldermask, four coppers, three
+internal_test_design (a symmetric nine-ply stack: soldermask, four coppers, three
 dielectrics), off screen: the key selecting a kind's plies or those that
 differ from their mirror, an edit of one selected ply going to them all,
 Auto mirror, and the table keeping a selection of several on a plain click."""
@@ -12,7 +12,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from tests.conftest import SANDBOX  # noqa: E402
+from tests.conftest import INTERNAL_TEST_DESIGN  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -31,13 +31,13 @@ def qapp(tmp_path_factory):
 @pytest.fixture(scope="module")
 def window(qapp, tmp_path_factory):
     from fyta.viewer.window import FytaWindow
-    d = tmp_path_factory.mktemp("sandbox")
-    for f in SANDBOX.parent.iterdir():
+    d = tmp_path_factory.mktemp("internal_test_design")
+    for f in INTERNAL_TEST_DESIGN.parent.iterdir():
         if f.is_file():
             shutil.copy(f, d / f.name)
     w = FytaWindow()
     w.show()
-    w.open_design(d / SANDBOX.name)
+    w.open_design(d / INTERNAL_TEST_DESIGN.name)
     assert w.wait_loaded(120000) and w.board is not None
     yield w
     w.editor._baseline = None
@@ -222,7 +222,7 @@ def test_auto_mirror(tab, window):
 
 def test_mirror_of_another_kind_left_alone(tab, window):
     """A mirror ply of another kind is not changed, and the status bar says
-    so (faked: the sandbox's stack is symmetric in kind)."""
+    so (faked: the internal_test_design's stack is symmetric in kind)."""
     from types import SimpleNamespace
     n = tab.table.rowCount()
     real = tab._plies

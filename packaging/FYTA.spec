@@ -45,7 +45,7 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
 ] + [
     # The example designs the launcher opens (fyta/examples.py): the shipped
     # source files only, never a project file or cache left beside them.
-    # FYPA's sandboxes beside them are test boards and are not shipped.
+    # FYPA's test boards (InternalTestDesigns/) are for the tests and are not shipped.
     (p, os.path.join('ExampleDesigns', 'QFN_10W'))
     for ext in ('SchDoc', 'SchLib', 'PcbDoc', 'PcbLib', 'PrjPcb')
     for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'QFN_10W', '*.' + ext))

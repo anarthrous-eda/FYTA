@@ -3,9 +3,10 @@
 """The example designs that ship with FYTA.
 
 ``ExampleDesigns/`` holds the QFN 10 W board as an Altium project and its
-KiCad twin (``tools/make_thermal_example.py`` writes both), and the boards
-FYTA was validated on (``tools/make_validation_examples.py``). FYPA's sandboxes
-sit there too, for the tests, but are not offered as examples. The examples
+KiCad twin (``tools/make_thermal_example.py`` writes both), a sandbox board
+(``tools/make_sandbox_example.py``) and the boards FYTA was validated on
+(``tools/make_validation_examples.py``). FYPA's test boards, for the tests,
+are in ``InternalTestDesigns/`` instead and are not offered. The examples
 sit beside the ``fyta`` package: at the repository root in
 a working copy, and in the application folder of a packaged build
 (``packaging/FYTA.spec`` copies them). The launcher's Board card and the

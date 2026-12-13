@@ -29,21 +29,20 @@ dist/
 ExampleDesigns/*
 ExampleProjects/
 
-# ...except FYPA's two sandboxes, kept as test boards (copied from FYPA;
-# source files only; not offered or shipped as examples)
-!ExampleDesigns/Sandbox/
-ExampleDesigns/Sandbox/*
-!ExampleDesigns/Sandbox/*.SchDoc
-!ExampleDesigns/Sandbox/*.SchLib
-!ExampleDesigns/Sandbox/*.PcbDoc
-!ExampleDesigns/Sandbox/*.PcbLib
-!ExampleDesigns/Sandbox/*.PrjPcb
-!ExampleDesigns/Sandbox/*.PrjPcbStructure
-!ExampleDesigns/KiCad_Sandbox/
-ExampleDesigns/KiCad_Sandbox/*
-!ExampleDesigns/KiCad_Sandbox/*.kicad_pcb
-!ExampleDesigns/KiCad_Sandbox/*.kicad_sch
-!ExampleDesigns/KiCad_Sandbox/*.kicad_pro
+# FYPA's two public sandboxes, kept as the internal test designs (copied from
+# FYPA; source files only; not offered or shipped as examples)
+InternalTestDesigns/Altium/*
+!InternalTestDesigns/Altium/*.SchDoc
+!InternalTestDesigns/Altium/*.SchLib
+!InternalTestDesigns/Altium/*.SCHLIB
+!InternalTestDesigns/Altium/*.PcbDoc
+!InternalTestDesigns/Altium/*.PcbLib
+!InternalTestDesigns/Altium/*.PrjPcb
+!InternalTestDesigns/Altium/*.PrjPcbStructure
+InternalTestDesigns/KiCad/*
+!InternalTestDesigns/KiCad/*.kicad_pcb
+!InternalTestDesigns/KiCad/*.kicad_sch
+!InternalTestDesigns/KiCad/*.kicad_pro
 
 # ...and the QFN 10 W example and its KiCad twin (tools/make_thermal_example.py
 # writes both)

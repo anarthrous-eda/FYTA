@@ -129,21 +129,21 @@ def test_altium_body_record_round_trip(tmp_path):
     public Sandbox reads back with its outline and heights."""
     from altium_monkey.altium_pcbdoc import AltiumPcbDoc
 
-    from tests.conftest import SANDBOX
+    from tests.conftest import INTERNAL_TEST_DESIGN
     from fyta.importers.altium.extract import extract_project
 
-    src = SANDBOX.parent
+    src = INTERNAL_TEST_DESIGN.parent
     for f in src.iterdir():
         if f.is_file():
             shutil.copy(f, tmp_path / f.name)
-    work = tmp_path / "Sandbox.PcbDoc"
+    work = tmp_path / "InternalTestDesign.PcbDoc"
     pcb = AltiumPcbDoc.from_file(work)
     body = pcb.add_extruded_3d_body(
         outline_points_mils=[(0, 0), (200, 0), (200, 100), (0, 100)],
         overall_height_mils=60.0, standoff_height_mils=4.0, name="test body")
     body.component_index = 0
     pcb.save(work)
-    x = extract_project(tmp_path / "Sandbox.PrjPcb")
+    x = extract_project(tmp_path / "InternalTestDesign.PrjPcb")
     bodies = [b for b in x.component_bodies if b.component_index == 0]
     assert len(bodies) == 1
     b = bodies[0]
@@ -312,11 +312,11 @@ def _copper_point(board, lid: int = 1) -> tuple[float, float]:
 
 
 @pytest.fixture(scope="module")
-def kicad_with_copper(kicad_sandbox):
+def kicad_with_copper(kicad_internal_test_design):
     from fyta.copper import build_copper
-    shapes = build_copper(kicad_sandbox).shapes
-    kicad_sandbox.attach_copper(shapes)
-    return kicad_sandbox, shapes
+    shapes = build_copper(kicad_internal_test_design).shapes
+    kicad_internal_test_design.attach_copper(shapes)
+    return kicad_internal_test_design, shapes
 
 
 def test_placed_part_pads_are_the_copper_under_it(kicad_with_copper):

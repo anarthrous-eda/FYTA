@@ -232,10 +232,10 @@ def test_cli(tmp_path, capsys):
     from pathlib import Path
 
     from fyta.cli import main
-    src = Path(__file__).resolve().parents[1] / "ExampleDesigns" / "KiCad_Sandbox"
+    src = Path(__file__).resolve().parents[1] / "InternalTestDesigns" / "KiCad"
     work = tmp_path / "k"
     shutil.copytree(src, work, ignore=shutil.ignore_patterns("*.fyta", "__*"))
-    design = work / "KiCad_Sandbox.kicad_pro"
+    design = work / "KiCad_InternalTestDesign.kicad_pro"
     assert main(["autosetup", str(design), "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["suggestions"] == [] and not doc["applied"]

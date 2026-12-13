@@ -86,8 +86,8 @@ most at a2c931c):
   fyta/viewer/help_tab.py (layout and style) <- fypa/viewer/tabs/help.py
   fyta/report/html.py (stylesheet)     <- fypa/report/html.py (_CSS)
 
-The example designs in ExampleDesigns/Sandbox and ExampleDesigns/KiCad_Sandbox
-are FYPA's public sandboxes (by way of FYSA).
+The internal test designs in InternalTestDesigns/Altium and
+InternalTestDesigns/KiCad are FYPA's public sandboxes (by way of FYSA).
 
 FYPA contributors whose work is in the copied files (from FYPA's NOTICE and
 history):

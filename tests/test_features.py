@@ -19,8 +19,8 @@ def test_rows_leave_out_components():
     assert keys[:3] == ["pads", "silkscreen", "designators"]
 
 
-def test_sandbox_features(sandbox):
-    f = build_features(sandbox)
+def test_internal_test_design_features(internal_test_design):
+    f = build_features(internal_test_design)
     top = f.meshes[("pads", TOP)]
     bottom = f.meshes[("pads", BOTTOM)]
     assert top.n_items > 0 and bottom.n_items > 0
@@ -33,16 +33,16 @@ def test_sandbox_features(sandbox):
     assert des and all(t.side in (TOP, BOTTOM) for t in des)
 
 
-def test_kicad_features(kicad_sandbox):
-    f = build_features(kicad_sandbox)
+def test_kicad_features(kicad_internal_test_design):
+    f = build_features(kicad_internal_test_design)
     assert f.meshes[("pads", TOP)].n_items > 0
     assert not f.has("silkscreen")
 
 
-def test_features_cache_round_trip(sandbox, tmp_path):
-    first = load_or_build_features(sandbox, tmp_path)
+def test_features_cache_round_trip(internal_test_design, tmp_path):
+    first = load_or_build_features(internal_test_design, tmp_path)
     assert (tmp_path / "features.pkl").is_file()
-    again = load_or_build_features(sandbox, tmp_path)
+    again = load_or_build_features(internal_test_design, tmp_path)
     a, b = first.meshes[("pads", TOP)], again.meshes[("pads", TOP)]
     assert np.array_equal(a.tris, b.tris)
     assert len(again.texts) == len(first.texts)

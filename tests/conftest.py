@@ -16,8 +16,8 @@ import pytest  # noqa: E402
 from fyta.board import Board, load_board  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-SANDBOX = REPO / "ExampleDesigns" / "Sandbox" / "Sandbox.PrjPcb"
-KICAD_SANDBOX = REPO / "ExampleDesigns" / "KiCad_Sandbox" / "KiCad_Sandbox.kicad_pcb"
+INTERNAL_TEST_DESIGN = REPO / "InternalTestDesigns" / "Altium" / "InternalTestDesign.PrjPcb"
+KICAD_INTERNAL_TEST_DESIGN = REPO / "InternalTestDesigns" / "KiCad" / "KiCad_InternalTestDesign.kicad_pcb"
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -63,10 +63,10 @@ def _user_heatsinks_kept_apart(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def sandbox() -> Board:
-    return load_board(SANDBOX, use_cache=False)
+def internal_test_design() -> Board:
+    return load_board(INTERNAL_TEST_DESIGN, use_cache=False)
 
 
 @pytest.fixture(scope="session")
-def kicad_sandbox() -> Board:
-    return load_board(KICAD_SANDBOX, use_cache=False)
+def kicad_internal_test_design() -> Board:
+    return load_board(KICAD_INTERNAL_TEST_DESIGN, use_cache=False)
