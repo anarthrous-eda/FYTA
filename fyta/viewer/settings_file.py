@@ -155,6 +155,8 @@ def _heading_setting(key: str, label: str) -> Setting:
 SETTINGS: tuple[Setting, ...] = (
     Setting("appearance", "theme", "Theme", _read_theme, _write_theme,
             _choice("dark", "light"), lambda v: v.capitalize()),
+    Setting("appearance", "air_arrows_3d", "Air velocity arrows: 3D",
+            prefs.load_air_arrows_3d, prefs.save_air_arrows_3d, _bool, _on_off),
     Setting("units", "distance", "Units: distance", lambda: prefs.load_units()[0],
             _write_distance, _choice(*du.DISTANCES), lambda v: v.capitalize()),
     Setting("units", "temperature", "Units: temperature", lambda: prefs.load_units()[1],

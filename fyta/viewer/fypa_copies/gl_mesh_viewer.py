@@ -12,7 +12,9 @@
 # 3D editor handles can be dragged (set_editor_handle_hit_test,
 # editorHandleDrag*) and overlay fills can end in a veil drawn without depth
 # (set_overlay_fills veil_count). set_arrows takes a colour per vertex (colors), for
-# the solved air's velocity arrows. AGPL-3.0-or-later; see NOTICE.
+# the solved air's velocity arrows. The orthographic depth slab also holds an extra
+# box (set_scene_extra_box: the air region, which can reach well past the board).
+# AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -1143,6 +1145,10 @@ class GLMeshViewer(OffscreenGLWidget):
         # blended, without writing depth, so they never hide what is behind
         # them (the air region's faint faces).
         self._n_ovl_veil_vertices: int = 0
+        # FYTA: a box (world mm, (lo, hi)) the 3D depth range must hold besides
+        # the board: the air region. None when there is none.
+        self._scene_extra_box: tuple[tuple[float, float, float],
+                                     tuple[float, float, float]] | None = None
         self._pending_ovl_positions: np.ndarray | None = None
         self._pending_ovl_colors: np.ndarray | None = None
         # Per-layer all-copper buffers (see CopperDraw). ``_copper_bufs`` maps
@@ -2856,12 +2862,29 @@ class GLMeshViewer(OffscreenGLWidget):
         # stand well above the copper.
         span = max(x_max - x_min, y_max - y_min, 1.0)
         z_lo, z_hi = -span, z_top + span
+        boxes = [((x_min, y_min, z_lo), (x_max, y_max, z_hi))]
+        # FYTA: the air region, which can reach past the board's box; left
+        # out, its far corner falls behind the far plane and is cut away.
+        if self._scene_extra_box is not None:
+            boxes.append(self._scene_extra_box)
         r2 = 0.0
-        for x in (x_min, x_max):
-            for y in (y_min, y_max):
-                for z in (z_lo, z_hi):
-                    r2 = max(r2, (x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2)
+        for lo, hi in boxes:
+            for x in (lo[0], hi[0]):
+                for y in (lo[1], hi[1]):
+                    for z in (lo[2], hi[2]):
+                        r2 = max(r2, (x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2)
         return math.sqrt(r2) * 1.1 + 1.0
+
+    def set_scene_extra_box(self, box) -> None:
+        """FYTA: a box ``(lo, hi)`` (world mm) the 3D view's depth range
+        holds as well as the board (the air region), or None."""
+        if box is None:
+            self._scene_extra_box = None
+        else:
+            lo, hi = box
+            self._scene_extra_box = ((float(lo[0]), float(lo[1]), float(lo[2])),
+                                     (float(hi[0]), float(hi[1]), float(hi[2])))
+        self.update()
 
     def _clip_planes_3d(self) -> tuple[float, float]:
         """Near / far planes of the 3D projection, as eye-space distances.
