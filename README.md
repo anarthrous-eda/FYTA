@@ -263,7 +263,7 @@ with `.venv\Scripts\python.exe` directly (as VS Code's Run button does), it
 runs `uv sync --inexact` itself if `pyproject.toml` or `uv.lock` has changed
 since the last sync, so a pull that adds a dependency does not stop it starting.
 On a computer with an NVIDIA graphics card, `FYTA.py` also installs the `gpu`
-extra (CuPy and its CUDA libraries, a large download, once) when it is missing,
+extra (CuPy and the two CUDA libraries FYTA uses, about 180 MB to download, once) when it is missing,
 so solved air runs on the card by default; if that fails, the processor solves,
 and it is tried again after the next change to `pyproject.toml` or `uv.lock`.
 The card must be NVIDIA: on other cards solved air runs on the processor.

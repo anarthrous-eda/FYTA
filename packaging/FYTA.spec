@@ -94,9 +94,9 @@ _cascadio_datas, _cascadio_binaries = collect_delvewheel_libs_directory('cascadi
 # kernels need: the runtime (cudart) and the compiler that builds the kernels
 # when a run starts (NVRTC). CuPy's compiled modules import one another out
 # of sight of the analysis, and NVRTC compiles CuPy's own operations from its
-# headers, so the whole package and its data go. The maths libraries the
-# ctk wheels also bring (cuBLAS, cuSOLVER, cuSPARSE, cuFFT, cuRAND, about
-# 2 GB) are never called and stay out. The card's driver is the user's own.
+# headers, so the whole package and its data go. (The gpu extra installs
+# only these two of CUDA's libraries: the maths ones, cuBLAS, cuSOLVER and
+# the rest, about 2 GB, are never called.) The card's driver is the user's own.
 # Built without CuPy (no gpu extra), the build still works: solved air then
 # runs on the processor.
 try:
@@ -189,13 +189,6 @@ a = Analysis(
         'vtk',
         'vtkmodules',
         'casadi',
-        # ---- the CUDA maths libraries (see _cupy_binaries above) ----
-        'nvidia.cublas',
-        'nvidia.cusolver',
-        'nvidia.cusparse',
-        'nvidia.cufft',
-        'nvidia.curand',
-        'nvidia.nvjitlink',
         # ---- unused PySide6 modules: ~18 MB ----
         # FYTA uses QtCore / QtGui / QtWidgets / QtOpenGL / QtOpenGLWidgets.
         'PySide6.QtQml',

@@ -70,10 +70,14 @@ dependencies = [
 spacemouse = [
     "pynavlib==0.9.4; sys_platform == 'win32' or sys_platform == 'darwin'",
 ]
-# Solved air's linear solves on an NVIDIA graphics card (fyta.cfd.gpu); CUDA
-# 12 runtime libraries come with it ([ctk]). Without it the processor solves.
+# Solved air on an NVIDIA graphics card (fyta.cfd.gpu, gpu_fv3d). Of the CUDA
+# 12 libraries only the two FYTA's kernels use: the runtime (cudart) and the
+# compiler that builds them (nvrtc), about 200 MB; CuPy's [ctk] would add
+# cuBLAS, cuSOLVER, cuSPARSE, cuFFT and cuRAND (about 2 GB), never called.
+# Without the extra the processor solves.
 gpu = [
-    "cupy-cuda12x[ctk]==14.2.0; sys_platform == 'win32' or sys_platform == 'linux'",
+    "cupy-cuda12x==14.2.0; sys_platform == 'win32' or sys_platform == 'linux'",
+    "cuda-toolkit[cudart,nvrtc]==12.9.2.0; sys_platform == 'win32' or sys_platform == 'linux'",
 ]
 
 [dependency-groups]
