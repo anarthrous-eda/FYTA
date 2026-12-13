@@ -76,7 +76,7 @@ def _default_row(key: str) -> dict:
 
 
 class FeaturesPanel(QWidget):
-    """Pads, silkscreen, designators, vias, holes, the board outline."""
+    """Pads, silkscreen, designators, vias, holes, the board and copper outlines."""
 
     #: Anything changed: visibility, colour, transparency, style, split.
     changed = Signal()
@@ -95,6 +95,7 @@ class FeaturesPanel(QWidget):
         self.added_count = 0
         self.pth_count = 0
         self.has_outline = False
+        self.has_copper = False
         self.st: dict[str, dict] = {}
         self.colours: dict[str, tuple[float, float, float]] = dict(DEFAULT_COLOURS)
         self.bottom_colours: dict[str, tuple[float, float, float]] = dict(DEFAULT_BOTTOM_COLOURS)
@@ -117,11 +118,13 @@ class FeaturesPanel(QWidget):
         self.bottom_colours = dict(DEFAULT_BOTTOM_COLOURS)
         self.kind_colours = {}
 
-    def set_board(self, features: BoardFeatures | None, *, has_outline: bool) -> None:
+    def set_board(self, features: BoardFeatures | None, *, has_outline: bool,
+                  has_copper: bool = False) -> None:
         """A design opened (``None``: closed): its features and whether it
-        has a board outline."""
+        has a board outline and copper layers."""
         self.features = features
         self.has_outline = has_outline
+        self.has_copper = has_copper
         self.rebuild()
 
     def set_barrels(self, kind_counts: dict[str, int], added: int, pths: int) -> None:
@@ -199,6 +202,8 @@ class FeaturesPanel(QWidget):
             return self.pth_count > 0
         if key == "board_outline":
             return self.has_outline
+        if key == "copper_outline":
+            return self.has_copper
         return self.features is not None and self.features.has(key)
 
     def rebuild(self) -> None:

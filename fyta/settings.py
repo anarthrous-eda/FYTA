@@ -18,6 +18,8 @@ H_MODES = ("natural", "forced", "fixed")
 AIR_INPUTS = ("speed", "volume", "fan")
 #: The air model (``ThermalSettings.air_model``).
 AIR_MODELS = ("correlations", "solved")
+#: Each air model's name on screen and in the report.
+AIR_MODEL_LABELS = {"correlations": "Correlations", "solved": "Solved air (CFD)"}
 #: Where the spread power goes: evenly over the whole board, or over the
 #: bodies of the parts with no power of their own (by their area).
 SPREAD_BOARD = "board"

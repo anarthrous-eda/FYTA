@@ -26,8 +26,9 @@ the barrel under it: its kind, drill, wall and fill.
 
 Board features (the sidebar's Board Features panel, :mod:`fyta.viewer.features`):
 each row's style (:attr:`BoardView.feature_styles`) says whether the pads,
-overlay, designators, vias by kind, plated and non-plated holes and the board
-outline are drawn (following the Physical layers) and in what colour,
+overlay, designators, vias by kind, plated and non-plated holes, the board
+outline and the active layer's copper outline are drawn (following the
+Physical layers) and in what colour,
 transparency and style. Solid rows go to the viewer's overlay-fill
 batch (with the 3D bodies), wire rows to the outlines, texts to its labels.
 
@@ -200,10 +201,10 @@ RELIEF_IGNORE_LAYERS = 2
 RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 #: FYPA's default relief height: 25 % of the board's larger side.
 RELIEF_DEFAULT_PCT = 25
-#: 3D layer spacing (the sidebar's slider, 1x to 100x, 10x at start): the
+#: 3D layer spacing (the sidebar's slider, 1x to 100x, 1x at start): the
 #: drawn stack is this many times the board's true thickness (1x: the
 #: stackup's own), its copper layers evenly spaced through it.
-LAYER_SPACING_DEFAULT = 10
+LAYER_SPACING_DEFAULT = 1
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -587,8 +588,11 @@ class BoardView(QWidget):
         self.speed_levels: tuple[float, float] | None = None
         self.speed_cmap = "viridis"
         self._speeds_shown: tuple[float, bool, str] = (0.0, False, "")
-        #: 3D-style velocity arrows' heads: ``(triangles, RGBA per vertex)``,
-        #: drawn with the bodies; None when flat or none.
+        #: Settings > Appearance: draw the velocity arrows solid in 3D (a
+        #: cylinder for each shaft, a cone for each head) rather than as lines.
+        self.arrows_3d = True
+        #: The solid velocity arrows: ``(triangles, RGBA per vertex)``, drawn
+        #: with the bodies; None when drawn as lines or none.
         self._arrow_cones: tuple[np.ndarray, np.ndarray] | None = None
         self._arrow_spacing = ""
         self.region_selected = False
@@ -598,6 +602,8 @@ class BoardView(QWidget):
         #: readout when Shift goes down or up without a mouse move.
         self._measure_anchor: tuple[float, float] | None = None
         self._last_hover: tuple[float, float, bool] | None = None
+        #: Whether the gravity arrow's tooltip is up (the cursor on it).
+        self._gravity_tip_shown = False
         # Shift goes to whichever widget has the focus, so it is watched
         # application-wide (as FYPA's window does); never consumed.
         app = QApplication.instance()
@@ -680,8 +686,7 @@ class BoardView(QWidget):
             return
         try:
             z = -self.layer_index * self._z_spacing() if self.three_d else 0.0
-            copper = self.analysis is None or self.mode == MODE_COPPER or self.copper_only
-            self._draw_outlines(z, copper=copper)
+            self._draw_outlines(z)
             if self.three_d:
                 self._draw_bodies(self._z_spacing())
             self.viewer.set_overlay_top_right_legend(self.legend_rows())
@@ -1380,7 +1385,7 @@ class BoardView(QWidget):
             v.clear_relief_axis()
             v.set_overlay_top_right_legend(self.legend_rows())
             v.set_overlay_top_left(f"<b>{name}</b><br>Copper.")
-            self._draw_outlines(-li * dz if self.three_d else 0.0, copper=True)
+            self._draw_outlines(-li * dz if self.three_d else 0.0)
             self._draw_bodies(dz)
             self._draw_barrels(dz)
             self._draw_features()
@@ -1513,7 +1518,7 @@ class BoardView(QWidget):
                 txt += (f"<br><i>Relief, {RELIEF_NAMES[self.relief_mode]}: height is the "
                         "value on the colour scale</i>")
         v.set_overlay_top_left(txt)
-        self._draw_outlines(z_here, copper=self.mode == MODE_COPPER or self.copper_only)
+        self._draw_outlines(z_here)
         self._draw_bodies(dz)
         self._draw_barrels(dz)
         self._draw_features()
@@ -1679,8 +1684,7 @@ class BoardView(QWidget):
             return
         dz = self._z_spacing()
         z = -self.layer_index * dz if self.three_d else 0.0
-        copper = (self.analysis is None or self.mode == MODE_COPPER or self.copper_only)
-        self._draw_outlines(z, copper=copper)
+        self._draw_outlines(z)
         self._draw_bodies(dz)
         self.push_markers()
         self.viewer.update()
@@ -1734,10 +1738,44 @@ class BoardView(QWidget):
                 if len(hl):
                     out.append((hl, (1.0, 1.0, 1.0, 1.0)))
         g = self.surround_styles.get("gravity")
-        # In the plan view "down" only shows for a vertical board.
-        if g is not None and g.shown and (self.three_d or abs(self.gravity_dir[2]) < 0.5):
+        if g is not None and self._gravity_shown():
             out.append((arv.gravity_arrow(lo, hi, self.gravity_dir), (*g.rgb, g.alpha)))
         return out
+
+    def _gravity_shown(self) -> bool:
+        """Whether the gravity arrow is drawn: its row on, and in the plan
+        view only for a vertical board ("down" lies in it)."""
+        g = self.surround_styles.get("gravity")
+        return (g is not None and g.shown and self.region_drawn() is not None
+                and not self.relief_active()
+                and (self.three_d or abs(self.gravity_dir[2]) < 0.5))
+
+    def gravity_under(self, px: float, py: float, tol_px: float = 6.0) -> bool:
+        """Whether the widget pixel (*px*, *py*) is on the gravity arrow (as
+        drawn, within *tol_px*)."""
+        if not self._gravity_shown():
+            return False
+        from fyta.viewer import air_region_view as arv
+        b = self.region_drawn()
+        if b is None:
+            return False
+        segs = arv.gravity_arrow(*b, self.gravity_dir)
+        scr = np.array([self.viewer.world_to_screen(*p) for p in segs], float)
+        return arv.distance_to_segments(scr, (px, py)) <= tol_px
+
+    def _gravity_tip(self, inside: bool) -> None:
+        """Name the gravity arrow in a tooltip while the cursor is on it."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QToolTip
+        v = self.viewer
+        px = getattr(v, "_last_hover_pixel", None)
+        on = inside and px is not None and self.gravity_under(px[0], px[1])
+        if on:
+            QToolTip.showText(v.mapToGlobal(QPoint(int(px[0]), int(px[1]))),
+                              "Gravity: the way down", v)
+        elif self._gravity_tip_shown:
+            QToolTip.hideText()
+        self._gravity_tip_shown = on
 
     def _region_fills(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
         """The region's faces, faintly, in 3D when its row is solid."""
@@ -1882,17 +1920,17 @@ class BoardView(QWidget):
         lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
         rgb = lut[np.round(f[keep] * 255).astype(int)]
         length = 0.95 * step * f[keep]
-        if self.three_d and getattr(st, "arrow_style", "flat") == "3d":
-            # A shaft and a solid cone for each head, shaded by its facing
-            # (as the 3D models), so it reads from any angle.
-            shafts, tris, nrm = arv.arrow_cones(drawn, vel[keep], length)
-            per = 2 * arv.CONE_SIDES
+        if self.three_d and self.arrows_3d:
+            # Solid: a cylinder for each shaft and a cone for each head,
+            # shaded by its facing (as the 3D models), so it reads from any
+            # angle. Drawn with the bodies, so no lines.
+            tris, nrm = arv.arrow_cones(drawn, vel[keep], length)
             shade = 0.55 + 0.45 * np.abs(nrm @ np.array([0.3, 0.4, 0.866]))
-            tri_rgb = np.repeat(rgb, per, axis=0) * shade[:, None]
+            tri_rgb = np.repeat(rgb, arv.ARROW_TRIANGLES, axis=0) * shade[:, None]
             col4 = np.ones((len(tri_rgb), 4), np.float32)
             col4[:, :3] = tri_rgb
             self._arrow_cones = (tris.astype(np.float32), np.repeat(col4, 3, axis=0))
-            return shafts, np.repeat(rgb, 2, axis=0), fastest
+            return np.zeros((0, 3)), np.zeros((0, 3)), fastest
         segs = arv.arrow_segments(drawn, vel[keep], length, normal)
         return segs, np.repeat(rgb, 6, axis=0), fastest
 
@@ -1981,6 +2019,11 @@ class BoardView(QWidget):
         self.selected_solid = selected
         if self.three_d:
             self._draw_bodies(self._z_spacing())
+
+    def set_arrows_3d(self, on: bool) -> None:
+        """Settings > Appearance: the velocity arrows solid in 3D, or lines."""
+        self.arrows_3d = bool(on)
+        self.push_air_arrows()
 
     def set_model_colours(self, on: bool) -> None:
         """View > Model Colours: draw the STEP models' own colours on the
@@ -2174,6 +2217,15 @@ class BoardView(QWidget):
     def _outline_rgba(self) -> tuple[float, float, float, float] | None:
         """The board outline's colour, or None when its row hides it."""
         st = self.feature_styles.get(("board_outline", ""))
+        if st is None or st.vis is None:
+            return None
+        return (*st.rgb, st.alpha)
+
+    def _copper_outline_rgba(self) -> tuple[float, float, float, float] | None:
+        """The active layer's copper outline colour (the Copper outline
+        row's, in every view: in the layer's own colour it vanished over the
+        Copper view's fill), or None when the row hides it."""
+        st = self.feature_styles.get(("copper_outline", ""))
         if st is None or st.vis is None:
             return None
         return (*st.rgb, st.alpha)
@@ -2624,7 +2676,7 @@ class BoardView(QWidget):
             out.append((self._densify(segs, step) if step > 0.0 else segs, _rgb(colour)))
         return out
 
-    def _draw_outlines(self, z: float, *, copper: bool) -> None:
+    def _draw_outlines(self, z: float) -> None:
         # (segments, colour) or, for mesh edges, (segments, colour, node values)
         parts: list[tuple] = []
         relief_on = self.relief_active() and self._shown_values is not None
@@ -2670,11 +2722,11 @@ class BoardView(QWidget):
         edge = self._outline_rgba()
         if edge is not None:
             parts.append((board_e[0], edge, board_e[1]))
-        if self.analysis is not None and self._layer_filled(self.layer_index):
-            # (else filled in its colour, or drawn by _layer_outlines)
-            parts.append((copper_e[0],
-                          self._layer_rgb(self.layer_index) if copper else (0.08, 0.08, 0.08),
-                          copper_e[1]))
+        copper_rgba = self._copper_outline_rgba()
+        if self._layer_filled(self.layer_index) and copper_rgba is not None:
+            # (else drawn by _layer_outlines; before a run too, over the
+            # copper's fill)
+            parts.append((copper_e[0], copper_rgba, copper_e[1]))
         # The drilled holes: per Board Features row, the barrels that reach
         # this layer (or all of them, for a row shown everywhere).
         parts += self.barrel_ring_groups(self.layer_index)
@@ -2929,7 +2981,9 @@ class BoardView(QWidget):
         groups = [(g[0], g[1], g[2], True, g[3] if len(g) > 3 else None)
                   for g in lifted if len(g[0])]
         groups += [(p, c, z, False, None) for p, c, z in flat if len(p)]
-        # The air region and gravity: whole 3D segments, never lifted.
+        # The air region and gravity: whole 3D segments, never lifted. The
+        # region can reach well past the board: the 3D depth range holds it.
+        self.viewer.set_scene_extra_box(self.region_drawn() if self.three_d else None)
         lines3d = [(p, c) for p, c in self.region_line_groups() if len(p)]
         if not groups and not lines3d:
             self.viewer.clear_outlines()
@@ -3421,6 +3475,7 @@ class BoardView(QWidget):
 
     def _on_hover(self, x: float, y: float, inside: bool) -> None:
         self._last_hover = (x, y, inside)
+        self._gravity_tip(inside)
         if self.outline is None:
             return
         if not inside:

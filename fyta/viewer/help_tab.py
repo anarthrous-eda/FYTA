@@ -115,8 +115,11 @@ hidden top or bottom layer hides the part bodies standing on it. These settings 
 in the project file.</p>
 <p><b>Board Features</b> (as in FYPA): what else the board carries - <i>Pads</i>, the
 <i>Overlay</i> (silkscreen), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
-holes), <i>Non Plated TH</i> (mounting holes) and the <i>Board outline</i>; a row shows only
-when the design has that feature. Each row's eye shows or hides it, following the Physical
+holes), <i>Non Plated TH</i> (mounting holes), the <i>Board outline</i> and the <i>Copper
+outline</i>; a row shows only when the design has that feature. The copper outline is the
+edge of the active layer's copper, near-black, in every view (the Copper view too). On a board with dense copper these lines merge into dark blocks when
+zoomed out and hide the colours under them: turn its eye off, or fade it with its
+transparency button, to see them. Each row's eye shows or hides it, following the Physical
 layers: a Top or Bottom feature shows while the copper layer on its side is shown, and a via
 or plated hole where it reaches a shown layer (in 2D, the active layer); the board outline and
 the mounting holes, on no copper layer, whenever their eye is on. The swatch picks its colour, the transparency button fades it a quarter
@@ -128,7 +131,7 @@ its own eye and colour (the Vias row's eye is half open while they differ); whil
 has a row of its own. In 2D the features draw over the heatmap, the side farther from the
 active layer first. In 3D they sit just off the board's outer faces, and the vias and plated
 holes are the tubes (coloured by temperature in the Temperature and Change views). The relief
-view keeps only the vias, holes and board outline. These settings are kept in the project
+view keeps only the vias, holes and the board and copper outlines. These settings are kept in the project
 file.</p>
 <p><b>Surroundings</b>: what is round the board rather than on it. The <i>Air region</i> is
 the box of air round the board: with an enclosure (Conditions tab) the air inside its walls,
@@ -150,10 +153,10 @@ shows this one, each arrow the air's level part), <i>Upright, along x</i> or <i>
 at an offset from the board's middle, or <i>3D</i>, filling the whole air region. The line
 under it sets the arrows' <i>Spacing</i> along x, y and z (5 mm each by default; the boxes of
 the axes in use show); a very fine spacing over a large region is widened evenly to keep the
-arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn. At
-the end of that line, <i>Flat</i> draws each arrow as lines and <i>3D</i> as a shaft with a
-solid, shaded cone for its head, easier to read from any angle (the plan view draws them
-flat). Each row has an eye, a colour, transparency, and
+arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn.
+Settings &gt; Appearance &gt; <i>Air velocity arrows</i> chooses how the 3D view draws them:
+<i>Flat</i>, each arrow as lines, or <i>3D</i>, solid, a cylinder for its shaft and a shaded
+cone for its head, easier to read from any angle (the plan view draws them flat). Each row has an eye, a colour, transparency, and
 (the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>
@@ -366,7 +369,7 @@ isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <
 <kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
 <kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D the layers are pulled apart for legibility,
 not to scale; the <i>Layer spacing</i> slider in the sidebar (3D only, hidden in the
-ignoring-layers relief) sets how far, from 1× to 100× (10× at start). The part bodies
+ignoring-layers relief) sets how far, from 1× to 100× (1×, the stackup's own, at start). The part bodies
 keep their true height.</p>
 """),
     ("Gerber and pick-and-place", """
@@ -751,6 +754,13 @@ hardly circulates and the board runs warmer than computed. <b>Board standoff</b>
 gap between the board's bottom face and the wall it faces (the floor, for a board lying
 flat); it moves no temperature, but with it the Checklist judges each face's gap where the
 board really sits, not the best case.</p>
+<p><b>Which air model, at a glance</b>: the chip beside Run names the air model the next
+run uses, and a click on it (or Analysis &gt; Air) picks the other; <i>Air model
+settings…</i> opens this page. The results say which model made them: the RESULTS caption
+over the tabs, Run's tooltip, the colour scale's title and the report's Conditions table.
+With a 3D model around the board a run uses the correlations even when solved air is set:
+the chip shows a warning mark, the Checklist says so, and the results read
+<i>Correlations</i>.</p>
 <p><b>Air model</b>: <i>Correlations (fast)</i> is everything above, textbook formulas for
 each face, part and heatsink, in seconds. <i>Solved air (CFD)</i> solves the air round the
 board instead, on a 3D grid over the air region (Surroundings, and editor mode to size it):
@@ -844,7 +854,9 @@ model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
 face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
 mesh and solver, and every assumption the numbers rest on.</p>
 <p>When the setup changes the results stay on screen marked <i>out of date</i>, and Run
-turns green again, until you run again.</p>
+turns green again, until you run again. The RESULTS caption names the air model the
+results were solved with (<i>Correlations</i> or <i>Solved air (CFD)</i>); after switching
+the air model it still names the old one, marked out of date, until you run again.</p>
 <p><b>The last run comes back</b> when you open the design again: each run is saved in
 FYTA's cache, one per variant. If nothing has changed since, the results are shown up to
 date and Run stays grey. If the setup has changed (a power, the conditions, the stackup,
@@ -886,7 +898,8 @@ board.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
-<b>Appearance</b> (the theme), <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
+<b>Appearance</b> (the theme, and whether the 3D view draws the air velocity arrows flat or
+solid), <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
 <b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
 designators, spread power rows and import heading names) and <b>Share settings</b> (export
 and import them). Beside each name is a word on how it is set.</p>

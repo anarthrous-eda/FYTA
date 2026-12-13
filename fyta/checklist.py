@@ -272,6 +272,21 @@ def _air_grid_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[G
 SPREAD_LARGE_SHARE = 0.3
 
 
+def solved_air_overridden(settings: ThermalSettings, project) -> bool:
+    """Solved air is set, but a 3D model around the board will make the run
+    use the correlations (the "air-solved-chassis" gap)."""
+    if settings.air_model != "solved" or not settings.chassis:
+        return False
+    from pathlib import Path
+
+    from fyta.chassis.setup import ChassisSetup
+    design_dir = (Path(project.design_path).parent
+                  if project is not None and project.design_path else None)
+    s = ChassisSetup.from_dict(settings.chassis, design_dir)
+    return bool(s.file and s.active and Path(s.file).is_file()
+                and s.to_assembly is not None)
+
+
 def _chassis_gaps(settings: ThermalSettings, project) -> list[Gap]:
     """The 3D model around the board: not readable or not placed, and parts
     one temperature flatters."""
@@ -295,6 +310,16 @@ def _chassis_gaps(settings: ThermalSettings, project) -> list[Gap]:
                     "The board's place in the model is not set: it is left out.",
                     (BOARD, JUNCTIONS), TAB_CHASSIS, "Import it again and choose the board "
                     "or place it by hand.")]
+    if settings.air_model == "solved":
+        out.append(Gap("air-solved-chassis", MEDIUM, "Solved air is set, but the run uses "
+                       "the correlations",
+                       "With a 3D model around the board, FYTA solves the board and the "
+                       "model's solids with the textbook correlations for the air: the air "
+                       "itself is not solved, and the results are labelled Correlations.",
+                       (BOARD, JUNCTIONS), TAB_CHASSIS,
+                       "Accept the correlations for this model, or switch the 3D model off "
+                       "on the 3D Model tab to solve the air (the box on the Conditions tab "
+                       "can stand for the enclosure)."))
     try:
         from fyta.chassis.model import read_model
         from fyta.chassis.thermal import one_temperature_check

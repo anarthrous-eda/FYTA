@@ -25,6 +25,7 @@ _SHOW_BOARD_ORIGIN_QS_KEY = "ui/show_board_origin"
 _SHOW_SCALE_BAR_QS_KEY = "ui/show_scale_bar"
 _ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
 _MODEL_COLOURS_QS_KEY = "ui/model_colours"
+_ARROWS_3D_QS_KEY = "ui/air_arrows_3d"
 _RECENT_QS_KEY = "files/recent_designs"
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 _FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
@@ -186,6 +187,17 @@ def load_model_colours() -> bool:
 
 def save_model_colours(enabled: bool) -> None:
     _save(_MODEL_COLOURS_QS_KEY, bool(enabled))
+
+
+def load_air_arrows_3d() -> bool:
+    """Whether the 3D view draws the air velocity arrows solid (a cylinder
+    for each shaft, a cone for each head) rather than as lines. Default:
+    yes (solid)."""
+    return _load_bool(_ARROWS_3D_QS_KEY, True)
+
+
+def save_air_arrows_3d(enabled: bool) -> None:
+    _save(_ARROWS_3D_QS_KEY, bool(enabled))
 
 
 def load_show_setup_chooser() -> bool:

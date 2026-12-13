@@ -86,6 +86,66 @@ def test_3d_draws_the_box_and_its_faces(window):
         w.view.redraw()
 
 
+def test_3d_depth_range_holds_the_whole_region(window):
+    """A region reaching well past the board stays inside the orthographic
+    depth slab, so its far corner is not cut away."""
+    import math
+    w = window
+    v = w.view.viewer
+    w.view.three_d = True
+    w.view.redraw()
+    try:
+        lo, hi = w.view.region_drawn()
+        assert v._scene_extra_box is not None
+        assert v._scene_extra_box[0] == pytest.approx(lo)
+        assert v._scene_extra_box[1] == pytest.approx(hi)
+        r = v._scene_radius_about_target()
+        tx, ty, tz = v._cam_target
+        for x in (lo[0], hi[0]):
+            for y in (lo[1], hi[1]):
+                for z in (lo[2], hi[2]):
+                    assert math.dist((x, y, z), (tx, ty, tz)) < r
+    finally:
+        w.view.three_d = False
+        w.view.redraw()
+    assert v._scene_extra_box is None
+
+
+def test_gravity_arrow_named_under_the_cursor(window):
+    w = window
+    w.view.three_d = True
+    w.view.redraw()
+    try:
+        from fyta.viewer import air_region_view as arv
+        seg = arv.gravity_arrow(*w.view.region_drawn(), w.view.gravity_dir)
+        mid = 0.5 * (seg[0] + seg[1])
+        px, py = w.view.viewer.world_to_screen(*mid)
+        assert w.view.gravity_under(px, py)
+        assert not w.view.gravity_under(px + 40.0, py + 40.0)
+        w.surroundings_panel.st["gravity"]["shown"] = False
+        w.surroundings_panel.changed.emit()
+        assert not w.view.gravity_under(px, py)
+    finally:
+        w.surroundings_panel.st["gravity"]["shown"] = True
+        w.surroundings_panel.changed.emit()
+        w.view.three_d = False
+        w.view.redraw()
+
+
+def test_gravity_arrow_light_green_and_old_white_follows(window):
+    from fyta.viewer.surroundings_panel import DEFAULT_COLOURS, GRAVITY
+    sp = window.surroundings_panel
+    assert DEFAULT_COLOURS[GRAVITY] == (0.60, 0.92, 0.60)
+    saved = sp.state()
+    try:
+        sp.set_state({GRAVITY: {"rgb": [0.92, 0.92, 0.92]}})    # the old default
+        assert sp.st[GRAVITY]["rgb"] == list(DEFAULT_COLOURS[GRAVITY])
+        sp.set_state({GRAVITY: {"rgb": [1.0, 0.0, 0.0]}})       # a chosen colour stays
+        assert sp.st[GRAVITY]["rgb"] == [1.0, 0.0, 0.0]
+    finally:
+        sp.set_state(saved)
+
+
 def test_select_and_drag_a_wall_with_snapping(window):
     w = window
     ed = w.editor
@@ -250,6 +310,7 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
         return v
 
     sp = w.surroundings_panel
+    w.view.arrows_3d = False        # lines (Settings > Appearance; solid below)
     assert w.view.air_arrows()[0].shape == (0, 3)      # before a run: none
     fake = SimpleNamespace(air=SimpleNamespace(velocity_at=velocity_at))
     monkeypatch.setattr(w.view, "analysis", fake)
@@ -265,14 +326,13 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
         sp.st[AIR_VELOCITY]["plane"] = "along_x"
         w.view.surround_styles = sp.styles()
         segs3, _c, fastest3 = w.view.air_arrows()
-        # 3D style: shafts as lines (two vertices each) and cones as fills
-        sp.st[AIR_VELOCITY]["arrow_style"] = "3d"
-        w.view.surround_styles = sp.styles()
-        shafts, _sc, _f = w.view.air_arrows()
-        assert len(shafts) == len(segs3) // 3 and w.view._arrow_cones is not None
-        assert w.view._arrow_cones[0].shape[1] == 3
-        sp.st[AIR_VELOCITY]["arrow_style"] = "flat"
-        w.view.surround_styles = sp.styles()
+        # Settings > Appearance, 3D: the arrows solid (fills, no lines)
+        w.view.arrows_3d = True
+        lines, _sc, _f = w.view.air_arrows()
+        assert len(lines) == 0 and w.view._arrow_cones is not None
+        from fyta.viewer import air_region_view as arv
+        assert len(w.view._arrow_cones[0]) == len(segs3) // 6 * arv.ARROW_TRIANGLES * 3
+        w.view.arrows_3d = False
         w.view.air_arrows()
         assert w.view._arrow_cones is None
         assert np.ptp(segs3[:, 2]) > 0 and fastest3 > fastest   # upright: up to the top
@@ -314,3 +374,21 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
     sp.set_state({AIR_VELOCITY: {"spacing_mm": [0.0, 3.0, 4.0]}})      # refused
     assert sp.st[AIR_VELOCITY]["spacing_mm"] == [2.0, 3.0, 4.0]
     sp.reset_state()
+
+
+def test_arrow_style_is_an_appearance_setting(window, monkeypatch):
+    """Settings > Appearance > Air velocity arrows sets the board view's
+    arrows flat or solid (3D by default) and keeps the choice for the app."""
+    from fyta.viewer import prefs
+    w = window
+    saved = []
+    monkeypatch.setattr(prefs, "save_air_arrows_3d", saved.append)
+    monkeypatch.setattr(w.view, "push_air_arrows", lambda: None)
+    assert not hasattr(w.surroundings_panel, "arrow_style")    # no longer on the row
+    monkeypatch.setattr(prefs, "_load_bool", lambda _k, default: default)
+    assert prefs.load_air_arrows_3d()                          # 3D by default
+    w.arrow_style_combo.setCurrentIndex(0)
+    w.arrow_style_combo.setCurrentIndex(1)
+    assert w.view.arrows_3d and saved[-1] is True
+    w.arrow_style_combo.setCurrentIndex(0)
+    assert not w.view.arrows_3d and saved[-1] is False

@@ -774,11 +774,12 @@ the order I would look at them in.
     the size (0.5 mm at 4 m/s for a 28 mm part). *Alternative: a laminar
     wall model, so a 2 mm grid gives a fine grid's answer.*
 
-43. **3D arrowheads (your request).** The Air velocity row's spacing line
-    ends with *Flat* (lines, as before) or *3D*: each arrow a shaft and a
-    solid, shaded cone for its head (8 sides, 35 % of the arrow long, 13 %
-    wide), drawn with the bodies so it reads from any angle; the plan view
-    draws them flat. Kept in the project file.
+43. **3D arrows (your request).** Settings > Appearance > *Air velocity
+    arrows*: *3D* (the default) or *Flat* (lines, as before). 3D: each arrow solid, a
+    cylinder for its shaft (6 sides, 4.5 % of the arrow in radius, closed
+    at its tail) and a shaded cone for its head (8 sides, 35 % of the arrow
+    long, 13 % wide), drawn with the bodies so it reads from any angle; the
+    plan view draws them flat. Kept for the app, not the project.
 
 44. **Two new air region faces (the vented module).** *Insulated wall*: no
     heat through it (an insulated cover; the solver's adiabatic wall,

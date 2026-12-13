@@ -28,6 +28,8 @@ _FACE = {"left": (0, 0), "right": (0, 1), "front": (1, 0), "back": (1, 1),
 PLAN_SIDES = ("left", "right", "front", "back")
 #: Each plan wall's edge in :func:`plan_edges` (front, right, back, left).
 PLAN_EDGE_ORDER = {"front": 0, "right": 1, "back": 2, "left": 3}
+#: The gravity arrow's length as a share of the box's largest extent.
+GRAVITY_ARROW_SHARE = 0.08
 
 
 def _corners(lo: Vec3, hi: Vec3) -> np.ndarray:
@@ -131,16 +133,16 @@ def plan_side_at(lo: Vec3, hi: Vec3, x: float, y: float, tol: float) -> str | No
 
 def gravity_arrow(lo: Vec3, hi: Vec3, g: Vec3) -> np.ndarray:
     """An arrow along gravity *g* (a unit vector along an axis) just outside
-    the box's +x side, a quarter of the box's extent along *g* long: the
-    shaft and two barbs as GL_LINES pairs (6, 3)."""
+    the box's +x side, :data:`GRAVITY_ARROW_SHARE` of the box's largest
+    extent long: the shaft and two barbs as GL_LINES pairs (6, 3)."""
     lo_a, hi_a = np.asarray(lo, float), np.asarray(hi, float)
     size = hi_a - lo_a
     gv = np.asarray(g, float)
     axis = int(np.argmax(np.abs(gv)))
-    length = 0.25 * size[axis]
+    length = GRAVITY_ARROW_SHARE * float(size.max())
     mid = 0.5 * (lo_a + hi_a)
     start = mid.copy()
-    start[0] = hi_a[0] + 0.08 * max(size[0], size[1])
+    start[0] = hi_a[0] + 0.05 * max(size[0], size[1])
     start[axis] = mid[axis] + 0.5 * length * (-np.sign(gv[axis]))
     tip = start + gv * length
     # Barbs in the plane of the arrow and x (or y, for an arrow along x).
@@ -149,6 +151,19 @@ def gravity_arrow(lo: Vec3, hi: Vec3, g: Vec3) -> np.ndarray:
     back = -gv * 0.3 * length
     barbs = [tip + back + 0.15 * length * side, tip + back - 0.15 * length * side]
     return np.array([start, tip, tip, barbs[0], tip, barbs[1]], np.float64)
+
+
+def distance_to_segments(segs: np.ndarray, p: tuple[float, float]) -> float:
+    """The distance from the point *p* to the nearest of the 2D line
+    segments *segs* (GL_LINES pairs, (2k, 2)); inf when there are none."""
+    if len(segs) < 2:
+        return float("inf")
+    a, b = segs[0::2, :2], segs[1::2, :2]
+    q = np.asarray(p, float)
+    ab = b - a
+    t = np.clip(np.einsum("ij,ij->i", q - a, ab)
+                / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-30), 0.0, 1.0)
+    return float(np.linalg.norm(a + t[:, None] * ab - q, axis=1).min())
 
 
 #: The velocity arrows' planes: level (z fixed), upright along x (y fixed),
@@ -237,19 +252,36 @@ def arrow_segments(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
 CONE_LENGTH = 0.35
 CONE_RADIUS = 0.13
 CONE_SIDES = 8
+#: A 3D arrow's shaft: a cylinder this share of the arrow's length in
+#: radius, with these sides, closed at its tail.
+SHAFT_RADIUS = 0.045
+SHAFT_SIDES = 6
+#: The triangles of one 3D arrow: the cone's sides and base, the shaft's
+#: sides (two a side) and tail.
+ARROW_TRIANGLES = 2 * CONE_SIDES + 3 * SHAFT_SIDES
 
 
-def arrow_cones(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
-                sides: int = CONE_SIDES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """3D arrows: ``(shafts as GL_LINES vertices (2n, 3), heads as triangles
-    (n * 2 * sides * 3, 3), each triangle's unit normal (n * 2 * sides,
-    3))``. Each arrow runs from *pts* along *vec*, *length* long; its head a
-    cone ending at the tip, :data:`CONE_LENGTH` of the arrow long and
-    :data:`CONE_RADIUS` of it wide, closed at its base; its shaft a line to
-    the head's base."""
+def _rings(centre: np.ndarray, radius: np.ndarray, u: np.ndarray, v: np.ndarray,
+           sides: int) -> np.ndarray:
+    """A ring of *sides* points round each *centre* (n, 3), *radius* (n, 1)
+    out in the plane of *u* and *v*: (n, sides, 3)."""
+    ang = np.linspace(0.0, 2.0 * np.pi, sides + 1)[:-1]
+    return centre[:, None, :] + radius[:, None, :] * (
+        np.cos(ang)[None, :, None] * u[:, None, :] + np.sin(ang)[None, :, None] * v[:, None, :])
+
+
+def arrow_cones(pts: np.ndarray, vec: np.ndarray, length: np.ndarray
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """Solid 3D arrows: ``(triangles (n * ARROW_TRIANGLES * 3, 3), each
+    triangle's unit normal (n * ARROW_TRIANGLES, 3))``, each arrow's
+    :data:`ARROW_TRIANGLES` together. Each arrow runs from *pts* along
+    *vec*, *length* long: its head a cone ending at the tip,
+    :data:`CONE_LENGTH` of the arrow long and :data:`CONE_RADIUS` of it
+    wide, closed at its base; its shaft a cylinder :data:`SHAFT_RADIUS` of
+    it wide from *pts* to the head's base, closed at its tail."""
     n = len(pts)
     if not n:
-        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3))
+        return np.zeros((0, 3)), np.zeros((0, 3))
     d = vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-30)
     # two unit vectors square to each arrow
     helper = np.where(np.abs(d[:, 2:3]) < 0.9, np.array([0.0, 0.0, 1.0]),
@@ -260,17 +292,22 @@ def arrow_cones(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
     L = np.asarray(length, float)[:, None]
     tip = pts + d * L
     base = tip - CONE_LENGTH * L * d
-    r = CONE_RADIUS * L
-    ang = np.linspace(0.0, 2.0 * np.pi, sides + 1)[:-1]
-    ring = (base[:, None, :] + r[:, None, :] * (np.cos(ang)[None, :, None] * u[:, None, :]
-                                                + np.sin(ang)[None, :, None] * v[:, None, :]))
-    nxt = np.roll(ring, -1, axis=1)
-    tips = np.broadcast_to(tip[:, None, :], ring.shape)
-    bases = np.broadcast_to(base[:, None, :], ring.shape)
-    side = np.stack([tips, ring, nxt], axis=2)            # (n, sides, 3, 3)
-    cap = np.stack([bases, nxt, ring], axis=2)
-    tris = np.concatenate([side, cap], axis=1)             # (n, 2 sides, 3, 3)
+
+    def fan(centre: np.ndarray, ring: np.ndarray, out: bool) -> np.ndarray:
+        """Triangles from *centre* to each edge of *ring*, wound to face
+        along the arrow (*out*) or back."""
+        nxt = np.roll(ring, -1, axis=1)
+        c = np.broadcast_to(centre[:, None, :], ring.shape)
+        return np.stack([c, ring, nxt] if out else [c, nxt, ring], axis=2)
+
+    cone = _rings(base, CONE_RADIUS * L, u, v, CONE_SIDES)
+    head = np.concatenate([fan(tip, cone, True), fan(base, cone, False)], axis=1)
+    tail = _rings(pts, SHAFT_RADIUS * L, u, v, SHAFT_SIDES)
+    top = _rings(base, SHAFT_RADIUS * L, u, v, SHAFT_SIDES)
+    t1, b1 = np.roll(tail, -1, axis=1), np.roll(top, -1, axis=1)
+    tube = np.concatenate([np.stack([tail, t1, b1], axis=2),
+                           np.stack([tail, b1, top], axis=2)], axis=1)
+    tris = np.concatenate([head, tube, fan(pts, tail, False)], axis=1)
     nrm = np.cross(tris[:, :, 1] - tris[:, :, 0], tris[:, :, 2] - tris[:, :, 0])
     nrm /= np.maximum(np.linalg.norm(nrm, axis=2, keepdims=True), 1e-30)
-    shafts = np.stack([pts, base], axis=1).reshape(-1, 3)
-    return shafts, tris.reshape(-1, 3), nrm.reshape(-1, 3)
+    return tris.reshape(-1, 3), nrm.reshape(-1, 3)

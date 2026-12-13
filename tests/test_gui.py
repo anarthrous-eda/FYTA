@@ -262,7 +262,8 @@ def test_enter_power_and_run(window, design):
     # when the run ends.
     from PySide6.QtWidgets import QPushButton
     dlg = w._solve_dialog
-    assert dlg is not None and dlg.isVisible() and dlg.windowTitle() == "Solving"
+    assert dlg is not None and dlg.isVisible()
+    assert dlg.windowTitle() == "Solving - Correlations"      # the air model it solves
     assert [b.text() for b in dlg.findChildren(QPushButton)] == ["Stop"]
     assert not hasattr(w, "stop_btn") and not hasattr(w, "stop_act")
     assert w.wait_solved(120000)
@@ -404,12 +405,49 @@ def test_enter_power_and_run(window, design):
     pushed = []
     gl.set_outlines = lambda pos, col, relief=None: pushed.append(relief)
     try:
-        w.view._draw_outlines(0.0, copper=False)
+        w.view._draw_outlines(0.0)
     finally:
         del gl.set_outlines
     n_edge = len(w.view._mesh_edges(w.view.layer_index)[0])
     assert n_edge and pushed[-1] is not None
     assert (pushed[-1][:n_edge, 1] == 1.0).all()
+    # The Board Features panel's Copper outline row: near-black over the
+    # results and in the Copper view too (in the layer's colour it vanished
+    # over the copper's fill), faded by its transparency, gone when its eye
+    # is off.
+    import numpy as np
+    drawn = []
+    gl.set_outlines = lambda pos, col, relief=None: drawn.append(col)
+    fp = w.features_panel
+    near_black = np.array([0.08, 0.08, 0.08, 1.0], np.float32)
+
+    def copper_rows() -> int:
+        w.view._draw_outlines(0.0)
+        return int(np.isclose(drawn[-1], near_black).all(axis=1).sum())
+
+    try:
+        with_copper = copper_rows()
+        assert with_copper > 0
+        w.mode_combo.setCurrentIndex(w.mode_combo.count() - 1)      # Copper
+        assert copper_rows() > 0
+        w.mode_combo.setCurrentIndex(0)
+        fp.st["copper_outline"]["both"]["alpha_step"] = 2
+        fp.changed.emit()
+        w.view._draw_outlines(0.0)
+        assert np.isclose(drawn[-1][:, :3], near_black[:3]).all(axis=1).sum() == with_copper
+        assert drawn[-1][:, 3].min() < 1.0               # faded
+        total = len(drawn[-1])
+        fp.st["copper_outline"]["both"]["alpha_step"] = 0
+        fp.st["copper_outline"]["both"]["vis"] = None
+        fp.changed.emit()
+        w.view._draw_outlines(0.0)
+        assert len(drawn[-1]) == total - with_copper
+        assert w.project.viewer_settings["board_features"]["rows"][
+            "copper_outline"]["both"]["vis"] is None
+    finally:
+        del gl.set_outlines
+        fp.st["copper_outline"]["both"]["vis"] = "on"
+        fp.changed.emit()
     # Hovering the surface from a low angle reads its value: the ray march
     # must not step over the surface (600 coarse steps missed ~7 % here;
     # the few left are points on the surface's silhouette).
@@ -444,22 +482,22 @@ def test_enter_power_and_run(window, design):
     # Layer spacing: the stack is rebuilt at the new gap (at most every
     # 60 ms while dragged); the view is never stretched as a whole, and the
     # air region is drawn at its true size whatever the spacing.
-    assert w.layer_spacing_slider.isVisible() and w.layer_spacing_label.text() == "Layer spacing: 10×"
-    dz10 = w.view._z_spacing()
+    assert w.layer_spacing_slider.isVisible() and w.layer_spacing_label.text() == "Layer spacing: 1×"
+    dz1 = w.view._z_spacing()
     t = w.board.stackup.total_thickness_mm
     n_l = len(w.view.layers)
-    assert dz10 == pytest.approx(10 * t / (n_l - 1))     # 10x the stackup's thickness
-    box10 = w.view.region_drawn()
+    assert dz1 == pytest.approx(t / (n_l - 1))           # 1x: the stackup's own thickness
+    box1 = w.view.region_drawn()
     w.layer_spacing_slider.setValue(30)
     assert w.layer_spacing_label.text() == "Layer spacing: 30×"
     assert gl.vertical_exaggeration() == 1.0
     w._spacing_timer.timeout.emit()
     assert gl.vertical_exaggeration() == 1.0
-    assert w.view._z_spacing() == pytest.approx(3 * dz10)
-    assert w.view.region_drawn() == box10
-    if box10 is not None:
-        assert box10[0][2] == pytest.approx(w.view.air_region[0][2])
-    w.layer_spacing_slider.setValue(10)
+    assert w.view._z_spacing() == pytest.approx(30 * dz1)
+    assert w.view.region_drawn() == box1
+    if box1 is not None:
+        assert box1[0][2] == pytest.approx(w.view.air_region[0][2])
+    w.layer_spacing_slider.setValue(1)
     w._spacing_timer.timeout.emit()
     w.view3d_act.setChecked(True)
     w.view3d_act.setChecked(False)
@@ -1015,13 +1053,13 @@ def test_run_greys_while_up_to_date_and_ctrl_click_forces(window):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     w = window
-    assert w._tab_strip.corner_widget() is w.run_btn
+    assert w.run_btn.parent() is w._tab_strip.corner_widget()
     if w._stale or w.analysis is None:
         w.run()
         assert w.wait_solved(120000)
     assert w.run_btn.isEnabled() and w.run_btn.up_to_date
     assert not w.run_act.isEnabled()
-    assert "Solved in" in w.run_btn.toolTip() and "Ctrl+click" in w.run_btn.toolTip()
+    assert "solved in" in w.run_btn.toolTip() and "Ctrl+click" in w.run_btn.toolTip()
     a = w.analysis
     QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton)
     assert w._solve_thread is None and w.analysis is a          # ignored
@@ -1036,6 +1074,44 @@ def test_run_greys_while_up_to_date_and_ctrl_click_forces(window):
     assert not w.run_btn.up_to_date and w.run_act.isEnabled()
     QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton)
     assert w._solve_thread is not None
+    assert w.wait_solved(120000) and w.run_btn.up_to_date
+
+
+def test_air_model_chip_menu_and_results_label(window):
+    """The chip beside Run and Analysis > Air name and pick the next run's
+    air model, in step with the Conditions tab; the results name the model
+    that made them (caption, Run's tooltip, the colour scale), not the one
+    set since."""
+    w = window
+    if w._stale or w.analysis is None:
+        w.run()
+        assert w.wait_solved(120000)
+    combo = w.conditions_tab.air_model
+    assert w.run_btn.parent() is w.air_chip.parent()
+    assert w.air_chip.isEnabled() and w.air_chip.text() == "Correlations"
+    assert w.air_model_acts["correlations"].isChecked()
+    assert w._tab_strip.group_caption("results")[0] == "RESULTS (CORRELATIONS)"
+    assert "Correlations: solved in" in w.run_btn.toolTip()
+    assert w.scale.bar._label.endswith("(correlations)")
+    try:
+        w.air_model_acts["solved"].trigger()
+        assert combo.currentData() == "solved"
+        assert w.project.thermal_settings["air_model"] == "solved"
+        assert w.air_chip.text() == "Solved air (CFD)" and not w.air_chip.overridden
+        assert w.air_model_acts["solved"].isChecked()
+        # The results on screen are still the correlations', out of date.
+        assert w._stale
+        assert w._tab_strip.group_caption("results")[0] == \
+            "RESULTS (CORRELATIONS) - OUT OF DATE"
+        # The Conditions tab's combo moves the chip and the menu too.
+        combo.setCurrentIndex(combo.findData("correlations"))
+        assert w.air_chip.text() == "Correlations"
+        assert w.air_model_acts["correlations"].isChecked()
+    finally:
+        w.set_air_model("correlations")
+    w.air_settings_act.trigger()
+    assert w.tabs.currentWidget() is w.conditions_tab
+    w.run()
     assert w.wait_solved(120000) and w.run_btn.up_to_date
 
 

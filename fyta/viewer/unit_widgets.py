@@ -9,9 +9,16 @@ from __future__ import annotations
 
 import weakref
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit, QTableWidgetItem
+from PySide6.QtWidgets import (
+    QDoubleSpinBox,
+    QLineEdit,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionSpinBox,
+    QTableWidgetItem,
+)
 
 from fyta import display_units as du
 
@@ -110,6 +117,56 @@ class UnitSpinBox(QDoubleSpinBox):
 
     def fixup(self, s: str) -> str:
         return s
+
+
+class CompactUnitSpinBox(UnitSpinBox):
+    """A :class:`UnitSpinBox` as wide as the text it shows (no less than
+    "0.0" and its unit) and its arrows, not as wide as its largest value:
+    following a new value, a new unit, what is typed and a new theme."""
+
+    #: QLineEdit's own margin each side of its text, and room for the cursor.
+    _EDIT_PAD = 2 * 2 + 2
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        sp = self.sizePolicy()
+        sp.setHorizontalPolicy(QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(sp)
+        self.valueChanged.connect(self.updateGeometry)
+        self.lineEdit().textChanged.connect(self.updateGeometry)
+        # Qt redraws the text with no signal when it puts back what was shown.
+        self.editingFinished.connect(self.updateGeometry)
+
+    def units_changed(self) -> None:
+        super().units_changed()
+        self.updateGeometry()
+
+    def changeEvent(self, e) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.updateGeometry()
+
+    def _width(self, height: int) -> int:
+        self.ensurePolished()
+        fm = self.fontMetrics()
+        shown = max(fm.horizontalAdvance(self.lineEdit().text()),
+                    fm.horizontalAdvance(self.prefix() + "0.0" + self.suffix()))
+        # The frame and arrows: what the style keeps of a box for its edit field.
+        opt = QStyleOptionSpinBox()
+        self.initStyleOption(opt)
+        probe = 400
+        opt.rect = QRect(0, 0, probe, height)
+        edit = self.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, opt,
+                                           QStyle.SubControl.SC_SpinBoxEditField, self)
+        return shown + self._EDIT_PAD + probe - edit.width()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        h = super().sizeHint().height()
+        return QSize(self._width(h), h)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        h = super().minimumSizeHint().height()
+        return QSize(self._width(h), h)
 
 
 class UnitLineEdit(QLineEdit):
@@ -214,5 +271,5 @@ def headers(cols) -> list[str]:
     return [c if isinstance(c, str) else du.label(c[0], c[1]) for c in cols]
 
 
-__all__ = ["UNIT_ROLE", "UnitLineEdit", "UnitSpinBox", "headers", "item_si", "set_unit_item",
+__all__ = ["UNIT_ROLE", "CompactUnitSpinBox", "UnitLineEdit", "UnitSpinBox", "headers", "item_si", "set_unit_item",
            "text", "unit_item"]
