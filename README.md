@@ -146,6 +146,10 @@ in `<design>.fyta` beside the design; your design files are never changed.
 version keeps its own last run), *Save a Copy…* saves a snapshot, and
 *Save Package…* zips the design, its setup and the files they read for someone
 who doesn't have the design. *File > Open Design…* opens any `.fyta`.
+*File > Open Design (Clean)…* (`Ctrl+Shift+L`) starts again: it reads the
+design without the caches and sets `<design>.fyta` aside as
+`<design>.fyta.bak`, so only what the design carries is shown. *File > Reload
+Design* reads the design again but keeps the setup.
 
 To try it without your own board, open *File > Open Example*: *QFN 10 W*, a
 100 × 100 mm four-layer board with one 10 W QFN-68 in the middle, as an Altium

@@ -220,6 +220,35 @@ def load_beside(design: str | Path) -> ProjectFile:
                        source_kind=kind_of_path(design))
 
 
+#: Added to a project file set aside by a clean open (:func:`set_aside_beside`).
+BACKUP_SUFFIX = ".bak"
+
+
+def set_aside_beside(design: str | Path) -> list[Path]:
+    """Rename the design's project file (the ``.fyta`` beside it, the
+    ``.heta`` from before the rename and the per-user copy) to
+    ``<name>.bak``, replacing an older backup, so the design opens with no
+    setup - Open Design (Clean), as FYPA's clean import does. A Gerber
+    design is its own project file and is left alone. Returns the backups
+    made; a file that can't be renamed is logged and left in place."""
+    if is_project_design(design):
+        return []
+    backups: list[Path] = []
+    for path in (project_path_for(design), legacy_project_path_for(design),
+                 fallback_path_for(design)):
+        if not path.is_file():
+            continue
+        bak = path.with_name(path.name + BACKUP_SUFFIX)
+        try:
+            path.replace(bak)
+        except OSError as e:
+            log.warning("Couldn't set the project file %s aside: %s", path, e)
+            continue
+        log.info("Project file set aside for a clean open: %s", bak)
+        backups.append(bak)
+    return backups
+
+
 def save_beside(project: ProjectFile, design: str | Path) -> Path:
     """Save beside the design; on a folder that can't be written, save the
     per-user copy instead. Returns the path written."""

@@ -613,6 +613,16 @@ read) shows it marked out of date. The conduction matrix and the mesh's
 per-triangle caches are left out of the file and rebuilt on demand, which
 cuts it to about a quarter (about 6 MB gzipped for 125k nodes).
 
+**Clean open.** *Open Design (Clean)* (`open_design(clean=True)`, whose
+`reset_setup` follows `clean` unless given) skips the caches and the saved run,
+and, as FYPA's clean import does with its setup sidecar, renames the project
+file beside the design to `.bak` first (`project_file.set_aside_beside`: the
+`.fyta`, the legacy `.heta` and the per-user copy), along with that version's
+saved runs (`solve_cache.set_aside_runs`), so the design opens with no setup.
+A project file saved elsewhere, and a Gerber design (its own project file), are
+kept. *Reload Design* and the design watch pass `reset_setup=False`. The
+command line's `--clean` only skips the caches.
+
 **Tests.** `uv run pytest` runs everything on the public sandboxes and on
 synthetic cases (about 15 s). The GUI tests run off screen
 (`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad sandbox, so no

@@ -158,6 +158,24 @@ def copy_runs(cache_dir: str | Path, from_version: str | Path | None,
     return n
 
 
+def set_aside_runs(cache_dir: str | Path) -> int:
+    """Rename the saved solves (every variant's) of the project file beside
+    the design to ``<name>.bak``, for a clean open that set that file aside
+    (:func:`fyta.project_file.set_aside_beside`): the next open must not
+    bring back a run of the setup that went with it. Versions saved
+    elsewhere keep theirs. Returns how many were set aside."""
+    n = 0
+    for f in Path(cache_dir).glob("solve_*.pkl.gz"):
+        if _VERSION_SEP in f.name:
+            continue
+        try:
+            f.replace(f.with_name(f.name + ".bak"))
+            n += 1
+        except OSError as e:
+            log.warning("Couldn't set the saved solve %s aside (%s).", f.name, e)
+    return n
+
+
 def _file_stamp(path: str) -> tuple[str, int, int] | None:
     try:
         st = Path(path).stat()
