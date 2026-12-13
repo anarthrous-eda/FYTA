@@ -673,4 +673,6 @@ All on `feature/cfd`, oldest first. None of them is merged into `main`.
 | 328448e | Nested grids (local refinement, step 4); exchanges every 25 iterations at 70 %; report, Help and developer guide updated |
 | e20be07 | Main merged in (S1); pin sinks capped for the air grid |
 | f5b581d | Meinders' cube checked; the board model starts each exchange from its last answer; single precision; the linear solves on the card; 2D coupled prototype |
+| 497253e | The whole iteration on the card for laminar air; one grid there |
+| dc6a840 | LVEL capped (Dhinsa's AUTO_CAP) and tried on the cube; LVEL on the card; air velocity arrows |
 | (latest) | The whole iteration on the card (laminar); one grid on the card; report, Help and developer guide updated |
