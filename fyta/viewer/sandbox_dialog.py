@@ -323,7 +323,7 @@ def new_sandbox_dialog(parent, start_dir: str = "") -> Path | None:
             suggested = picked
             continue
         try:
-            return sb.save_sandbox_design(target, board, fold_overrides=False)
+            return sb.save_sandbox_design(target, board, keep_setup=False)
         except (OSError, ValueError) as e:
             QMessageBox.warning(parent, "Save the Sandbox Board", f"Could not save: {e}")
             return None

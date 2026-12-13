@@ -33,9 +33,11 @@ def boards():
 def test_the_examples_offered():
     offered = [p for _label, p, _desc in example_designs()]
     assert offered[:2] == [ALTIUM, KICAD]
-    # then the validation boards; FYPA's sandboxes are test boards only
-    assert all(p.parent.name.startswith("Validation_") for p in offered[2:])
-    assert not any("Sandbox" in str(p) for p in offered)
+    # then the sandbox board example and the validation boards; FYPA's
+    # sandboxes (ExampleDesigns/Sandbox, KiCad_Sandbox) are test boards only
+    assert offered[2].name == "Sandbox_Board.fyta"
+    assert all(p.parent.name.startswith("Validation_") for p in offered[3:])
+    assert not any(p.parent.name in ("Sandbox", "KiCad_Sandbox") for p in offered)
 
 
 @BOTH

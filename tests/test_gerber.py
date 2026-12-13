@@ -564,8 +564,8 @@ def test_launcher_file_menu_imports_gerber(monkeypatch, tmp_path):
 
 
 def test_window_file_menu_open_gerber_design():
-    """The main window's File menu has Open Gerber Design… just above Open
-    Recent…, and no Edit Gerber Import…."""
+    """The main window's File menu has Open Gerber Design… just above New
+    Sandbox Board… and Open Recent…, and no Edit Gerber Import…."""
     from PySide6.QtWidgets import QApplication, QMenu
     QApplication.instance() or QApplication([])
     from fyta.viewer.window import FytaWindow
@@ -573,6 +573,6 @@ def test_window_file_menu_open_gerber_design():
     (m,) = [m for m in w.menuBar().findChildren(QMenu) if m.title() == "&File"]
     texts = [a.text() for a in m.actions()]
     i = texts.index("Open &Gerber Design…")
-    assert texts[i + 1] == "Open &Recent…"
+    assert texts[i + 1:i + 3] == ["New &Sandbox Board…", "Open &Recent…"]
     assert not any("Edit Gerber" in t for t in texts)
     w.close()

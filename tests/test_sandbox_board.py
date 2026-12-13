@@ -100,6 +100,15 @@ def test_saving_again_keeps_the_setup_and_folds_the_stackup_changes(board_path):
     assert sb.read_sandbox(board_path).layers[1].gap_below_mm == pytest.approx(0.9)
 
 
+def test_a_new_board_in_place_of_an_old_one_starts_empty(board_path):
+    pf = ProjectFile.load(board_path)
+    pf.placed_parts = [{"designator": "U1", "x_mm": 40, "y_mm": 30}]
+    pf.save(board_path)
+    sb.create_sandbox_design(board_path, preset="2-layer")
+    pf = ProjectFile.load(board_path)
+    assert pf.placed_parts == [] and pf.sandbox["preset"] == "2-layer"
+
+
 def test_another_designs_file_is_not_written_over(tmp_path):
     from fyta.importers.gerber.design import save_gerber_design
     other = tmp_path / "board.fyta"

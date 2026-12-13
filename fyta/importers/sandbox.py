@@ -424,13 +424,14 @@ def load_sandbox_design(path: str | Path, *, cache_dir: str | Path | None = None
 
 
 def save_sandbox_design(out_path: str | Path, board: SandboxBoard, *,
-                        fold_overrides: bool = True) -> Path:
+                        fold_overrides: bool = True, keep_setup: bool = True) -> Path:
     """Write *board* as the sandbox design at *out_path* (``.fyta`` added)
     and return its path. An existing sandbox design there keeps its parts,
-    settings and scenarios; with *fold_overrides* the Stackup tab's ply
-    thicknesses it held are taken as written into *board* and cleared. A
-    file there that is another design's (a project file, a Gerber design)
-    is refused (``ValueError``), as are boards that can't be made."""
+    settings and scenarios (unless *keep_setup* is False: a new board in its
+    place); with *fold_overrides* the Stackup tab's ply thicknesses it held
+    are taken as written into *board* and cleared. A file there that is
+    another design's (a project file, a Gerber design) is refused
+    (``ValueError``), as are boards that can't be made."""
     from fyta.importers.gerber.design import design_path_for
     from fyta.project_file import ProjectFile
 
@@ -447,7 +448,7 @@ def save_sandbox_design(out_path: str | Path, board: SandboxBoard, *,
         if pf is not None and pf.source_kind != SOURCE_KIND:
             raise ValueError(f"{out.name} is another design's file; choose another name "
                              "for the sandbox board.")
-    if pf is None:
+    if pf is None or not keep_setup:
         pf = ProjectFile()
     elif fold_overrides:
         names = {n for n, _i, _k in board.ply_names()} | {MASK_TOP, MASK_BOTTOM}
@@ -465,8 +466,10 @@ def save_sandbox_design(out_path: str | Path, board: SandboxBoard, *,
 def create_sandbox_design(out_path: str | Path, *, preset: str = DEFAULT_PRESET,
                           width_mm: float = DEFAULT_WIDTH_MM,
                           height_mm: float = DEFAULT_HEIGHT_MM) -> Path:
-    """A new sandbox design with stackup *preset* (:func:`presets`)."""
-    return save_sandbox_design(out_path, board_from_preset(preset, width_mm, height_mm))
+    """A new sandbox design with stackup *preset* (:func:`presets`), in
+    place of any sandbox design at *out_path*."""
+    return save_sandbox_design(out_path, board_from_preset(preset, width_mm, height_mm),
+                               keep_setup=False)
 
 
 def parts_off_board(board: SandboxBoard, placed: Sequence[Mapping[str, Any]]) -> list[str]:
