@@ -9,7 +9,7 @@ KiCad twin (``tools/make_thermal_example.py`` writes both), a sandbox board
 are in ``InternalTestDesigns/`` instead and are not offered. The examples
 sit beside the ``fyta`` package: at the repository root in
 a working copy, and in the application folder of a packaged build
-(``packaging/FYTA.spec`` copies them). The launcher's Board card and the
+(``packaging/FYTA.spec`` copies them). The launcher's Design card and the
 board window's File menu open them, so FYTA can be tried without a design
 of one's own.
 """

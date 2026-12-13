@@ -205,7 +205,7 @@ class LauncherWindow(TitledWindow):
         cards = QHBoxLayout()
         cards.addStretch(1)
         cards.addWidget(self._mode_card(
-            "Board", "modes/mark_board.svg", "modes/hero_board.svg",
+            "Design", "modes/mark_board.svg", "modes/hero_board.svg",
             "Analyse an Altium or KiCad design: board temperatures, hotspots and each "
             "part's junction margin, in still or moving air.",
             [("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc or a KiCad .kicad_pcb / "

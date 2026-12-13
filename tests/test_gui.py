@@ -78,7 +78,8 @@ def test_launcher(qapp):
     lw = LauncherWindow()
     texts = " ".join(lab.text() for lab in lw.findChildren(QLabel))
     assert "FEM Ψ-parameter Thermal Analyser" in texts
-    assert lw.findChild(QLabel, "heroBoard") is not None
+    assert lw.findChild(QLabel, "heroDesign") is not None
+    assert lw.findChild(QLabel, "heroSandbox") is not None
     lw.close()
 
 
