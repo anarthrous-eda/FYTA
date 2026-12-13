@@ -65,6 +65,34 @@ ExampleDesigns/KiCad_QFN_10W/*
 !ExampleDesigns/KiCad_QFN_10W/QFN_10W.pretty/
 !ExampleDesigns/KiCad_QFN_10W/3dmodels/
 
+# ...and the validation boards, built from published data
+# (tools/make_validation_examples.py writes them; their projects hold the
+# measured conditions)
+!ExampleDesigns/Validation_SEMI_PQFP/
+ExampleDesigns/Validation_SEMI_PQFP/*
+!ExampleDesigns/Validation_SEMI_PQFP/*.kicad_pcb
+!ExampleDesigns/Validation_SEMI_PQFP/*.kicad_pro
+!ExampleDesigns/Validation_SEMI_PQFP/*.fyta
+!ExampleDesigns/Validation_SEMI_PQFP/README.md
+!ExampleDesigns/Validation_Populated_15PQFP/
+ExampleDesigns/Validation_Populated_15PQFP/*
+!ExampleDesigns/Validation_Populated_15PQFP/*.kicad_pcb
+!ExampleDesigns/Validation_Populated_15PQFP/*.kicad_pro
+!ExampleDesigns/Validation_Populated_15PQFP/*.fyta
+!ExampleDesigns/Validation_Populated_15PQFP/README.md
+!ExampleDesigns/Validation_Vented_Module/
+ExampleDesigns/Validation_Vented_Module/*
+!ExampleDesigns/Validation_Vented_Module/*.kicad_pcb
+!ExampleDesigns/Validation_Vented_Module/*.kicad_pro
+!ExampleDesigns/Validation_Vented_Module/*.fyta
+!ExampleDesigns/Validation_Vented_Module/README.md
+!ExampleDesigns/Validation_JEDEC_PowerPAD/
+ExampleDesigns/Validation_JEDEC_PowerPAD/*
+!ExampleDesigns/Validation_JEDEC_PowerPAD/*.kicad_pcb
+!ExampleDesigns/Validation_JEDEC_PowerPAD/*.kicad_pro
+!ExampleDesigns/Validation_JEDEC_PowerPAD/*.fyta
+!ExampleDesigns/Validation_JEDEC_PowerPAD/README.md
+
 # Editor metadata
 .vscode/
 .idea/

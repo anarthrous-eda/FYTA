@@ -165,9 +165,15 @@ class RegionForm(QWidget):
         for side in SIDES:
             c = QComboBox()
             for k in FACE_KINDS:
+                if k == "next_board" and side != "above":
+                    continue              # (only over the board's parts side)
                 c.addItem(FACE_LABELS[k], k)
-            c.setToolTip("What the solved air meets at this face: the box's wall, the room's "
-                         "still air, or air driven in. The correlations' box has walls all "
+            c.setToolTip("What the solved air meets at this face: the box's wall (held at the "
+                         "box's inside temperature, or the ambient in open air), the room's "
+                         "still air, air driven in, an insulated wall (no heat through it), or "
+                         "over the board the next of a stack of identical boards one pitch "
+                         "away (a card cage: set the clearance above to the gap between the "
+                         "boards and the one below to 0). The correlations' box has walls all "
                          "round whatever is set here.")
             c.currentIndexChanged.connect(lambda _i: self._emit())
             self.faces[side] = c

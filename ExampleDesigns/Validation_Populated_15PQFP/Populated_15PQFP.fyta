@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "design_path": "Populated_15PQFP.kicad_pcb",
+  "source_kind": "kicad",
+  "variant": null,
+  "thermal_settings": {
+    "ambient_c": 13.2,
+    "orientation": "vertical",
+    "h_mode": "natural",
+    "h_top": 10.0,
+    "h_bottom": 10.0,
+    "air_speed_m_s": 1.0,
+    "flow_angle_deg": 0.0,
+    "air_input": "speed",
+    "fan_curve": [],
+    "system_dp_pa": 20.0,
+    "system_flow_m3_h": 30.0,
+    "air_volume_m3_h": 30.0,
+    "duct_width_mm": 100.0,
+    "duct_height_mm": 30.0,
+    "bottom_air_same": true,
+    "air_speed_bottom_m_s": 1.0,
+    "local_h": false,
+    "air_heating": false,
+    "channel_top_mm": 20.0,
+    "channel_bottom_mm": 20.0,
+    "air_mixing_mm": 0.0,
+    "wakes": false,
+    "wake_factor": 0.7,
+    "wake_peak": 1.3,
+    "enclosure": false,
+    "box_l_mm": 200.0,
+    "box_w_mm": 150.0,
+    "box_h_mm": 60.0,
+    "box_wall_mm": 2.0,
+    "box_wall_k": 167.0,
+    "box_emissivity": 0.77,
+    "box_vent_m3_h": 0.0,
+    "box_standoff_mm": 0.0,
+    "air_region": {
+      "clear_mm": {
+        "left": 35.0,
+        "right": 35.0,
+        "front": 7.0,
+        "back": 235.0,
+        "above": 47.0,
+        "below": 44.0
+      },
+      "faces": {
+        "left": "opening",
+        "right": "opening",
+        "front": "wall",
+        "back": "opening",
+        "above": "opening",
+        "below": "opening"
+      }
+    },
+    "air_model": "solved",
+    "air_fine_mm": 1.0,
+    "air_max_mm": 8.0,
+    "air_turbulence": "laminar",
+    "air_variable_properties": true,
+    "air_max_iterations": 3000,
+    "air_nest": true,
+    "air_precision": "single",
+    "air_device": "auto",
+    "surround_same": true,
+    "surround_c": 25.0,
+    "surround_split": false,
+    "surround_bottom_c": 25.0,
+    "hot_object": false,
+    "hot_object_c": 100.0,
+    "hot_view_top": 0.2,
+    "hot_view_bottom": 0.0,
+    "sun": false,
+    "sun_top_w_m2": 1120.0,
+    "sun_bottom_w_m2": 0.0,
+    "solar_absorptivity": 0.85,
+    "box_sun_lid_w_m2": 1120.0,
+    "box_sun_side_w_m2": 0.0,
+    "box_absorptivity": 0.14,
+    "altitude_m": 0.0,
+    "contacts": [],
+    "radiation": true,
+    "emissivity": 0.9,
+    "dielectric": "FR-4 (generic)",
+    "conductor": "Copper (PCB foil)",
+    "via_plating_mm": 0.025,
+    "plating_blind_mm": 0.025,
+    "plating_buried_mm": 0.015,
+    "plating_micro_mm": 0.012,
+    "include_vias": true,
+    "via_fill_mode": "auto",
+    "via_fill": "Non-conductive epoxy",
+    "pth_solder": true,
+    "exposed_pad_path": true,
+    "part_bodies": true,
+    "board_edges": true,
+    "laminate_sheets": true,
+    "mesh_max_area_mm2": 0.0,
+    "mesh_simplify_mm": 0.01,
+    "mesh_mode": "auto",
+    "mesh_quality": "standard",
+    "tolerance_k": 0.001,
+    "spread_power_w": 0.0,
+    "spread_region": "board",
+    "spread_sides": "by_area",
+    "chassis": {}
+  },
+  "parts": {
+    "A": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "B": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "C": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "D": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "E": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "F": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "G": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "H": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "I": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "J": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 14.71,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "K": {
+      "power_w": 3.0,
+      "theta_jc": 2.19,
+      "theta_jb": 15.040000000000001,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "L": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "M": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "N": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    },
+    "O": {
+      "power_w": 3.0,
+      "theta_jc": 1.8599999999999999,
+      "theta_jb": 10.18,
+      "body_height_mm": 3.4,
+      "standoff_mm": 0.375,
+      "body_size_mm": [
+        28.0,
+        28.0
+      ]
+    }
+  },
+  "stackup_overrides": {},
+  "ply_materials": {},
+  "viewer_settings": {},
+  "what_ifs": [
+    {
+      "id": "h",
+      "name": "H alone (measured 79.4 C at 15.8 C ambient)",
+      "conditions": {
+        "ambient_c": 15.8
+      },
+      "power_scale": 1.0,
+      "parts": {
+        "A": {
+          "power_w": 0.0
+        },
+        "F": {
+          "power_w": 0.0
+        },
+        "K": {
+          "power_w": 0.0
+        },
+        "G": {
+          "power_w": 0.0
+        },
+        "I": {
+          "power_w": 0.0
+        },
+        "J": {
+          "power_w": 0.0
+        },
+        "B": {
+          "power_w": 0.0
+        },
+        "C": {
+          "power_w": 0.0
+        },
+        "D": {
+          "power_w": 0.0
+        },
+        "E": {
+          "power_w": 0.0
+        },
+        "L": {
+          "power_w": 0.0
+        },
+        "M": {
+          "power_w": 0.0
+        },
+        "N": {
+          "power_w": 0.0
+        },
+        "O": {
+          "power_w": 0.0
+        }
+      },
+      "ply_materials": {},
+      "stackup": {},
+      "filled_layers": [],
+      "via_arrays": []
+    }
+  ],
+  "report_settings": {},
+  "dismissed_gaps": [],
+  "placed_parts": [],
+  "placement_file": null,
+  "bom_file": null,
+  "gerber": {}
+}

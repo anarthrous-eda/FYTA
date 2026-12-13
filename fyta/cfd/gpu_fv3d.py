@@ -305,7 +305,8 @@ def _launch(fn, n: int, args) -> None:
 
 def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, alpha_t: float,
           blend: float, u_ref, dt_ref, init, inner_rtol: float, p_rtol: float,
-          precision: str, on_iter, should_stop, turbulence: str = "laminar", lvel=None):
+          precision: str, on_iter, should_stop, turbulence: str = "laminar", lvel=None,
+          variable_properties: bool = False):
     """:func:`fyta.cfd.fv3d.solve`, every iteration on the card, laminar or
     LVEL (its wall distance worked out on the processor once, its viscosity
     on the card, by the same code). Returns a :class:`fyta.cfd.fv3d.Result3D`
@@ -384,6 +385,7 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
     T = f64(T_h)
     mue = cp.full(cs.shape, fl.mu)
     keff = kc
+    solid_vp = dev(solid_h)
     mut = None
     if turbulence == "lvel":
         from fyta.cfd import turbulence as turb
@@ -408,8 +410,19 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
             new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2], D=wall_d,
                                           opts=opts, solid=solid_b, vol=vol)
             mut = mut + 0.5 * (new_mut - mut)
-            mue = fl.mu + mut
-            keff = cp.where(solid_b, kc, kc + fl.cp * mut / opts.pr_t)
+        t_buoy = T
+        if variable_properties:
+            # the air at its own temperature (fv3d.air_properties, on the card)
+            t_buoy, mu_t_, k_t_ = fv3d.air_properties(T, fl)
+            mu_base = cp.where(solid_vp, fl.mu, mu_t_)
+            k_base = cp.where(solid_vp, kc, k_t_)
+        else:
+            mu_base, k_base = fl.mu, kc
+        if mut is not None:
+            mue = mu_base + mut
+            keff = cp.where(solid_vp, kc, k_base + fl.cp * mut / opts.pr_t)
+        elif variable_properties:
+            mue, keff = mu_base, k_base
         ds = []
         new_vel = []
         dvel = 0.0
@@ -419,7 +432,7 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
             pu = tr(vel[a], perm)
             pv = tr(vel[perm[1]], perm)
             pw = tr(vel[perm[2]], perm)
-            pp, pT, pmue = tr(p, perm), tr(T, perm), tr(mue, perm)
+            pp, pT, pmue = tr(p, perm), tr(t_buoy, perm), tr(mue, perm)
             A = cp.empty((7, *shape), dtype=mt)
             b = cp.empty(shape, dtype=mt)
             d = cp.empty(shape, dtype=mt)
@@ -482,4 +495,4 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
     return fv3d.Result3D(case, host(vel[0]), host(vel[1]), host(vel[2]), host(p), host(T), it,
                          converged, time.perf_counter() - t0, history, {"card": 0.0},
                          None if mut is None else host(mut),
-                         None if mut is None else host(keff))
+                         None if mut is None and not variable_properties else host(keff))

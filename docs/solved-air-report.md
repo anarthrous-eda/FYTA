@@ -780,6 +780,40 @@ the order I would look at them in.
     wide), drawn with the bodies so it reads from any angle; the plan view
     draws them flat. Kept in the project file.
 
+44. **Two new air region faces (the vented module).** *Insulated wall*: no
+    heat through it (an insulated cover; the solver's adiabatic wall,
+    radiating as the board). *Next board (a stack)*, over the parts only:
+    an identical board one pitch away (a card cage). Each exchange it takes
+    this board's back-face temperatures over the board's footprint (an
+    insulated wall beyond), the heat it gives the air is handed to this
+    board's back face as its convection, and each face radiates to the
+    other's mean (the back face, node by node, to this board's top). One
+    grid (no nesting) when it is used. *Alternative: real periodic
+    boundaries in the solver (exact, a larger change).*
+45. **The air's properties follow its temperature** (setting
+    `air_variable_properties`, on by default). Viscosity and conductivity
+    by Sutherland's laws per cell, and the buoyancy as the ideal gas's
+    exact (rho_ref - rho(T)) g in place of the linear term, each
+    iteration, on the card and the processor; the coupling's wall
+    conductances use the same conductivity. Small where the air warms a
+    few degrees (the Eveloy boards moved under 1 K), up to about 7 % of
+    the rise in a hot chimney. Benchmarks called directly (the cavity, the
+    cube, Meinders) keep fixed properties, as their references define.
+46. **A part body radiates to what it sees.** Solved air casts from each
+    body's top (or underside) through the grid each exchange and the board
+    model takes that as the body's radiation surroundings (before: its
+    face's, the room). In the vented module this was 2.2 W of 13.2 W
+    radiated to the room from parts shut in a 6 mm slot. *Alternative:
+    casting from several points per body (one is used).*
+47. **Validation examples and the validation report (your request).**
+    `tools/make_validation_examples.py` writes the measured boards as KiCad
+    projects with their conditions and a README of the measured values
+    (SEMI board in still air and a wind tunnel, the fifteen-part board, the
+    vented module, the JEDEC board); File > Open Example lists them; each
+    loads to within 0.02 K of the study's board built in code (tested).
+    `docs/validation-report.md` brings every check together with a summary,
+    the differences, their reasons and whether they are acceptable.
+
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples

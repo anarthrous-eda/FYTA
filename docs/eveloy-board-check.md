@@ -267,6 +267,16 @@ What it shows:
   delamination is added as the thesis models it; theta_JB is set with the
   correlations and used unchanged with solved air.
 
+## After the air's properties follow its temperature
+
+Two later solved-air changes (the air's properties at its own temperature,
+and a body radiating to what it sees; docs/vented-chassis-check.md) were
+run on these boards again. Single-part board with the characterised part,
+solved air at 0.5 mm: still -3.9 K, 1 m/s -6.5 K, 2 m/s -6.4 K, 4 m/s
+-4.3 K (before: -3.4, -5.9, -6.2, -3.8). Populated board, all powered:
+mean 2.6 K at 2 mm (worst +4.2 K), 4.5 K at 0.5 mm (worst +7.8 K) (before:
+2.7 and 5.4 K). docs/validation-report.md has the final figures.
+
 ## Next steps (for you to decide)
 
 1. A measured board in an enclosure (the Beckermann vented chassis, or

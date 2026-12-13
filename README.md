@@ -158,6 +158,14 @@ project and as its KiCad twin (in [`ExampleDesigns/`](ExampleDesigns);
 In still air its junction is well over its limit: a place to try heatsinks,
 airflow and What-If scenarios.
 
+The *Validation* examples are boards with published measurements, each set
+up as it was measured, with a README of the measured values beside it: a
+PQFP on the SEMI test board (still air, and a wind tunnel), fifteen PQFPs on
+one board, one board of a vented eight-board module, and the JEDEC high-k
+test board. [`docs/validation-report.md`](docs/validation-report.md) gives
+FYTA's results on each and on the exact solutions and benchmarks, with the
+reasons for the differences.
+
 ## Documentation
 
 | | |

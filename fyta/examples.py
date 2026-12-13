@@ -3,7 +3,8 @@
 """The example designs that ship with FYTA.
 
 ``ExampleDesigns/`` holds the QFN 10 W board as an Altium project and its
-KiCad twin (``tools/make_thermal_example.py`` writes both). FYPA's sandboxes
+KiCad twin (``tools/make_thermal_example.py`` writes both), and the boards
+FYTA was validated on (``tools/make_validation_examples.py``). FYPA's sandboxes
 sit there too, for the tests, but are not offered as examples. The examples
 sit beside the ``fyta`` package: at the repository root in
 a working copy, and in the application folder of a packaged build
@@ -22,6 +23,21 @@ _EXAMPLES = (
      "A 100 x 100 mm four-layer board with one 10 W QFN-68 in the middle"),
     ("QFN 10 W (KiCad)", "KiCad_QFN_10W/KiCad_QFN_10W.kicad_pcb",
      "The same board as a KiCad project"),
+    # The boards FYTA was checked against measurements on
+    # (docs/validation-report.md; tools/make_validation_examples.py writes
+    # them): each with the conditions it was measured in and a README of the
+    # measured values.
+    ("Validation: PQFP on the SEMI test board", "Validation_SEMI_PQFP/SEMI_PQFP.kicad_pcb",
+     "A 3 W PQFP-160 on a vertical test board in still air, measured 80.6 C (Eveloy 2003)"),
+    ("Validation: PQFP in a wind tunnel", "Validation_SEMI_PQFP/SEMI_PQFP_wind_tunnel.fyta",
+     "The same board in 2 m/s air (scenarios for 1 and 4 m/s), measured 58.8 C"),
+    ("Validation: fifteen PQFPs", "Validation_Populated_15PQFP/Populated_15PQFP.kicad_pcb",
+     "Fifteen 3 W PQFPs on a vertical board in still air, measured 77 - 96 C (Eveloy 2003)"),
+    ("Validation: vented multi-board module", "Validation_Vented_Module/Vented_Module.kicad_pcb",
+     "One board of a stack of eight in a chimney chassis, measured 67.2 K mean rise "
+     "(Beckermann et al. 1994)"),
+    ("Validation: JEDEC test board", "Validation_JEDEC_PowerPAD/JEDEC_PowerPAD.kicad_pcb",
+     "An HTSSOP-16 PowerPAD on the JESD51-7 high-k board, against its data-sheet theta_JA"),
 )
 
 

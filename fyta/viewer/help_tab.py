@@ -340,8 +340,13 @@ one of its walls in the 2D view to select it (it turns yellow) and open its pane
 <b>clearances</b> from the board (left and right from the board's lowest and highest x,
 front and back from its lowest and highest y, above from the top face, below from the bottom
 face), its <b>size</b> along x, y and z (typing a size keeps the two clearances on that axis
-in their ratio), each <b>face</b> (a wall, open to the room, or air coming in; for the solved
-air, which is still being built: the correlations' box has walls all round) and the
+in their ratio), each <b>face</b> for the solved air (the correlations' box has walls all
+round): a <i>Wall</i> (at the box's inside temperature, or the ambient in open air),
+<i>Open to the room</i>, <i>Air in</i>, an <i>Insulated wall</i> (no heat through it: an
+insulated cover), or, over the parts, <i>Next board (a stack)</i>: an identical board one
+pitch away, as in a card cage, whose back face is this board's own, so one board stands for
+the middle of a stack (set the clearance above to the gap between the boards and the one
+below to 0), and the
 <b>snap</b> step. Drag a wall in 2D to move it; in 3D each face has a square handle at its
 centre to drag it along its own axis, outlined in that axis's colour (x red, y green, z blue,
 as the view cube). While you drag, the wall's clearance from the board and the region's size
@@ -401,6 +406,14 @@ and clearing the cell gives it back.</p>
 JESD15-3): a junction node joined to the board under its pads through θJB and to its
 top surface through θJC, which convects and radiates. Without them the part's heat goes
 straight into the board under its pads and only the board temperature is known.</p>
+<p><b>Validation examples.</b> <i>File > Open Example > Validation: …</i> opens boards
+FYTA was checked against published measurements, each set up as it was measured, with
+a README of the measured values in its folder: a PQFP on the SEMI test board (still air,
+and a wind tunnel with scenarios for 1 and 4 m/s), fifteen PQFPs on one board, one board
+of a vented eight-board module, and the JEDEC high-k test board. Run one, compare with
+the measurement, then change the design to see what FYTA does with it. The validation
+report (docs/validation-report.md) gives FYTA's results and the reasons for the
+differences.</p>
 <p>The library holds one example part per package, each value taken from that part's
 data sheet (the source is in the tooltip and in <kbd>fyta/data/packages.json</kbd>). A
 different part in the same package can differ widely: prefer your part's own data sheet.
@@ -757,7 +770,7 @@ open side). It uses every core of the processor, and an NVIDIA graphics card whe
 <i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of
-the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). A run stops once the board's temperatures have settled (averaged over the
+the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A run stops once the board's temperatures have settled (averaged over the
 last few exchanges, as a hot board's plume wanders), and a run after the first starts from
 the last run's air, so a rerun after a change settles sooner. The air under a part that sits
 within 1 mm of the board is left to the board model (the gap's own link, or the part's

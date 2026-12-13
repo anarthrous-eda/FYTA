@@ -50,8 +50,18 @@ SIDE_AXIS = {"left": (0, False), "right": (0, True), "front": (1, False),
 WALL = "wall"
 OPENING = "opening"
 INLET = "inlet"
-FACE_KINDS = (WALL, OPENING, INLET)
-FACE_LABELS = {WALL: "Wall", OPENING: "Open to the room", INLET: "Air in"}
+#: A wall that passes no heat (an insulated cover): the air meets it but
+#: neither warms nor cools against it.
+INSULATED = "insulated"
+#: The face over the parts (above) as the next of a stack of identical
+#: boards one pitch away (a card cage): it takes this board's own back-face
+#: temperatures, and the heat it gives the air is taken off this board's
+#: back face, so one board stands for the middle of the stack. Solved air
+#: only; on any other side it is an insulated wall.
+NEXT_BOARD = "next_board"
+FACE_KINDS = (WALL, OPENING, INLET, INSULATED, NEXT_BOARD)
+FACE_LABELS = {WALL: "Wall", OPENING: "Open to the room", INLET: "Air in",
+               INSULATED: "Insulated wall", NEXT_BOARD: "Next board (a stack)"}
 
 #: Open air: how far the solved air reaches round the board, as a share of
 #: the board's larger side, beside it, over its top face (the plume rises)

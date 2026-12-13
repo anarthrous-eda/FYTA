@@ -670,12 +670,38 @@ def _pack_sides(sides: list[Side3D]):
     return bk, bt, bf
 
 
+#: Sutherland's constants for air's viscosity and conductivity (K; White,
+#: Viscous Fluid Flow, Table 1-2 and 1-3).
+SUTHERLAND_MU_K = 110.4
+SUTHERLAND_K_K = 194.0
+KELVIN_C = 273.15
+
+
+def air_properties(T, fluid):
+    """Air at its own temperature: ``(buoyancy temperature, viscosity,
+    conductivity)`` per cell (numpy or CuPy arrays, as *T*). Viscosity and
+    conductivity by Sutherland's laws from the fluid's values at its
+    reference temperature. The buoyancy temperature ``t_ref + (T - t_ref)
+    T_ref / T`` (absolute temperatures), put where the Boussinesq term
+    ``rho beta g (T - t_ref)`` takes *T*, makes it the ideal gas's exact
+    ``(rho_ref - rho(T)) g``: at a 60 K rise 17 % less lift than the linear
+    term, with 15 % more viscosity, which matter in a hot chimney (the
+    vented module's paper: fixed properties read its boards 13 % cool)."""
+    ta = T + KELVIN_C
+    tr = fluid.t_ref + KELVIN_C
+    s = (ta / tr) ** 1.5
+    mu = fluid.mu * s * (tr + SUTHERLAND_MU_K) / (ta + SUTHERLAND_MU_K)
+    k = fluid.k * s * (tr + SUTHERLAND_K_K) / (ta + SUTHERLAND_K_K)
+    tb = fluid.t_ref + (T - fluid.t_ref) * tr / ta
+    return tb, mu, k
+
+
 def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: float = 0.7,
           alpha_p: float = 1.0, alpha_t: float = 1.0, blend: float = 1.0,
           u_ref: float | None = None, dt_ref: float | None = None,
           init: Result3D | None = None, inner_rtol: float = 0.4, p_rtol: float = 0.1,
           turbulence: str = "laminar", precision: str = "double", device: str = "cpu",
-          lvel=None,
+          lvel=None, variable_properties: bool = False,
           on_iter: Callable[[int, float, float, float], None] | None = None,
           should_stop: Callable[[], bool] | None = None) -> Result3D:
     """Iterate SIMPLEC to a steady state (as :func:`fyta.cfd.fv2d.solve`):
@@ -687,7 +713,10 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     *p_rtol*: the pressure correction's, tighter, as a loose one lets mass
     errors grow where air can leave through an opening. *turbulence*:
     "laminar" or "lvel" (:mod:`fyta.cfd.turbulence`), with *lvel* its settings
-    (a :class:`fyta.cfd.turbulence.Lvel`; None: the default, capped). *precision*: "double",
+    (a :class:`fyta.cfd.turbulence.Lvel`; None: the default, capped).
+    *variable_properties*: the air's viscosity, conductivity and buoyancy at
+    its own temperature (:func:`air_properties`), not fixed at ``t_ref``.
+    *precision*: "double",
     or "single" for the equations' matrices and their solves (the fields
     stay double): half the memory each solve streams through. *device*:
     "cpu", or "gpu" for every iteration on an NVIDIA card
@@ -705,7 +734,8 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
                                   alpha_p=alpha_p, alpha_t=alpha_t, blend=blend, u_ref=u_ref,
                                   dt_ref=dt_ref, init=init, inner_rtol=inner_rtol,
                                   p_rtol=p_rtol, precision=precision, on_iter=on_iter,
-                                  should_stop=should_stop, turbulence=turbulence, lvel=lvel)
+                                  should_stop=should_stop, turbulence=turbulence, lvel=lvel,
+                                  variable_properties=variable_properties)
 
     def solve_asym(A, b, x, mg_too: bool, maxiter: int):
         # BiCGStab, Jacobi (momentum) or multigrid (energy) preconditioned
@@ -773,6 +803,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     use_lvel = turbulence == "lvel"
     mut = None
     mue = np.full(cs.shape, fl.mu)
+    mu_fixed = mue.copy()
     keff = cs.k
     wall_l = wall_d = None
     if use_lvel:
@@ -801,8 +832,18 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2], D=wall_d,
                                           opts=opts)
             mut = mut + 0.5 * (new_mut - mut)
-            mue = fl.mu + mut
-            keff = np.where(cs.solid, cs.k, cs.k + fl.cp * mut / opts.pr_t)
+        t_buoy = T
+        if variable_properties:
+            t_buoy, mu_t_, k_t_ = air_properties(T, fl)
+            mu_base = np.where(cs.solid, fl.mu, mu_t_)
+            k_base = np.where(cs.solid, cs.k, k_t_)
+        else:
+            mu_base, k_base = mu_fixed, cs.k
+        if mut is not None and opts is not None:
+            mue = mu_base + mut
+            keff = np.where(cs.solid, cs.k, k_base + fl.cp * mut / opts.pr_t)
+        elif variable_properties:
+            mue, keff = mu_base, k_base
         ds = []
         dvel = 0.0
         new_vel = []
@@ -814,7 +855,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             pv = _permuted(others[0], perm)
             pw = _permuted(others[1], perm)
             pp = _permuted(p, perm)
-            pT = _permuted(T, perm)
+            pT = _permuted(t_buoy, perm)
             pmue = _permuted(mue, perm)
             shape = pu.shape
             A = np.empty((7, *shape), dtype=mt)
@@ -877,4 +918,4 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             break
     return Result3D(case, vel[0], vel[1], vel[2], p, T, it, converged,
                     time.perf_counter() - t0, history, stage, mut,
-                    keff if use_lvel else None)
+                    keff if use_lvel or variable_properties else None)

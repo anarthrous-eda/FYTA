@@ -501,6 +501,10 @@ class PartBody:
     #: leading edge (mm, its upstream and downstream ends); None: not known
     #: (its own lengths are used).
     flow_s_mm: tuple[float, float] | None = None
+    #: Solved air (fyta.cfd.coupling): what the body sees by radiation
+    #: (deg C, through the air grid from its top); None: its face's
+    #: surroundings.
+    solved_t_sur: float | None = None
 
 
 @dataclass
@@ -2440,7 +2444,7 @@ class ThermalModel:
         extra = np.zeros(n)
         a_full = k_mat
         g_face: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        body_g: dict[int, tuple[float, float, float]] = {}
+        body_g: dict[int, tuple[float, float, float, float]] = {}
         sink_state: dict[int, tuple[float, float, float, float, str]] = {}
 
         def air_at_node(layer: int, node: int, obj=None) -> float:
@@ -2565,19 +2569,23 @@ class ThermalModel:
             for b, u in bodies:
                 ar = air_at_node(b.layer, b.air_node, b)
                 fn = face_of.get(b.layer, "top")
-                g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c + ar,
-                                               sur_of[fn])
+                # what it radiates to: what solved air's casting saw from it,
+                # else its face's surroundings
+                sur_b = (float(b.solved_t_sur) if b.solved_t_sur is not None
+                         else sur_of[fn])
+                sur_rise_b = sur_b - ambient_c if b.solved_t_sur is not None else rise_of[fn]
+                g_conv, g_rad = self._body_air(b, ambient_c + rise[u], ambient_c + ar, sur_b)
                 if b.solved_g is not None:
                     # Solved air: its conductance and its own local air.
                     g_conv = float(b.solved_g)
                     if b.solved_air_rise is not None:
                         ar = float(b.solved_air_rise)
-                body_g[u] = (g_conv, g_rad, ar)
+                body_g[u] = (g_conv, g_rad, ar, sur_rise_b)
                 diag[u] += g_rad
-                extra[u] += g_rad * rise_of[fn]
+                extra[u] += g_rad * sur_rise_b
                 if NEWTON_RADIATION:
                     newt_body[u] = float(g_rad * (_rad_tangent_ratio(ambient_c + rise[u],
-                                                                     sur_of[fn]) - 1.0))
+                                                                     sur_b) - 1.0))
                     newton[u] += newt_body[u]
                 if fn in streamed and b.air_node >= 0 and b.solved_g is None:
                     on_air.extend(_on_air(fn, b, u, g_conv))
@@ -2786,7 +2794,8 @@ class ThermalModel:
             for name, face, _l, _a in faces:
                 if face.stream is None:
                     air[name] = np.full(nn, edge_air)
-            body_g = {u: (g1, g2, edge_air) for u, (g1, g2, _ar) in body_g.items()}
+            body_g = {u: (g1, g2, edge_air, edge_rise)
+                      for u, (g1, g2, _ar, _sr) in body_g.items()}
             sink_state = {u: (g1, g2, edge_air, x, how)
                           for u, (g1, g2, _ar, x, how) in sink_state.items()}
         # Heat routes, with the coefficients the last solve used (consistent
@@ -2819,9 +2828,10 @@ class ThermalModel:
         gap_flow = gap @ rise if gap is not None else None
         for b, u in bodies:
             tb = ambient_c + float(rise[u])
-            g_conv, g_rad, ar = body_g.get(u, (0.0, 0.0, 0.0))
+            g_conv, g_rad, ar, sur_rise_b = body_g.get(
+                u, (0.0, 0.0, 0.0, rise_of[face_of.get(b.layer, "top")]))
             case_conv += g_conv * (rise[u] - ar)
-            case_rad += (g_rad * (rise[u] - rise_of[face_of.get(b.layer, "top")])
+            case_rad += (g_rad * (rise[u] - sur_rise_b)
                          + newt_body.get(u, 0.0) * moved[u])
             bodies_c[b.designator] = tb
             # Heat into the body across the gap: minus the body row's flow.

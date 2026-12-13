@@ -55,6 +55,13 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
                          (('QFN_10W.pretty',), '*.kicad_mod'), (('3dmodels',), '*.step'))
     for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'KiCad_QFN_10W', *sub,
                                     pattern))
+] + [
+    # The validation boards (tools/make_validation_examples.py): their projects
+    # ship too, as they hold the measured conditions and the parts' setup.
+    (p, os.path.join('ExampleDesigns', os.path.basename(os.path.dirname(p))))
+    for d in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'Validation_*'))
+    for pattern in ('*.kicad_pcb', '*.kicad_pro', '*.fyta', 'README.md')
+    for p in glob.glob(os.path.join(d, pattern))
 ]
 
 # pypardiso calls Intel MKL's PARDISO through ctypes (mkl_rt), which static

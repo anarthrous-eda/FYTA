@@ -145,6 +145,9 @@ class ThermalSettings:
     air_max_mm: float = 8.0
     #: Solved air's turbulence: "laminar" or "lvel" (fyta.cfd.turbulence).
     air_turbulence: str = "laminar"
+    #: Solved air: the air's viscosity, conductivity and buoyancy at its own
+    #: temperature (fyta.cfd.fv3d.air_properties), not fixed at the ambient.
+    air_variable_properties: bool = True
     #: Solved air: the most air iterations a run takes (they share out
     #: between the exchanges with the board model).
     air_max_iterations: int = 3000
@@ -608,7 +611,10 @@ class ThermalSettings:
                           "tools cap it; a channel's heat transfer about 16 % high, air over "
                           "parts about 25 % high), " if self.air_turbulence == "lvel"
                           else "laminar, ")
-                       + "constant properties (Boussinesq), exchanged with the board model "
+                       + ("the air's viscosity, conductivity and lift at its own temperature "
+                          if self.air_variable_properties
+                          else "constant properties (Boussinesq), ")
+                       + "exchanged with the board model "
                        "until no surface moves by more than 0.05 K. It carries the board "
                        "faces', the part bodies' and the heatsinks' convection (a generated or "
                        "STEP heatsink conducts through its base and fins, joined to its part "

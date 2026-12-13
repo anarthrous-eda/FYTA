@@ -47,7 +47,15 @@ import numpy as np
 from fyta.cfd import fv3d, mesh
 from fyta.cfd.fv2d import Fluid
 from fyta.cfd.geometry import board_solids
-from fyta.cfd.region import WALL, AirRegion, envelope_of, gravity, region_for
+from fyta.cfd.region import (
+    INSULATED,
+    NEXT_BOARD,
+    WALL,
+    AirRegion,
+    envelope_of,
+    gravity,
+    region_for,
+)
 
 log = logging.getLogger(__name__)
 
@@ -355,6 +363,14 @@ class _Patches:
     up: np.ndarray           # (n,) bool: the air is on the solid's high side
     area: np.ndarray
     k: np.ndarray
+    #: K with the air's conductivity at the reference temperature (the air
+    #: solve's when its properties are fixed; :attr:`k` is scaled from it
+    #: when they follow the temperature).
+    k_fixed: np.ndarray = field(default_factory=lambda: np.zeros(0))
+
+    def __post_init__(self) -> None:
+        if len(self.k_fixed) != len(self.k):
+            self.k_fixed = self.k.copy()
 
 
 def _patches(case: fv3d.Case3D) -> _Patches:
@@ -487,6 +503,11 @@ def build_air_case(grid: mesh.Grid3D, region: AirRegion, settings, *, ambient_c:
             sides.append(fv3d.Side3D.uniform(sh, fv3d.WALL,
                                              t=ambient_c if wall_c is None else wall_c,
                                              t_fixed=True))
+        elif kind in (INSULATED, NEXT_BOARD):
+            # No heat through it (a next board's face over the board is
+            # held at the board's back-face temperatures each exchange, by
+            # solve_coupled).
+            sides.append(fv3d.Side3D.uniform(sh, fv3d.WALL, t=ambient_c, t_fixed=False))
         else:
             # OPENING (and a second side marked air in: open).
             sides.append(fv3d.Side3D.uniform(sh, fv3d.OPENING, t=ambient_c))
@@ -545,8 +566,11 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     lo, hi = region.bounds(env)
     t = env.thickness
     solids = board_solids(outline, t, bodies, sinks)
-    walls = tuple(region.face(s) == WALL for s in
+    walls = tuple(region.face(s) in (WALL, INSULATED, NEXT_BOARD) for s in
                   ("left", "right", "front", "back", "above", "below"))
+    # A stack of boards (the face above is the next board): one grid, its
+    # face over the board held at the board's own back face each exchange.
+    stack = region.face("above") == NEXT_BOARD
     fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
     coarse = max_mm if max_mm is not None else float(getattr(settings, "air_max_mm", 8.0))
     # Nested grids save cells; on a graphics card cells are cheap and the
@@ -555,7 +579,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     # against 123 s nested).
     device = air_device(settings)
     nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
-              if bool(getattr(settings, "air_nest", True)) and device == "cpu" else None)
+              if bool(getattr(settings, "air_nest", True)) and device == "cpu" and not stack
+              else None)
     if nested is not None:
         grid = nested.inner
         o = nested.outer
@@ -629,11 +654,30 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     t_open = ambient_c if t_surround_c is None else float(t_surround_c)
     t_wall = ambient_c if wall_c is None else float(wall_c)
     side_c = [t_wall if region.face(sd) == WALL else t_open for sd in _FV_ORDER]
+    f_above, f_below = _FV_ORDER.index("above"), _FV_ORDER.index("below")
+    insulated_sides = [f for f, sd in enumerate(_FV_ORDER)
+                       if region.face(sd) == INSULATED or (region.face(sd) == NEXT_BOARD
+                                                           and sd != "above")]
     rad_starts = {}
     for name, sel, up in (("top", top_p, True), ("bottom", bot_p, False)):
         sc = patches.solid[sel]
         z = (grid.zf[sc[:, 2] + 1] + 1e-6) if up else (grid.zf[sc[:, 2]] - 1e-6)
         rad_starts[name] = (sc, np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z]), up)
+    # Each part body's look-out for radiation: the middle of its top (or of
+    # its underside, for a body under the board), what it sees through the
+    # grid from there standing for what the whole body sees.
+    body_starts: list[tuple[str, np.ndarray, bool]] = []
+    for k, des in body_of.items():
+        cells = np.argwhere(owner == k)
+        if not len(cells):
+            continue
+        cx = float(np.mean(xc[cells[:, 0]]))
+        cy = float(np.mean(yc[cells[:, 1]]))
+        z_top = float(grid.zf[cells[:, 2].max() + 1])
+        z_bot = float(grid.zf[cells[:, 2].min()])
+        up = z_top > 0.0
+        body_starts.append((des, np.array([cx, cy, (z_top + 1e-6) if up else (z_bot - 1e-6)]),
+                            up))
     flow = flow_key(region, settings)
     air_res = start_from(start, case, flow, ambient_c)
     air_out = (start_from(start, nest.outer, flow, ambient_c, outer=True)
@@ -661,13 +705,21 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     alpha_u = 0.7
     turbulence = str(getattr(settings, "air_turbulence", "laminar"))
     precision = str(getattr(settings, "air_precision", "double"))
+    varprop = bool(getattr(settings, "air_variable_properties", True))
     def give_back(air_res) -> None:
         """Steps 3 and 4: what the air solve says to the board model."""
-        # 3. Each patch's conductance and air temperature.
+        # 3. Each patch's conductance and air temperature (the conductance
+        # with the air's conductivity at that temperature, as the air solve
+        # had it, when its properties follow the temperature).
         t_air = air_res.T[tuple(patches.air.T)]
+        if varprop:
+            k_ratio = fv3d.air_properties(t_air, case.fluid)[2] / case.fluid.k
+            patches.k = patches.k_fixed * k_ratio
         # 4. To the board model: per column, then per node.
         nn = model.mesh.n_nodes
         for face, sel in ((model.top, top_p), (model.bottom, bot_p)):
+            if stack and face is model.bottom:
+                continue                  # (the next board's face gives it, below)
             kk = np.zeros(grid.shape[:2])
             ka = np.zeros(grid.shape[:2])
             aa = np.zeros(grid.shape[:2])
@@ -680,6 +732,22 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             face.solved_h = blend(face.solved_h, h_col[ci, cj])
             face.solved_air_rise = blend(face.solved_air_rise, a_col[ci, cj] - ambient_c)
             assert len(face.solved_h) == nn
+        if stack:
+            # The next board's face over this one gives the air what this
+            # board's back face gives the channel behind it: that heat is
+            # this board's back face's (its conductance to the air beside
+            # the next board, and that air's temperature, column by column).
+            kz = grid.shape[2] - 1
+            dz_m = float(grid.zf[-1] - grid.zf[-2]) * 1e-3
+            t_img_air = air_res.T[:, :, kz]
+            k_img = (fv3d.air_properties(t_img_air, case.fluid)[2] if varprop
+                     else np.full(t_img_air.shape, float(case.fluid.k)))
+            h_img = k_img[ci, cj] / (0.5 * dz_m)
+            model.bottom.solved_h = blend(model.bottom.solved_h,
+                                          np.where(img_fp[ci, cj], h_img, 0.0))
+
+            model.bottom.solved_air_rise = blend(model.bottom.solved_air_rise,
+                                                 t_img_air[ci, cj] - ambient_c)
         if rad:
             from fyta.cfd import radiation
             # what each solid cell is at: held, or (a conducting sink) solved
@@ -695,6 +763,16 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 per_node = col[ci, cj]
                 fallback = t_open if face.t_surround_c is None else float(face.t_surround_c)
                 face.solved_t_sur = np.where(np.isfinite(per_node), per_node, fallback)
+            for up in (True, False):
+                group = [(des, pt) for des, pt, u in body_starts if u == up]
+                if not group:
+                    continue
+                seen_b = radiation.surroundings(grid, t_cells, np.array([pt for _d, pt in group]),
+                                                up, side_c, region=(lo, hi))
+                for (des, _pt), tsur in zip(group, seen_b, strict=True):
+                    b = fem_bodies.get(des)
+                    if b is not None and np.isfinite(tsur):
+                        b.solved_t_sur = float(tsur)
         so = owner[tuple(patches.solid.T)]
         for k, des in body_of.items():
             b = fem_bodies.get(des)
@@ -748,6 +826,15 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     # nodes and the cells are the same every exchange).
     px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
     top_weights = NodeWeights(xy, px[on_top], py[on_top])
+    # A stack: the next board's face over this one, column by column (the
+    # board's own footprint; beyond it, no board: insulated).
+    img_fp = np.zeros(grid.shape[:2], bool)
+    img_cols = np.zeros((0, 2), np.int64)
+    img_weights = None
+    if stack:
+        img_fp = (owner == board_k).any(axis=2) if board_k >= 0 else img_fp
+        img_cols = np.argwhere(img_fp)
+        img_weights = NodeWeights(xy, xc[img_cols[:, 0]], yc[img_cols[:, 1]])
     bottom_weights = NodeWeights(xy, px[~on_top], py[~on_top])
     for exchanges in range(1, max_exchanges + 1):
         # 2. The solids held at the board model's temperatures.
@@ -781,16 +868,32 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             tfix[owner == k] = sr.t_c if sr is not None else ambient_c
         case.tfix = tfix
         case.q = q
+        t_top_mean = float(np.mean(result.t_nodes[0]))
+        t_bot_mean = float(np.mean(result.t_nodes[n_layers - 1]))
+        for f in insulated_sides:
+            side_c[f] = 0.5 * (t_top_mean + t_bot_mean)   # (its radiation: as the board)
+        if stack and img_weights is not None:
+            side = case.sides[f_above]
+            side.t[img_cols[:, 0], img_cols[:, 1]] = img_weights(result.t_nodes[n_layers - 1])
+            side.t_fixed[img_cols[:, 0], img_cols[:, 1]] = True
+            # radiation: the top face sees the next board's back face, the
+            # back face the board behind's parts side
+            side_c[f_above] = t_bot_mean
+            side_c[f_below] = t_top_mean
+            if rad:
+                # the back face sees the board behind's parts side: this
+                # board's top face, node by node
+                model.bottom.solved_t_sur = np.asarray(result.t_nodes[0], float).copy()
         stop = (lambda: (check(), False)[1]) if check else None
 
         def run_air(init_in, init_out, alpha, stop=stop):
             if nest is None:
                 return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in, alpha_u=alpha,
                                   should_stop=stop, turbulence=turbulence, precision=precision,
-                                  device=device), None
+                                  device=device, variable_properties=varprop), None
             return nest.solve(every, init_in, init_out, tol=1e-5, alpha_u=alpha,
                               turbulence=turbulence, should_stop=stop, precision=precision,
-                              device=device)
+                              device=device, variable_properties=varprop)
 
         def bad(r_in, r_out) -> bool:
             return not (np.isfinite(r_in.T).all()

@@ -82,8 +82,9 @@ def main(steps: list[str]) -> None:
     allp = set(c.DESIGN)
     for step in steps:
         if step.startswith("all-"):
-            model = "correlations" if step == "all-corr" else "solved"
-            fine = 1.0 if step.endswith("-1mm") else 0.5 if step.endswith("0.5mm") else 2.0
+            model = "correlations" if step.startswith("all-corr") else "solved"
+            base = step.removesuffix("-v2")
+            fine = 1.0 if base.endswith("-1mm") else 0.5 if base.endswith("0.5mm") else 2.0
             r = run_board(jb, model, allp, c.AMBIENT_ALL, fine)
             r.update(summarise(step, r["tj"], c.MEASURED_ALL, c.AMBIENT_ALL))
             res[step] = r

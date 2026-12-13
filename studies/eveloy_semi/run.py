@@ -39,6 +39,9 @@ JB_CAL = 13.23
 for v in (0.0, 1.0, 2.0, 4.0):
     RUNS[f"corr-{v:g}-jbcal"] = (v, "correlations", JB_CAL, 2.0, "laminar", None)
     RUNS[f"solved-{v:g}-0.5mm-jbcal"] = (v, "solved", JB_CAL, 0.5, "laminar", None)
+    # the same after the air's properties follow its temperature and a body
+    # radiates to what it sees (FYTA's solved air since then)
+    RUNS[f"solved-{v:g}-0.5mm-jbcal-v2"] = (v, "solved", JB_CAL, 0.5, "laminar", None)
 
 
 def run(name: str) -> dict:
