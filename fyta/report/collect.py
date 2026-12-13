@@ -25,9 +25,8 @@ _ACCURACY = [
     "in a thin plate) the discretisation error is under 0.2 %; it agrees with FYPA's grid "
     "solver to 0.04 % on a shared case. Spreading through a thick laminate is "
     "represented by one sheet per copper layer (5 % on an exact case with one sheet, "
-    "under 1 % from four). Its real accuracy is set by its inputs - the convection "
-    "correlations (empirical fits for isolated plates) and the laminate's conductivity "
-    "- which are not quantified here.",
+    "under 1 % from four). Its real accuracy is set by its inputs - the air model "
+    "(below) and the laminate's conductivity.",
     "On a JEDEC JESD51-7 test board in still air, FYTA's θJA came within 0 to -19 % of "
     "the data sheets for leaded packages and -4 to +25 % for exposed-pad packages with "
     "vias; for DPAK / D2PAK it depends on the board under the tab (docs/validation.md).",
@@ -38,6 +37,47 @@ _ACCURACY = [
     "Parts without θJC and θJB are reported at the board temperature under them; their "
     "junction is hotter by an amount FYTA does not know.",
 ]
+
+
+#: What the run's air model is good for (docs/validation-report.md), after
+#: the board model's paragraph.
+_AIR_ACCURACY = {
+    "correlations": (
+        "Air model: correlations - textbook fits for isolated plates and parts at each "
+        "face's mean temperature. Against measured boards (docs/validation-report.md): one "
+        "PQFP on a test board within -0.9 to +6.2 K in still air and at 1 - 4 m/s; fifteen "
+        "powered parts on one board 5.7 K out on average (worst +13.3 K): the correlations "
+        "miss the pattern across a crowded board, which solved air follows."),
+    "solved": (
+        "Air model: solved air (CFD) - the air round the board solved on a grid and "
+        "exchanged with the board model. The air solver meets its benchmarks (heated cavity, "
+        "heated cube, flat and vertical plates, laminar channel) within 0.7 %; against "
+        "measurements (docs/validation-report.md): a heated cube in a channel -3 % "
+        "(laminar), one PQFP on a test board -3.9 to -6.5 K (6 - 15 % of the rise), fifteen "
+        "powered parts on one board 2.6 - 4.5 K out on average (worst +7.8 K), a vented "
+        "eight-board module -3 to -18 % of the rise. In moving air the answer depends on "
+        "the grid's smallest cells (the Checklist says when they are too coarse)."),
+}
+_LVEL_ACCURACY = (
+    "LVEL turbulence reads heat transfer about 24 % high over parts on a measured cube; it "
+    "suits long ducts and channels, laminar suits air over parts and boards.")
+_FELL_BACK_ACCURACY = (
+    "Solved air was set, but with the 3D model around the board the run solved the air "
+    "with the correlations.")
+
+
+def _accuracy(a: an.Analysis) -> list[str]:
+    """The accuracy section: the board model, the run's air model, then the
+    package and part paragraphs."""
+    out = [_ACCURACY[0], _AIR_ACCURACY[a.air_model]]
+    if a.air_model == "solved" and a.settings.air_turbulence == "lvel":
+        out.append(_LVEL_ACCURACY)
+    if a.air_fell_back:
+        out.append(_FELL_BACK_ACCURACY)
+    out.extend(_ACCURACY[1:])
+    if a.sink_rows:
+        out.append(_SINK_ACCURACY)
+    return out
 
 
 _SINK_ACCURACY = (
@@ -156,7 +196,16 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                  else f", bottom {du.fmt_g(ts.air_speed_bottom_m_s, du.SPEED)}")
               + f", from {ts.flow_angle_deg:g}° (+x = 0°)"
               + (", local coefficient" if ts.local_h else ""))
+    if a.air_model == "solved":
+        air_model = (f"{a.air_model_label}: cells {du.fmt_g(ts.air_fine_mm, du.LENGTH)} at the "
+                     f"solids to {du.fmt_g(ts.air_max_mm, du.LENGTH_BIG)}, "
+                     + ("LVEL turbulence" if ts.air_turbulence == "lvel" else "laminar"))
+    else:
+        air_model = a.air_model_label + (" (solved air was set; the 3D model around the "
+                                         "board is solved with the correlations)"
+                                         if a.air_fell_back else "")
     conditions = [
+        ("Air model", air_model),
         ("Ambient", du.fmt_g(ts.ambient_c, du.TEMP)),
         ("Orientation", ts.orientation),
         ("Convection", {"natural": "natural (still air)", "forced": forced,
@@ -266,7 +315,7 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                 "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s},
         conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
         findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
-        accuracy=list(_ACCURACY) + ([_SINK_ACCURACY] if a.sink_rows else []), figures=figures,
+        accuracy=_accuracy(a), figures=figures,
         scenarios=[sr.to_dict() for sr in scenario_results or ()],
         heatsinks=[s.to_dict() for s in a.sink_rows],
         units=(du.current().distance, du.current().temperature),

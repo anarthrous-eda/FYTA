@@ -77,13 +77,49 @@ def test_rows_and_defaults(window):
     # no Components row, no silkscreen.
     assert "Pads" in labels and "Designators" in labels and "Vias" in labels
     assert "Board outline" in labels and "Components" not in labels
+    assert "Copper outline" in labels
     assert "Overlay" not in labels
     st = window.view.feature_styles
     assert st[("vias", "through")].vis == ON
     assert st[("board_outline", "")].vis == ON
+    # The copper outline: shown, near-black, lines only (no wire / solid).
+    assert st[("copper_outline", "")].vis == ON
+    assert st[("copper_outline", "")].rgb == (0.08, 0.08, 0.08)
+    # A project saved before the row opens with it shown.
+    from fyta.viewer.features_panel import FeaturesPanel
+    q = FeaturesPanel()
+    q.set_board(window.features, has_outline=True, has_copper=True)
+    q.set_state({"rows": {"pads": {"both": {"vis": None}}}})
+    assert q.styles()[("copper_outline", "")].vis == ON
+    q.set_board(window.features, has_outline=True)          # no copper: no row
+    assert q.styles()[("copper_outline", "")].vis is None
+    q.deleteLater()
     assert st[("pads", TOP)].vis is None
     # The vias are no longer in the key.
     assert "vias" not in [r.key for r in window.view.legend_rows()]
+
+
+def test_copper_outline_before_a_run(window):
+    """Before a run (the Copper view) the row draws the copper's edges over
+    its fill too, and its eye hides them."""
+    import numpy as np
+
+    w, v = window, window.view
+    assert w.analysis is None
+    gl = v.viewer
+    drawn = []
+    gl.set_outlines = lambda pos, col, relief=None: drawn.append(col)
+    near_black = np.array([0.08, 0.08, 0.08, 1.0], np.float32)
+    p = w.features_panel
+    try:
+        v._draw_outlines(0.0)
+        assert np.isclose(drawn[-1], near_black).all(axis=1).sum() > 0
+        _eye(p, "Copper outline").setVisibleState(False)
+        v._draw_outlines(0.0)
+        assert not np.isclose(drawn[-1], near_black).all(axis=1).any()
+    finally:
+        del gl.set_outlines
+        _eye(p, "Copper outline").setVisibleState(True)
 
 
 def test_pads_and_designators_draw_and_follow_the_layers(window):

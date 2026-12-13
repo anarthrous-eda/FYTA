@@ -164,7 +164,23 @@ class _GroupCaption(QWidget):
             tone_end = self._tone_end
         if (text, tone, tone_end) != (self._text, self._tone, self._tone_end):
             self._text, self._tone, self._tone_end = text, tone, tone_end
+            self._sync_tooltip()
             self.update()
+
+    def _shown_text(self) -> str:
+        """The caption as drawn: cut short with "…" when the bracket is
+        narrower than the text."""
+        fm = QFontMetrics(self.font())
+        return fm.elidedText(self._text, Qt.ElideRight, max(0, self.width() - 16))
+
+    def _sync_tooltip(self) -> None:
+        """FYTA: a caption cut short (``RESULTS (CORRELATIONS) - OU…``)
+        gives the whole of it on hover; one shown in full has no tooltip."""
+        self.setToolTip(self._text if self._shown_text() != self._text else "")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt name
+        super().resizeEvent(event)
+        self._sync_tooltip()
 
     def text(self) -> str:
         return self._text
@@ -187,7 +203,7 @@ class _GroupCaption(QWidget):
             p.setPen(QPen(QColor(_tone_color(self._tone)), 1))
         y = h // 2
         fm = QFontMetrics(self.font())
-        text = fm.elidedText(self._text, Qt.ElideRight, max(0, w - 16))
+        text = self._shown_text()
         tw = fm.horizontalAdvance(text) + 10
         x0 = (w - tw) // 2
         # Bracket: a line each side of the text, with a tick down at each

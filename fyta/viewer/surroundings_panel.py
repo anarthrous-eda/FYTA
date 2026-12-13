@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -57,9 +57,12 @@ ROWS: tuple[tuple[str, str, bool], ...] = ((AIR_REGION, "Air region", True),
                                            (AIR_VELOCITY, "Air velocity", False))
 DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
     AIR_REGION: (0.55, 0.80, 1.00),
-    GRAVITY: (0.92, 0.92, 0.92),
+    GRAVITY: (0.60, 0.92, 0.60),               # light green
     AIR_SLICE: (1.0, 1.0, 1.0),
     AIR_VELOCITY: (1.0, 1.0, 1.0)}
+#: The gravity arrow's earlier default (white): a project saved with it gets
+#: the new default, as one that never chose a colour.
+_OLD_GRAVITY_RGB = (0.92, 0.92, 0.92)
 DEFAULT_SHOWN = {AIR_REGION: True, GRAVITY: True, AIR_SLICE: False, AIR_VELOCITY: False}
 #: The air slice's height over the board's top face by default (mm).
 DEFAULT_SLICE_MM = 5.0
@@ -69,8 +72,6 @@ ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright, along x"),
                      ("along_y", "Upright, along y"), ("volume", "3D"))
 #: The arrows' spacing along x, y and z by default (mm).
 DEFAULT_ARROW_SPACING = (5.0, 5.0, 5.0)
-#: The arrows' look in 3D: flat lines, or a shaft and a solid cone for a head.
-ARROW_STYLES = (("flat", "Flat"), ("3d", "3D"))
 
 
 @dataclass(frozen=True)
@@ -88,8 +89,6 @@ class SurroundStyle:
     offset_mm: float = 0.0
     #: The velocity arrows' spacing along x, y and z (mm).
     spacing_mm: tuple[float, float, float] = DEFAULT_ARROW_SPACING
-    #: The arrows' look (:data:`ARROW_STYLES`).
-    arrow_style: str = "flat"
 
 
 def default_styles() -> dict[str, SurroundStyle]:
@@ -121,7 +120,7 @@ class SurroundingsPanel(QWidget):
         self.st = {k: {"shown": DEFAULT_SHOWN[k], "rgb": list(DEFAULT_COLOURS[k]),
                        "alpha_step": 0, "solid": True, "height_mm": DEFAULT_SLICE_MM,
                        "plane": "level", "offset_mm": 0.0,
-                       "spacing_mm": list(DEFAULT_ARROW_SPACING), "arrow_style": "flat"}
+                       "spacing_mm": list(DEFAULT_ARROW_SPACING)}
                    for k, _l, _s in ROWS}
         self.rebuild()
 
@@ -153,8 +152,6 @@ class SurroundingsPanel(QWidget):
                     pass
             if entry.get("plane") in dict(ARROW_PLANE_NAMES):
                 cur["plane"] = entry["plane"]
-            if entry.get("arrow_style") in dict(ARROW_STYLES):
-                cur["arrow_style"] = entry["arrow_style"]
             try:
                 sp = [float(v) for v in entry.get("spacing_mm", cur["spacing_mm"])]
                 if len(sp) == 3 and all(0.1 <= v <= 1e4 for v in sp):
@@ -164,7 +161,11 @@ class SurroundingsPanel(QWidget):
             try:
                 rgb = entry.get("rgb")
                 if rgb is not None:
-                    cur["rgb"] = [float(rgb[0]), float(rgb[1]), float(rgb[2])]
+                    got = [float(rgb[0]), float(rgb[1]), float(rgb[2])]
+                    if key == GRAVITY and all(abs(a - b) < 1e-6
+                                              for a, b in zip(got, _OLD_GRAVITY_RGB, strict=True)):
+                        got = list(DEFAULT_COLOURS[GRAVITY])
+                    cur["rgb"] = got
             except (TypeError, ValueError, IndexError):
                 pass
         self.rebuild()
@@ -174,7 +175,21 @@ class SurroundingsPanel(QWidget):
     def rebuild(self) -> None:
         self.list.clear()
         for key, label, fill in ROWS:
-            _row_item(self.list, self._row(key, label, fill))
+            row = self._row(key, label, fill)
+            _row_item(self.list, row)
+            # A row that changes size (a box shown or hidden, a box following
+            # its text) gets its room in the list again.
+            row.installEventFilter(self)
+        self._fit_rows()
+
+    def eventFilter(self, obj: QObject, e: QEvent) -> bool:  # noqa: N802 - Qt override
+        if e.type() == QEvent.Type.LayoutRequest:
+            self._fit_rows()
+        return super().eventFilter(obj, e)
+
+    def _fit_rows(self) -> None:
+        """Each row's room in the list as its contents now need: the list
+        scrolls sideways only for a row that is wider than it."""
         total = 0
         for i in range(self.list.count()):
             item = self.list.item(i)
@@ -278,22 +293,30 @@ class SurroundingsPanel(QWidget):
         h.addWidget(pick)
         h.addWidget(at)
 
-    def _spacing_controls(self, sub: dict) -> QHBoxLayout:
-        """The arrows' spacing along x, y and z: the boxes of the axes the
-        plane spans show."""
+    def _spacing_controls(self, sub: dict) -> QVBoxLayout:
+        """The arrows' spacing along x, y and z, under a small "Spacing"
+        heading: the boxes of the axes the plane spans show."""
         from fyta import display_units as du
-        from fyta.viewer.unit_widgets import UnitSpinBox
-        row = QHBoxLayout()
-        row.setContentsMargins(30, 0, 6, 2)
-        row.setSpacing(4)
+        from fyta.viewer.unit_widgets import CompactUnitSpinBox, UnitSpinBox
+        col = QVBoxLayout()
+        col.setContentsMargins(12, 0, 2, 2)
+        col.setSpacing(1)
         lab = QLabel("Spacing")
+        f = lab.font()
+        if f.pointSizeF() > 0:
+            f.setPointSizeF(f.pointSizeF() - 1)
+            lab.setFont(f)
         themed_style(lab, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
-        row.addWidget(lab)
+        col.addWidget(lab)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        col.addLayout(row)
         self.spacing_boxes: list[tuple[QLabel, UnitSpinBox]] = []
         for a, name in enumerate("XYZ"):
             tag = QLabel(name)
             themed_style(tag, lambda t: f"QLabel {{ color: {t['fg']}; }}")
-            box = UnitSpinBox(du.LENGTH, 0.5, 1000.0, 1.0, 1)
+            box = CompactUnitSpinBox(du.LENGTH, 0.5, 1000.0, 1.0, 1)
             box.setKeyboardTracking(False)
             box.setValue(float(sub.get("spacing_mm", DEFAULT_ARROW_SPACING)[a]))
             box.setToolTip(f"The arrows' spacing along {name.lower()} (a very fine spacing "
@@ -307,23 +330,16 @@ class SurroundingsPanel(QWidget):
                 self._set(AIR_VELOCITY, "spacing_mm", sp)
 
             box.valueChanged.connect(on_value)
-            row.addWidget(tag)
-            row.addWidget(box)
+            pair = QHBoxLayout()                # the axis's letter close to its box
+            pair.setContentsMargins(0, 0, 0, 0)
+            pair.setSpacing(2)
+            pair.addWidget(tag)
+            pair.addWidget(box)
+            row.addLayout(pair)
             self.spacing_boxes.append((tag, box))
         row.addStretch(1)
-        style = QComboBox()
-        for data, label in ARROW_STYLES:
-            style.addItem(label, data)
-        style.setCurrentIndex(max(style.findData(sub.get("arrow_style", "flat")), 0))
-        style.setToolTip("Flat: each arrow drawn as lines. 3D: a shaft and a solid cone for "
-                         "its head, easier to read from any angle (3D view; the plan view "
-                         "draws them flat)")
-        style.currentIndexChanged.connect(
-            lambda _i: self._set(AIR_VELOCITY, "arrow_style", str(style.currentData())))
-        self.arrow_style = style
-        row.addWidget(style)
         self._show_spacing(sub)
-        return row
+        return col
 
     def _show_spacing(self, sub: dict) -> None:
         from fyta.viewer.air_region_view import arrow_axes
@@ -349,6 +365,5 @@ class SurroundingsPanel(QWidget):
                                  float(v.get("height_mm", DEFAULT_SLICE_MM)),
                                  str(v.get("plane", "level")),
                                  float(v.get("offset_mm", 0.0)),
-                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)),
-                                 str(v.get("arrow_style", "flat")))
+                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)))
                 for k, v in self.st.items()}

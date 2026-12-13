@@ -168,6 +168,23 @@ class Analysis:
     air: Any = None
 
     @property
+    def air_model(self) -> str:
+        """The air model this run used (:data:`fyta.settings.AIR_MODELS`):
+        "solved" only when the air was solved. Solved air set with a 3D model
+        around the board runs on the correlations (:attr:`air_fell_back`)."""
+        return "solved" if self.air is not None else "correlations"
+
+    @property
+    def air_fell_back(self) -> bool:
+        """Solved air was set but this run used the correlations."""
+        return self.settings.air_model == "solved" and self.air is None
+
+    @property
+    def air_model_label(self) -> str:
+        from fyta.settings import AIR_MODEL_LABELS
+        return AIR_MODEL_LABELS[self.air_model]
+
+    @property
     def room_c(self) -> float:
         """The room's air: margins are judged against it (the box's air is
         the board's ambient when there is a box)."""
@@ -224,6 +241,7 @@ class Analysis:
                            "t_wall_out_c": self.box.t_wall_out_c,
                            "walls_w": self.box.walls_w, "vents_w": self.box.vents_w,
                            "sun_w": self.box.sun_w}),
+            "air_model": self.air_model,
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
             "spread_power_w": dict(self.info.spread_w),

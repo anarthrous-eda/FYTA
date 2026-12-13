@@ -53,6 +53,16 @@ def test_gravity_arrow_points_down():
     assert np.allclose(tip[:2], start[:2])
     a = arv.gravity_arrow(LO, HI, (0.0, -1.0, 0.0))
     assert a[1][1] < a[0][1]
+    # a small share of the box's largest extent long (120 mm along x)
+    assert np.linalg.norm(a[1] - a[0]) == pytest.approx(arv.GRAVITY_ARROW_SHARE * 120.0)
+
+
+def test_distance_to_segments():
+    segs = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+    assert arv.distance_to_segments(segs, (5.0, 3.0)) == pytest.approx(3.0)
+    assert arv.distance_to_segments(segs, (13.0, 5.0)) == pytest.approx(3.0)
+    assert arv.distance_to_segments(segs, (-3.0, -4.0)) == pytest.approx(5.0)   # past an end
+    assert arv.distance_to_segments(np.zeros((0, 2)), (0.0, 0.0)) == float("inf")
 
 
 def test_drag_arithmetic():
@@ -117,17 +127,26 @@ def test_velocity_arrows_on_a_plane():
 def test_3d_arrows_have_a_cone_for_a_head():
     pts = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
     vec = np.array([[0.0, 0.0, 2.0], [1.0, 0.0, 0.0]])
-    shafts, tris, nrm = arv.arrow_cones(pts, vec, np.array([10.0, 4.0]))
-    n_side = arv.CONE_SIDES
-    assert shafts.shape == (4, 3) and tris.shape == (2 * 2 * n_side * 3, 3)
-    assert nrm.shape == (2 * 2 * n_side, 3)
+    tris, nrm = arv.arrow_cones(pts, vec, np.array([10.0, 4.0]))
+    n_side, per = arv.CONE_SIDES, arv.ARROW_TRIANGLES
+    assert tris.shape == (2 * per * 3, 3) and nrm.shape == (2 * per, 3)
     # the first arrow points up: its tip at z 10, its head's base at 6.5
-    first = tris[: 2 * n_side * 3]
-    assert first[:, 2].max() == pytest.approx(10.0)
-    assert shafts[1] == pytest.approx([0.0, 0.0, 10.0 * (1 - arv.CONE_LENGTH)])
-    r = np.hypot(first[:, 0], first[:, 1])
+    first = tris[: per * 3]
+    head = first[: 2 * n_side * 3]
+    assert first[:, 2].max() == pytest.approx(10.0) and first[:, 2].min() == pytest.approx(0.0)
+    r = np.hypot(head[:, 0], head[:, 1])
     assert r.max() == pytest.approx(arv.CONE_RADIUS * 10.0)
     # the side normals lean outward and up from the axis, the base's point down
     side_n = nrm[:n_side]
     assert np.all(side_n[:, 2] > 0)
     assert np.all(nrm[n_side:2 * n_side, 2] == pytest.approx(-1.0))
+    # the shaft: a cylinder from the tail to the head's base, its sides
+    # facing out, closed at its tail
+    tube = first[2 * n_side * 3:].reshape(-1, 3, 3)
+    walls = tube[: 2 * arv.SHAFT_SIDES]
+    assert np.hypot(walls[..., 0], walls[..., 1]) == pytest.approx(arv.SHAFT_RADIUS * 10.0)
+    assert walls[..., 2].max() == pytest.approx(10.0 * (1 - arv.CONE_LENGTH))
+    wall_n = nrm[2 * n_side: 2 * n_side + 2 * arv.SHAFT_SIDES]
+    mid = walls.mean(axis=1)
+    assert np.all(np.einsum("ij,ij->i", wall_n[:, :2], mid[:, :2]) > 0)
+    assert np.all(nrm[2 * n_side + 2 * arv.SHAFT_SIDES: per, 2] == pytest.approx(-1.0))

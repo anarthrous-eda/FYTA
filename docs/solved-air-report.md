@@ -76,7 +76,9 @@ the final code).
 3. **Editor mode** (E): click a wall of the air region (2D) to select it;
    its panel has the six clearances, X/Y/Z size, each face (wall, open, air
    in) and the snap step. Drag walls in 2D (snap to the grid; Alt drags
-   freely), or a face's square handle in 3D.
+   freely), or a face's square handle in 3D. Out of editor mode a click on
+   a wall (or a 3D edge) still selects it, its values shown read only with
+   an Edit button; the selection carries into and out of editor mode.
 4. **Board view**: with solved air, the Air temperature and Convection
    coefficient modes show the air beside each node and the coefficient to
    the room's air; a generated or STEP heatsink is coloured by its own
@@ -774,11 +776,12 @@ the order I would look at them in.
     the size (0.5 mm at 4 m/s for a 28 mm part). *Alternative: a laminar
     wall model, so a 2 mm grid gives a fine grid's answer.*
 
-43. **3D arrowheads (your request).** The Air velocity row's spacing line
-    ends with *Flat* (lines, as before) or *3D*: each arrow a shaft and a
-    solid, shaded cone for its head (8 sides, 35 % of the arrow long, 13 %
-    wide), drawn with the bodies so it reads from any angle; the plan view
-    draws them flat. Kept in the project file.
+43. **3D arrows (your request).** Settings > Appearance > *Air velocity
+    arrows*: *3D* (the default) or *Flat* (lines, as before). 3D: each arrow solid, a
+    cylinder for its shaft (6 sides, 4.5 % of the arrow in radius, closed
+    at its tail) and a shaded cone for its head (8 sides, 35 % of the arrow
+    long, 13 % wide), drawn with the bodies so it reads from any angle; the
+    plan view draws them flat. Kept for the app, not the project.
 
 44. **Two new air region faces (the vented module).** *Insulated wall*: no
     heat through it (an insulated cover; the solver's adiabatic wall,
