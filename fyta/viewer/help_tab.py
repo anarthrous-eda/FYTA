@@ -50,7 +50,8 @@ it uses.</p>
 <ol>
 <li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc
 or a KiCad .kicad_pcb / .kicad_pro; or make one from Gerber files (File &gt; Import
-Gerber Files…).</li>
+Gerber Files…), or make a board here before there is a layout (File &gt; New Sandbox
+Board…, below).</li>
 <li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
 their package so FYTA can model the junction. A design parameter <kbd>FYTA_POWER</kbd>
 (and <kbd>FYTA_THETA_JC</kbd>, <kbd>FYTA_THETA_JB</kbd>, <kbd>FYTA_TJ_MAX</kbd>,
@@ -88,7 +89,7 @@ reads the design again without the caches, and sets the setup saved beside it as
 <kbd>&lt;design&gt;.fyta.bak</kbd> (with its last run), so only what the design itself
 carries is shown. To bring the setup back, take the <kbd>.bak</kbd> off its name and use
 <i>File &gt; Reload Design</i>, which reads the design again but keeps the setup. A
-<kbd>.fyta</kbd> saved elsewhere and a Gerber design keep theirs.</p>
+<kbd>.fyta</kbd> saved elsewhere, a Gerber design and a sandbox board keep theirs.</p>
 """),
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
@@ -391,6 +392,25 @@ design lacks becomes a placed part: its size is its package's when the footprint
 one in the library (otherwise 3 x 3 mm, to set in the editor), and its pads are the
 copper under it. If the file's frame does not match the board, FYTA tries Y mirrored and
 moved onto the board, and says which it used.</p>
+"""),
+    ("Sandbox boards", """
+<p><b>File &gt; New Sandbox Board…</b> (or the launcher's <i>Sandbox</i> card) makes a
+board in FYTA, for a first look before there is a layout: a rectangle of the width and
+height you give, with a stackup. Pick a standard 1.6 mm FR-4 stackup (2, 4, 6 or 8
+layers) and change any row: each copper layer's name, its copper, the dielectric below it,
+and whether it is <i>Solid</i> (copper over the whole board, as a plane or a pour) or
+<i>Bare</i> (no copper modelled). Add Layer and Remove Layer change the count; the
+soldermask covers both faces. FYTA saves the board as a <kbd>.fyta</kbd>: the file is the
+design, and the setup is kept in it as with a Gerber design.</p>
+<p>The board opens in editor mode: draw each part with <i>Place Part</i>, enter its power
+and package, and run. A pick-and-place file can place them instead (File &gt; Import
+Pick-and-Place…). <b>File &gt; Edit Sandbox Board…</b> changes the size and stackup later;
+the parts, conditions and scenarios stay, and the Stackup tab's thickness changes are
+written into the board. A smaller board can leave parts off it: FYTA says which.</p>
+<p>The copper is idealised: tracks, the pads under the parts, pour gaps and vias are left
+out. A part on a bare layer reaches the copper below only through the laminate, so it reads
+hot; on a solid outer layer it reads cool. Try thermal vias under a hot part as a
+scenario.</p>
 """),
     ("Checklist", """
 <p>What the design still needs before its results mean much: parts with no power, hot
@@ -970,6 +990,8 @@ chose another) as <kbd>&lt;board&gt;_FYTA_Rev&lt;revision&gt;_&lt;date&gt;</kbd>
 over an older one</td></tr>
 <tr><td><kbd>FYTA.py import-gerber FILES… -o board.fyta</kbd></td><td>A design from
 Gerber, drill and job files</td></tr>
+<tr><td><kbd>FYTA.py new-sandbox -o board.fyta [--size 100x80] [--preset 4-layer]
+[--list-presets]</kbd></td><td>A sandbox board: a rectangle with a standard stackup</td></tr>
 <tr><td><kbd>FYTA.py import-placement &lt;design&gt; pnp.csv [--bom bom.csv]</kbd></td>
 <td>Add a pick-and-place file's parts as placed parts</td></tr>
 <tr><td><kbd>FYTA.py gui [&lt;design&gt;]</kbd></td><td>This window</td></tr>

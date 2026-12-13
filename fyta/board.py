@@ -29,7 +29,7 @@ from fyta.importers.altium.variants import (
     read_variants,
     resolve_variant,
 )
-from fyta.importers.design_source import GERBER, kind_of_path
+from fyta.importers.design_source import GERBER, SANDBOX, kind_of_path
 from fyta.netclass import designator_prefix, is_ground, looks_like_rail
 from fyta.stackup import Stackup, build_stackup
 
@@ -318,7 +318,15 @@ def load_board(path: str | Path, *, use_cache: bool = True,
     part fitted, and a name picks that variant."""
     p = Path(path)
     cache_dir = project_cache_dir(p) if use_cache else None
-    if kind_of_path(p) == GERBER:
+    kind = kind_of_path(p)
+    if kind == SANDBOX:
+        # FYTA: a board made in FYTA (fyta.importers.sandbox): no variants;
+        # an inputs stamp in the cache folder stands for its files.
+        from fyta.importers.sandbox import load_sandbox_design
+        extract = load_sandbox_design(p, cache_dir=cache_dir)
+        return Board(path=p, kind=SANDBOX, extract=extract,
+                     variant=resolve_variant(read_variants(None), variant))
+    if kind == GERBER:
         # FYTA: a Gerber design has no variants; its extract is cached in the
         # same folder (fyta.importers.gerber.design.EXTRACT_CACHE_NAME).
         from fyta.importers.gerber.loader import load_gerber_design
@@ -331,4 +339,4 @@ def load_board(path: str | Path, *, use_cache: bool = True,
         bound = bind_to_board(choice.variant, extract.pcb_components)
         choice = replace(choice, variant=bound)
         extract = apply_param_overrides(extract, bound)
-    return Board(path=p, kind=kind_of_path(p), extract=extract, variant=choice)
+    return Board(path=p, kind=kind, extract=extract, variant=choice)

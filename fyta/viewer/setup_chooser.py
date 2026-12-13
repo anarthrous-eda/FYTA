@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fyta.importers.design_source import GERBER, KICAD, kind_of_path
+from fyta.importers.design_source import GERBER, KICAD, SANDBOX, kind_of_path
 from fyta.viewer.fypa_copies.theme import _T
 
 ROUTE_CAD = "cad"
@@ -370,7 +370,7 @@ def open_setup_chooser(window, *, on_load: bool = False) -> SetupChooserDialog:
     from fyta.viewer.prefs import save_show_setup_chooser
 
     kind = _design_kind(window)
-    dlg = SetupChooserDialog(window, has_schematic=kind != GERBER,
+    dlg = SetupChooserDialog(window, has_schematic=kind not in (GERBER, SANDBOX),
                              on_load=on_load,
                              tool="KiCad" if kind == KICAD else "Altium")
     dlg.exec()

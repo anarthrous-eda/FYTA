@@ -1,0 +1,46 @@
+{
+  "about": "Sandbox boards' stackups (fyta/importers/sandbox.py): plain FR-4 builds, 1.6 mm over the copper and laminate (the soldermask is extra). Outer copper 1 oz (35 um), inner 0.5 oz (17.5 um). Planes are solid copper over the board; signal layers are bare, which leaves out the heat their tracks spread (the answer runs a little hot). Gaps are typical of a fabricator's standard 1.6 mm build, not of one fabricator.",
+  "soldermask_mm": 0.02,
+  "stackups": {
+    "2-layer": {
+      "description": "Top signals, a ground pour over the bottom",
+      "layers": [
+        {"name": "Top", "copper_mm": 0.035, "gap_below_mm": 1.53, "fill": "bare"},
+        {"name": "Bottom", "copper_mm": 0.035, "gap_below_mm": 0.0, "fill": "solid", "net": "GND"}
+      ]
+    },
+    "4-layer": {
+      "description": "Signal / ground / power / signal",
+      "layers": [
+        {"name": "Top", "copper_mm": 0.035, "gap_below_mm": 0.2, "fill": "bare"},
+        {"name": "Inner 1", "copper_mm": 0.0175, "gap_below_mm": 1.095, "fill": "solid", "net": "GND"},
+        {"name": "Inner 2", "copper_mm": 0.0175, "gap_below_mm": 0.2, "fill": "solid", "net": "PWR"},
+        {"name": "Bottom", "copper_mm": 0.035, "gap_below_mm": 0.0, "fill": "bare"}
+      ]
+    },
+    "6-layer": {
+      "description": "Signal / ground / signal / power / ground / signal",
+      "layers": [
+        {"name": "Top", "copper_mm": 0.035, "gap_below_mm": 0.12, "fill": "bare"},
+        {"name": "Inner 1", "copper_mm": 0.0175, "gap_below_mm": 0.45, "fill": "solid", "net": "GND"},
+        {"name": "Inner 2", "copper_mm": 0.0175, "gap_below_mm": 0.32, "fill": "bare"},
+        {"name": "Inner 3", "copper_mm": 0.0175, "gap_below_mm": 0.45, "fill": "solid", "net": "PWR"},
+        {"name": "Inner 4", "copper_mm": 0.0175, "gap_below_mm": 0.12, "fill": "solid", "net": "GND"},
+        {"name": "Bottom", "copper_mm": 0.035, "gap_below_mm": 0.0, "fill": "bare"}
+      ]
+    },
+    "8-layer": {
+      "description": "Signal / ground / signal / ground / power / signal / ground / signal",
+      "layers": [
+        {"name": "Top", "copper_mm": 0.035, "gap_below_mm": 0.1, "fill": "bare"},
+        {"name": "Inner 1", "copper_mm": 0.0175, "gap_below_mm": 0.25, "fill": "solid", "net": "GND"},
+        {"name": "Inner 2", "copper_mm": 0.0175, "gap_below_mm": 0.2, "fill": "bare"},
+        {"name": "Inner 3", "copper_mm": 0.0175, "gap_below_mm": 0.325, "fill": "solid", "net": "GND"},
+        {"name": "Inner 4", "copper_mm": 0.0175, "gap_below_mm": 0.2, "fill": "solid", "net": "PWR"},
+        {"name": "Inner 5", "copper_mm": 0.0175, "gap_below_mm": 0.25, "fill": "bare"},
+        {"name": "Inner 6", "copper_mm": 0.0175, "gap_below_mm": 0.1, "fill": "solid", "net": "GND"},
+        {"name": "Bottom", "copper_mm": 0.035, "gap_below_mm": 0.0, "fill": "bare"}
+      ]
+    }
+  }
+}

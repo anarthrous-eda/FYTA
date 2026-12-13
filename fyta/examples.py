@@ -27,6 +27,10 @@ _EXAMPLES = (
     # (docs/validation-report.md; tools/make_validation_examples.py writes
     # them): each with the conditions it was measured in and a README of the
     # measured values.
+    # A board made in FYTA (tools/make_sandbox_example.py): its .fyta is the design.
+    ("Sandbox board (4-layer)", "Sandbox_Board/Sandbox_Board.fyta",
+     "A 100 x 80 mm sandbox board with three parts placed by hand, before there is a "
+     "layout"),
     ("Validation: PQFP on the SEMI test board", "Validation_SEMI_PQFP/SEMI_PQFP.kicad_pcb",
      "A 3 W PQFP-160 on a vertical test board in still air, measured 80.6 C (Eveloy 2003)"),
     ("Validation: PQFP in a wind tunnel", "Validation_SEMI_PQFP/SEMI_PQFP_wind_tunnel.fyta",

@@ -46,7 +46,7 @@ from fyta.viewer.recent_panel import RecentPanel
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
-                 "FYTA project or Gerber design (*.fyta *.heta)")
+                 "FYTA project, Gerber design or sandbox board (*.fyta *.heta)")
 
 
 def _main_windows(app) -> list:
@@ -154,6 +154,11 @@ class LauncherWindow(TitledWindow):
                        "a job file when there are)")
         act.triggered.connect(self.import_gerber)
         m.addAction(act)
+        act = QAction("New &Sandbox Board…", self)
+        act.setToolTip("A board made here, before there is a layout: its size and a standard "
+                       "stackup; place parts on it in editor mode")
+        act.triggered.connect(self.new_sandbox)
+        m.addAction(act)
         from fyta.examples import example_designs
         examples = example_designs()
         if examples:
@@ -195,8 +200,8 @@ class LauncherWindow(TitledWindow):
         title.setTextFormat(Qt.TextFormat.RichText)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(title)
-        # One mode for now: a board to analyse (PLAN section 6; a pre-layout
-        # mode is deferred, decision 5).
+        # Two modes: a board to analyse, and a sandbox board made here before
+        # there is a layout (fyta.importers.sandbox).
         cards = QHBoxLayout()
         cards.addStretch(1)
         cards.addWidget(self._mode_card(
@@ -210,6 +215,15 @@ class LauncherWindow(TitledWindow):
               lambda _b: self.pick_design(clean=True))],
             more=("Try an example board…", "Open one of the small boards that ship with "
                   "FYTA", self._example_menu)))
+        cards.addSpacing(18)
+        cards.addWidget(self._mode_card(
+            "Sandbox", "modes/mark_sandbox.svg", "modes/hero_sandbox.svg",
+            "Before there is a layout: a board of your size and stackup with parts placed "
+            "by hand, to see how hot they will run.",
+            [("New Sandbox Board…", "A board's size and a 2, 4, 6 or 8-layer stackup; then "
+              "place parts on it", lambda _b: self.new_sandbox())],
+            more=("Try the example sandbox board…", "A 4-layer sandbox board with three parts "
+                  "placed and two scenarios", lambda _b: self.open_sandbox_example())))
         cards.addStretch(1)
         lay.addLayout(cards)
         note = QLabel(f"<p style='color:{t['fg_dim']}; font-size:smaller; font-style:italic;"
@@ -352,6 +366,26 @@ class LauncherWindow(TitledWindow):
         path = import_gerber_dialog(self)
         if path is not None:
             self.open_design(Path(path))
+
+    def new_sandbox(self) -> None:
+        """File > New Sandbox Board… (and the Sandbox card): the board's size
+        and stackup, saved where the user says; it opens in the main window."""
+        from fyta.viewer.sandbox_dialog import new_sandbox_dialog
+        path = new_sandbox_dialog(self)
+        if path is not None:
+            self.open_design(Path(path))
+
+    def open_sandbox_example(self) -> None:
+        """The Sandbox card's example (fyta/examples.py), when it is in this
+        copy of FYTA."""
+        from fyta.examples import example_designs
+        for _label, path, _desc in example_designs():
+            if path.suffix.lower() == ".fyta" and path.parent.name == "Sandbox_Board":
+                self.open_design(path)
+                return
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(self, "Examples", "The sandbox board example is not in this "
+                                "copy of FYTA.")
 
     def open_design(self, path: Path, clean: bool = False) -> None:
         from fyta.viewer.window import FytaWindow

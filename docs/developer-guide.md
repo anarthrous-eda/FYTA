@@ -658,9 +658,26 @@ and, as FYPA's clean import does with its setup sidecar, renames the project
 file beside the design to `.bak` first (`project_file.set_aside_beside`: the
 `.fyta`, the legacy `.heta` and the per-user copy), along with that version's
 saved runs (`solve_cache.set_aside_runs`), so the design opens with no setup.
-A project file saved elsewhere, and a Gerber design (its own project file), are
-kept. *Reload Design* and the design watch pass `reset_setup=False`. The
-command line's `--clean` only skips the caches.
+A project file saved elsewhere, and a Gerber design or sandbox board (its own
+project file), are kept. *Reload Design* and the design watch pass
+`reset_setup=False`. The command line's `--clean` only skips the caches.
+
+**Sandbox boards.** A fourth design kind beside Altium, KiCad and Gerber
+(`design_source.SANDBOX`): a `.fyta` whose `source_kind` is `"sandbox"` and
+whose `sandbox` section holds the board's width, height and stackup, one row
+per copper layer (copper, the dielectric below, `solid` or `bare`)
+(`fyta/importers/sandbox.py`). `kind_of_path` reads a `.fyta`'s `source_kind`
+to tell it from a Gerber design; `is_project_design` holds for both, so the
+setup is saved in the design file, Save a Copy makes a board of its own and a
+package holds the file alone. `board_extract` builds the record the rest of
+FYTA reads: the rectangle as the outline, the stackup and ply stack, and a
+rectangle of copper on each solid layer; parts are placed parts. Its
+`pcbdoc_path` is an inputs stamp in the cache folder, rewritten only when the
+board's definition changes, so the copper cache and the saved run follow the
+board rather than every save of the `.fyta`. The stackups offered are
+`fyta/data/stackups.json`. *File > Edit Sandbox Board…* writes the Stackup
+tab's ply thicknesses into the board and clears them from
+`stackup_overrides`, then reloads.
 
 **Tests.** `uv run pytest` runs everything on the public sandboxes and on
 synthetic cases (about 15 s). The GUI tests run off screen

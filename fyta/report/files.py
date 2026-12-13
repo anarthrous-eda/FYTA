@@ -29,7 +29,7 @@ SHORT = 12
 #: The project file's sections a solve depends on (the viewer's and the
 #: report's own settings, and the scenarios, are not the setup).
 _SETUP_KEYS = ("source_kind", "variant", "thermal_settings", "parts", "stackup_overrides",
-               "ply_materials", "placed_parts", "gerber")
+               "ply_materials", "placed_parts", "gerber", "sandbox")
 
 
 # --- names and places -----------------------------------------------------------

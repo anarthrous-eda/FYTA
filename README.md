@@ -84,6 +84,9 @@ much margin each part's junction has, in still or moving air.
 - **Gerber, pick-and-place and BOM import**: a design from Gerber and drill files
   (with X2/X3 attributes and the `.gbrjob` stackup when there are), and parts from
   a pick-and-place file with their BOM values and part numbers.
+- **Sandbox boards**: before there is a layout, a board made in FYTA from its
+  width, height and a standard 1.6 mm stackup (2, 4, 6 or 8 layers, each layer
+  solid copper or bare, any row changed), with parts placed by hand.
 - **Where each part's heat goes**: the watts leaving through its case to the
   air, down its vias, through the laminate, from the board face under it and
   sideways through the copper.
@@ -129,7 +132,8 @@ somewhere permanent and double-click `FYTA.exe`.
 
 1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
    `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`; or *File >
-   Open Gerber Design…* to make one from Gerbers.
+   Open Gerber Design…* to make one from Gerbers, or *File > New Sandbox
+   Board…* to make one here before there is a layout.
 2. **Say which parts get warm.** On the *Parts* tab, type each one's power
    (`0.8` or `800mW`) and pick its package, or enter θJC, θJB and Tj max from
    its data sheet.
@@ -280,6 +284,7 @@ python FYTA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against 
 python FYTA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
 python FYTA.py report  YourBoard.PrjPcb --format pdf --revision B   # into Reports/; -o FILE|FOLDER, --scenarios
 python FYTA.py import-gerber *.gbr *.drl board.gbrjob -o Board.fyta   # a design from Gerbers
+python FYTA.py new-sandbox -o Early.fyta --size 100x80 --preset 4-layer   # a sandbox board
 python FYTA.py import-placement Board.fyta pnp.csv --bom bom.csv      # add parts from a PnP file
 python FYTA.py gui     [YourBoard.PrjPcb]   # the viewer
 ```

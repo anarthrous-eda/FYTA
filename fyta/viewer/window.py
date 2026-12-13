@@ -110,7 +110,7 @@ LAYERS_KEY = "physical_layers"
 DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
-                 "FYTA project or Gerber design (*.fyta *.heta)")
+                 "FYTA project, Gerber design or sandbox board (*.fyta *.heta)")
 
 
 def _duration(seconds: float) -> str:
@@ -446,6 +446,11 @@ class FytaWindow(TitledWindow):
                        "a job file when there are)")
         act.triggered.connect(self._on_import_gerber)
         m.addAction(act)
+        act = QAction("New &Sandbox Board…", self)
+        act.setToolTip("A board made here, before there is a layout: its size and a standard "
+                       "stackup; place parts on it in editor mode")
+        act.triggered.connect(self._on_new_sandbox)
+        m.addAction(act)
         act = QAction("Open &Recent…", self)
         act.triggered.connect(lambda: RecentDialog(self).exec())
         m.addAction(act)
@@ -512,6 +517,12 @@ class FytaWindow(TitledWindow):
         self.reload_act.triggered.connect(lambda: self._reload(clean=True))
         self.reload_act.setEnabled(False)
         m.addAction(self.reload_act)
+        self.edit_sandbox_act = QAction("Edit Sandbox &Board…", self)
+        self.edit_sandbox_act.setToolTip("The sandbox board's size and stackup")
+        self.edit_sandbox_act.triggered.connect(self._on_edit_sandbox)
+        self.edit_sandbox_act.setEnabled(False)
+        self.edit_sandbox_act.setVisible(False)
+        m.addAction(self.edit_sandbox_act)
         m.addSeparator()
         act = QAction("Export &Settings…", self)
         act.setToolTip("Save FYTA's settings to a file, to use them on another computer or "
@@ -1783,7 +1794,7 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_overlay_top_left(
             "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
             ".PcbDoc or a KiCad .kicad_pcb; File &gt; Open Gerber Design… makes a design "
-            "from Gerber and drill files.")
+            "from Gerber and drill files; File &gt; New Sandbox Board… makes a board here.")
 
     def _on_open(self, clean: bool = False) -> None:
         start = str(self._project_file().parent) if self.design else ""
@@ -2001,6 +2012,9 @@ class FytaWindow(TitledWindow):
         self._stale = False
         self._refresh_title()
         self.reload_act.setEnabled(True)
+        is_sandbox = board.kind == "sandbox"
+        self.edit_sandbox_act.setEnabled(is_sandbox)
+        self.edit_sandbox_act.setVisible(is_sandbox)
         self.report_act.setEnabled(True)
         self.auto_act.setEnabled(True)
         self.setup_chooser_act.setEnabled(True)
@@ -2081,6 +2095,13 @@ class FytaWindow(TitledWindow):
         (switched off in Settings: a help tip says where it is)."""
         from fyta.viewer.prefs import load_show_setup_chooser
         if self.design != path or not needs_setup(self):
+            return
+        if self.board is not None and self.board.kind == "sandbox" \
+                and self.project is not None and not self.project.placed_parts:
+            # A new sandbox board has no parts to set up: there is one way
+            # on, placing them, so editor mode opens instead of the chooser.
+            from fyta.viewer.setup_chooser import ROUTE_BOARD, run_setup_route
+            run_setup_route(self, ROUTE_BOARD)
             return
         if load_show_setup_chooser():
             self.open_setup_chooser(on_load=True)
@@ -2259,6 +2280,43 @@ class FytaWindow(TitledWindow):
         path = import_gerber_dialog(self, start)
         if path is not None:
             self.open_design(Path(path))
+
+    def _on_new_sandbox(self) -> None:
+        """File > New Sandbox Board…: its size and stackup, then where to
+        save it; it opens here."""
+        from fyta.viewer.sandbox_dialog import new_sandbox_dialog
+        start = str(self.design.parent) if self.design else ""
+        path = new_sandbox_dialog(self, start)
+        if path is not None:
+            self.open_design(Path(path))
+
+    def _on_edit_sandbox(self) -> None:
+        """File > Edit Sandbox Board…: the open sandbox board's size and
+        stackup. The Stackup tab's thickness changes are written into the
+        board; parts, settings and scenarios stay. The board is read again."""
+        if self.project is None or self.design is None or self.board is None \
+                or self.board.kind != "sandbox":
+            return
+        from fyta.importers import sandbox as sb
+        from fyta.viewer.sandbox_dialog import edit_sandbox_board
+        try:
+            new = edit_sandbox_board(self, self.project.sandbox, self.project.stackup_overrides,
+                                     self.project.placed_parts, self.design.stem)
+        except ValueError as e:
+            QMessageBox.warning(self, "Edit Sandbox Board", str(e))
+            return
+        if new is None:
+            return
+        old = sb.SandboxBoard.from_dict(self.project.sandbox)
+        names = {n for n, _i, _k in old.ply_names()} | {sb.MASK_TOP, sb.MASK_BOTTOM}
+        self.project.stackup_overrides = {k: v for k, v in
+                                          self.project.stackup_overrides.items()
+                                          if k not in names}
+        self.project.sandbox = new.to_dict()
+        if self._save_project() is None:
+            return
+        log.info("Sandbox board changed: %s", new.describe())
+        self._reload(clean=False)
 
     def _on_import_placement(self) -> None:
         """Ask for a pick-and-place file and, optionally, its BOM."""
@@ -2440,7 +2498,8 @@ class FytaWindow(TitledWindow):
             return
         from fyta.importers.altium.variants import read_variants
         pv = read_variants(self.design)
-        tool = "KiCad" if self.board is not None and self.board.kind == "kicad" else "Altium"
+        kind = self.board.kind if self.board is not None else ""
+        tool = {"kicad": "KiCad", "sandbox": "Sandbox"}.get(kind, "Altium")
         self.variant_combo.addItem(f"{tool} default: {pv.current or '[No Variations]'}", None)
         self.variant_combo.addItem("[No Variations]", "")
         for name in pv.names:

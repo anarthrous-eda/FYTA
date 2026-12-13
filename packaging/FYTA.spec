@@ -38,10 +38,10 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
     (p, os.path.join('assets', 'modes'))
     for p in glob.glob(os.path.join(_REPO_ROOT, 'assets', 'modes', '*.svg'))
 ] + [
-    # The material, package and heatsink libraries (fyta/thermal/materials.py reads
-    # them from fyta/data, under _MEIPASS when frozen).
+    # The material, package, heatsink and sandbox stackup libraries
+    # (fyta/thermal/materials.py reads them from fyta/data, under _MEIPASS when frozen).
     (os.path.join(_REPO_ROOT, 'fyta', 'data', name), os.path.join('fyta', 'data'))
-    for name in ('materials.json', 'packages.json', 'heatsinks.json')
+    for name in ('materials.json', 'packages.json', 'heatsinks.json', 'stackups.json')
 ] + [
     # The example designs the launcher opens (fyta/examples.py): the shipped
     # source files only, never a project file or cache left beside them.
@@ -62,6 +62,11 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
     for d in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'Validation_*'))
     for pattern in ('*.kicad_pcb', '*.kicad_pro', '*.fyta', 'README.md')
     for p in glob.glob(os.path.join(d, pattern))
+] + [
+    # The sandbox board example (tools/make_sandbox_example.py): its .fyta is the design.
+    (p, os.path.join('ExampleDesigns', 'Sandbox_Board'))
+    for pattern in ('*.fyta', 'README.md')
+    for p in glob.glob(os.path.join(_REPO_ROOT, 'ExampleDesigns', 'Sandbox_Board', pattern))
 ]
 
 # pypardiso calls Intel MKL's PARDISO through ctypes (mkl_rt), which static

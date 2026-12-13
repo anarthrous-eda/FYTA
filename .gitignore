@@ -93,6 +93,13 @@ ExampleDesigns/Validation_JEDEC_PowerPAD/*
 !ExampleDesigns/Validation_JEDEC_PowerPAD/*.fyta
 !ExampleDesigns/Validation_JEDEC_PowerPAD/README.md
 
+# ...and the sandbox board example (tools/make_sandbox_example.py writes it;
+# its .fyta is the design)
+!ExampleDesigns/Sandbox_Board/
+ExampleDesigns/Sandbox_Board/*
+!ExampleDesigns/Sandbox_Board/Sandbox_Board.fyta
+!ExampleDesigns/Sandbox_Board/README.md
+
 # Editor metadata
 .vscode/
 .idea/

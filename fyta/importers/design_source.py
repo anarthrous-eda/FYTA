@@ -23,6 +23,9 @@ from fyta.importers.kicad import is_kicad_path
 ALTIUM = "altium"
 KICAD = "kicad"
 GERBER = "gerber"
+#: A board made in FYTA (fyta.importers.sandbox): a ``.fyta`` whose
+#: ``source_kind`` is ``"sandbox"``.
+SANDBOX = "sandbox"
 
 BOARD_ONLY_SUFFIX = ".pcbdoc"
 ALTIUM_PROJECT_SUFFIX = ".prjpcb"
@@ -33,13 +36,31 @@ GERBER_DESIGN_SUFFIXES = (GERBER_DESIGN_SUFFIX, ".heta")
 
 
 def kind_of_path(path: str | Path | None) -> str:
-    """``"kicad"`` for a KiCad board / project path, ``"gerber"`` for a
-    ``.fyta`` (a Gerber design), else ``"altium"``."""
+    """``"kicad"`` for a KiCad board / project path, ``"sandbox"`` for a
+    sandbox board's ``.fyta``, ``"gerber"`` for any other ``.fyta`` (a
+    Gerber design), else ``"altium"``. Reads a ``.fyta``."""
     if is_kicad_path(path):
         return KICAD
     if path and Path(path).suffix.lower() in GERBER_DESIGN_SUFFIXES:
-        return GERBER
+        return SANDBOX if _source_kind(path) == SANDBOX else GERBER
     return ALTIUM
+
+
+def _source_kind(path: str | Path) -> str | None:
+    """A ``.fyta``'s ``source_kind``; None when it can't be read."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc.get("source_kind") if isinstance(doc, dict) else None
+
+
+def is_sandbox_design_path(path: str | Path | None) -> bool:
+    """True for a ``.fyta`` file that is a sandbox board (its
+    ``source_kind`` is ``"sandbox"``). Reads the file."""
+    if not path or Path(path).suffix.lower() not in GERBER_DESIGN_SUFFIXES:
+        return False
+    return _source_kind(path) == SANDBOX
 
 
 def is_board_only_path(path: str | Path | None) -> bool:
@@ -55,21 +76,18 @@ def is_gerber_design_path(path: str | Path | None) -> bool:
     ``source_kind`` is ``"gerber"``). Reads the file."""
     if not path or Path(path).suffix.lower() not in GERBER_DESIGN_SUFFIXES:
         return False
-    try:
-        doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(doc, dict) and doc.get("source_kind") == GERBER
+    return _source_kind(path) == GERBER
 
 
 def is_design_path(path: str | Path | None) -> bool:
     """True for a file FYTA can read: an Altium ``.PrjPcb`` or ``.PcbDoc``,
-    a KiCad ``.kicad_pcb`` / ``.kicad_pro``, or a Gerber design ``.fyta``."""
+    a KiCad ``.kicad_pcb`` / ``.kicad_pro``, or a Gerber design or sandbox
+    board ``.fyta``."""
     if not path:
         return False
     return (Path(path).suffix.lower() == ALTIUM_PROJECT_SUFFIX
             or is_board_only_path(path) or is_kicad_path(path)
-            or is_gerber_design_path(path))
+            or is_gerber_design_path(path) or is_sandbox_design_path(path))
 
 
 def kicad_schematic_path(board: str | Path) -> Path:
@@ -86,7 +104,10 @@ def design_source_files(path: str | Path) -> list[Path]:
     suffix = p.suffix.lower()
     if suffix in (".fyta", ".heta"):
         # An imported Gerber design: its Gerber files, not the .fyta (which
-        # every setup change rewrites).
+        # every setup change rewrites). A sandbox board has no files but its
+        # .fyta: none.
+        if is_sandbox_design_path(p):
+            return []
         from fyta.importers.gerber.design import gerber_source_files
         return sorted(gerber_source_files(p), key=lambda q: str(q).lower())
     files = {p}

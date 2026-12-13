@@ -45,6 +45,10 @@ PROJECT_FILE_SUFFIXES = (PROJECT_FILE_SUFFIX, LEGACY_PROJECT_FILE_SUFFIX)
 #: File name of the per-user copy inside the design's cache folder.
 FALLBACK_NAME = "project.fyta"
 
+#: Designs whose project file is the design itself: a Gerber design and a
+#: sandbox board (fyta.importers.design_source).
+SELF_DESIGN_KINDS = ("gerber", "sandbox")
+
 #: Stackup override keys a ply may carry.
 STACKUP_OVERRIDE_KEYS = ("thickness_mm",)
 
@@ -80,6 +84,9 @@ class ProjectFile:
     # Gerber designs only (source_kind "gerber"): the files, their layer
     # assignments and the stackup confirmed on import (fyta.importers.gerber).
     gerber: dict[str, Any] = field(default_factory=dict)
+    # Sandbox boards only (source_kind "sandbox"): the board's size and
+    # stackup (fyta.importers.sandbox).
+    sandbox: dict[str, Any] = field(default_factory=dict)
 
     # --- serialisation ---------------------------------------------------------
 
@@ -101,6 +108,7 @@ class ProjectFile:
             "placement_file": _rel(self.placement_file, base),
             "bom_file": _rel(self.bom_file, base),
             "gerber": _gerber_to_disk(self.gerber, base),
+            **({"sandbox": dict(self.sandbox)} if self.sandbox else {}),
         }
 
     def save(self, path: str | Path) -> None:
@@ -142,6 +150,8 @@ class ProjectFile:
             placement_file=_abs(doc.get("placement_file"), path.parent),
             bom_file=_abs(doc.get("bom_file"), path.parent),
             gerber=_gerber_from_disk(doc.get("gerber"), path.parent),
+            sandbox=dict(doc.get("sandbox") or {}) if isinstance(doc.get("sandbox"), dict)
+            else {},
         )
 
 
@@ -182,8 +192,9 @@ def legacy_project_path_for(design: str | Path) -> Path:
 
 
 def is_project_design(design: str | Path) -> bool:
-    """True when the project file *is* the design: a Gerber design
-    (``source_kind`` ``"gerber"``), named by its own ``.fyta`` (or ``.heta``)."""
+    """True when the project file *is* the design: a Gerber design or a
+    sandbox board (``source_kind`` ``"gerber"`` / ``"sandbox"``), named by
+    its own ``.fyta`` (or ``.heta``)."""
     return Path(design).suffix.lower() in PROJECT_FILE_SUFFIXES
 
 
@@ -279,7 +290,7 @@ def is_setup_file(path: str | Path) -> bool:
     except (OSError, ValueError):
         return False
     return (isinstance(doc, dict) and "schema_version" in doc
-            and doc.get("source_kind") != "gerber")
+            and doc.get("source_kind") not in SELF_DESIGN_KINDS)
 
 
 def design_of(path: str | Path) -> Path | None:
@@ -310,12 +321,17 @@ def save_copy(project: ProjectFile, design: str | Path, target: str | Path) -> P
     one."""
     from dataclasses import replace
 
-    from fyta.importers.design_source import is_gerber_design_path
+    from fyta.importers.design_source import is_gerber_design_path, is_sandbox_design_path
     target = Path(target)
     if target.suffix.lower() != PROJECT_FILE_SUFFIX:
         target = target.with_name(target.name + PROJECT_FILE_SUFFIX)
-    if _path_key(target) != _path_key(design) and is_gerber_design_path(target):
-        raise ValueError(f"{target.name} is a Gerber design of its own; choose another name.")
+    if _path_key(target) != _path_key(design):
+        if is_gerber_design_path(target):
+            raise ValueError(f"{target.name} is a Gerber design of its own; choose another "
+                             "name.")
+        if is_sandbox_design_path(target):
+            raise ValueError(f"{target.name} is a sandbox board of its own; choose another "
+                             "name.")
     out = project
     if is_project_design(design):
         out = replace(project, design_path=str(target.resolve()))

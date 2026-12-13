@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Sandbox mark: a board seen edge-on as its stackup (copper bars on
+       laminate) with a part being placed on top, warm in FYTA's ramp. -->
+  <defs>
+    <radialGradient id="g" cx="32" cy="22" r="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff7a1a"/><stop offset="0.35" stop-color="#ffe14d"/>
+      <stop offset="0.7" stop-color="#00a6d6"/><stop offset="1" stop-color="#1b2a8c"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#g)"/>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#000" stroke-width="3"/>
+  <g stroke="#000" stroke-width="1.5">
+    <rect x="10" y="34" width="44" height="20" rx="2" fill="#2f6b3a"/>
+    <rect x="10" y="34" width="44" height="3" fill="#d39a4a"/>
+    <rect x="10" y="42" width="44" height="3" fill="#d39a4a"/>
+    <rect x="10" y="51" width="44" height="3" fill="#d39a4a"/>
+  </g>
+  <rect x="22" y="16" width="20" height="14" rx="2" fill="#2a2e35" stroke="#000" stroke-width="2.5"
+        stroke-dasharray="4 2.5"/>
+</svg>

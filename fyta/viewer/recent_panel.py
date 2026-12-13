@@ -70,6 +70,7 @@ _KIND_CHIPS: dict[str, tuple[str, str]] = {
     "board":    ("Board",    "#f6e2a6"),     # an Altium .PcbDoc without its project
     "whatif":   ("What-if",  "#c9e8c3"),     # a pre-layout topology (.whatif)
     "gerber":   ("Gerber",   "#e3d3f2"),     # an imported Gerber design (.fyta)
+    "sandbox":  ("Sandbox",  "#f2d9c4"),     # a board made in FYTA (.fyta)
     "setup":    ("Project",  "#d6e9d0"),     # a design's .fyta saved anywhere
 }
 _CHIP_FG = "#2a2a2a"

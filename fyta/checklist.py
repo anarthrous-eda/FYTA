@@ -100,7 +100,10 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "board to solve.", (BOARD, JUNCTIONS), TAB_PARTS,
                        "Define the board shape in the design and reload."))
     hot = [p for p in parts if p.dissipates]
-    if not hot and settings.spread_power_w <= 0:
+    sandbox = getattr(board, "kind", "") == "sandbox"
+    if sandbox:
+        out.extend(_sandbox_gaps(board, parts, hot, settings))
+    elif not hot and settings.spread_power_w <= 0:
         out.append(Gap("no-power", HIGH, "No part has a power set",
                        "Every part dissipates nothing, so the board stays at ambient. Enter "
                        "each hot part's power on the Parts tab, or give it a FYTA_POWER "
@@ -220,6 +223,40 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     out = [replace(g, dismissed=g.id in dismissed) for g in out]
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}
     out.sort(key=lambda g: (g.dismissed, order[g.priority]))
+    return out
+
+
+TAB_BOARD = "Board"
+
+
+def _sandbox_gaps(board, parts: list[ResolvedPart], hot: list[ResolvedPart],
+                  settings: ThermalSettings) -> list[Gap]:
+    """A sandbox board's own items: parts to place (in place of the no-power
+    item, which points at the design's parameters) and its idealised copper."""
+    out: list[Gap] = []
+    if not hot and settings.spread_power_w <= 0:
+        if not parts:
+            out.append(Gap("no-parts", HIGH, "No parts on the sandbox board",
+                           "A sandbox board starts empty: with nothing on it dissipating, it "
+                           "stays at ambient.", (BOARD, JUNCTIONS), TAB_BOARD,
+                           "Turn on editor mode (E) and draw each part with Place Part, or "
+                           "import a pick-and-place file (File menu); then enter its power."))
+        else:
+            out.append(Gap("no-power", HIGH, "No part has a power set",
+                           "Every part dissipates nothing, so the board stays at ambient.",
+                           (BOARD, JUNCTIONS), TAB_PARTS,
+                           "Enter the power of the parts that get warm, on the Parts tab or "
+                           "with the part selected in editor mode."))
+    solid = {r.layer_id for r in board.extract.regions}
+    bare = [c.name for c in board.stackup.copper if c.layer_id not in solid]
+    out.append(Gap("sandbox-copper-idealised", LOW, "The sandbox board's copper is idealised",
+                   "Each copper layer is solid over the whole board or bare: tracks, the pads "
+                   "under the parts, pour gaps and thermal vias are left out. A part on a bare "
+                   "layer reaches the copper below only through the laminate, so it reads "
+                   "hot; a part on a solid outer layer reads cool.", (BOARD, JUNCTIONS),
+                   TAB_BOARD, "Set each layer Solid or Bare in File > Edit Sandbox Board…; "
+                   "try thermal vias under a hot part as a scenario (Scenarios tab).",
+                   _few(f"{n} bare" for n in bare)))
     return out
 
 

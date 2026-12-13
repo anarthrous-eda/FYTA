@@ -467,6 +467,43 @@ def cmd_import_gerber(args) -> int:
     return 0
 
 
+def cmd_new_sandbox(args) -> int:
+    from fyta.importers import sandbox as sb
+    presets = sb.presets()
+    if args.list_presets:
+        for name, p in presets.items():
+            print(f"{name:<10} {len(p.layers)} layers, {p.thickness_mm:.2f} mm: {p.description}")
+        return 0
+    if args.output is None:
+        print("FYTA: new-sandbox needs -o / --output (the board to write, .fyta)",
+              file=sys.stderr)
+        return 2
+    if args.preset not in presets:
+        print(f"FYTA: no stackup {args.preset!r}; choose from {', '.join(presets)}",
+              file=sys.stderr)
+        return 2
+    du.set_units(args.units, du.CELSIUS)
+    try:
+        dims = [du.parse(v, du.LENGTH_BIG) for v in args.size.lower().split("x") if v.strip()]
+        if len(dims) != 2:
+            raise ValueError
+        w, h = dims
+    except ValueError:
+        print(f"FYTA: --size wants WIDTHxHEIGHT in {du.unit(du.LENGTH_BIG)}, e.g. 100x80, "
+              f"got {args.size!r}", file=sys.stderr)
+        return 2
+    try:
+        out = sb.create_sandbox_design(args.output, preset=args.preset, width_mm=w,
+                                       height_mm=h)
+    except (OSError, ValueError) as e:
+        print(f"FYTA: {e}", file=sys.stderr)
+        return 2
+    board = sb.read_sandbox(out)
+    print(f"Wrote {out}: {board.describe()}. Place parts on it in the viewer "
+          f"(FYTA gui {out.name}) or from a pick-and-place file (import-placement).")
+    return 0
+
+
 def cmd_import_placement(board: Board, project: ProjectFile, args) -> int:
     from fyta.importers.bom import read_bom
     from fyta.importers.placement import read_placement
@@ -626,6 +663,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("files", type=Path, nargs="+", help="Gerber, drill and .gbrjob files")
     sp.add_argument("-o", "--output", type=Path, required=True, help="The design to write "
                     "(.fyta)")
+    sp = sub.add_parser("new-sandbox", help="Make a sandbox board (.fyta): a rectangle with a "
+                        "standard stackup, to place parts on before there is a layout")
+    sp.add_argument("-o", "--output", type=Path, help="The board to write (.fyta)")
+    sp.add_argument("--size", default="100x80", metavar="WxH",
+                    help="Width x height (mm; in with --units imperial; or with units, "
+                         "4inx3in). Default 100x80")
+    sp.add_argument("--preset", default="4-layer",
+                    help="The stackup (--list-presets names them). Default 4-layer")
+    sp.add_argument("--list-presets", action="store_true", help="List the stackups and stop")
+    sp.add_argument("--units", choices=du.DISTANCES, default=du.METRIC,
+                    help="Bare --size numbers in mm (metric) or inches (imperial)")
     sp = design_cmd("import-placement", "Add a pick-and-place file's parts (and its BOM's "
                     "values and part numbers) as placed parts")
     sp.add_argument("placement", type=Path, help="Pick-and-place file")
@@ -699,6 +747,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return gui_main(args.design)
     if args.command == "import-gerber":
         return cmd_import_gerber(args)
+    if args.command == "new-sandbox":
+        return cmd_new_sandbox(args)
     if not args.design.exists():
         print(f"FYTA: design not found: {args.design}", file=sys.stderr)
         return 2
