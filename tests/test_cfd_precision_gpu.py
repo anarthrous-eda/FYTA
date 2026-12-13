@@ -85,6 +85,33 @@ def test_the_cards_solvers_match_the_processors(dtype):
 
 
 @needs_gpu
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_the_coarsest_smoothing_in_one_launch_is_the_sweeps(dtype):
+    """The coarsest grid's 2 x 60 red-black sweeps in one kernel launch give
+    exactly what the sweeps launched one by one give."""
+    gpu = _gpu()
+    assert gpu is not None
+    cp = gpu._cp
+    rng = np.random.default_rng(1)
+    n = (8, 7, 9)
+    A = np.zeros((7, *n))
+    for m in range(1, 7):
+        A[m] = 1.0 + rng.random(n)
+    A[1][0] = A[2][-1] = 0.0
+    A[3][:, 0] = A[4][:, -1] = 0.0
+    A[5][:, :, 0] = A[6][:, :, -1] = 0.0
+    A[0] = A[1:].sum(0) + 0.05
+    Ad = gpu.to_device(A.astype(dtype))
+    b = gpu.to_device(rng.random(n).astype(dtype))
+    mg = gpu.GpuMultigrid([Ad])
+    one = mg.vcycle(b)                                   # the coarsest: one launch
+    x = cp.zeros_like(b)
+    mg._smooth(Ad, b, x, mg.coarse_sweeps, True)
+    mg._smooth(Ad, b, x, mg.coarse_sweeps, False)
+    assert np.array_equal(gpu.to_host(one), gpu.to_host(x))
+
+
+@needs_gpu
 def test_the_card_gives_the_processors_answer(double_cpu):
     res = fv3d.solve(_cube(), max_iter=800, tol=1e-6, device="gpu")
     assert res.converged

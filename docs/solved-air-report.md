@@ -654,6 +654,11 @@ the order I would look at them in.
     and the drag redraws the stack (at most every 60 ms) instead of
     stretching everything. At a large spacing the lower layers can reach
     below the box's bottom face: that is the exaggeration, not the box.
+    *Later:* 1x was not the stackup's thickness either (each gap was 0.8 %
+    of the board's larger side, a 2.23 mm board drawn about 10.6 mm
+    thick). Now 1x draws the stack as thick as the stackup, each step adds
+    that thickness again, and the copper layers are evenly spaced through
+    it (not at their own depths: a thick core looks like a thin one).
 
 38. **Dragging the region's walls (your requests).** While a wall is
     dragged (a 3D face handle, or a wall in the plan view), the readout
@@ -666,6 +671,42 @@ the order I would look at them in.
     number on the face itself, or a dimension line from the board to the
     wall (mock-ups first).*
 
+39. **Solved air twice as fast (your request: "measure it and make the
+    change if worthwhile").** Measured on the QFN example (79k cells, the
+    card) and on a board-in-a-box case at three grids
+    (`studies/gpu_overhead/`):
+    * the air on the card was mostly waiting, not computing: about 22 ms
+      an iteration at 67k cells and only 35 ms at 398k. The largest part
+      was the coarsest multigrid grid, smoothed with 240 separate kernel
+      launches per cycle. It is now one launch (one block of threads doing
+      all 120 sweeps, the same updates bit for bit): 22.5 to 9.7 ms an
+      iteration at 2 mm, 24.9 to 13.2 at 1 mm, 34.6 to 16.6 at 0.5 mm;
+    * the biggest cost of a whole run was not the card at all: every
+      exchange triangulated the board model's nodes afresh (twice) to read
+      its face temperatures into the air grid, 0.3 s each, 37 % of the run.
+      The nodes and the cells are the same all run, so the triangles and
+      weights are found once and each exchange is a weighted sum (the same
+      values as before, to 10⁻⁹; test against scipy's interpolation).
+
+    QFN example, solved air: first run 42.0 to **21.2 s**, rerun 33.8 to
+    **13.9 s**, the same exchanges, iterations and temperatures. What is
+    left: the board model's solve each exchange (about half the run now,
+    0.36 s each) and about 8 ms an iteration of fixed cost on the card
+    (kernel launches and 35 read-backs). *Not done: fusing the solvers'
+    vector updates and read-backs on the card (perhaps 1.5 - 3 s on this
+    run); a looser board-model tolerance on the early exchanges (about
+    half of what is left, but it is main's solver and the run's
+    accuracy: for you to decide).*
+40. **The progress bar during a solved-air run.** It read 100 % as soon as
+    the air solve started. Two causes: solved air announced one stage more
+    than it declared (the convection stage, which the air's replaces, as
+    well as its own), and the bar counted a stage done when it started
+    (FYPA's dialog; main has the same, unnoticed as its last stages are
+    short). Now solved air announces the stages it declares, and the bar
+    shows the stages finished: the air's stage sits at 4 of 5 (80 %) while
+    it runs. *Possible later: the air's stage filling the bar by exchange,
+    though when it settles is not known ahead.*
+
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples
@@ -673,8 +714,8 @@ the order I would look at them in.
 2. Turbulence over parts: a transport-equation model (k-ω SST or a
    transition model) if forced air over components matters beyond what
    laminar gives; LVEL cannot do it (decisions 33, 34).
-3. Speed: fewer synchronisations per card iteration (the dot products),
-   which is now the card's limit; the board model's solve per exchange.
+3. Speed: the board model's solve per exchange (about half a run now,
+   decision 39); then fusing the card's vector updates and read-backs.
 4. Exchange the board's edges (decision 22).
 5. STEP chassis with solved air (decision 11).
 6. Try a frozen build.

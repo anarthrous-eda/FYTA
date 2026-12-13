@@ -57,8 +57,21 @@ def runs():
         st = ThermalSettings.from_dict({"mesh_max_area_mm2": 60.0, "air_model": model,
                                         "air_fine_mm": 5.0, "air_max_mm": 15.0,
                                         "air_max_iterations": 400})
-        out[model] = run_analysis(board, shapes, pf, settings=st)
+        declared, said = [], []
+        out[model] = run_analysis(board, shapes, pf, settings=st, stages=declared.append,
+                                  progress=said.append, detail=lambda _t: None)
+        out[model].stages_seen = (declared, said)       # (for the stage test)
     return out
+
+
+def test_each_model_runs_the_stages_it_declares(runs):
+    """The progress bar's count: as many stages announced as declared, with
+    solved air's own stage in place of the convection one."""
+    for model, a in runs.items():
+        declared, said = a.stages_seen
+        assert declared and len(said) == declared[0], (model, said)
+        air = any("air round the board" in t for t in said)
+        assert air == (model == "solved")
 
 
 def test_solved_air_runs_and_balances(runs):
@@ -227,3 +240,22 @@ def test_the_air_velocity_at_points():
                                                  [9.0, 0.5, 0.5]]))
     assert vel[0] == pytest.approx([2.0, 0.0, 0.5])
     assert np.isnan(vel[1]).all() and np.isnan(vel[2]).all()
+
+
+def test_node_weights_match_scipys_interpolation():
+    """NodeWeights (found once per run) gives what a fresh linear
+    interpolation of the nodes gives, and the nearest node outside them."""
+    from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+
+    from fyta.cfd.coupling import NodeWeights
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(0.0, 50.0, (300, 2))
+    px, py = rng.uniform(-10.0, 60.0, (2, 500))
+    nw = NodeWeights(xy, px, py)
+    for _ in range(3):                                   # new values each exchange
+        vals = rng.uniform(20.0, 90.0, 300)
+        want = LinearNDInterpolator(xy, vals)(px, py)
+        out = ~np.isfinite(want)
+        want[out] = NearestNDInterpolator(xy, vals)(px[out], py[out])
+        assert out.any() and nw(vals) == pytest.approx(want, abs=1e-9)
+    assert len(NodeWeights(xy, np.zeros(0), np.zeros(0))(vals)) == 0

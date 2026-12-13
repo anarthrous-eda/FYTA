@@ -1067,10 +1067,10 @@ class FytaWindow(TitledWindow):
         self.layer_spacing_slider.setRange(1, 100)
         self.layer_spacing_slider.setValue(self.view.layer_spacing)
         self.layer_spacing_slider.setToolTip(
-            "3D only. Higher = more room between the layers. The layers are pulled apart "
-            "for legibility, not to scale: each step is 0.8 % of the board's larger side "
-            "(10× at start). It is for the eye only: the air region, the 3D models and "
-            "every result stay at the stackup's true size.")
+            "3D only. 1× draws the board as thick as its stackup; each step adds that "
+            "thickness again (10× at start), the copper layers evenly spaced through it. "
+            "It is for the eye only: the air region, the 3D models and every result stay "
+            "at the stackup's true size.")
         self.layer_spacing_slider.valueChanged.connect(self._on_layer_spacing)
         side.addWidget(self.layer_spacing_slider)
         self._spacing_timer = QTimer(self)

@@ -200,10 +200,10 @@ RELIEF_IGNORE_LAYERS = 2
 RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 #: FYPA's default relief height: 25 % of the board's larger side.
 RELIEF_DEFAULT_PCT = 25
-#: 3D layer spacing (the sidebar's slider, FYPA's 1x to 100x, 10x at start):
-#: each step is this share of the board's larger side between layers.
+#: 3D layer spacing (the sidebar's slider, 1x to 100x, 10x at start): the
+#: drawn stack is this many times the board's true thickness (1x: the
+#: stackup's own), its copper layers evenly spaced through it.
 LAYER_SPACING_DEFAULT = 10
-LAYER_SPACING_STEP = 0.008
 
 
 def _rgb(h: str) -> tuple[float, float, float]:
@@ -1094,12 +1094,14 @@ class BoardView(QWidget):
         return self._layer_segments[li]
 
     def _z_spacing(self) -> float:
-        """3D: the gap between adjacent layers (mm), the sidebar's Layer
-        spacing times 0.8 % of the board's larger side (10x: 8 %)."""
-        if self.outline is None:
-            return 1.0
-        x0, y0, x1, y1 = self.outline.bounds
-        return LAYER_SPACING_STEP * self.layer_spacing * max(x1 - x0, y1 - y0)
+        """3D: the gap between adjacent layers (mm): the board's thickness
+        (the stackup's) times the sidebar's Layer spacing, shared evenly
+        between the gaps, so at 1x the stack is drawn as thick as it is and
+        its bottom face at -thickness, where the air region and the solve
+        put it."""
+        n = len(self.layers or ())
+        t = float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
+        return self.layer_spacing * max(t, 1e-3) / max(n - 1, 1)
 
     def set_layer_spacing(self, value: int) -> None:
         """Rebuild the 3D stack at *value* (x). The spacing is for the eye

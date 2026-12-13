@@ -24,6 +24,8 @@ _cp: Any = None
 _KERNELS: dict[str, Any] = {}
 #: The coarsest multigrid level's cells at most (as the processor's).
 COARSEST = 512
+#: The coarsest grid is smoothed in one launch (one block) up to this size.
+COARSE_ONE_LAUNCH = 8192
 BLOCK = 256
 
 
@@ -81,6 +83,36 @@ __global__ void rbgs_T(const T* A, const T* b, T* x, int n0, int n1, int n2, int
     if (k > 0)      s += (double)A[5 * n + c] * x[IDX(i, j, k - 1)];
     if (k < n2 - 1) s += (double)A[6 * n + c] * x[IDX(i, j, k + 1)];
     x[c] = (T)(s / ap);
+}
+
+// The coarsest grid's smoothing in one launch, one block: *sweeps* red-black
+// sweeps forward (red then black) then as many backward (black then red),
+// each thread taking every blockDim-th cell, the block waiting for itself
+// between colours. The same updates as rbgs_T launched sweep by sweep (a
+// colour's cells read only the other colour's), without 4 x sweeps launches.
+__global__ void coarse_rbgs_T(const T* A, const T* b, T* x, int n0, int n1, int n2,
+                              int sweeps) {
+    long long n = (long long)n0 * n1 * n2;
+    for (int s = 0; s < 2 * sweeps; ++s) {
+        for (int half = 0; half < 2; ++half) {
+            int colour = s < sweeps ? half : 1 - half;
+            for (long long c = threadIdx.x; c < n; c += blockDim.x) {
+                int k = c % n2; int j = (c / n2) % n1; int i = c / ((long long)n1 * n2);
+                if ((i + j + k + colour) & 1) continue;
+                double ap = A[c];
+                if (ap == 0.0) continue;
+                double v = b[c];
+                if (i > 0)      v += (double)A[1 * n + c] * x[IDX(i - 1, j, k)];
+                if (i < n0 - 1) v += (double)A[2 * n + c] * x[IDX(i + 1, j, k)];
+                if (j > 0)      v += (double)A[3 * n + c] * x[IDX(i, j - 1, k)];
+                if (j < n1 - 1) v += (double)A[4 * n + c] * x[IDX(i, j + 1, k)];
+                if (k > 0)      v += (double)A[5 * n + c] * x[IDX(i, j, k - 1)];
+                if (k < n2 - 1) v += (double)A[6 * n + c] * x[IDX(i, j, k + 1)];
+                x[c] = (T)(v / ap);
+            }
+            __syncthreads();
+        }
+    }
 }
 
 // Ac = R A P over 2 x 2 x 2 blocks, one thread per coarse cell (a gather:
@@ -141,7 +173,7 @@ def _kernel(name: str, dtype) -> Any:
         src = _SRC.replace("_T(", f"_{tname}(").replace("const T*", f"const {tname}*") \
             .replace("T* ", f"{tname}* ").replace("(T)", f"({tname})")
         mod = _cp.RawModule(code=src, options=("--std=c++14",))
-        for n in ("residual", "rbgs", "coarsen", "restrict", "prolong"):
+        for n in ("residual", "rbgs", "coarse_rbgs", "coarsen", "restrict", "prolong"):
             _KERNELS[f"{n}_{tname}"] = mod.get_function(f"{n}_{tname}")
     return _KERNELS[key]
 
@@ -197,8 +229,14 @@ class GpuMultigrid:
         A = self.levels[level]
         x = _cp.zeros_like(b)
         if level == len(self.levels) - 1:
-            self._smooth(A, b, x, self.coarse_sweeps, True)
-            self._smooth(A, b, x, self.coarse_sweeps, False)
+            if x.size <= COARSE_ONE_LAUNCH:
+                n0, n1, n2 = x.shape
+                _kernel("coarse_rbgs", x.dtype)((1,), (BLOCK,), (
+                    A, b, x, np.int32(n0), np.int32(n1), np.int32(n2),
+                    np.int32(self.coarse_sweeps)))
+            else:                       # (a grid too small to coarsen at all)
+                self._smooth(A, b, x, self.coarse_sweeps, True)
+                self._smooth(A, b, x, self.coarse_sweeps, False)
             return x
         self._smooth(A, b, x, self.nu1, True)
         r = _cp.empty_like(b)

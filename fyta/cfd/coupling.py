@@ -312,20 +312,36 @@ def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
                          mu_t=None)
 
 
-def _node_interpolator(xy: np.ndarray, values: np.ndarray):
-    """f(x, y) -> the board model's nodal values, linear on its own
-    triangulation's hull, the nearest node outside it."""
-    from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
-    lin = LinearNDInterpolator(xy, values)
-    near = NearestNDInterpolator(xy, values)
+class NodeWeights:
+    """The board model's nodal values at fixed points, worked out once: each
+    point's triangle of the nodes' triangulation and its weights there
+    (linear, as scipy's LinearNDInterpolator), the nearest node outside the
+    hull. Applying it is a weighted sum, so a run's exchanges (the same
+    nodes, the same points, new values each time) do not triangulate again."""
 
-    def f(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-        v = lin(x, y)
-        bad = ~np.isfinite(v)
-        if bad.any():
-            v[bad] = near(x[bad], y[bad])
-        return v
-    return f
+    def __init__(self, xy: np.ndarray, px: np.ndarray, py: np.ndarray) -> None:
+        from scipy.spatial import Delaunay, KDTree
+        pts = np.column_stack([np.asarray(px, float), np.asarray(py, float)])
+        n = len(pts)
+        self.idx = np.zeros((n, 3), np.int64)
+        self.w = np.zeros((n, 3))
+        if not n:
+            return
+        tri = Delaunay(xy)
+        s = tri.find_simplex(pts)
+        inside = s >= 0
+        if inside.any():
+            t = tri.transform[s[inside]]
+            b = np.einsum("nij,nj->ni", t[:, :2], pts[inside] - t[:, 2])
+            self.idx[inside] = tri.simplices[s[inside]]
+            self.w[inside] = np.column_stack([b, 1.0 - b.sum(axis=1)])
+        if (~inside).any():
+            _d, near = KDTree(xy).query(pts[~inside])
+            self.idx[~inside] = np.asarray(near, np.int64)[:, None]
+            self.w[~inside, 0] = 1.0
+
+    def __call__(self, values: np.ndarray) -> np.ndarray:
+        return (np.asarray(values)[self.idx] * self.w).sum(axis=1)
 
 
 @dataclass
@@ -728,14 +744,18 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         give_back(air_res)
         result = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
 
+    # Where each board cell reads the board model's faces: found once (the
+    # nodes and the cells are the same every exchange).
+    px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
+    top_weights = NodeWeights(xy, px[on_top], py[on_top])
+    bottom_weights = NodeWeights(xy, px[~on_top], py[~on_top])
     for exchanges in range(1, max_exchanges + 1):
         # 2. The solids held at the board model's temperatures.
         tfix = np.full(grid.shape, np.nan)
         if len(board_cells):
-            f_top = _node_interpolator(xy, result.t_nodes[0])
-            f_bot = _node_interpolator(xy, result.t_nodes[n_layers - 1])
-            px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
-            vals = np.where(on_top, f_top(px, py), f_bot(px, py))
+            vals = np.empty(len(board_cells))
+            vals[on_top] = top_weights(result.t_nodes[0])
+            vals[~on_top] = bottom_weights(result.t_nodes[n_layers - 1])
             tfix[tuple(board_cells.T)] = vals
         for k, des in body_of.items():
             tb = result.bodies_c.get(des)

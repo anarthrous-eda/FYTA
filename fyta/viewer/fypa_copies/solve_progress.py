@@ -1,6 +1,8 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/solve_worker.py
 # (_SolveProgressUpdater) at commit e37b443; the imports and the worker's type hint differ,
 # and FYTA adds stopping() (Stop's "Stopping…" text, kept over the stage updates).
+# FYTA: the bar shows the stages finished, not counting the one running (it read
+# 100 % all through the last stage).
 # AGPL-3.0-or-later; see NOTICE.
 """FYPA's solve progress dialog driver: stage, its elapsed time, a
 "Currently:" line, a total elapsed counter and a bar that turns
@@ -90,7 +92,7 @@ class _SolveProgressUpdater(QObject):
         # of run(), before any stage_changed) so the bar starts at the
         # right position rather than snapping back to 0.
         self._dlg.setRange(0, n)
-        self._dlg.setValue(min(self._stage_count, n))
+        self._dlg.setValue(min(max(self._stage_count - 1, 0), n))
 
     @staticmethod
     def _make_elapsed_label(dlg: QProgressDialog) -> QLabel:
@@ -133,7 +135,8 @@ class _SolveProgressUpdater(QObject):
             if self._stage_count > self._stage_max:
                 self._stage_max = self._stage_count
                 self._dlg.setMaximum(self._stage_max)
-            self._dlg.setValue(self._stage_count)
+            # FYTA: the stages before this one are done; this one is not yet.
+            self._dlg.setValue(self._stage_count - 1)
         self._render()
 
     def _on_substage(self, text: str) -> None:

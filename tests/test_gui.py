@@ -446,7 +446,9 @@ def test_enter_power_and_run(window, design):
     # air region is drawn at its true size whatever the spacing.
     assert w.layer_spacing_slider.isVisible() and w.layer_spacing_label.text() == "Layer spacing: 10×"
     dz10 = w.view._z_spacing()
-    assert dz10 == pytest.approx(0.08 * max(x1 - x0, y1 - y0))
+    t = w.board.stackup.total_thickness_mm
+    n_l = len(w.view.layers)
+    assert dz10 == pytest.approx(10 * t / (n_l - 1))     # 10x the stackup's thickness
     box10 = w.view.region_drawn()
     w.layer_spacing_slider.setValue(30)
     assert w.layer_spacing_label.text() == "Layer spacing: 30×"
@@ -3575,3 +3577,31 @@ def test_settings_pages(window):
         prefs.save_spread_names(saved[1])
         prefs.save_import_headings(saved[2])
         w.apply_saved_prefs()
+
+
+def test_the_solve_bar_counts_finished_stages(qapp):
+    """The progress bar shows the stages done, not the one running: the
+    last stage starts at 4 of 5 (it read 100 % through the whole solved-air
+    stage before)."""
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QProgressDialog
+
+    from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
+
+    class Worker(QObject):
+        stage_changed = Signal(str)
+        substage_changed = Signal(str)
+        total_stages = Signal(int)
+
+    dlg = QProgressDialog()
+    wk = Worker()
+    up = _SolveProgressUpdater(dlg, wk)
+    wk.total_stages.emit(5)
+    seen = []
+    for k in range(5):
+        wk.stage_changed.emit(f"stage {k}")
+        seen.append(dlg.value())
+    assert seen == [0, 1, 2, 3, 4] and dlg.maximum() == 5
+    del up
+    dlg.deleteLater()
+

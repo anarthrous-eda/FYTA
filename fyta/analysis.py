@@ -513,7 +513,10 @@ def run_analysis(board, shapes: Mapping, project=None, *,
             if settings.enclosure and chassis_box:
                 info.notes.append("The 3D model is the enclosure: the plain box is not used.")
     check()
-    if progress is not None:
+    solved_air = settings.air_model == "solved" and chassis_run is None
+    if progress is not None and not solved_air:
+        # (solved air's own stage takes this one's place: the stage count
+        # stays as declared, so the bar does not run out early)
         progress("Solving: convection and radiation iterate…")
     tol = settings.tolerance_k
 
@@ -523,7 +526,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         check()
 
     air = None
-    if settings.air_model == "solved" and chassis_run is None:
+    if solved_air:
         # Solved air: the air round the board solved and exchanged with the
         # board model (fyta.cfd.coupling); in a box, its walls at the
         # correlations' inner-wall temperature for now.
