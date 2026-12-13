@@ -42,6 +42,15 @@ from the air grid, not these correlations, and is still about 1.5 times the
 thesis's model's; and forced air on this case is not grid-independent at
 2 mm (4 m/s: +0.8 K at 2 mm, -6.2 K at 1 mm).
 
+**Then the populated board** (*The populated board*, below): fifteen of the
+same parts on a larger board, all powered, a board FYTA had not seen, with
+each design's theta_JB set from its single-part measurement. Solved air
+follows the measured pattern (the bottom row 15 K cooler than the rows
+above) and reads about 5 K high on average when its grid has converged
+(mean 5.4 K at 0.5 mm; the thesis's own model about +-5 C); the
+correlations average 5.7 K but read the bottom row 10 - 13 K high. In moving
+air solved air needs cells of 0.5 - 1 mm (the Checklist now says so).
+
 ## The experiment
 
 V. Eveloy, *An experimental assessment of computational fluid dynamics
@@ -153,13 +162,114 @@ the leaded packages from 7 - 19 % to 4 - 17 % below the data sheets, the
 SOT-223 from +5 to +12 %, the exposed-pad parts from -5 - +26 % to -4 -
 +31 %.
 
+## The grid in solved air (single-part board)
+
+Junction error (K) with theta_JB 6 (the derived value, for comparison
+between grids):
+
+| Air | 2 mm | 1 mm | 0.5 mm |
+|---|---|---|---|
+| Still | -14.5 | -12.6 | -12.3 |
+| 1 m/s | -14.2 | -14.5 | -13.2 |
+| 2 m/s | -8.3 | -12.7 | -12.0 |
+| 4 m/s | +0.8 | -6.2 | -8.6 |
+
+Still air settles by 1 mm. Moving air does not at 2 mm: the boundary layers
+over the board and the part are 1 - 2 mm thick at 2 - 4 m/s, and a 2 mm grid
+cannot follow them, so it carries too little heat off (the share into the
+board falls from 64 % to 50 % at 4 m/s as the grid is refined). FYTA's air
+solve has no wall model that would give a fine grid's answer on a coarse
+one; instead the **Checklist** now says when the smallest cell is too coarse
+for the moving air: it estimates the laminar layer over the largest hot
+part (5 sqrt(nu L / U)) and asks for a third of it (0.5 mm at 4 m/s, 0.75 mm
+at 2 m/s, 1 mm at 1 m/s for a 28 mm part).
+
+## The part characterised from its measurement
+
+The derived theta_JB (6 K/W) is the least certain input. Set instead from
+the part's own still-air measurement with the correlations (as a vendor's
+theta_JB is measured on a standard board): design II 13.2 K/W, design III
+8.7 K/W (the larger slug). With that:
+
+| Air | Measured | Correlations | Solved air, 0.5 mm |
+|---|---|---|---|
+| Still | 80.6 | 80.6 (0.0, by construction) | 77.2 (-3.4) |
+| 1 m/s | 67.3 | 66.4 (-0.9) | 61.4 (-5.9) |
+| 2 m/s | 58.8 | 60.4 (+1.6) | 52.6 (-6.2) |
+| 4 m/s | 48.2 | 54.4 (+6.2) | 44.4 (-3.8) |
+
+## The populated board
+
+Study: `studies/eveloy_populated/` (`case.py`, `run.py`, `results.json`).
+Fifteen of the same parts at 3 W on a 233 x 178 mm board (35 um copper both
+sides, no planes), vertical, in still air: a board FYTA had not seen,
+predicted with each design's theta_JB from its single-part measurement above
+(design I as II; the thesis: the same theta_JA), plus the delaminated die
+attach the parts on this board had from their assembly (1.48 K/W, the
+thesis's value; 0.33 K/W more for design I's resin film). The tracks are
+rebuilt from the thesis's sketches (Fig. 3.8, 4.13).
+
+**All fifteen powered** (Table 3.4, ambient 13.2 C), junction error (K):
+
+| Part (design) | Measured C | Correlations | Solved 2 mm | Solved 1 mm | Solved 0.5 mm |
+|---|---|---|---|---|---|
+| A (I) | 94.9 | -1.4 | -1.2 | +1.9 | +2.2 |
+| B (III) | 87.4 | +3.4 | +4.5 | +8.1 | +8.6 |
+| C (III) | 87.9 | +3.3 | +4.4 | +7.9 | +8.5 |
+| D (III) | 87.3 | +3.6 | +4.7 | +8.3 | +8.8 |
+| E (III) | 85.3 | +2.6 | +3.5 | +6.8 | +7.2 |
+| F (I) | 93.0 | +2.4 | -1.4 | +1.6 | +2.1 |
+| G (I) | 96.1 | +2.6 | -1.7 | +1.7 | +2.4 |
+| H (I) | 95.1 | +3.9 | -0.4 | +2.9 | +3.7 |
+| I (I) | 92.9 | +5.9 | +1.6 | +4.9 | +5.6 |
+| J (II) | 92.4 | +2.9 | -1.2 | +1.8 | +2.3 |
+| K (I) | 85.9 | +6.5 | -2.1 | +0.4 | +1.0 |
+| L (III) | 78.3 | +11.3 | +2.8 | +5.8 | +6.5 |
+| M (III) | 76.7 | +13.3 | +4.7 | +7.7 | +8.4 |
+| N (III) | 77.1 | +12.7 | +4.1 | +7.1 | +7.7 |
+| O (III) | 76.7 | +10.1 | +2.1 | +4.8 | +5.4 |
+| **Mean of the errors' size** | | **5.7** | **2.7** | **4.8** | **5.4** |
+
+Top row A - E, middle F - J, bottom K - O (A, F, K on the right).
+
+**Each part alone** (Table 3.3, ambient 15.8 C), junction error (K):
+
+| Part | Measured C | Correlations | Solved 2 mm |
+|---|---|---|---|
+| C | 72.7 | +8.5 | +0.1 |
+| F | 81.8 | +5.0 | -3.3 |
+| G | 77.9 | +7.1 | -0.5 |
+| H | 79.4 | +5.6 | -2.0 |
+| I | 80.8 | +4.2 | -3.4 |
+| J | 81.5 | +4.7 | -3.5 |
+| K | 82.0 | +6.2 | -2.4 |
+| M | 70.3 | +9.9 | +2.4 |
+| **Mean of the errors' size** | | **6.4** | **2.2** |
+
+What it shows:
+
+* **Solved air gets the board's pattern.** With all fifteen on, the bottom
+  row runs about 15 K cooler than the two above (fresh air comes in at the
+  bottom; the upper rows sit in the plume from below). Solved air gives
+  that; the correlations, one coefficient for the whole vertical face,
+  cannot, and read the bottom row 10 - 13 K high.
+* **Converged, solved air reads about 5 K high** on this board (mean 5.4 K
+  at 0.5 mm, +1 to +9 K; the 2.7 K at 2 mm is partly the coarse grid's
+  luck), and 3 - 6 K low on the single-part board in still and moving air
+  with the same part. The thesis's own model reached about +-5 C (7 %).
+* **Most of the converged error is in design III's parts** (B - E, L - O:
+  +5 to +9 K; designs I and II: +1 to +6 K). Design III's theta_JB comes
+  from a single sample's still-air measurement.
+* **The correlations** are within 2 K on the single-part board up to 2 m/s
+  with the characterised part (+6 K at 4 m/s), and 5.7 K on average on the
+  populated board, its error in the bottom row.
+* **Caveats.** The populated board's tracks are rebuilt from sketches; the
+  delamination is added as the thesis models it; theta_JB is set with the
+  correlations and used unchanged with solved air.
+
 ## Next steps (for you to decide)
 
-1. Solved air's part convection (still about 1.5 times the thesis's model
-   in still air): the body's faces in a 2 mm grid see the board's warm
-   layer in a cell or two; a finer grid at the body, or the same boundary-
-   layer treatment for a body's coupling to the grid.
-2. Solved forced air's grid dependence on this case (7 K between 2 and
-   1 mm at 4 m/s).
-3. The 15-part board (Table 3.4, all powered, still air), for parts heating
-   each other.
+1. A measured board in an enclosure (the Beckermann vented chassis, or
+   the matrix of cubes), now that open air is checked.
+2. A wall model for solved forced air, if coarse grids must give fine-grid
+   answers (today the Checklist asks for the finer grid).

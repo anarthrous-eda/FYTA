@@ -73,3 +73,21 @@ def test_in_forced_air_a_body_takes_the_boards_layer_where_it_stands():
     # with no run known, as before: the body's own length
     alone = PartBody("U3", 0, top_area_mm2=784.0, side_area_mm2=0.0, height_mm=0.0)
     assert _air(face, alone)[0] > _air(face, near)[0]
+
+
+def test_the_checklist_asks_for_a_finer_air_grid_in_moving_air():
+    from fyta.checklist import _air_grid_gaps, air_cell_for_flow
+    from fyta.settings import ThermalSettings
+    assert air_cell_for_flow(4.0, 28.0) == 0.5          # Eveloy's board at 4 m/s
+    assert air_cell_for_flow(2.0, 28.0) == 0.75
+    assert air_cell_for_flow(1.0, 28.0) == 1.0
+    part = SimpleNamespace(body_mm=(28.0, 28.0))
+    st = ThermalSettings.from_dict({"air_model": "solved", "h_mode": "forced",
+                                    "air_speed_m_s": 4.0, "air_fine_mm": 2.0})
+    (gap,) = _air_grid_gaps(st, [part])                  # type: ignore[list-item]
+    assert gap.id == "air-grid-coarse" and "0.5 mm" in gap.action
+    fine = ThermalSettings.from_dict({"air_model": "solved", "h_mode": "forced",
+                                      "air_speed_m_s": 4.0, "air_fine_mm": 0.5})
+    assert _air_grid_gaps(fine, [part]) == []            # type: ignore[list-item]
+    still = ThermalSettings.from_dict({"air_model": "solved", "air_fine_mm": 2.0})
+    assert _air_grid_gaps(still, [part]) == []           # type: ignore[list-item]

@@ -29,6 +29,16 @@ for v in (0.0, 1.0, 2.0, 4.0):
     RUNS[f"corr-{v:g}-jb10.5"] = (v, "correlations", 10.5, 2.0, "laminar", None)
     RUNS[f"solved-{v:g}-jb10.5"] = (v, "solved", 10.5, 2.0, "laminar", None)
 RUNS["solved-4-1mm"] = (4.0, "solved", c.THETA_JB, 1.0, "laminar", None)
+# the grid study: 0.5 mm, and 1 mm where it was missing
+for v in (0.0, 1.0, 2.0, 4.0):
+    RUNS[f"solved-{v:g}-0.5mm"] = (v, "solved", c.THETA_JB, 0.5, "laminar", None)
+RUNS["solved-1-1mm"] = (1.0, "solved", c.THETA_JB, 1.0, "laminar", None)
+# with theta_JB as the still-air measurement sets it (studies/eveloy_populated
+# calibrate: 13.23 K/W): correlations match in still air by construction
+JB_CAL = 13.23
+for v in (0.0, 1.0, 2.0, 4.0):
+    RUNS[f"corr-{v:g}-jbcal"] = (v, "correlations", JB_CAL, 2.0, "laminar", None)
+    RUNS[f"solved-{v:g}-0.5mm-jbcal"] = (v, "solved", JB_CAL, 0.5, "laminar", None)
 
 
 def run(name: str) -> dict:

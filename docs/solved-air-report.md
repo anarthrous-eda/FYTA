@@ -333,6 +333,16 @@ measured board temperature beside the part supports. Solved air reads
 comes from the air grid), and forced air there is not grid-independent at
 2 mm.
 
+Then the populated board from the same thesis: fifteen parts at 3 W on a
+233 x 178 mm board, all powered and each alone, predicted with each package
+design's junction-to-board resistance set from its single-part measurement.
+With all fifteen on, solved air follows the measured pattern (the bottom
+row about 15 K cooler than the rows above) and reads about 5 K high on
+average with its grid converged (mean 5.4 K at 0.5 mm, 2.7 K at 2 mm); the
+correlations average 5.7 K but read the bottom row 10 - 13 K high, as one
+coefficient for a whole vertical face cannot know the bottom parts get the
+fresh air. Each part alone: solved air 2.2 K, correlations 6.4 K on average.
+
 ### Why Icepak is faster, and what closes the gap
 
 Icepak solves a tutorial board in minutes because:
@@ -750,6 +760,19 @@ the order I would look at them in.
     when the branch is merged. *Choices to review: the side faces at the
     face's coefficient (they are partly sheltered; the published model has
     them lower still), and forced air's averaging over the body's run.*
+
+42. **Solved air's part convection left as it is; the Checklist asks for a
+    finer grid in moving air.** On the measured single-part board, solved
+    air's part convection is 1.26 times the published model's (not the
+    1.5 first estimated), and it gives the board's measured vertical
+    profile (warmer above the part than below), which the correlations
+    cannot: no evidence to change it. In moving air its answer depends on
+    the grid until the cells follow the boundary layers (4 m/s: 49.0, 42.0,
+    39.6 C at 2, 1, 0.5 mm). Rather than a wall model (a larger change),
+    the Checklist now says, in solved forced air, when the smallest cell is
+    over a third of the laminar layer over the largest hot part, and gives
+    the size (0.5 mm at 4 m/s for a 28 mm part). *Alternative: a laminar
+    wall model, so a 2 mm grid gives a fine grid's answer.*
 
 ## What to do next (my recommendation)
 

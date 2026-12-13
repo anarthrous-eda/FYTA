@@ -51,6 +51,7 @@ CONDITIONS_PAGES = {
     "box-too-small": "enclosure",
     "box-tight": "enclosure",
     "mesh-draft": "mesh",
+    "air-grid-coarse": "air",
 }
 TAB_CHASSIS = "3D Model"
 
@@ -206,6 +207,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            (BOARD, JUNCTIONS), TAB_CONDITIONS,
                            "Choose the fill on the Conditions tab (Materials and vias), or "
                            "name it in the design's via fill material."))
+    out.extend(_air_grid_gaps(settings, hot))
     if settings.mesh_quality == "draft":
         out.append(Gap("mesh-draft", LOW, "The mesh is at Draft quality",
                        "Its triangles are larger over the board and near the hot parts, so "
@@ -219,6 +221,50 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     order = {HIGH: 0, MEDIUM: 1, LOW: 2}
     out.sort(key=lambda g: (g.dismissed, order[g.priority]))
     return out
+
+
+#: Solved forced air: the smallest cell should be at most this share of the
+#: laminar boundary layer's thickness over the largest hot part. Against a
+#: measured board in 1 - 4 m/s (docs/eveloy-board-check.md) a 2 mm grid read
+#: 9 K warmer than 0.5 mm at 4 m/s; a third of the layer came within about
+#: 1 K of the extrapolated answer.
+AIR_CELL_LAYER_SHARE = 1.0 / 3.0
+#: The air's kinematic viscosity near room temperature (m^2/s), for that
+#: estimate.
+NU_AIR = 1.6e-5
+
+
+def air_cell_for_flow(speed_m_s: float, length_mm: float) -> float:
+    """The smallest cell (mm, rounded down to 0.25 mm, at least 0.25) that
+    resolves the laminar boundary layer, 5 sqrt(nu L / U), over a body
+    *length_mm* long in air at *speed_m_s*."""
+    if speed_m_s <= 0 or length_mm <= 0:
+        return math.inf
+    delta_mm = 5.0 * math.sqrt(NU_AIR * length_mm * 1e-3 / speed_m_s) * 1e3
+    return max(math.floor(AIR_CELL_LAYER_SHARE * delta_mm / 0.25) * 0.25, 0.25)
+
+
+def _air_grid_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[Gap]:
+    """Solved air in moving air on a grid too coarse for the boundary layers
+    over the parts: the answer then depends on the grid."""
+    if (settings.air_model != "solved" or settings.h_mode != "forced"
+            or settings.air_input != "speed" or not hot):
+        return []
+    sizes = [max(p.body_mm) for p in hot if p.body_mm is not None]
+    length = max(sizes) if sizes else 10.0
+    want = air_cell_for_flow(float(settings.air_speed_m_s), length)
+    if settings.air_fine_mm <= want * 1.25:
+        return []
+    return [Gap("air-grid-coarse", MEDIUM, "The air grid is coarse for the moving air",
+                f"At {settings.air_speed_m_s:g} m/s the air's boundary layer over a "
+                f"{length:g} mm part is about "
+                f"{want / AIR_CELL_LAYER_SHARE:.1f} mm thick, and the grid's smallest cells "
+                f"are {settings.air_fine_mm:g} mm: they cannot follow it, so the solved "
+                "air carries too little heat off the parts and the answer changes with the "
+                "grid (on a measured board, 9 K between 2 and 0.5 mm at 4 m/s).",
+                (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                f"Set the smallest cell to {want:g} mm on the Conditions tab (Air model) "
+                "for the figures you keep; the run takes longer.")]
 
 
 #: The spread power is more than this share of the board's power: it is
