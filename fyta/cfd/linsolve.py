@@ -22,6 +22,10 @@ with a coefficient towards a neighbour outside the grid zero.
   any coefficients will do: graded grids, blocked solids, conjugate
   conductivities a thousand to one. Smoothing is red-black Gauss-Seidel,
   which threads.
+
+Every array keeps the matrix's type: a single-precision matrix (half the
+memory to stream; ``fv3d.solve(precision="single")``) is solved in single,
+its dot products summed in double.
 """
 from __future__ import annotations
 
@@ -235,7 +239,7 @@ class Multigrid:
             if n[0] * n[1] * n[2] <= COARSEST or max(n) <= 2:
                 break
             nc = tuple((m + 1) // 2 for m in n)
-            Ac = np.empty((7, *nc))
+            Ac = np.empty((7, *nc), dtype=A.dtype)
             _coarsen(levels[-1], Ac)
             _fix_empty_rows(Ac)
             levels.append(Ac)
@@ -253,7 +257,7 @@ class Multigrid:
         r = np.empty_like(b)
         residual(A, x, b, r)
         nc = self.levels[level + 1].shape[1:]
-        rc = np.empty(nc)
+        rc = np.empty(nc, dtype=b.dtype)
         _restrict(r, rc)
         xc = self.vcycle(rc, level + 1)
         _prolong_add(xc, x)

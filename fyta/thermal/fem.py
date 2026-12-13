@@ -1864,11 +1864,15 @@ class ThermalModel:
 
     def solve(self, ambient_c: float = 25.0, *, tol_k: float = 1e-3,
               max_iter: int = 60, t_surround_c: float | None = None,
-              on_step: Callable[[int, float], None] | None = None) -> ThermalResult:
+              on_step: Callable[[int, float], None] | None = None,
+              start: np.ndarray | None = None) -> ThermalResult:
         """Solve the steady state, iterating the temperature-dependent
         convection and radiation (and the air's warming, and the heatsinks'
         coefficients) until no node moves more than *tol_k*. Radiation goes
-        to surroundings at *t_surround_c* (None: the ambient).
+        to surroundings at *t_surround_c* (None: the ambient). *start*: every
+        unknown's rise (K) to start from, as :attr:`last_rise` keeps it (a
+        solve again after a small change: solved air's exchanges); None:
+        the guess.
         *on_step* is called after each iteration with ``(iteration,
         largest change in K)``; an exception from it (a cancel) ends the
         solve, the factorisation released."""
@@ -1936,6 +1940,9 @@ class ThermalModel:
             rise[:] = self._start_rise(float(q.sum() + sun.sum()), ambient_c, t_sur, faces)
             if rise.any():
                 factor["first"] = FACTOR_ITERATIONS_GUESSED
+        if start is not None and len(start) == n and np.isfinite(start).all():
+            rise[:] = start
+            factor["first"] = FACTOR_ITERATIONS_GUESSED
         # The air at each node (leaving it) and coming into it, as rises.
         air = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
         air_in = {"top": np.zeros(nn), "bottom": np.zeros(nn)}
@@ -2453,6 +2460,8 @@ class ThermalModel:
                  power_in, balance)
         t_hidden = [[ambient_c + rise[u] for u in self.inner_uids(li)]
                     for li in range(self.n_layers - 1)]
+        #: Every unknown's rise (K) at this answer: the next solve's start.
+        self.last_rise = rise.copy()
         return ThermalResult(
             t_hidden=t_hidden,
             t_nodes=t_nodes, ambient_c=ambient_c, parts=parts_out, routes_w=routes,

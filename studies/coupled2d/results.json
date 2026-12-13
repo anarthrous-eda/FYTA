@@ -1,0 +1,57 @@
+[
+ {
+  "case": "cavity Ra 1e5, 64",
+  "simplec": {
+   "iterations": 235,
+   "seconds": 11.6,
+   "converged": true,
+   "nu": 4.524911280098555
+  },
+  "coupled alpha 0.9": {
+   "iterations": 71,
+   "seconds": 5.8,
+   "converged": true,
+   "nu": 4.524987838855745
+  },
+  "coupled alpha 0.98": {
+   "iterations": 49,
+   "seconds": 2.7,
+   "converged": true,
+   "nu": 4.525012627436445
+  }
+ },
+ {
+  "case": "cavity Ra 1e6, 96",
+  "simplec": {
+   "iterations": 410,
+   "seconds": 15.6,
+   "converged": true,
+   "nu": 8.825231645246197
+  },
+  "coupled alpha 0.9": {
+   "iterations": 3000,
+   "seconds": 486.4,
+   "converged": false,
+   "nu": 8.76673408547724
+  },
+  "coupled alpha 0.98": {
+   "iterations": 1700,
+   "seconds": 212.2,
+   "converged": false,
+   "nu": NaN
+  },
+  "coupled alpha 0.9, temperature damped 0.5": {
+   "iterations": 119,
+   "seconds": 16.8,
+   "converged": true,
+   "nu": 8.8253
+  },
+  "coupled alpha 0.8, temperature damped 0.3": {
+   "iterations": 244,
+   "seconds": 34.4,
+   "converged": true,
+   "nu": 8.8252
+  },
+  "note": "Undamped temperature (alpha_t 1) oscillates at Ra 1e6; damped 0.5 converges. The two damped rows were run by hand with solve_coupled(alpha_t=...), while the Meinders runs shared the machine (times not comparable)."
+ }
+]

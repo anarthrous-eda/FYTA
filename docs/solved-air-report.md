@@ -20,13 +20,20 @@ radiation by view factor and a 3D slice of the air are in.
 * the 3D solver matches the accurate heated-cube solution (Tric et al.
   2000) to 0.002 % at Ra 10⁶ on a 64³ grid, and a laminar channel's exact
   Nusselt number to 0.7 %;
-* the coupled solve closes its heat balance to 10⁻⁹ W on a real board.
+* the coupled solve closes its heat balance to 10⁻⁹ W on a real board;
+* **against a measured case** (Meinders' heated cube in a turbulent
+  channel, `docs/meinders-cube-check.md`), the default laminar solve gets
+  the whole cube's heat transfer within 3 %, each face within 12 % except
+  the top (+20 %).
 
 **Where it is not yet trustworthy, or not yet done:**
 
-* it has not been validated against a measured board;
-* LVEL turbulence overpredicts a smooth channel's heat transfer by 45 %
-  (it is off by default);
+* it has not been validated against a measured board (one measured
+  component in forced air is checked; still air and a populated board are
+  not);
+* LVEL turbulence overpredicts: a smooth channel's heat transfer by 45 %,
+  Meinders' cube by 21 - 29 % (top face +62 - 83 %). It is off by default
+  and should stay off until its viscosity is limited;
 * the grid study first showed a 15 K jump at the finest grid. **That was
   a coupling error, now fixed** (*The grid question*, below). On the
   single grid the hottest part then read 120.7 °C at 2 mm, 119.0 °C at
@@ -47,8 +54,8 @@ radiation by view factor and a 3D slice of the air are in.
   120.1 against about 116.5. I can't tell from runs alone which is nearer
   the truth (*Local refinement*, below). It is one more reason to check
   against a measured board;
-* not done: a STEP chassis model with solved air, a graphics-card path,
-  the hover readout of a sink's field.
+* not done: a STEP chassis model with solved air, the hover readout of a
+  sink's field.
 
 Thirteen commits of mine, each with its tests (the last three include
 this report), plus your roadmap commit. The whole suite passes
@@ -234,6 +241,75 @@ exchange settings (decision 24):
 * **Forced air** moves 3.7 K from 2 mm to 1 mm on the nested grids, more
   than in still air: the boundary layers along the flow want finer cells.
 
+### Meinders' heated cube: the first measured check
+
+A 15 mm cube with a copper core held at 75 °C under 1.5 mm of epoxy, in a
+51 mm channel of turbulent air at Re_H 2750 - 4970. The measured values
+come from Meinders' 1998 TU Delft thesis (read off its Fig. 5.41; the
+thesis is open in the TU Delft repository). The full write-up is in
+`docs/meinders-cube-check.md`. Each face's convection coefficient at
+Re 4440, averaged over the last 1,500 iterations (the wake sheds):
+
+| | Front | Back | Top | Side | Cube |
+|---|---|---|---|---|---|
+| Measured (W/m²K) | 84.1 | 60.0 | 55.2 | 66.8 | 65.8 |
+| Laminar, 0.5 mm | −8 % | −12 % | +20 % | −6 % | **−3 %** |
+| LVEL, 0.5 mm | +25 % | −7 % | +70 % | +22 % | +25 % |
+| LVEL, 0.3 mm | +21 % | −10 % | +62 % | +19 % | +21 % |
+
+At Re 2750 and 4970, LVEL's cube is +25 % and +29 %. The finer grid moves
+LVEL by 3 points: the error is the model, not the grid. The laminar solve
+resolves the separated flow itself and lands within the measurement's
+own 10 %.
+
+### Why Icepak is faster, and what closes the gap
+
+Icepak solves a tutorial board in minutes because:
+
+1. its mesher grids in several levels, so cells are fine only near
+   objects (FYTA's nested box is one level of this);
+2. Fluent's solver can couple pressure and velocity and solve them with
+   algebraic multigrid, converging in hundreds of iterations, not
+   thousands;
+3. the board's conduction is in the same system as the air: no exchange
+   with a separate board model;
+4. its default tolerances are loose and its default turbulence model is
+   cheap;
+5. demo models are small; detailed boards take tens of minutes to hours
+   there too.
+
+You asked me to work through the five ways to close the gap without
+stopping (*Speed plan*, below).
+
+### Speed plan (S1 - S5)
+
+| Step | What | Result |
+|---|---|---|
+| S1 | Main's board-model speed-ups merged in; the board model starts each exchange from its last answer | its solve per exchange 2 s → 0.35 s; test board at 2 mm 144 → 84 s |
+| S2 | Multi-level nesting | not built (decision 30) |
+| S3 | Coupled pressure-velocity solver | 2D prototype; not built in 3D (decision 29) |
+| S4 | Single precision for the matrices and solves | 1.6 times the speed per iteration on the processor at 1M cells; the same answer to 5 digits; now the default |
+| S5 | The linear solves on the graphics card (CuPy, the RTX 5080) | 2.2 times the speed per iteration at 1M cells (with S4); test board at 1 mm 326 → 204 s |
+
+Per iteration on the heated cube (1M cells, 100³):
+
+| | Processor, double | Processor, single | Card, double | Card, single |
+|---|---|---|---|---|
+| Seconds per iteration | 0.507 | 0.325 | 0.271 | 0.234 |
+| of which the linear solves | 0.343 | 0.181 | 0.106 | 0.086 |
+
+On the test board (nested grids, U1 within 0.01 K in every column):
+
+| | Before S1 | Processor, double | Processor, single | Card, single |
+|---|---|---|---|---|
+| Still air, 2 mm | 144 s | 84 s | 76 s | 75 s |
+| Still air, 1 mm | 396 s | 326 s | - | 204 s |
+
+With the solves on the card, what remains is the processor's work on each
+iteration: assembling the equations, permuting the axes for each velocity
+component, the corrections. At 1M cells that is about 0.15 s of the
+0.23 s.
+
 ## Decisions for you to review
 
 Each was made on the way, by me, on the evidence noted. The numbers are
@@ -384,22 +460,67 @@ the order I would look at them in.
     iterations each, so shorter exchanges don't loosen it. This applies to
     the single grid too (3.6 → 3.3 minutes at 2 mm).
 
+25. **Main merged into `feature/cfd`** (at your instruction, S1). The
+    conflicts and how I settled them:
+    * main's tangent (Newton) radiation now takes each node's own
+      surroundings when solved air gives them (it took the face's one);
+    * the Air model became its own page in Conditions (main split
+      Conditions into pages), with a status word (correlations, or solved
+      and its cell size);
+    * Surroundings became a collapsible sidebar section like main's others;
+    * main's editor snap grid (placed parts) and the air region's snap step
+      both stay. They should become one grid; not done yet;
+    * main's pin heatsinks stand on the base without a cap under each pin,
+      which the air grid's inside test reads as open. The air grid now caps
+      each open ring of edges (the sink's volume in the grid is within 3 %
+      of its own).
+26. **The board model starts each exchange from its last answer**
+    (`ThermalModel.solve(start=...)`, `last_rise`). Fewer iterations, the
+    same answer (a test checks both).
+27. **Single precision by default** (`air_precision`): the matrices and
+    linear solves in single, the fields in double. The cube gives the same
+    Nusselt number to 5 digits; the test board the same temperatures to
+    0.01 K. It is 1.6 times the speed per iteration at 1M cells.
+28. **The graphics card when there is one** (`air_device`: auto, gpu or
+    cpu; auto by default). The linear solves run on an NVIDIA card through
+    CuPy, an optional extra (`uv sync --extra gpu`, CUDA 12 libraries
+    included), with the same methods as the processor's. The assembly stays
+    on the processor for now, so the matrices cross to the card each
+    iteration (about 140 MB at 1M cells, a few milliseconds). Without CuPy
+    or a card, the processor solves as before. CuPy is installed in the
+    `FYTA-CFD` worktree's environment only, not main's.
+29. **No 3D coupled solver (S3).** The 2D prototype
+    (`studies/coupled2d/`) solves momentum and continuity together by a
+    direct solve each iteration. It converged in 3.4 - 4.8 times fewer
+    iterations than SIMPLEC (cavity Ra 10⁵: 49 - 71 against 235; Ra 10⁶:
+    119 against 410), to the same Nusselt number. At Ra 10⁶ it needed the
+    temperature damped (0.5), otherwise it oscillated. But its time was
+    SIMPLEC's (16.8 against 15.6 s at Ra 10⁶), because each iteration is a
+    bigger solve. In 3D there is no direct solve: the coupled system needs a
+    block-preconditioned iterative solver, typically 2 - 4 times SIMPLEC's
+    cost per iteration. The net gain I'd expect is 1 - 2 times, for a large
+    rewrite that would also need its own benchmark checks. The card (S5)
+    gives more for less, so I stopped S3 at the prototype.
+30. **No multi-level nesting yet (S2).** The timings changed the order. At
+    the default 2 mm the run is now dominated by fixed costs per exchange,
+    not cells, and fewer cells would not help. At 1 mm and finer the card
+    makes each cell cheap, and moving the rest of the iteration onto it
+    (S5, full) is a bigger and safer gain than a tree of grids. A tree of
+    grids would need each child grid exchanged with its parent, and the
+    board model's coefficients gathered from whichever grid is finest at
+    each node. Worth doing after the full card path, if fine grids are
+    still slow.
+31. **Laminar stays the default; LVEL is not to be relied on.** Meinders'
+    cube confirms decision 2: laminar −3 %, LVEL +21 - 29 % on the whole
+    cube.
+
 ## What to do next (my recommendation)
 
-1. Validate against something measured: Meinders' heated cubes (forced,
-   turbulent) and a natural-convection board with thermocouples.
-2. Decide 1 and 2 above with those results (the default grid; LVEL's
-   limit).
-3. Speed:
-   * the board model's solve is now about 45 % of a default run (2 s per
-     exchange). Main has solver speed-ups this branch doesn't have yet
-     (factorising once, starting from an estimated rise). Merging main
-     into `feature/cfd` would bring them in. That's your call: it touches
-     `fem.py` on both sides;
-   * more levels of nesting (a finer box round each hot part), toward
-     Icepak's multi-level grids;
-   * keeping the axis permutation out of the iteration (about 12 % of
-     each).
+1. Validate in still air: a natural-convection board with thermocouples
+   (Meinders' cube covered forced air on one component).
+2. LVEL's viscosity limit, tuned on Meinders' cube (decisions 2, 31).
+3. Speed: the rest of each iteration on the card (S5, full); then
+   multi-level nesting if fine grids are still slow (decision 30).
 4. Exchange the board's edges (decision 22).
 5. STEP chassis with solved air (decision 11).
 6. Try a frozen build.

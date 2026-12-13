@@ -151,6 +151,11 @@ class ThermalSettings:
     #: Solved air: a fine grid only in a box round the board, nested in a
     #: coarse one over the region (fyta.cfd.nest), else one grid throughout.
     air_nest: bool = True
+    #: Solved air: the equations' matrices and solves in "single" or
+    #: "double" precision (the fields stay double), and where the linear
+    #: solves run: "auto" (an NVIDIA card when there is one), "gpu" or "cpu".
+    air_precision: str = "single"
+    air_device: str = "auto"
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
@@ -319,6 +324,10 @@ class ThermalSettings:
             out.air_model = "correlations"
         if out.air_turbulence not in ("laminar", "lvel"):
             out.air_turbulence = "laminar"
+        if out.air_precision not in ("single", "double"):
+            out.air_precision = "single"
+        if out.air_device not in ("auto", "gpu", "cpu"):
+            out.air_device = "auto"
         if not 50 <= out.air_max_iterations <= 100000:
             out.air_max_iterations = 3000
         if not 0.05 <= out.air_fine_mm <= 50:

@@ -674,7 +674,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
           alpha_p: float = 1.0, alpha_t: float = 1.0, blend: float = 1.0,
           u_ref: float | None = None, dt_ref: float | None = None,
           init: Result3D | None = None, inner_rtol: float = 0.4, p_rtol: float = 0.1,
-          turbulence: str = "laminar",
+          turbulence: str = "laminar", precision: str = "double", device: str = "cpu",
           on_iter: Callable[[int, float, float, float], None] | None = None,
           should_stop: Callable[[], bool] | None = None) -> Result3D:
     """Iterate SIMPLEC to a steady state (as :func:`fyta.cfd.fv2d.solve`):
@@ -685,10 +685,42 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     momentum and energy solves go (a share of their starting residual);
     *p_rtol*: the pressure correction's, tighter, as a loose one lets mass
     errors grow where air can leave through an opening. *turbulence*:
-    "laminar" or "lvel" (:mod:`fyta.cfd.turbulence`)."""
+    "laminar" or "lvel" (:mod:`fyta.cfd.turbulence`). *precision*: "double",
+    or "single" for the equations' matrices and their solves (the fields
+    stay double): half the memory each solve streams through. *device*:
+    "cpu", or "gpu" for the linear solves on an NVIDIA card
+    (:mod:`fyta.cfd.gpu`; the processor when there is none)."""
     t0 = time.perf_counter()
     cs, fl = case, case.fluid
     nx, ny, nz = cs.shape
+    mt = np.float32 if precision == "single" else np.float64
+    on_gpu = False
+    if device == "gpu":
+        from fyta.cfd import gpu as _gpu
+        on_gpu = _gpu.available()
+
+    def solve_asym(A, b, x, mg_too: bool, maxiter: int):
+        # BiCGStab, Jacobi (momentum) or multigrid (energy) preconditioned
+        if on_gpu:
+            Ad = _gpu.to_device(A)
+            xd = _gpu.to_device(x)
+            _gpu.bicgstab(Ad, _gpu.to_device(b), xd,
+                          _gpu.GpuMultigrid.build(Ad) if mg_too else None,
+                          rtol=inner_rtol, maxiter=maxiter)
+            return _gpu.to_host(xd)
+        ls.bicgstab(A, b, x, ls.Multigrid.build(A) if mg_too else None, rtol=inner_rtol,
+                    maxiter=maxiter)
+        return x
+
+    def solve_sym(A, b, x):
+        if on_gpu:
+            Ad = _gpu.to_device(A)
+            xd = _gpu.to_device(x)
+            _gpu.pcg(Ad, _gpu.to_device(b), xd, _gpu.GpuMultigrid.build(Ad), rtol=p_rtol,
+                     maxiter=100)
+            return _gpu.to_host(xd)
+        ls.pcg(A, b, x, ls.Multigrid.build(A), rtol=p_rtol, maxiter=100)
+        return x
     solid = np.ascontiguousarray(cs.solid)
     fixes = [_fixed_faces(cs, a) for a in range(3)]
     grids = (cs.xf, cs.yf, cs.zf)
@@ -786,30 +818,28 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             pT = _permuted(T, perm)
             pmue = _permuted(mue, perm)
             shape = pu.shape
-            A = np.empty((7, *shape))
-            b = np.empty(shape)
-            d = np.empty(shape)
+            A = np.empty((7, *shape), dtype=mt)
+            b = np.empty(shape, dtype=mt)
+            d = np.empty(shape, dtype=mt)
             lap("permute")
             _momentum(pg[0], pg[1], pg[2], ps, pfix, pval, pu, pv, pw, pp, pT, kW, kE, pW, pE,
                       kS, kN, kB, kT, tS, tN, tB, tT, fl.rho, fl.mu, pmue, gb, fl.t_ref, alpha_u, blend, A, b, d)
             lap("momentum assembly")
-            x = pu.copy()
-            ls.bicgstab(A, b, x, None, rtol=inner_rtol, maxiter=100)
+            x = solve_asym(A, b, pu.astype(mt), False, 100)
             lap("momentum solve")
             inv = _inverse(perm)
-            xn = _permuted(x, inv)
+            xn = _permuted(x, inv).astype(np.float64)
             dvel = max(dvel, float(np.abs(xn - vel[a]).max()) / u_ref)
             new_vel.append(xn)
-            ds.append(_permuted(d, inv))
+            ds.append(_permuted(d, inv).astype(np.float64))
         vel = new_vel
         # pressure correction
-        Ap = np.empty((7, nx, ny, nz))
-        bp = np.empty((nx, ny, nz))
+        Ap = np.empty((7, nx, ny, nz), dtype=mt)
+        bp = np.empty((nx, ny, nz), dtype=mt)
         imb = _pressure(cs.xf, cs.yf, cs.zf, solid, ds[0], ds[1], ds[2], vel[0], vel[1],
                         vel[2], fl.rho, pin, Ap, bp)
         lap("pressure assembly")
-        pc = np.zeros((nx, ny, nz))
-        ls.pcg(Ap, bp, pc, ls.Multigrid.build(Ap), rtol=p_rtol, maxiter=100)
+        pc = solve_sym(Ap, bp, np.zeros((nx, ny, nz), dtype=mt)).astype(np.float64)
         lap("pressure solve")
         pc[solid] = 0.0
         for a in range(3):
@@ -824,14 +854,13 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
         p += alpha_p * pc
         lap("correct")
         # energy
-        At = np.empty((7, nx, ny, nz))
-        bt_ = np.empty((nx, ny, nz))
+        At = np.empty((7, nx, ny, nz), dtype=mt)
+        bt_ = np.empty((nx, ny, nz), dtype=mt)
         _energy(cs.xf, cs.yf, cs.zf, keff, cs.q, cs.tfix, cs.zone, vel[0], vel[1], vel[2], T,
                 rhocp,
                 bk, bt, bf, blend, At, bt_)
         lap("energy assembly")
-        tn = T.copy()
-        ls.bicgstab(At, bt_, tn, ls.Multigrid.build(At), rtol=inner_rtol, maxiter=200)
+        tn = solve_asym(At, bt_, T.astype(mt), True, 200).astype(np.float64)
         lap("energy solve")
         tn = T + alpha_t * (tn - T)
         dtemp = float(np.abs(tn - T).max()) / dt_ref

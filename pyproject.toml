@@ -70,6 +70,11 @@ dependencies = [
 spacemouse = [
     "pynavlib==0.9.4; sys_platform == 'win32' or sys_platform == 'darwin'",
 ]
+# Solved air's linear solves on an NVIDIA graphics card (fyta.cfd.gpu); CUDA
+# 12 runtime libraries come with it ([ctk]). Without it the processor solves.
+gpu = [
+    "cupy-cuda12x[ctk]==14.2.0; sys_platform == 'win32' or sys_platform == 'linux'",
+]
 
 [dependency-groups]
 # Installed by default with `uv sync`. Test + lint tooling, FYPA's pins.

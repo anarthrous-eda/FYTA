@@ -205,7 +205,7 @@ class Nest:
     def solve(self, max_iter: int, init_in: fv3d.Result3D | None,
               init_out: fv3d.Result3D | None, *, tol: float = 1e-5, alpha_u: float = 0.7,
               turbulence: str = "laminar", turn_inner: int = TURN_INNER,
-              turn_outer: int = TURN_OUTER,
+              turn_outer: int = TURN_OUTER, precision: str = "double", device: str = "cpu",
               should_stop: Callable[[], bool] | None = None
               ) -> tuple[fv3d.Result3D, fv3d.Result3D]:
         """``(fine, coarse)`` answers after *max_iter* fine iterations (or
@@ -220,13 +220,15 @@ class Nest:
             if res_in is not None:
                 self.restrict(res_in)
             res_out = fv3d.solve(self.outer, max_iter=turn_outer, tol=tol, init=res_out,
-                                 alpha_u=alpha_u, turbulence=turbulence, should_stop=should_stop)
+                                 alpha_u=alpha_u, turbulence=turbulence, should_stop=should_stop,
+                                 precision=precision)
             if not np.isfinite(res_out.T).all():
                 return res_out if res_in is None else res_in, res_out
             self.boundary(res_out)
             n = min(turn_inner, max_iter - done)
             res_in = fv3d.solve(self.inner, max_iter=n, tol=tol, init=res_in, alpha_u=alpha_u,
-                                turbulence=turbulence, should_stop=should_stop)
+                                turbulence=turbulence, should_stop=should_stop,
+                                precision=precision, device=device)
             done += res_in.iterations
             history += res_in.history
             if not np.isfinite(res_in.T).all():

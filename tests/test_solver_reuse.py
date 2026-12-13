@@ -321,3 +321,25 @@ def test_the_conduction_matrix_is_kept_with_its_mesh(monkeypatch):
 def test_free_memory_reads_as_a_positive_number_or_none():
     free = fem._free_memory_mb()
     assert free is None or free > 0
+
+
+def test_a_solve_from_the_last_answer_lands_on_it_sooner():
+    """``solve(start=model.last_rise)`` (solved air's exchanges): from the
+    last answer after a small change, the same answer as from the guess, in
+    fewer iterations."""
+    m = _plate()
+    m.solve(25.0, tol_k=1e-4)
+    last = m.last_rise.copy()
+    assert last.shape == (m.n_unknowns,)
+    _heat(m, 2.1)
+    cold = m.solve(25.0, tol_k=1e-4)
+    m2 = _plate()
+    _heat(m2, 2.1)
+    warm = m2.solve(25.0, tol_k=1e-4, start=last)
+    assert np.allclose(warm.t_nodes, cold.t_nodes, atol=2e-3)
+    assert warm.iterations < cold.iterations
+    # a start of the wrong size or not finite is ignored
+    m3 = _plate()
+    _heat(m3, 2.1)
+    same = m3.solve(25.0, tol_k=1e-4, start=np.full(3, np.nan))
+    assert same.iterations == cold.iterations

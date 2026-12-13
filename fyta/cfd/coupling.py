@@ -212,6 +212,16 @@ def sink_field(sol: AirSolution, designator: str, points_mm: np.ndarray) -> np.n
     return None if np.all(np.isnan(out)) else out
 
 
+def air_device(settings) -> str:
+    """Where solved air's linear solves run: "gpu" when the settings say
+    so (or "auto") and an NVIDIA card with CuPy is there, else "cpu"."""
+    want = str(getattr(settings, "air_device", "auto"))
+    if want == "cpu":
+        return "cpu"
+    from fyta.cfd import gpu
+    return "gpu" if gpu.available() else "cpu"
+
+
 def flow_key(region: AirRegion, settings) -> tuple:
     """The kind of flow a run solves: gravity's direction, the inlet and
     outlet sides (none in still air) and the turbulence model. A run starts
@@ -597,6 +607,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     fan_q = float(settings.flow_m3_h or 0.0) if fan else 0.0
     alpha_u = 0.7
     turbulence = str(getattr(settings, "air_turbulence", "laminar"))
+    precision = str(getattr(settings, "air_precision", "double"))
+    device = air_device(settings)
     def give_back(air_res) -> None:
         """Steps 3 and 4: what the air solve says to the board model."""
         # 3. Each patch's conductance and air temperature.
@@ -718,9 +730,11 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         def run_air(init_in, init_out, alpha, stop=stop):
             if nest is None:
                 return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in, alpha_u=alpha,
-                                  should_stop=stop, turbulence=turbulence), None
+                                  should_stop=stop, turbulence=turbulence, precision=precision,
+                                  device=device), None
             return nest.solve(every, init_in, init_out, tol=1e-5, alpha_u=alpha,
-                              turbulence=turbulence, should_stop=stop)
+                              turbulence=turbulence, should_stop=stop, precision=precision,
+                              device=device)
 
         def bad(r_in, r_out) -> bool:
             return not (np.isfinite(r_in.T).all()
@@ -757,7 +771,9 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         air_its += air_res.iterations
         give_back(air_res)
         # 5. The board model again.
-        new = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
+        # from the last exchange's answer: the coefficients moved a little
+        new = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c,
+                          start=getattr(model, "last_rise", None))
         change = float(np.max(np.abs(new.t_nodes - result.t_nodes)))
         if new.bodies_c:
             change = max(change, max(abs(v - result.bodies_c.get(d, v))
