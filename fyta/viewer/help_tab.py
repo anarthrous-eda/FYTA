@@ -766,7 +766,7 @@ its copper and vias: the air solve gives each node of the board's faces, each bo
 heatsink its convection and the temperature of the air beside it, the board model gives the
 surfaces' temperatures back, until they agree. Each node of the board's faces also radiates
 to what it sees through the grid (the parts beside it, the box's walls, the room through an
-open side). It uses every core of the processor, and an NVIDIA graphics card when there is one (FYTA installs the card's library itself the first time it starts on such a computer), and takes minutes, not seconds; the
+open side). It uses every core of the processor, and an NVIDIA graphics card when there is one (FYTA installs the card's library itself the first time it starts on such a computer; the progress line names the card, or the processor, and should the card fail partway the run carries on on the processor), and takes minutes, not seconds; the
 <i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of

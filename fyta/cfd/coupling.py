@@ -578,6 +578,14 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     # than they save: one grid there (1 mm on the fixture board: 85 s
     # against 123 s nested).
     device = air_device(settings)
+    if device == "gpu":
+        from fyta.cfd import gpu
+        card = gpu.device_name()
+        where = f"Solving on the graphics card ({card})" if card else "Solving on the graphics card"
+    else:
+        where = "Solving on the processor"
+    say(where)
+    log.info(where)
     nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
               if bool(getattr(settings, "air_nest", True)) and device == "cpu" and not stack
               else None)
@@ -887,10 +895,24 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         stop = (lambda: (check(), False)[1]) if check else None
 
         def run_air(init_in, init_out, alpha, stop=stop):
+            nonlocal device
             if nest is None:
-                return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in, alpha_u=alpha,
-                                  should_stop=stop, turbulence=turbulence, precision=precision,
-                                  device=device, variable_properties=varprop), None
+                try:
+                    return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in,
+                                      alpha_u=alpha, should_stop=stop, turbulence=turbulence,
+                                      precision=precision, device=device,
+                                      variable_properties=varprop), None
+                except Exception as exc:
+                    from fyta.analysis import Cancelled
+                    if device != "gpu" or isinstance(exc, Cancelled):
+                        raise
+                    # The card failed (its memory, its driver, a kernel that
+                    # would not build): the rest of the run on the processor.
+                    log.warning("Solved air: the graphics card failed (%s: %s); "
+                                "carrying on on the processor", type(exc).__name__, exc)
+                    say("The graphics card failed; carrying on on the processor")
+                    device = "cpu"
+                    return run_air(init_in, init_out, alpha, stop)
             return nest.solve(every, init_in, init_out, tol=1e-5, alpha_u=alpha,
                               turbulence=turbulence, should_stop=stop, precision=precision,
                               device=device, variable_properties=varprop)

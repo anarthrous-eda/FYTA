@@ -13,8 +13,10 @@
 
 import glob
 import os
+import sys
 
 from PyInstaller.utils.hooks import (
+    collect_data_files,
     collect_delvewheel_libs_directory,
     collect_dynamic_libs,
     collect_submodules,
@@ -65,10 +67,21 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
 ]
 
 # pypardiso calls Intel MKL's PARDISO through ctypes (mkl_rt), which static
-# analysis cannot see: ship the mkl package's DLLs. Not yet checked in a
-# frozen build (FYTA has not been packaged); without them the solver falls
-# back to SciPy's SuperLU, slower but correct.
-_mkl_binaries = collect_dynamic_libs('mkl')
+# analysis cannot see. The mkl wheel puts its DLLs in the environment's
+# Library\bin, not in a package, and pypardiso looks for mkl_rt under
+# sys.prefix (the bundle's root when frozen): ship them to Library\bin there.
+# mkl_rt picks the threading layer (Intel OpenMP) and the kernels for the
+# processor it runs on (def, mc3, avx2, avx512, avx10) as it loads; the
+# cluster, VML and offload libraries are never used. Without these the
+# solver falls back to SciPy's SuperLU, correct but several times slower.
+_mkl_dir = os.path.join(sys.prefix, 'Library', 'bin')
+_mkl_binaries = [
+    (p, os.path.join('Library', 'bin'))
+    for name in ('mkl_rt.*.dll', 'mkl_core.*.dll', 'mkl_intel_thread.*.dll',
+                 'mkl_sequential.*.dll', 'mkl_def.*.dll', 'mkl_mc3.*.dll',
+                 'mkl_avx2.*.dll', 'mkl_avx512.*.dll', 'mkl_avx10.*.dll', 'libiomp5md.dll')
+    for p in glob.glob(os.path.join(_mkl_dir, name))
+]
 
 # cascadio (STEP models, fyta/geometry/step_model.py) is a delvewheel wheel:
 # its OpenCASCADE DLLs sit in site-packages/cascadio.libs, beside the
@@ -76,11 +89,49 @@ _mkl_binaries = collect_dynamic_libs('mkl')
 # adds that folder to the DLL search path when it exists.
 _cascadio_datas, _cascadio_binaries = collect_delvewheel_libs_directory('cascadio')
 
+# Solved air on an NVIDIA graphics card (fyta/cfd/gpu.py, gpu_fv3d.py): CuPy
+# (the gpu extra, which the build syncs) and the two CUDA libraries FYTA's
+# kernels need: the runtime (cudart) and the compiler that builds the kernels
+# when a run starts (NVRTC). CuPy's compiled modules import one another out
+# of sight of the analysis, and NVRTC compiles CuPy's own operations from its
+# headers, so the whole package and its data go. The maths libraries the
+# ctk wheels also bring (cuBLAS, cuSOLVER, cuSPARSE, cuFFT, cuRAND, about
+# 2 GB) are never called and stay out. The card's driver is the user's own.
+# Built without CuPy (no gpu extra), the build still works: solved air then
+# runs on the processor.
+try:
+    import cupy  # noqa: F401
+except ImportError:
+    _cupy_imports, _cupy_datas, _cupy_binaries = [], [], []
+else:
+    _cupy_imports = [m for pkg in ('cupy', 'cupy_backends', 'cuda.pathfinder')
+                     # (cupy.testing too: CuPy registers it, lazily, as it imports)
+                     for m in collect_submodules(pkg)] + [
+        'fastrlock', 'fastrlock.rlock',
+        'graphlib',   # standard library, imported by CuPy's compiled code
+    ]
+    # NVRTC compiles CuPy's operations with the CUDA runtime's headers
+    # (cuda.pathfinder finds them as a wheel has them: nvidia/cuda_runtime/
+    # include, the bundle's root standing for site-packages; were they
+    # missing, it would start sys.executable, here FYTA.exe, to look).
+    _site = os.path.dirname(os.path.dirname(cupy.__file__))
+    _cudart_include = os.path.join(_site, 'nvidia', 'cuda_runtime', 'include')
+    _cupy_datas = (collect_data_files('cupy', excludes=['**/*.pyx', '**/*.pxd'])
+                   + collect_data_files('cuda.pathfinder')
+                   + [(p, os.path.join('nvidia', 'cuda_runtime', 'include',
+                                       os.path.relpath(os.path.dirname(p), _cudart_include)))
+                      for p in glob.glob(os.path.join(_cudart_include, '**', '*'),
+                                         recursive=True)
+                      if os.path.isfile(p)])
+    # Kept in their wheel's folders (nvidia/<lib>/bin), where CuPy looks.
+    _cupy_binaries = [b for lib in ('cuda_runtime', 'cuda_nvrtc')
+                      for b in collect_dynamic_libs('nvidia.' + lib)]
+
 a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYTA.py')],
     pathex=[_REPO_ROOT],
-    binaries=_mkl_binaries + _cascadio_binaries,
-    datas=_assets + _cascadio_datas,
+    binaries=_mkl_binaries + _cascadio_binaries + _cupy_binaries,
+    datas=_assets + _cascadio_datas + _cupy_datas,
     hiddenimports=[
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.
@@ -122,7 +173,7 @@ a = Analysis(
         'fyta.importers.kicad.extract',
         'fyta.importers.kicad.sexpr',
         'fyta.importers.design_source',
-    ] + _altium_monkey_submodules,
+    ] + _altium_monkey_submodules + _cupy_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -138,6 +189,13 @@ a = Analysis(
         'vtk',
         'vtkmodules',
         'casadi',
+        # ---- the CUDA maths libraries (see _cupy_binaries above) ----
+        'nvidia.cublas',
+        'nvidia.cusolver',
+        'nvidia.cusparse',
+        'nvidia.cufft',
+        'nvidia.curand',
+        'nvidia.nvjitlink',
         # ---- unused PySide6 modules: ~18 MB ----
         # FYTA uses QtCore / QtGui / QtWidgets / QtOpenGL / QtOpenGLWidgets.
         'PySide6.QtQml',
@@ -169,8 +227,9 @@ exe = EXE(
     strip=False,
     upx=False,
     # GUI launcher - no terminal window. CLI subcommands still run but their
-    # stdout/stderr is discarded; rely on the file logger for diagnostics.
-    console=False,
+    # stdout/stderr is discarded. Set FYTA_CONSOLE=1 for a build that keeps
+    # a terminal (to see the CLI's output when checking a build).
+    console=os.environ.get('FYTA_CONSOLE') == '1',
     icon=os.path.join(_REPO_ROOT, 'assets', 'icon.ico'),
 )
 

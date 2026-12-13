@@ -20,10 +20,10 @@ if errorlevel 1 (
 )
 
 REM Sync runtime + dev + build groups (pulls PyInstaller in via the `build`
-REM group). Resolves the lockfile, creates / updates .venv, fetches Python
+REM group, and CuPy for solved air on an NVIDIA card via the `gpu` extra). Resolves the lockfile, creates / updates .venv, fetches Python
 REM 3.12 if missing.
 echo Syncing dependencies (runtime + dev + build) ...
-uv sync --group build --extra spacemouse
+uv sync --group build --extra spacemouse --extra gpu
 if errorlevel 1 (
     echo ERROR: uv sync failed
     pause ^& exit /b 1

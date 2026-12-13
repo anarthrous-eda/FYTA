@@ -14,6 +14,7 @@ double precision. Dot products are summed in double.
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,8 @@ from typing import Any
 import numpy as np
 
 _cp: Any = None
+#: Why the card is not used (CuPy missing, no driver, ...), once found.
+_why_not: str | None = None
 _KERNELS: dict[str, Any] = {}
 #: The coarsest multigrid level's cells at most (as the processor's).
 COARSEST = 512
@@ -41,10 +44,25 @@ def available() -> bool:
             import cupy
         if cupy.cuda.runtime.getDeviceCount() < 1:
             return False
-    except Exception:  # noqa: BLE001 - no CuPy, no driver, no card: the processor
+    except Exception as exc:  # noqa: BLE001 - no CuPy, no driver, no card: the processor
+        global _why_not
+        if _why_not is None:
+            _why_not = f"{type(exc).__name__}: {exc}"
+            logging.getLogger(__name__).info("No graphics card for solved air (%s)", _why_not)
         return False
     _cp = cupy
     return True
+
+
+def device_name() -> str:
+    """The card's own name (e.g. "NVIDIA GeForce RTX 5080"), "" if unknown."""
+    if not available():
+        return ""
+    try:
+        name = _cp.cuda.runtime.getDeviceProperties(_cp.cuda.Device().id)["name"]
+    except Exception:  # noqa: BLE001 - only a label
+        return ""
+    return name.decode(errors="replace") if isinstance(name, bytes) else str(name)
 
 
 _SRC = r"""
