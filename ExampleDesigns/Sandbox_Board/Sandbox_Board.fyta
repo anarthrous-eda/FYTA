@@ -38,7 +38,7 @@
     "box_vent_m3_h": 0.0,
     "box_standoff_mm": 0.0,
     "air_region": {},
-    "air_model": "correlations",
+    "air_model": "solved",
     "air_fine_mm": 2.0,
     "air_max_mm": 8.0,
     "air_turbulence": "laminar",
@@ -96,8 +96,28 @@
       "package": "TO-252 (DPAK)"
     },
     "U1": {
-      "power_w": 0.8,
-      "package": "VQFN-48 7x7"
+      "power_w": 5.0,
+      "package": "VQFN-48 7x7",
+      "heatsink": {
+        "kind": "plate fin",
+        "mount": "case",
+        "length_mm": 7.0,
+        "width_mm": 7.0,
+        "height_mm": 10.0,
+        "base_mm": 2.0,
+        "fin_count": 5,
+        "fin_thickness_mm": 0.75,
+        "pin_diameter_mm": 1.5,
+        "pins_x": 6,
+        "pins_y": 6,
+        "rotation_deg": 0.0,
+        "material": "Aluminium 6063-T5",
+        "finish": "Aluminium, black anodised",
+        "ducted": false,
+        "label": "Plate fins 7 x 7 x 10 mm",
+        "natural_factor": 1.0,
+        "library": "Custom Plate fins 7 x 7 x 10 mm"
+      }
     },
     "U2": {
       "power_w": 1.2,
@@ -106,7 +126,82 @@
   },
   "stackup_overrides": {},
   "ply_materials": {},
-  "viewer_settings": {},
+  "viewer_settings": {
+    "surroundings": {
+      "air_region": {
+        "shown": false,
+        "rgb": [
+          0.55,
+          0.8,
+          1.0
+        ],
+        "alpha_step": 0,
+        "solid": true,
+        "height_mm": 5.0,
+        "plane": "level",
+        "offset_mm": 0.0,
+        "spacing_mm": [
+          5.0,
+          5.0,
+          5.0
+        ]
+      },
+      "gravity": {
+        "shown": true,
+        "rgb": [
+          0.6,
+          0.92,
+          0.6
+        ],
+        "alpha_step": 0,
+        "solid": true,
+        "height_mm": 5.0,
+        "plane": "level",
+        "offset_mm": 0.0,
+        "spacing_mm": [
+          5.0,
+          5.0,
+          5.0
+        ]
+      },
+      "air_slice": {
+        "shown": false,
+        "rgb": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "alpha_step": 0,
+        "solid": true,
+        "height_mm": 5.0,
+        "plane": "level",
+        "offset_mm": 0.0,
+        "spacing_mm": [
+          5.0,
+          5.0,
+          5.0
+        ]
+      },
+      "air_velocity": {
+        "shown": true,
+        "rgb": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "alpha_step": 0,
+        "solid": true,
+        "height_mm": 5.0,
+        "plane": "volume",
+        "offset_mm": 0.0,
+        "spacing_mm": [
+          5.0,
+          5.0,
+          5.0
+        ]
+      }
+    }
+  },
   "what_ifs": [
     {
       "id": "toppour",
@@ -150,6 +245,8 @@
       "y_mm": 42.0,
       "w_mm": 7.0,
       "h_mm": 7.0,
+      "rotation_deg": 0.0,
+      "side": "TOP",
       "value": "Processor",
       "origin": "editor"
     },

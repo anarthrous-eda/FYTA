@@ -124,11 +124,11 @@ read Gerber files and [cascadio](https://github.com/trimesh/cascadio)
 
 ## Download
 
-FYTA has no release yet. Run it from source (below).
-
-When there is one, it will be a Windows zip, `FYTA_v<version>.zip`, on the
-[releases page](https://github.com/anarthrous-eda/FYTA/releases): extract it
-somewhere permanent and double-click `FYTA.exe`.
+Download the Windows zip, `FYTA_v<version>.zip`, from the
+[latest release](https://github.com/anarthrous-eda/FYTA/releases/latest)
+(earlier ones are on the [releases page](https://github.com/anarthrous-eda/FYTA/releases)):
+extract it somewhere permanent and double-click `FYTA.exe`. Or run it from source
+(below).
 
 ## Quick start
 
