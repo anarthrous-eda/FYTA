@@ -103,7 +103,11 @@ def test_select_and_drag_a_wall_with_snapping(window):
         ed.region.snap_on, ed.region.snap_mm = True, 1.0
         ed._on_drag_start(hi[0], ymid)
         ed._on_drag_move(hi[0] + 3.0, ymid)
+        from fyta.viewer.region_editor import dimension_text
+        assert w.view.viewer.cursor_readout() == dimension_text(
+            r0.with_clear("right", round(hi[0] + 3.0) - env.x1), env, "right")
         ed._on_drag_end(hi[0] + 7.3, ymid)
+        assert w.view.viewer.cursor_readout() is None
         r1 = ed.region.region()
         x_wall = env.x1 + r1.clear("right")
         assert x_wall == pytest.approx(round(hi[0] + 7.3), abs=1e-9)
@@ -155,6 +159,13 @@ def test_3d_handles_drag_a_face_along_its_axis(window):
     try:
         handles = w.view.region_handles()
         assert set(handles) == {"left", "right", "front", "back", "above", "below"}
+        # Each handle outlined thick in its axis's colour (x red, y green,
+        # z blue, as the view cube's).
+        from fyta.viewer.board_view import HANDLE_AXIS_RGB
+        marks = w.view._region_handle_markers()
+        assert len(marks) == 6 and all(m.edge_width >= 2.0 for m in marks)
+        by_colour = {m.edge_color for m in marks}
+        assert by_colour == set(HANDLE_AXIS_RGB)
         v = w.view.viewer
         reg = ed.region
         reg.snap_on = False
@@ -170,7 +181,15 @@ def test_3d_handles_drag_a_face_along_its_axis(window):
             qx, qy = v.world_to_screen(q[0], q[1], q[2])
             reg.handle_start(px, py)
             assert w.view.region_active_side == side
+            # Live, beside the cursor: the clearance being changed and the
+            # region's size along it.
+            reg.handle_move(qx, qy)
+            text = v.cursor_readout()
+            assert text is not None and text.startswith(
+                "Right of the board: " if side == "right" else "Above the top face: ")
+            assert f"Region in {'xyz'[axis]}: " in text
             reg.handle_end(qx, qy)
+            assert v.cursor_readout() is None
             # The drag is read along the axis's straight on-screen image, so
             # perspective shortens or stretches it a little (under 1 %).
             assert reg.region().clear(side) == pytest.approx(r0.clear(side) + 12.0, abs=0.15)
@@ -248,7 +267,17 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
         segs3, _c, fastest3 = w.view.air_arrows()
         assert np.ptp(segs3[:, 2]) > 0 and fastest3 > fastest   # upright: up to the top
         w.view.push_air_arrows()
-        assert w.view.speeds_shown == (pytest.approx(fastest3), True)
+        assert w.view.speeds_shown[:2] == (pytest.approx(fastest3), True)
+        assert w.view.speeds_shown[2].startswith("5.0 × 5.0")      # x by z
+        assert "arrows every 5.0 × 5.0" in w.speed_scale.title_label.text()
+        # 3D: the whole region, x, y and z each 5 mm apart
+        sp.st[AIR_VELOCITY]["plane"] = "volume"
+        w.view.surround_styles = sp.styles()
+        segs_v, _c, _f = w.view.air_arrows()
+        z_drawn = np.unique(np.round(segs_v[0::6, 2], 6))
+        assert len(z_drawn) > 2 and np.diff(z_drawn) == pytest.approx(5.0)
+        sp.st[AIR_VELOCITY]["plane"] = "along_x"
+        w.view.surround_styles = sp.styles()
         assert w.speed_scale.isVisibleTo(w) or not w.isVisible()
         hi = w.speed_scale.selectedRange()[1]
         assert hi == pytest.approx(fastest3, rel=1e-6)
@@ -265,6 +294,13 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
     assert w.view.speeds_shown[1] is False
     state = sp.state()
     assert state[AIR_VELOCITY]["plane"] == "along_x"
-    sp.set_state({AIR_VELOCITY: {"plane": "nonsense", "offset_mm": 12.0}})
+    sp.set_state({AIR_VELOCITY: {"plane": "nonsense", "offset_mm": 12.0,
+                                 "spacing_mm": [2.0, 3.0, 4.0]}})
     assert sp.st[AIR_VELOCITY]["plane"] == "along_x" and sp.st[AIR_VELOCITY]["offset_mm"] == 12.0
+    assert sp.styles()[AIR_VELOCITY].spacing_mm == (2.0, 3.0, 4.0)
+    # the plane's own spacing boxes show (upright along x: x and z)
+    shown = [box.isVisibleTo(sp) for _tag, box in sp.spacing_boxes]
+    assert shown == [True, False, True] or not sp.isVisible()
+    sp.set_state({AIR_VELOCITY: {"spacing_mm": [0.0, 3.0, 4.0]}})      # refused
+    assert sp.st[AIR_VELOCITY]["spacing_mm"] == [2.0, 3.0, 4.0]
     sp.reset_state()

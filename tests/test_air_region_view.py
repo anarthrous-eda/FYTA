@@ -85,13 +85,23 @@ def test_air_slice_quads():
 
 
 def test_velocity_arrows_on_a_plane():
-    pts, step = arv.plane_points(LO, HI, "level", 5.0, n_long=12)
-    assert step == pytest.approx(10.0)                 # 120 mm over 12
-    assert len(pts) == 12 * 7 and np.all(pts[:, 2] == 5.0)
-    assert pts[:, 0].min() == pytest.approx(LO[0] + 5.0)   # half a spacing in
-    up, _ = arv.plane_points(LO, HI, "along_x", 30.0, n_long=12)
+    # the region is 120 x 70 x 42 mm
+    pts, used = arv.plane_points(LO, HI, "level", 5.0, (10.0, 7.0, 99.0))
+    assert used[:2] == (10.0, 7.0)
+    assert len(pts) == 12 * 10 and np.all(pts[:, 2] == 5.0)
+    xs = np.unique(pts[:, 0])
+    assert np.diff(xs) == pytest.approx(10.0)          # the spacing asked for,
+    assert xs[0] - LO[0] == pytest.approx(HI[0] - xs[-1])   # centred
+    up, _ = arv.plane_points(LO, HI, "along_x", 30.0)
     assert np.all(up[:, 1] == 30.0) and np.ptp(up[:, 2]) > 0
     assert len(arv.plane_points(LO, HI, "level", 99.0)[0]) == 0     # out of the box
+    # 3D: the whole region, 5 mm each way by default
+    vol, used = arv.plane_points(LO, HI, "volume", 0.0)
+    assert used == arv.ARROW_SPACING_MM and len(vol) == 24 * 14 * 8
+    assert arv.arrow_axes("volume") == (0, 1, 2) and arv.arrow_axes("along_y") == (1, 2)
+    # too fine: spread out evenly to the limit, and said
+    vol, used = arv.plane_points(LO, HI, "volume", 0.0, (0.5, 0.5, 0.5), max_points=5000)
+    assert len(vol) <= 5000 and used[0] == pytest.approx(used[2]) and used[0] > 0.5
     seg = arv.arrow_segments(np.array([[0.0, 0.0, 0.0]]), np.array([[2.0, 0.0, 0.0]]),
                              np.array([4.0]), np.array([0.0, 0.0, 1.0]))
     assert seg.shape == (6, 3)

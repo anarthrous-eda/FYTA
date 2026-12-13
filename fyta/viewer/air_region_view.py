@@ -152,35 +152,59 @@ def gravity_arrow(lo: Vec3, hi: Vec3, g: Vec3) -> np.ndarray:
 
 
 #: The velocity arrows' planes: level (z fixed), upright along x (y fixed),
-#: upright along y (x fixed); each one's fixed axis.
-ARROW_PLANES = {"level": 2, "along_x": 1, "along_y": 0}
-#: Arrows along the plane's longer side.
-ARROWS_ALONG = 36
+#: upright along y (x fixed); each one's fixed axis. "volume" fills the
+#: whole region (no fixed axis).
+ARROW_PLANES = {"level": 2, "along_x": 1, "along_y": 0, "volume": None}
+#: The arrows' spacing along x, y and z by default (mm).
+ARROW_SPACING_MM = (5.0, 5.0, 5.0)
+#: At most this many arrows: a finer lattice is spread out evenly to it.
+MAX_ARROWS = 150_000
+
+
+def arrow_axes(plane: str) -> tuple[int, ...]:
+    """The axes the arrows are spaced along on *plane*."""
+    fixed = ARROW_PLANES[plane]
+    return tuple(a for a in range(3) if a != fixed)
 
 
 def plane_points(lo: Vec3, hi: Vec3, plane: str, at: float,
-                 n_long: int = ARROWS_ALONG) -> tuple[np.ndarray, float]:
-    """``(points (n, 3), spacing)``: an even lattice over the region's
-    section by *plane* (:data:`ARROW_PLANES`) at the fixed coordinate *at*
-    (mm), *n_long* points along its longer side, half a spacing in from the
-    walls. None of it when *at* is outside the region."""
+                 spacing: tuple[float, float, float] = ARROW_SPACING_MM,
+                 max_points: int = MAX_ARROWS
+                 ) -> tuple[np.ndarray, tuple[float, float, float]]:
+    """``(points (n, 3), spacing used (x, y, z) mm)``: a lattice over the
+    region's section by *plane* (:data:`ARROW_PLANES`) at the fixed
+    coordinate *at* (mm), or through the whole region ("volume"), *spacing*
+    apart along each of its axes and centred in the region. Past
+    *max_points* every spacing grows by one factor until it fits (the
+    spacing returned says so). None of it when *at* is outside the region."""
     fixed = ARROW_PLANES[plane]
-    if not lo[fixed] <= at <= hi[fixed]:
-        return np.zeros((0, 3)), 0.0
-    a, b = (ax for ax in range(3) if ax != fixed)
-    la, lb = hi[a] - lo[a], hi[b] - lo[b]
-    step = max(la, lb) / max(n_long, 1)
-    if step <= 0:
-        return np.zeros((0, 3)), 0.0
-    na, nb = max(int(la / step), 1), max(int(lb / step), 1)
-    ca = lo[a] + (np.arange(na) + 0.5) * la / na
-    cb = lo[b] + (np.arange(nb) + 0.5) * lb / nb
-    ga, gb = np.meshgrid(ca, cb, indexing="ij")
-    pts = np.empty((ga.size, 3))
-    pts[:, a] = ga.ravel()
-    pts[:, b] = gb.ravel()
-    pts[:, fixed] = at
-    return pts, float(step)
+    axes = arrow_axes(plane)
+    if fixed is not None and not lo[fixed] <= at <= hi[fixed]:
+        return np.zeros((0, 3)), tuple(spacing)
+    sp = [max(float(spacing[a]), 1e-3) for a in range(3)]
+    span = [hi[a] - lo[a] for a in range(3)]
+
+    def counts() -> list[int]:
+        return [max(int(span[a] // sp[a]), 1) for a in axes]
+
+    n = counts()
+    total = int(np.prod(n))
+    if total > max_points:
+        k = (total / max_points) ** (1.0 / len(axes))
+        for a in axes:
+            sp[a] *= k
+        n = counts()
+    lines = []
+    for a, m in zip(axes, n, strict=True):
+        start = lo[a] + 0.5 * (span[a] - (m - 1) * sp[a])
+        lines.append(start + sp[a] * np.arange(m))
+    grids = np.meshgrid(*lines, indexing="ij")
+    pts = np.empty((grids[0].size, 3))
+    for a, g in zip(axes, grids, strict=True):
+        pts[:, a] = g.ravel()
+    if fixed is not None:
+        pts[:, fixed] = at
+    return pts, (sp[0], sp[1], sp[2])
 
 
 def arrow_segments(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,

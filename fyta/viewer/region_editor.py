@@ -97,6 +97,22 @@ def handle_moved(region: AirRegion, env: Envelope, side: str, outward_mm: float,
     return region.with_clear(side, max(c, 0.0))
 
 
+#: Each wall's clearance as the readout beside the cursor names it.
+CLEAR_NAMES = {"left": "Left of the board", "right": "Right of the board",
+               "front": "In front of the board", "back": "Behind the board",
+               "above": "Above the top face", "below": "Below the bottom face"}
+
+
+def dimension_text(region: AirRegion, env: Envelope, side: str) -> str:
+    """The readout beside the cursor while *side*'s wall is dragged: its
+    clearance from the board, and the region's size along that axis."""
+    from fyta.viewer import air_region_view as arv
+    axis, _sign = arv.axis_of(side)
+    size = region.size(env)[axis]
+    return (f"{CLEAR_NAMES[side]}: {du.fmt(region.clear(side), du.LENGTH)}\n"
+            f"Region in {'xyz'[axis]}: {du.fmt(size, du.LENGTH)}")
+
+
 class RegionForm(QWidget):
     """The editor panel's form for the air region."""
 
@@ -285,11 +301,15 @@ class RegionEditor(QObject):
         r = region if region is not None else region_for(s, env)
         self.view.set_air_region(r.bounds(env), gravity(s.orientation))
 
-    def preview(self, region: AirRegion) -> None:
-        """*region* drawn while a wall is dragged (the light redraw)."""
+    def preview(self, region: AirRegion, side: str | None = None) -> None:
+        """*region* drawn while a wall is dragged (the light redraw); with
+        *side*, that wall's clearance and the region's size along it beside
+        the cursor."""
         env = self.env()
         if env is not None:
             self.view.refresh_region(region.bounds(env))
+            if side is not None:
+                self.view.viewer.set_cursor_readout(dimension_text(region, env, side))
 
     def sync_on_open(self) -> None:
         """A design opened: a saved region's box follows the board (its
@@ -394,6 +414,9 @@ class RegionEditor(QObject):
             return False
         self._drag = (side, r)
         self.view.region_active_side = side
+        env = self.env()
+        if env is not None:
+            self.view.viewer.set_cursor_readout(dimension_text(r, env, side))
         if not self.selected:
             if self.ed.selected is not None or self.ed.multi:
                 self.ed.select(None)
@@ -414,7 +437,7 @@ class RegionEditor(QObject):
             return True
         side, start = self._drag
         r = dragged(start, env, side, *self._snapped(x, y))
-        self.preview(r)
+        self.preview(r, side)
         return True
 
     def drag_end(self, x: float, y: float) -> bool:
@@ -424,6 +447,7 @@ class RegionEditor(QObject):
         side, start = self._drag
         self._drag = None
         self.view.region_active_side = None
+        self.view.viewer.set_cursor_readout(None)
         if env is not None:
             self.commit(dragged(start, env, side, *self._snapped(x, y)))
         return True
@@ -463,6 +487,9 @@ class RegionEditor(QObject):
         s = (b[0] - a[0], b[1] - a[1])
         self._hdrag = (side, r, (px, py), s, s[0] * s[0] + s[1] * s[1])
         self.view.region_active_side = side
+        env = self.env()
+        if env is not None:
+            self.view.viewer.set_cursor_readout(dimension_text(r, env, side))
         if not self.selected:
             if self.ed.selected is not None or self.ed.multi:
                 self.ed.select(None)
@@ -486,13 +513,14 @@ class RegionEditor(QObject):
 
     def handle_move(self, px: float, py: float) -> None:
         r = self._handle_region(px, py)
-        if r is not None:
-            self.preview(r)
+        if r is not None and self._hdrag is not None:
+            self.preview(r, self._hdrag[0])
 
     def handle_end(self, px: float, py: float) -> None:
         r = self._handle_region(px, py)
         self._hdrag = None
         self.view.region_active_side = None
+        self.view.viewer.set_cursor_readout(None)
         if r is not None:
             self.commit(r)
         else:

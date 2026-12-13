@@ -14,8 +14,10 @@ and (the air region) wire / solid, as the Board Features rows.
   mode): arrows on a plane through the region, each along the air's
   direction there, its length and colour its speed (the Air speed scale
   under the colour scale). The plane is level at a height over the top face
-  (the plan view shows that one), or upright along x or along y at an
-  offset from the board's middle.
+  (the plan view shows that one), upright along x or along y at an
+  offset from the board's middle, or 3D: the whole region filled. A second
+  line sets the arrows' spacing along x, y and z (5 mm each by default; the
+  axes the plane spans).
 """
 from __future__ import annotations
 
@@ -64,7 +66,9 @@ DEFAULT_SLICE_MM = 5.0
 #: The velocity arrows' planes (fyta.viewer.air_region_view.ARROW_PLANES),
 #: as the row's choice names them.
 ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright, along x"),
-                     ("along_y", "Upright, along y"))
+                     ("along_y", "Upright, along y"), ("volume", "3D"))
+#: The arrows' spacing along x, y and z by default (mm).
+DEFAULT_ARROW_SPACING = (5.0, 5.0, 5.0)
 
 
 @dataclass(frozen=True)
@@ -80,10 +84,17 @@ class SurroundStyle:
     #: its offset from the board's middle (mm).
     plane: str = "level"
     offset_mm: float = 0.0
+    #: The velocity arrows' spacing along x, y and z (mm).
+    spacing_mm: tuple[float, float, float] = DEFAULT_ARROW_SPACING
 
 
 def default_styles() -> dict[str, SurroundStyle]:
     return {k: SurroundStyle(DEFAULT_SHOWN[k], DEFAULT_COLOURS[k]) for k, _l, _s in ROWS}
+
+
+def _spacing(v) -> tuple[float, float, float]:
+    """A saved spacing as (x, y, z) mm."""
+    return (float(v[0]), float(v[1]), float(v[2]))
 
 
 class SurroundingsPanel(QWidget):
@@ -105,7 +116,8 @@ class SurroundingsPanel(QWidget):
     def reset_state(self) -> None:
         self.st = {k: {"shown": DEFAULT_SHOWN[k], "rgb": list(DEFAULT_COLOURS[k]),
                        "alpha_step": 0, "solid": True, "height_mm": DEFAULT_SLICE_MM,
-                       "plane": "level", "offset_mm": 0.0}
+                       "plane": "level", "offset_mm": 0.0,
+                       "spacing_mm": list(DEFAULT_ARROW_SPACING)}
                    for k, _l, _s in ROWS}
         self.rebuild()
 
@@ -138,6 +150,12 @@ class SurroundingsPanel(QWidget):
             if entry.get("plane") in dict(ARROW_PLANE_NAMES):
                 cur["plane"] = entry["plane"]
             try:
+                sp = [float(v) for v in entry.get("spacing_mm", cur["spacing_mm"])]
+                if len(sp) == 3 and all(0.1 <= v <= 1e4 for v in sp):
+                    cur["spacing_mm"] = sp
+            except (TypeError, ValueError):
+                pass
+            try:
                 rgb = entry.get("rgb")
                 if rgb is not None:
                     cur["rgb"] = [float(rgb[0]), float(rgb[1]), float(rgb[2])]
@@ -163,7 +181,11 @@ class SurroundingsPanel(QWidget):
     def _row(self, key: str, label: str, fill: bool) -> QWidget:
         sub = self.st[key]
         w = QWidget()
-        h = QHBoxLayout(w)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        h = QHBoxLayout()
+        outer.addLayout(h)
         h.setContentsMargins(2, 1, 6, 1)
         h.setSpacing(4)
         what = label.lower()
@@ -193,6 +215,7 @@ class SurroundingsPanel(QWidget):
         if key == AIR_VELOCITY:
             colour.hide()                      # coloured by speed
             self._velocity_controls(h, sub)
+            outer.addLayout(self._spacing_controls(sub))
         h.addStretch(1)
         if key != AIR_VELOCITY:                # (lines: no transparency)
             tr = TransparencyButton(step=int(sub.get("alpha_step", 0) or 0))
@@ -215,12 +238,14 @@ class SurroundingsPanel(QWidget):
         for data, label in ARROW_PLANE_NAMES:
             pick.addItem(label, data)
         pick.setCurrentIndex(max(pick.findData(sub.get("plane", "level")), 0))
-        pick.setToolTip("The plane the arrows are on: level, or upright along x or along y "
-                        "(3D; the plan view shows the level plane)")
+        pick.setToolTip("Where the arrows are: on a level plane, on an upright one along x "
+                        "or along y, or 3D, filling the whole air region (the plan view "
+                        "shows the level plane)")
         at = UnitSpinBox(du.LENGTH, -1000.0, 1000.0, 1.0, 1)
         at.setKeyboardTracking(False)
 
         def show_at() -> None:
+            at.setVisible(pick.currentData() != "volume")     # (the whole region)
             level = pick.currentData() == "level"
             at.blockSignals(True)
             at.setValue(float(sub.get("height_mm" if level else "offset_mm",
@@ -233,6 +258,7 @@ class SurroundingsPanel(QWidget):
         def on_pick(_i: int) -> None:
             sub["plane"] = str(pick.currentData())
             show_at()
+            self._show_spacing(sub)
             self.changed.emit()
 
         def on_at(v: float) -> None:
@@ -245,6 +271,52 @@ class SurroundingsPanel(QWidget):
         self.velocity_plane, self.velocity_at = pick, at
         h.addWidget(pick)
         h.addWidget(at)
+
+    def _spacing_controls(self, sub: dict) -> QHBoxLayout:
+        """The arrows' spacing along x, y and z: the boxes of the axes the
+        plane spans show."""
+        from fyta import display_units as du
+        from fyta.viewer.unit_widgets import UnitSpinBox
+        row = QHBoxLayout()
+        row.setContentsMargins(30, 0, 6, 2)
+        row.setSpacing(4)
+        lab = QLabel("Spacing")
+        themed_style(lab, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
+        row.addWidget(lab)
+        self.spacing_boxes: list[tuple[QLabel, UnitSpinBox]] = []
+        for a, name in enumerate("XYZ"):
+            tag = QLabel(name)
+            themed_style(tag, lambda t: f"QLabel {{ color: {t['fg']}; }}")
+            box = UnitSpinBox(du.LENGTH, 0.5, 1000.0, 1.0, 1)
+            box.setKeyboardTracking(False)
+            box.setValue(float(sub.get("spacing_mm", DEFAULT_ARROW_SPACING)[a]))
+            box.setToolTip(f"The arrows' spacing along {name.lower()} (a very fine spacing "
+                           "over a large region is widened to keep the arrows to a number "
+                           "the view can draw: the Air speed scale's title gives the "
+                           "spacing drawn)")
+
+            def on_value(v: float, a: int = a) -> None:
+                sp = list(sub.get("spacing_mm", DEFAULT_ARROW_SPACING))
+                sp[a] = float(v)
+                self._set(AIR_VELOCITY, "spacing_mm", sp)
+
+            box.valueChanged.connect(on_value)
+            row.addWidget(tag)
+            row.addWidget(box)
+            self.spacing_boxes.append((tag, box))
+        row.addStretch(1)
+        self._show_spacing(sub)
+        return row
+
+    def _show_spacing(self, sub: dict) -> None:
+        from fyta.viewer.air_region_view import arrow_axes
+        boxes = getattr(self, "spacing_boxes", None)
+        if not boxes:
+            return
+        used = arrow_axes(str(sub.get("plane", "level")))
+        for a, (tag, box) in enumerate(boxes):
+            tag.setVisible(a in used)
+            box.setVisible(a in used)
 
     def _set(self, key: str, k: str, v) -> None:
         self.st[key][k] = v
@@ -259,5 +331,6 @@ class SurroundingsPanel(QWidget):
                                  bool(v.get("solid", True)),
                                  float(v.get("height_mm", DEFAULT_SLICE_MM)),
                                  str(v.get("plane", "level")),
-                                 float(v.get("offset_mm", 0.0)))
+                                 float(v.get("offset_mm", 0.0)),
+                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)))
                 for k, v in self.st.items()}

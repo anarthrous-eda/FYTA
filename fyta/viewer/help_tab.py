@@ -145,9 +145,12 @@ velocity</i>, after a run with solved air, draws arrows on a plane through the r
 whatever the board view shows: each points the way the air moves there, and its length and
 colour give its speed on the <i>Air speed</i> scale, which shows with them under the colour
 scale (drag its ends to narrow it: slower air then shows longer arrows; still air has none).
-Pick the plane beside it: <i>Level</i> at the height you type over the top face (the plan view
-shows this one, each arrow the air's level part), or <i>Upright, along x</i> or <i>along y</i>
-at an offset from the board's middle (3D). Each row has an eye, a colour, transparency, and
+Pick where beside it: <i>Level</i> at the height you type over the top face (the plan view
+shows this one, each arrow the air's level part), <i>Upright, along x</i> or <i>along y</i>
+at an offset from the board's middle, or <i>3D</i>, filling the whole air region. The line
+under it sets the arrows' <i>Spacing</i> along x, y and z (5 mm each by default; the boxes of
+the axes in use show); a very fine spacing over a large region is widened evenly to keep the
+arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn. Each row has an eye, a colour, transparency, and
 (the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>
@@ -337,7 +340,9 @@ face), its <b>size</b> along x, y and z (typing a size keeps the two clearances 
 in their ratio), each <b>face</b> (a wall, open to the room, or air coming in; for the solved
 air, which is still being built: the correlations' box has walls all round) and the
 <b>snap</b> step. Drag a wall in 2D to move it; in 3D each face has a square handle at its
-centre to drag it along its own axis. Dragged walls land on the snap grid (editor mode draws
+centre to drag it along its own axis, outlined in that axis's colour (x red, y green, z blue,
+as the view cube). While you drag, the wall's clearance from the board and the region's size
+along that axis show beside the cursor. Dragged walls land on the snap grid (editor mode draws
 its grid on the step; the sides on multiples of the step from the board's origin, the top
 and floor by their clearance); hold <kbd>Alt</kbd> to place one freely. A wall cannot be
 dragged past the board. <i>Reset</i> forgets the region's own size, so the Conditions tab's

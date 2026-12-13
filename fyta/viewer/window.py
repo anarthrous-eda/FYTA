@@ -1507,8 +1507,7 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_scale_bar_imperial(u.distance == du.IMPERIAL)
         self.view.units_changed()
         self._update_scale(reset=True)
-        fastest, shown = self.view.speeds_shown
-        self._on_speeds(fastest, shown)
+        self._on_speeds(*self.view.speeds_shown)
         if self.project is None:
             return
         self.parts_tab.fill(self.parts)
@@ -3187,12 +3186,14 @@ class FytaWindow(TitledWindow):
         if reset:
             self._on_scale_range(*self.scale.selectedRange())
 
-    def _on_speeds(self, fastest: float, shown: bool) -> None:
+    def _on_speeds(self, fastest: float, shown: bool, spacing: str = "") -> None:
         """The velocity arrows' speeds changed (a run, the plane moved, the
         row shown or hidden): the Air speed scale follows, from still to
-        the fastest arrow."""
+        the fastest arrow; its title gives the arrows' spacing."""
         from fyta import display_units as du
         self.speed_scale.setLabelUnit("Air speed", du.unit(du.SPEED))
+        self.speed_scale.title_label.setText(
+            "<b>Air speed</b>" + (f": arrows every {spacing}" if spacing else ""))
         self.speed_scale.setVisible(shown)
         self._speed_overlay.setVisible(shown)
         if shown:

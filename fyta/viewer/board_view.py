@@ -180,6 +180,8 @@ CONTACT_RGB = "#6fdc8c"
 _MODEL_RGB = {"one temperature": (0.66, 0.70, 0.76), "conducting": (0.62, 0.68, 0.78),
               "shown only": (0.80, 0.80, 0.80), "replaced by the design": (0.85, 0.78, 0.66),
               "other": (0.75, 0.75, 0.75)}
+#: The air region's 3D handles' outlines, by the axis each moves along.
+HANDLE_AXIS_RGB = ("#e5534b", "#57ab5a", "#539bf5")      # the view cube's
 #: The 3D models panel's selected solid is tinted towards this.
 _SELECTED_RGB = (1.0, 0.75, 0.2)
 #: Every this many strips of the warming air, a path line is drawn.
@@ -411,9 +413,10 @@ class BoardView(QWidget):
     #: The shown barrels changed (a design opened, a run, a scenario shown):
     #: the Board Features panel's via rows follow (:meth:`barrel_counts`).
     barrelsChanged = Signal()
-    #: The air velocity arrows' speeds (m/s): ``(fastest, shown)``; shown
-    #: False when no arrows are drawn (the Air speed scale hides).
-    speedsChanged = Signal(float, bool)
+    #: The air velocity arrows' speeds (m/s): ``(fastest, shown, spacing)``;
+    #: shown False when no arrows are drawn (the Air speed scale hides);
+    #: spacing the arrows' as drawn ("5 × 5 mm").
+    speedsChanged = Signal(float, bool, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -583,7 +586,8 @@ class BoardView(QWidget):
         #: fastest arrow.
         self.speed_levels: tuple[float, float] | None = None
         self.speed_cmap = "viridis"
-        self._speeds_shown: tuple[float, bool] = (0.0, False)
+        self._speeds_shown: tuple[float, bool, str] = (0.0, False, "")
+        self._arrow_spacing = ""
         self.region_selected = False
         self.region_active_side: str | None = None
         #: Shift measure: the board point (mm) Shift was pressed over, while
@@ -1757,16 +1761,20 @@ class BoardView(QWidget):
         handles = self.region_handles()
         if not handles:
             return []
+        from fyta.viewer import air_region_view as arv
         sides = list(handles)
         pts = np.array([handles[s] for s in sides], float)
         active = self.region_active_side
-        cols = ["#ffd040" if s == active else "#ffffff" for s in sides]
         groups = []
-        for colour in sorted(set(cols)):
-            k = np.array([c == colour for c in cols])
-            groups.append(MarkerGroup(xs=pts[k, 0], ys=pts[k, 1], zs=pts[k, 2], color=colour,
-                                      symbol="s", size=11, edge_color="#202020",
-                                      occludable=False))
+        for side, p in zip(sides, pts, strict=True):
+            # The outline in the colour of the axis the handle moves along
+            # (x red, y green, z blue, as the view cube's), the fill yellow
+            # while it is the one being dragged.
+            axis, _sign = arv.axis_of(side)
+            groups.append(MarkerGroup(xs=p[:1], ys=p[1:2], zs=p[2:3],
+                                      color="#ffd040" if side == active else "#ffffff",
+                                      symbol="s", size=12, edge_color=HANDLE_AXIS_RGB[axis],
+                                      edge_width=2.4, occludable=False))
         return groups
 
     def _air_slice_fills(self) -> tuple[list[np.ndarray], list[np.ndarray]]:
@@ -1822,22 +1830,29 @@ class BoardView(QWidget):
                 or self.board is None or self.relief_active()
                 or not hasattr(air, "velocity_at")):
             return none
+        self._arrow_spacing = ""
         plane = st.plane if self.three_d else "level"
         if plane not in arv.ARROW_PLANES:
             plane = "level"
         t = float(self.board.stackup.total_thickness_mm)
         lo, hi = self.air_region
+        ax = arv.ARROW_PLANES[plane]
         if plane == "level":
             at = st.height_mm if st.height_mm >= 0 else -t + st.height_mm
+        elif ax is None:
+            at = 0.0                                   # (the whole region)
         else:
-            ax = arv.ARROW_PLANES[plane]
             b = self.outline.bounds if self.outline is not None else (lo[0], lo[1], hi[0],
                                                                       hi[1])
             mid = 0.5 * (b[ax] + b[ax + 2])
             at = mid + st.offset_mm
-        pts, step = arv.plane_points(lo, hi, plane, float(at))
+        axes = arv.arrow_axes(plane)
+        pts, used = arv.plane_points(lo, hi, plane, float(at), tuple(st.spacing_mm))
         if not len(pts):
             return none
+        self._arrow_spacing = du.fmt_dims(tuple(used[a] for a in axes), du.LENGTH, ".1f",
+                                          " × ")
+        step = min(used[a] for a in axes)
         vel = air.velocity_at(pts)
         if not self.three_d:
             vel[:, 2] = 0.0
@@ -1857,16 +1872,16 @@ class BoardView(QWidget):
         if not self.three_d:
             drawn[:, 2] = 0.0
         normal = np.zeros(3)
-        normal[arv.ARROW_PLANES[plane]] = 1.0
+        normal[ax if ax is not None else 2] = 1.0
         segs = arv.arrow_segments(drawn, vel[keep], 0.95 * step * f[keep], normal)
         lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
         col = np.repeat(lut[np.round(f[keep] * 255).astype(int)], 6, axis=0)
         return segs, col, fastest
 
     @property
-    def speeds_shown(self) -> tuple[float, bool]:
-        """The arrows' fastest speed (m/s) and whether they are drawn, as
-        :attr:`speedsChanged` last said."""
+    def speeds_shown(self) -> tuple[float, bool, str]:
+        """The arrows' fastest speed (m/s), whether they are drawn and their
+        spacing, as :attr:`speedsChanged` last said."""
         return self._speeds_shown
 
     def push_air_arrows(self) -> None:
@@ -1878,7 +1893,8 @@ class BoardView(QWidget):
         else:
             self.viewer.clear_arrows()
         st = self.surround_styles.get("air_velocity")
-        shown = (fastest, bool(st is not None and st.shown and fastest > 0))
+        shown = (fastest, bool(st is not None and st.shown and fastest > 0),
+                 self._arrow_spacing)
         if shown != self._speeds_shown:
             self._speeds_shown = shown
             self.speedsChanged.emit(*shown)

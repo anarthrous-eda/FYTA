@@ -632,11 +632,17 @@ the order I would look at them in.
     level part), or upright along x or along y at an offset from the
     board's middle (3D). They have their own *Air speed* scale (scheme
     Viridis, its ends draggable) under the colour scale, shown with them.
-    About 36 arrows along the plane's longer side; none where the air is
-    under 2 % of the scale. The plane and its place are kept in the project
-    file. *Choices to review: the spacing (not adjustable yet), one plane
-    at a time, arrows only after a solved-air run (the correlations have no
-    air movement).*
+    None where the air is under 2 % of the scale. The plane and its place
+    are kept in the project file. *Later, at your request:* a fourth
+    choice, *3D*, fills the whole region, and a Spacing line sets the
+    arrows' spacing along x, y and z (5 mm each by default, the boxes of
+    the plane's own axes showing; before, it was 36 arrows along the
+    longer side, 5.6 mm on a 200 mm region). Past 150 000 arrows the
+    spacing widens evenly, and the Air speed scale's title gives the
+    spacing drawn ("arrows every 5.0 × 5.0 mm"). *Choices to review: one
+    plane at a time, Z defaulting to 5 mm like X and Y, the 150 000 limit,
+    arrows only after a solved-air run (the correlations have no air
+    movement).*
 
 37. **Layer spacing is for the eye only (your instruction).** It never
     changed the stored region, the settings or a solve, but the 3D view drew
@@ -648,6 +654,17 @@ the order I would look at them in.
     and the drag redraws the stack (at most every 60 ms) instead of
     stretching everything. At a large spacing the lower layers can reach
     below the box's bottom face: that is the exaggeration, not the box.
+
+38. **Dragging the region's walls (your requests).** While a wall is
+    dragged (a 3D face handle, or a wall in the plan view), the readout
+    beside the cursor (the editor's, as when placing a part) gives that
+    wall's clearance from the board and the region's size along its axis,
+    e.g. "Above the top face: 35.0 mm / Region in z: 120.0 mm"; it goes when
+    the drag ends. The 3D handles' outlines are thicker (2.4 px, was 0.8)
+    and in their axis's colour, the view cube's red, green and blue; the one
+    being dragged still fills yellow. *Alternative, if you prefer: the
+    number on the face itself, or a dimension line from the board to the
+    wall (mock-ups first).*
 
 ## What to do next (my recommendation)
 
@@ -686,4 +703,6 @@ All on `feature/cfd`, oldest first. None of them is merged into `main`.
 | f5b581d | Meinders' cube checked; the board model starts each exchange from its last answer; single precision; the linear solves on the card; 2D coupled prototype |
 | 497253e | The whole iteration on the card for laminar air; one grid there |
 | dc6a840 | LVEL capped (Dhinsa's AUTO_CAP) and tried on the cube; LVEL on the card; air velocity arrows |
+| 654c359 | Layer spacing for the eye only: the surroundings drawn at their true heights |
+| 9d8456b | Main merged in again (first run's speed-ups: 44.2 s to 42.0 s on the QFN example's solved air, reruns unchanged) |
 | (latest) | The whole iteration on the card (laminar); one grid on the card; report, Help and developer guide updated |
