@@ -187,6 +187,10 @@ class PartSetup:
     #: no 3D model.
     body_height_mm: float | None = None
     standoff_mm: float | None = None
+    #: The body's length and width (mm, along the part's own x and y), for a
+    #: part with no 3D model: over its package's size, and over the pads'
+    #: outline (a QFP's lands reach well past its body). [] = not entered.
+    body_size_mm: list[float] = field(default_factory=list)
     #: Where the heat enters the board: ``None`` through the pads (or the
     #: exposed pad); a margin (mm) spreads it evenly over the body inset by
     #: that much on every side (the die's area, roughly: 10 x 10 mm with 2 mm
@@ -230,12 +234,12 @@ class PartSetup:
         step = d.get("step_model")
         pn = str(d.get("part_number") or "").strip()
 
-        def vec(key: str) -> list[float]:
+        def vec(key: str, n: int = 3) -> list[float]:
             try:
                 v = [float(x) for x in d.get(key) or ()]
             except (TypeError, ValueError):
                 return []
-            return v if len(v) == 3 else []
+            return v if len(v) == n and (n == 3 or all(x > 0 for x in v)) else []
         return cls(power_w=num("power_w"), package=str(pkg) if pkg else None,
                    theta_jc=num("theta_jc"), theta_jb=num("theta_jb"),
                    tj_max_c=num("tj_max_c"), theta_jc_bot=num("theta_jc_bot"),
@@ -247,6 +251,7 @@ class PartSetup:
                    step_model=str(step) if step else None,
                    step_offset=vec("step_offset"), step_rotate=vec("step_rotate"),
                    body_height_mm=num("body_height_mm"), standoff_mm=num("standoff_mm"),
+                   body_size_mm=vec("body_size_mm", 2),
                    heat_margin_mm=num("heat_margin_mm"),
                    heatsink=dict(d["heatsink"]) if isinstance(d.get("heatsink"), Mapping)
                    else None,
@@ -289,6 +294,8 @@ class ResolvedPart:
     step_rotate: tuple[float, float, float] = (0.0, 0.0, 0.0)
     body_height_mm: float | None = None
     standoff_mm: float | None = None
+    #: The body's length and width as entered (mm), or None.
+    body_size_mm: tuple[float, float] | None = None
     heat_margin_mm: float | None = None
     heat_margin_from: str = FROM_NONE
     #: Its heatsink (:class:`fyta.heatsinks.Heatsink`), or None.
@@ -308,6 +315,10 @@ class ResolvedPart:
 
     @property
     def body_mm(self) -> tuple[float, float] | None:
+        """The body's length and width (mm): as entered, else its package's;
+        None: the pads' outline stands in for it."""
+        if self.body_size_mm is not None:
+            return self.body_size_mm
         return self.package.body_mm if self.package is not None else None
 
 
@@ -440,7 +451,9 @@ def resolve_part(designator: str, footprint: str, side: str, fitted: bool,
                      step_model=setup.step_model,
                      step_offset=_triple(setup.step_offset),
                      step_rotate=_triple(setup.step_rotate),
-                     body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm)
+                     body_height_mm=setup.body_height_mm, standoff_mm=setup.standoff_mm,
+                     body_size_mm=(float(setup.body_size_mm[0]), float(setup.body_size_mm[1]))
+                     if len(setup.body_size_mm) == 2 else None)
     if setup.part_number:
         r.part_number, r.part_number_from = setup.part_number, FROM_USER
     elif pn := part_number_of(parameters):

@@ -322,10 +322,16 @@ in still air with both air models (-28 % correlations, -25 % solved air at
 2 mm, -23 % at 1 mm), less in moving air. The board's own spreading checks
 out; the part sheds too much from its own surface (36 - 40 % of the power
 from its top and sides, the thesis's model 24 %). Two causes are found and
-not yet fixed: a part with no 3D model gets a body as big as its pads'
-outline (32.2 mm, not 28 mm), and the part's convection per area is about
-1.6 times the thesis's model's. The part's junction-to-board resistance is
-worked out from its published cross-section and is uncertain (+-3 K).
+then fixed (decision 41): a part with no 3D model got a body as big as its
+pads' outline (32.2 mm, not 28 mm), and a body's convection was worked out
+as if it stood alone in still air. After the fixes the heat into the board
+matches the thesis's within a few per cent at every speed, and the
+correlations read -10 to -1 K with the junction-to-board resistance derived
+from the part's cross-section (6 K/W), -4 to +4 K with 10.5 K/W, which the
+measured board temperature beside the part supports. Solved air reads
+4 - 5 K cooler than the correlations in still air (its part convection
+comes from the air grid), and forced air there is not grid-independent at
+2 mm.
 
 ### Why Icepak is faster, and what closes the gap
 
@@ -720,6 +726,30 @@ the order I would look at them in.
     shows the stages finished: the air's stage sits at 4 of 5 (80 %) while
     it runs. *Possible later: the air's stage filling the bar by exchange,
     though when it settles is not known ahead.*
+
+41. **A part's body size, and a body's convection in its board face's
+    boundary layer (your go-ahead, after the measured board).**
+    * *Body size* (length and width) in the part editor, for a part with
+      no 3D model: over its package's size and over its pads' outline (on
+      a QFP that outline is 32 mm round a 28 mm body).
+    * Natural air: a body's top and sides take the board face's own
+      coefficient at the body's temperature (it stands in the air the face
+      has warmed and set moving). Before: the top a lone plate of the
+      body's size, the sides a plate as tall as the body (a 3.4 mm side got
+      about twice the face's coefficient).
+    * Forced air: the board's local flat-plate coefficient averaged over
+      the body's run from the leading edge (lower for a body farther back).
+      Before: a plate of the body's own size.
+
+    This changes every correlations result with part bodies, not only
+    solved air: on the measured board the heat into the board now matches
+    the published model's (73 % against 76 % in still air), and the JEDEC
+    θJA comparison moves closer for leaded packages (4 - 17 % below the
+    data sheets, was 7 - 19 %) and a little warmer for exposed-pad ones
+    (up to +31 %, was +26 %). It is in main's board model: it reaches main
+    when the branch is merged. *Choices to review: the side faces at the
+    face's coefficient (they are partly sheltered; the published model has
+    them lower still), and forced air's averaging over the body's run.*
 
 ## What to do next (my recommendation)
 

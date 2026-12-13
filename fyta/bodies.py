@@ -496,9 +496,10 @@ def _one_body(board, rp, ci: int, records: list, design_dir: Path,
     rec = max(records, key=lambda r: (bool(r.model), r.z_top_mm), default=None)
     outlines = [o for o in map(_record_outline, records) if o is not None]
     outline = shapely.union_all(outlines) if outlines else None
-    if rec is not None and rec.source == "kicad footprint" and rp.body_mm is not None:
-        # A KiCad courtyard has a clearance round the body: a package size,
-        # when given, is the body itself.
+    if getattr(rp, "body_size_mm", None) is not None or (
+            rec is not None and rec.source == "kicad footprint" and rp.body_mm is not None):
+        # A body size entered is the body; and a KiCad courtyard has a
+        # clearance round the body: a package size, when given, is the body.
         outline = _package_outline(board, ci, rp) or outline
     if outline is None and not is_placed(comp.parameters):
         outline = _package_outline(board, ci, rp)

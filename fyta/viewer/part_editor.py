@@ -382,6 +382,21 @@ class PartPanel(_ClickAbsorbingPanel):
         self.body_h = UnitLineEdit(du.LENGTH, "{unit} (no 3D model)")
         self.standoff = UnitLineEdit(du.LENGTH, "")
         f.addRow("Body height", self.body_h)
+        # The body's length and width (no 3D model): over the package's size
+        # and the pads' outline, which on a QFP reaches well past the body.
+        self.body_l = UnitLineEdit(du.LENGTH, "{unit} (length)")
+        self.body_w = UnitLineEdit(du.LENGTH, "{unit} (width)")
+        size_tip = ("The body's length and width, along the part's own x and y, for a part "
+                    "with no 3D model. Blank: its package's size, else the outline of its "
+                    "pads (on a QFP or a connector that is larger than the body, so the body "
+                    "loses heat from too large a top)")
+        size_row = QHBoxLayout()
+        for w in (self.body_l, self.body_w):
+            w.setToolTip(size_tip)
+            size_row.addWidget(w, 1)
+        size_label = QLabel("Body size")
+        size_label.setToolTip(size_tip)
+        f.addRow(size_label, size_row)
         f.addRow("Standoff", self.standoff)
         row = QHBoxLayout()
         self.step = QLineEdit()
@@ -825,6 +840,9 @@ class PartPanel(_ClickAbsorbingPanel):
         self._entered_body = (setup.body_height_mm, setup.standoff_mm)
         self.body_h.set_si(setup.body_height_mm)
         self.standoff.set_si(setup.standoff_mm)
+        size = list(setup.body_size_mm) if len(setup.body_size_mm) == 2 else [None, None]
+        self.body_l.set_si(size[0])
+        self.body_w.set_si(size[1])
         self.step.blockSignals(True)
         self.step.setText(setup.step_model or "")
         self.step.blockSignals(False)
@@ -869,7 +887,7 @@ class PartPanel(_ClickAbsorbingPanel):
         else:
             self.body_h.set_placeholder("{unit} (no 3D model)")
             self.standoff.set_placeholder(f"{{unit}} (unknown: {assumed} assumed)")
-        for w in (self.body_h, self.standoff):
+        for w in (self.body_h, self.standoff, self.body_l, self.body_w):
             w.setEnabled(lock is None)
         for w in (*self.off, *self.rotm):
             w.setEnabled(has_step)
@@ -940,6 +958,7 @@ class PartPanel(_ClickAbsorbingPanel):
                 "package": self.package, "theta_jc": self.theta_jc, "theta_jb": self.theta_jb,
                 "theta_jc_bot": self.theta_jc_bot, "tj_max": self.tj_max,
                 "heat_margin": self.heat_margin, "body_h": self.body_h,
+                "body_l": self.body_l, "body_w": self.body_w,
                 "standoff": self.standoff, "step": self.step,
                 **{f"off{i}": w for i, w in enumerate(self.off)},
                 **{f"rotm{i}": w for i, w in enumerate(self.rotm)}}
@@ -1014,9 +1033,11 @@ class PartPanel(_ClickAbsorbingPanel):
             "step_model": self.step.text().strip() or None,
             "part_number": self.entered_part_number(),
         }
+        bl, bw = self.body_l.si_or_none(), self.body_w.si_or_none()
+        new["body_size_mm"] = [bl, bw] if bl and bw and bl > 0 and bw > 0 else []
         if self._body_lock is not None:
             # Not used while locked (a model gives them): kept as entered.
-            del new["body_height_mm"], new["standoff_mm"]
+            del new["body_height_mm"], new["standoff_mm"], new["body_size_mm"]
         for k, v in new.items():
             if getattr(s, k) != v:
                 setattr(s, k, v)
@@ -1101,8 +1122,11 @@ def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
                 ("Standoff", f"Not in the design: {assumed} assumed" if db.gap_assumed
                  else du.fmt_g(round(db.z_bottom_mm, 3), du.LENGTH))]
     else:
+        size = (du.fmt_dims(tuple(setup.body_size_mm), du.LENGTH, "g", " × ")
+                if len(setup.body_size_mm) == 2 else "")
         body = [("3D model", "None"),
                 ("Body height", du.fmt_g(setup.body_height_mm, du.LENGTH)),
+                ("Body size", size or "The package's, else the pads' outline"),
                 ("Standoff", du.fmt_g(setup.standoff_mm, du.LENGTH)
                  or f"Unknown: {assumed} assumed")]
         if design_notes:

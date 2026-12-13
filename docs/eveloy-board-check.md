@@ -6,29 +6,41 @@ diagnostic, `sweep.json`).*
 
 ## Summary
 
-A measured board, from published data: a 3 W, 28 mm, 160-lead PQFP on the
-SEMI G42-88 test board (116 x 78 x 1.6 mm FR-4, 35 um tracks both sides),
-vertical, in still air and a wind tunnel at 1, 2 and 4 m/s, junction
-temperatures to +-0.7 C. FYTA reads **15 - 18 K low in still air and at
-1 m/s** (25 - 35 % of the rise), with both air models, less at 2 and 4 m/s.
-The board side of the model checks out (its spreading resistance beside the
-part is within about 10 % of the measured). The shortfall is in how the
-part sheds heat: FYTA sends 36 - 40 % of the power out of the part's top
-and sides, the thesis's model 24 %. Two causes are identified, neither
-fixed yet:
+A measured board, from published data: a 3 W PQFP-160 (body 28.0 x 28.0 x
+3.40 mm) on the SEMI G42-88 test board (116 x 78 x 1.6 mm FR-4, 35 um tracks
+both sides), vertical, in still air and a wind tunnel at 1, 2 and 4 m/s,
+junction temperatures to +-0.7 C.
 
-1. **The body's footprint.** A part with no 3D model and no library package
-   gets a body as big as its pads' outline: 32.2 mm square here, not the
-   package's 28 mm (32 % more top area).
-2. **The part's convection.** Per area, both air models give about 1.6
-   times what the thesis's FloTHERM model gives from the top and sides.
-   Not yet explained.
+**First run:** FYTA read 15 - 18 K low in still air and at 1 m/s, both air
+models. The board's own spreading checked out; the part shed too much heat
+from its own surface (36 - 40 % of its power from its top and sides, the
+thesis's model 24 %). Two causes: a part with no 3D model got a body as big
+as its pads' outline (32.2 mm, not 28 mm), and a body's convection was
+worked out as if it stood alone in still air (a 3.4 mm side as a 3.4 mm
+plate, several times the board face's coefficient).
 
-The part's junction-to-board resistance, worked out from the published
-cross-section (6 K/W), is the least certain input; 4 - 9 K/W moves the
-answer +-3 K. Matching the junction by raising it alone takes about 30
-K/W, which then puts only 42 % of the heat into the board (the thesis:
-76 %): not the fix.
+**Fixed** (*The fixes*, below): a part's body size can be entered, and a
+body's top and sides take their board face's coefficient (natural air) or
+the board's boundary layer where the body stands (forced air). Now the share
+of the heat going into the board is within a few per cent of the thesis's
+at every speed, and the correlations read:
+
+| Air | Measured | theta_JB 6 (derived) | theta_JB 10.5 |
+|---|---|---|---|
+| Still | 80.6 C | -10.3 K | -3.6 K |
+| 1 m/s | 67.3 C | -10.5 K | -4.2 K |
+| 2 m/s | 58.8 C | -7.1 K | -1.4 K |
+| 4 m/s | 48.2 C | -1.3 K | +3.6 K |
+
+What is left is the part's own junction-to-board resistance. Worked out from
+the published cross-section with an assumed 50 um insulating tape it is
+6 K/W; the measured board beside the part (about 57 C, which FYTA now
+matches) and the measured junction need about 10.5 K/W, which a thicker
+tape and the lead frame's narrowing fingers would give. Solved air reads
+4 - 5 K cooler than the correlations in still air: its part convection comes
+from the air grid, not these correlations, and is still about 1.5 times the
+thesis's model's; and forced air on this case is not grid-independent at
+2 mm (4 m/s: +0.8 K at 2 mm, -6.2 K at 1 mm).
 
 ## The experiment
 
@@ -69,7 +81,7 @@ Centre, University of Limerick). Thesis page numbers:
   tunnel: 57.5 mm upstream, 100 mm downstream, the test section's walls.
   FYTA's emissivity 0.9.
 
-## Results
+## Results (first run, before the fixes)
 
 Junction, C, against the measurement (K, and the share of the measured rise):
 
@@ -106,15 +118,48 @@ Run times: correlations 5 s, solved air 30 - 37 s each.
   not measured; the tape's thickness is assumed. The connector and the
   board's mechanical support are left out.
 
+## The fixes
+
+1. **A body size of a part's own** (`PartSetup.body_size_mm`; the part
+   editor's *Body size*, length and width): used for a part with no 3D
+   model, over its package's size and over its pads' outline. The SEMI
+   case enters the vendor's 28.0 mm (Fig. A.1).
+2. **A body's convection in its board face's boundary layer**
+   (`ThermalModel._body_air`): in natural air the top and sides take the
+   face's own coefficient (its correlation and length) at the body's
+   temperature; in forced air the board's local flat-plate coefficient
+   averaged over the body's run along the flow from the board's leading
+   edge (`PartBody.flow_s_mm`). Before, the top took a lone plate of the
+   body's size and the sides a vertical plate as tall as the body (natural)
+   or the body's size (forced).
+
+Results after the fixes, junction C (error K, share of the measured rise):
+
+| Run | Still | 1 m/s | 2 m/s | 4 m/s |
+|---|---|---|---|---|
+| Measured | 80.6 | 67.3 | 58.8 | 48.2 |
+| Correlations, theta_JB 6 | 70.3 (-10.3) | 56.8 (-10.5) | 51.7 (-7.1) | 46.9 (-1.3) |
+| Solved air 2 mm, theta_JB 6 | 66.1 (-14.5) | 53.1 (-14.2) | 50.5 (-8.3) | 49.0 (+0.8) |
+| Solved air 1 mm, theta_JB 6 | 68.0 (-12.6) | | 46.1 (-12.7) | 42.0 (-6.2) |
+| Correlations, theta_JB 10.5 | 77.0 (-3.6) | 63.1 (-4.2) | 57.4 (-1.4) | 51.8 (+3.6) |
+| Solved air 2 mm, theta_JB 10.5 | 72.2 (-8.4) | 58.3 (-9.0) | 55.6 (-3.2) | 54.2 (+6.0) |
+
+The share of the heat into the board (still air): correlations 73 %, solved
+air 70 % (the thesis's model 76 %); 2 m/s: 68 % and 65 % (68 %). The
+board beside the part: 57.0 C in still air (measured about 57 C).
+
+The same fixes move FYTA's JEDEC theta_JA comparison (docs/validation.md):
+the leaded packages from 7 - 19 % to 4 - 17 % below the data sheets, the
+SOT-223 from +5 to +12 %, the exposed-pad parts from -5 - +26 % to -4 -
++31 %.
+
 ## Next steps (for you to decide)
 
-1. Give a part a body size of its own (or use the package's from a 3D
-   model), so a QFP's body is its package, not its pads' outline. Then run
-   this again.
-2. Find why the part's top and side convection is about 1.6 times the
-   thesis's: the side faces' coefficient (3.4 mm tall strips get a high
-   natural-convection coefficient), and whether the top sees the board's
-   warm boundary layer.
-3. Check the 2 m/s grid sensitivity in solved air.
-4. Then the 15-part board (Table 3.4, all powered, still air), for parts
-   heating each other.
+1. Solved air's part convection (still about 1.5 times the thesis's model
+   in still air): the body's faces in a 2 mm grid see the board's warm
+   layer in a cell or two; a finer grid at the body, or the same boundary-
+   layer treatment for a body's coupling to the grid.
+2. Solved forced air's grid dependence on this case (7 K between 2 and
+   1 mm at 4 m/s).
+3. The 15-part board (Table 3.4, all powered, still air), for parts heating
+   each other.

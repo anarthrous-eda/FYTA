@@ -30,9 +30,12 @@ tolerance. Board area under a part's body is not exposed (the part's case
 top takes that route instead).
 
 Part bodies (:class:`PartBody`): a body is one isothermal node. It loses heat
-from its top (the face's correlation, length area / perimeter) and from its
-sides (a vertical plate as tall as the body) by convection and radiation, and
-an open underside (standoff above :data:`OPEN_GAP_MM`) by convection only.
+from its top and sides by convection and radiation, standing in the boundary
+layer its board face has grown: in natural air at the face's own coefficient
+(its correlation and length) at the body's temperature; in forced air at the
+face's local flat-plate coefficient averaged over the body's run along the
+flow from the board's leading edge (:attr:`PartBody.flow_s_mm`). An open
+underside (standoff above :data:`OPEN_GAP_MM`) loses heat by convection only.
 The board under a body is shaded: those nodes lose no heat to the air, and are
 joined to the body across the air gap instead, ``(k_air / gap + h_r,gap) A``
 (:func:`fyta.thermal.convection.gap_h`). A two-resistor part's body is its
@@ -494,6 +497,10 @@ class PartBody:
     #: the correlations and the air at its node.
     solved_g: float | None = None
     solved_air_rise: float | None = None
+    #: Forced air: where the body runs along the flow, from the board's
+    #: leading edge (mm, its upstream and downstream ends); None: not known
+    #: (its own lengths are used).
+    flow_s_mm: tuple[float, float] | None = None
 
 
 @dataclass
@@ -1886,21 +1893,48 @@ class ThermalModel:
 
         conv = rad_area = 0.0
         a_top = max(body.top_area_mm2, 0.0) * 1e-6
+        # Natural air: the body's top and sides stand in the boundary layer
+        # the board's face has grown (its air rises along the face, warmed
+        # by it), not in still air of their own, so they take the face's
+        # coefficient (its correlation and length) at the body's
+        # temperature. The body's own sizes give a 3 mm side the coefficient
+        # of a lone 3 mm plate, several times the face's: against a measured
+        # board (docs/eveloy-board-check.md) that sent about twice the heat
+        # out of the part's surface. Forced air: as below.
+        in_face = face.h_mode == H_NATURAL
+        # Forced air: the body stands in the boundary layer the board has
+        # grown from its leading edge, so
+        # its top and sides take that local coefficient averaged over the
+        # body's run along the flow (a body near the leading edge sees a
+        # thin layer and a high coefficient, one far back a lower one).
+        h_run = None
+        if face.h_mode == H_FORCED and body.flow_s_mm is not None:
+            s0, s1 = body.flow_s_mm
+            xs = np.linspace(min(s0, s1), max(s0, s1), 17)
+            h_run = float(np.mean(forced_h_local(face.air_speed, xs, t_body_c, ambient_c,
+                                                 face.p_ratio)))
         if body.top_area_mm2 > 0 or not body.side_area_mm2:
             a_top = max(body.top_area_mm2, 1e-6) * 1e-6
-            if face.kind == FACE_VERTICAL:
+            if in_face:
+                length = face.length_m
+            elif face.kind == FACE_VERTICAL:
                 length = a_top ** 0.5
             elif body.perimeter_mm > 0:
                 length = body.top_area_mm2 / body.perimeter_mm * 1e-3
             else:
                 length = a_top ** 0.5 / 4.0
-            conv += face.h_conv(t_body_c, ambient_c, length_m=length).h * a_top
+            hc = (h_run if h_run is not None
+                  else face.h_conv(t_body_c, ambient_c, length_m=length).h)
+            conv += hc * a_top
             rad_area += a_top
         if body.side_area_mm2 > 0 and body.height_mm > 0:
             a_side = body.side_area_mm2 * 1e-6
-            length = (body.height_mm * 1e-3 if face.h_mode == H_NATURAL
-                      else max(a_top, 1e-12) ** 0.5)
-            conv += h(FACE_VERTICAL, length) * a_side
+            if h_run is not None:
+                conv += h_run * a_side
+            elif in_face:
+                conv += face.h_conv(t_body_c, ambient_c).h * a_side
+            else:
+                conv += h(FACE_VERTICAL, max(a_top, 1e-12) ** 0.5) * a_side
             rad_area += a_side
         if body.bottom_area_mm2 > 0:
             # Faces the board, not the room: convection only.

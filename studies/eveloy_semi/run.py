@@ -25,6 +25,10 @@ for v in (0.0, 2.0):
     RUNS[f"corr-{v:g}-e0.3"] = (v, "correlations", c.THETA_JB, 2.0, "laminar", 0.3)
     RUNS[f"solved-{v:g}-e0.3"] = (v, "solved", c.THETA_JB, 2.0, "laminar", 0.3)
 RUNS["solved-4-lvel"] = (4.0, "solved", c.THETA_JB, 2.0, "lvel", None)
+for v in (0.0, 1.0, 2.0, 4.0):
+    RUNS[f"corr-{v:g}-jb10.5"] = (v, "correlations", 10.5, 2.0, "laminar", None)
+    RUNS[f"solved-{v:g}-jb10.5"] = (v, "solved", 10.5, 2.0, "laminar", None)
+RUNS["solved-4-1mm"] = (4.0, "solved", c.THETA_JB, 1.0, "laminar", None)
 
 
 def run(name: str) -> dict:

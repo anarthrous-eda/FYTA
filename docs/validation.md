@@ -196,41 +196,43 @@ vendors' θJA come from their own detailed simulations of this board.
 
 | Package (JESD51-7, still air) | Data sheet θJA | FYTA θJA | Error | Model | All-pads θJB path |
 |---|---|---|---|---|---|
-| SOT-23-5 | 181.9 | 164.7 | −9.5 % | FEM + 2R | |
-| SOT-23-6 | 92.6 | 84.8 | −8.4 % | FEM + 2R | |
-| SOIC-8 | 124.7 | 111.7 | −10.4 % | FEM + 2R | |
-| VSSOP-8 | 181.4 | 158.6 | −12.6 % | FEM + 2R | |
-| TSSOP-14 | 124.7 | 116.4 | −6.7 % | FEM + 2R | |
-| TSSOP-16 | 103.1 | 84.0 | −18.5 % | FEM + 2R | |
-| TSSOP-20 | 99.7 | 81.0 | −18.7 % | FEM + 2R | |
-| HTSSOP-16 PowerPAD + vias | 40.5 | 38.7 | −4.5 % | FEM + 2R (exposed pad) | 53.9 (+33 %) |
-| WQFN-16 4x4 + vias | 37.2 | 46.7 | +25.5 % | FEM + 2R (exposed pad) | 46.5 (+25 %) |
-| VQFN-16 3x3 + vias | 45.0 | 50.0 | +11.2 % | FEM + 2R (exposed pad) | 50.1 (+11 %) |
-| VQFN-20 5x5 + vias | 32.5 | 34.8 | +7.1 % | FEM + 2R (exposed pad) | 37.4 (+15 %) |
-| SOT-223 | 61.6 | 64.8 | +5.2 % | FEM + 2R | |
-| TO-252 (DPAK) + vias | 45.1 | 26.0 | −42.4 % | FEM + 2R (exposed pad) | 51.3 (+14 %) |
-| TO-252 (DPAK), no vias | 45.1 | 51.1 | +13.3 % | FEM + 2R (exposed pad) | 68.6 (+52 %) |
-| TO-263 (D2PAK) + vias | 41.3 | 19.5 | −52.7 % | FEM + 2R (exposed pad) | 39.7 (−4 %) |
-| TO-263 (D2PAK), no vias | 41.3 | 30.2 | −26.9 % | FEM + 2R (exposed pad) | 48.0 (+16 %) |
+| SOT-23-5 | 181.9 | 170.5 | −6.2 % | FEM + 2R | |
+| SOT-23-6 | 92.6 | 88.5 | −4.4 % | FEM + 2R | |
+| SOIC-8 | 124.7 | 116.1 | −6.9 % | FEM + 2R | |
+| VSSOP-8 | 181.4 | 163.4 | −9.9 % | FEM + 2R | |
+| TSSOP-14 | 124.7 | 119.9 | −3.9 % | FEM + 2R | |
+| TSSOP-16 | 103.1 | 86.0 | −16.5 % | FEM + 2R | |
+| TSSOP-20 | 99.7 | 83.0 | −16.7 % | FEM + 2R | |
+| HTSSOP-16 PowerPAD + vias | 40.5 | 39.0 | −3.6 % | FEM + 2R (exposed pad) | 54.4 (+34 %) |
+| WQFN-16 4x4 + vias | 37.2 | 48.5 | +30.5 % | FEM + 2R (exposed pad) | 46.9 (+26 %) |
+| VQFN-16 3x3 + vias | 45.0 | 51.6 | +14.7 % | FEM + 2R (exposed pad) | 50.5 (+12 %) |
+| VQFN-20 5x5 + vias | 32.5 | 35.3 | +8.6 % | FEM + 2R (exposed pad) | 37.6 (+16 %) |
+| SOT-223 | 61.6 | 69.2 | +12.4 % | FEM + 2R | |
+| TO-252 (DPAK) + vias | 45.1 | 26.0 | −42.3 % | FEM + 2R (exposed pad) | 52.1 (+15 %) |
+| TO-252 (DPAK), no vias | 45.1 | 53.5 | +18.7 % | FEM + 2R (exposed pad) | 71.4 (+58 %) |
+| TO-263 (D2PAK) + vias | 41.3 | 19.5 | −52.8 % | FEM + 2R (exposed pad) | 40.3 (−2 %) |
+| TO-263 (D2PAK), no vias | 41.3 | 30.9 | −25.1 % | FEM + 2R (exposed pad) | 49.4 (+20 %) |
 
 (°C/W. The last column is the same part with its junction joined to all its
 pads through θJB instead of to its exposed pad through θJC(bottom).)
 
 What it shows:
 
-* **Leaded packages** come out 7 to 19 % below the data sheet (SOT-223 5 %
-  above): FYTA runs a little cool on this board. Likely causes, in no established order: the
+* **Leaded packages** come out 4 to 17 % below the data sheet (SOT-223 12 %
+  above): FYTA runs a little cool on this board. (Before a body took its
+  board face's convection coefficient, docs/eveloy-board-check.md, they
+  were 7 to 19 % below and the SOT-223 5 % above.) Likely causes, in no established order: the
   assumed land patterns and straight traces (the vendors' fan-out differs),
   the plane depth, the FR-4 conductivity, the correlations, and the
   two-resistor model itself (θJB is measured to the board near the package,
   so joining it to the pads counts some board spreading twice).
-* **Exposed-pad packages** with JESD51-5 vias land within −5 to +26 %. The
+* **Exposed-pad packages** with JESD51-5 vias land within −4 to +31 %. The
   exposed-pad path (θJC(bottom) to the pad) is clearly better than the
   all-pads θJB path for the PowerPAD and the VQFN-20 and about even for the
   others, so it is FYTA's default (`exposed_pad_path`).
 * **DPAK and D2PAK** depend on what is under the tab, which the data sheet
   does not say. With JESD51-5 vias the exposed-pad path is far too cool
-  (−42 and −53 %); without vias it gives +13 and −27 %. The board under a
+  (−42 and −53 %); without vias it gives +19 and −25 %. The board under a
   tab dominates its θJA, so for these packages FYTA's answer is only as good
   as the board you give it.
 

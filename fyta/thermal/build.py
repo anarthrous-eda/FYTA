@@ -20,8 +20,8 @@ settings (:class:`fyta.settings.ThermalSettings`).
   fitted through-hole part's holes.
 * **Parts:** a dissipating part's power goes to the board under its pads on
   its mounting side; with theta_JC and theta_JB it is a two-resistor model
-  whose case top covers the board under its body (from the package's body
-  size, centred on the pads, else the pads' extent).
+  whose case top covers the board under its body (from the body size
+  entered, else the package's, centred on the pads, else the pads' extent).
 * **Exposed pads:** a package with a theta_JC(bottom) whose footprint has an
   exposed pad (one pad at least :data:`EP_AREA_RATIO` times the area of any
   other) can join its junction to that pad's copper through theta_JC(bottom)
@@ -643,8 +643,9 @@ def part_shapes(board, comp_index: int, mount_lid: int,
                 ) -> tuple[BaseGeometry, BaseGeometry, BaseGeometry | None]:
     """``(pads, body, exposed pad or None)`` of a part on its mounting layer.
 
-    The body is the package's size, turned with the part and centred on the
-    middle of its pads' extent in the part's own frame: a footprint's origin
+    The body is *body_mm* (the size entered, else the package's), turned with
+    the part and centred on the middle of its pads' extent in the part's own
+    frame: a footprint's origin
     is often pin 1 or a connector's corner, not the body's centre. Without a
     package size, the pads' minimum rotated rectangle. *pads_of*
     (:func:`pads_by_component`) saves reading every pad of the design."""
@@ -1293,6 +1294,15 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         top_kind, bottom_kind = FACE_UP, FACE_DOWN
     info.face_length_m = length
     s_mm, n_mm, flow_len, flow_wid = flow_coordinates(outline, mesh.xy, settings.flow_angle_deg)
+    # Each body's run along the flow (its convection in forced air,
+    # PartBody.flow_s_mm).
+    for des, pb in model_bodies.items():
+        b = bodies.get(des) if bodies else None
+        if b is None or b.outline.is_empty:
+            continue
+        ring = np.asarray(shapely.convex_hull(b.outline).exterior.coords)
+        bs = flow_coordinates(outline, ring[:, :2], settings.flow_angle_deg)[0]
+        pb.flow_s_mm = (float(bs.min()), float(bs.max()))
     info.flow_angle_deg = settings.flow_angle_deg
     info.flow_length_mm = flow_len
     forced = settings.h_mode == "forced"

@@ -444,8 +444,13 @@ bound for a part that drives an outside load (a motor or LED driver), whose outp
 be entered as an Output, or its power set as one figure. Tick <i>Simple</i> to use the
 single figure again; the rails are kept.</p>
 <p><b>Part bodies.</b> Each part's 3D body is one temperature that loses heat from its
-top and its sides to the air, by convection (the top as a plate facing up or down, the
-sides as a vertical plate as tall as the body) and radiation. The board under it is
+top and its sides to the air, by convection and radiation. A body sits in the layer of air
+its board face has warmed and set moving, not in still air of its own: in still air its top
+and sides take the board face's own coefficient at the body's temperature; in moving air the
+coefficient of the board's boundary layer where the body stands, from the board's leading
+edge (higher near the front edge, lower farther back). Checked against a measured board
+(a 28 mm package on a vertical test board), this puts the share of its heat going into the
+board within a few per cent of the published model's. The board under it is
 covered: it loses nothing to the air there. For a part without a two-resistor model
 (and for parts with no power) the board under the body is joined to it across the air
 gap, still air conducting plus radiation between the faces, so a tall part takes heat
@@ -456,7 +461,10 @@ standing more than 1 mm clear has an open underside instead (assumed threshold).
 design's own 3D model (an Altium 3D body's embedded or linked STEP, or a KiCad
 footprint's model, its <kbd>.wrl</kbd> looked for as <kbd>.step</kbd>); the design's
 extruded body, a Gerber X3 height, or a height you enter; and, for a two-resistor part
-with none of these, its package's size with no sides. A model's areas come from its
+with none of these, its package's size with no sides. Without a 3D model the body's plan is
+the <i>Body size</i> you enter (length and width, in the part editor), else its package's
+size, else the outline of its pads: on a QFP or a connector that is larger than the body,
+so enter the size there. A model's areas come from its
 triangles, so fins count; the gap is the height of its underside, so short leads do not
 close it. Unknown gaps are taken as 0.1 mm (assumed, a typical solder joint).</p>
 """),

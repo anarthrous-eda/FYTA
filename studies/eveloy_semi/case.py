@@ -14,8 +14,9 @@ wide for its first 10 mm (62 % at the 0.65 mm pitch) and 0.16 mm beyond
 (25 %). FR-4 as FYTA's default (the thesis: 0.81 in-plane, 0.29 through,
 Graebner and Azar, as FYTA's generic FR-4).
 
-**The part** (p. 34 - 35, 60 - 61, Fig. 3.23, Table 4.1): Amkor PowerQuad 2,
-28 x 28 x 3.43 mm, design II: a 7.5 mm square test die (0.67 mm thick) hung
+**The part** (p. 34 - 35, 60 - 61, 234, Fig. 3.23, A.1, Table 4.1): Amkor
+PowerQuad 2, body 28.0 x 28.0 x 3.40 mm on a 0.375 mm standoff, leads to
+31.2 mm at 0.65 mm pitch (the vendor's drawing, Fig. A.1), design II: a 7.5 mm square test die (0.67 mm thick) hung
 from a 1.7 mm copper heat slug exposed on top (16 mm square), 25 um die attach
 (1.9 W/m K); the leads join the slug's lip through an insulating tape (0.2
 W/m K) and a 150 um lead frame. 3 W. Its two resistors are worked out from
@@ -53,7 +54,7 @@ from tests.design_builder import DesignBuilder, two_layer_stackup
 
 BOARD_W, BOARD_H = 78.0, 116.0
 CX, CY = 25.0, BOARD_H - 54.0
-BODY_MM, BODY_H_MM, STANDOFF_MM = 28.0, 3.43, 0.25
+BODY_MM, BODY_H_MM, STANDOFF_MM = 28.0, 3.40, 0.375
 N_SIDE, PITCH = 40, 0.65
 ROW_MM = 15.3                      # the lands' centres from the part's centre
 LAND_L, LAND_W = 1.6, 0.35
@@ -114,9 +115,12 @@ def board(near_w: float = NEAR_W, far_w: float = FAR_W):
     return bd
 
 
-def part_setup(theta_jb: float = THETA_JB) -> dict:
+def part_setup(theta_jb: float = THETA_JB, body_size: bool = True) -> dict:
+    """U1's setup; *body_size*: its body entered as the package's 28 mm (off:
+    the pads' outline, 32.2 mm, as before FYTA had a body size)."""
     return {"power_w": POWER_W, "theta_jc": THETA_JC, "theta_jb": theta_jb,
-            "body_height_mm": BODY_H_MM, "standoff_mm": STANDOFF_MM}
+            "body_height_mm": BODY_H_MM, "standoff_mm": STANDOFF_MM,
+            **({"body_size_mm": [BODY_MM, BODY_MM]} if body_size else {})}
 
 
 def still_air_region() -> dict:
