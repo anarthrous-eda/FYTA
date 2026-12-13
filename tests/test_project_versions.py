@@ -60,6 +60,51 @@ def test_copy_runs(tmp_path):
     assert sc.copy_runs(tmp_path, v, v) == 0
 
 
+# --- clean open: the setup set aside ----------------------------------------------------
+
+def test_set_aside_runs_keeps_versions(tmp_path):
+    for name in ("solve_base.pkl.gz", "solve_Lite_1234abcd.pkl.gz", "solve_base~other.pkl.gz"):
+        (tmp_path / name).write_bytes(name.encode())
+    (tmp_path / "solve_base.pkl.gz.bak").write_bytes(b"older")
+    assert sc.set_aside_runs(tmp_path) == 2
+    assert sorted(f.name for f in tmp_path.iterdir()) == [
+        "solve_Lite_1234abcd.pkl.gz.bak", "solve_base.pkl.gz.bak", "solve_base~other.pkl.gz"]
+    # The older backup was replaced.
+    assert (tmp_path / "solve_base.pkl.gz.bak").read_bytes() == b"solve_base.pkl.gz"
+    assert sc.set_aside_runs(tmp_path / "missing") == 0
+
+
+def test_set_aside_beside(design, tmp_path, monkeypatch):
+    import fyta.board
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(fyta.board, "project_cache_dir", lambda _d: cache)
+    project = ProjectFile(design_path=str(design), source_kind="kicad",
+                          parts={"U1": {"power_w": 10.0}},
+                          thermal_settings={"spread_power_w": 5.0})
+    beside = pf.save_beside(project, design)
+    project.save(pf.legacy_project_path_for(design))
+    project.save(pf.fallback_path_for(design))
+    beside.with_name(beside.name + pf.BACKUP_SUFFIX).write_text("older")
+    baks = pf.set_aside_beside(design)
+    assert [b.name for b in baks] == ["KiCad_Sandbox.fyta.bak", "KiCad_Sandbox.heta.bak",
+                                      "project.fyta.bak"]
+    assert not any(p.is_file() for p in (beside, pf.legacy_project_path_for(design),
+                                         pf.fallback_path_for(design)))
+    # Nothing left to load: the design opens with no setup, and the backup holds it.
+    fresh = pf.load_beside(design)
+    assert fresh.parts == {} and fresh.thermal_settings == {}
+    assert ProjectFile.load(baks[0]).parts["U1"]["power_w"] == 10.0
+    assert pf.set_aside_beside(design) == []
+
+
+def test_set_aside_leaves_a_gerber_design(tmp_path):
+    design = tmp_path / "board.fyta"
+    ProjectFile(design_path=str(design), source_kind="gerber").save(design)
+    assert pf.set_aside_beside(design) == []
+    assert design.is_file()
+
+
 # --- project files anywhere ---------------------------------------------------------------
 
 def test_save_copy_elsewhere(design, tmp_path):

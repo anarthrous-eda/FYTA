@@ -276,7 +276,11 @@ thousandth of the residual it started with (`fem.CG_FORCING`); the step that
 passes the stopping test is solved on to a thousandth of the tolerance on the
 largest rise (at most 1e-8), shifted uniformly so its residual sums to nothing
 (`fem._close_balance`: the routes add up to the power), and tested again. Each
-step's matrix is written into one fixed pattern (`fem._Merged`). PARDISO runs
+step's matrix is written into one fixed pattern (`fem._Merged`), and so is the
+conduction matrix itself (`fem._Base` for the sheets and the laminate between
+them, `fem._Structure` with a model's barrels and parts put in): the pattern
+keeps an entry that comes to zero, so it does not depend on the values and is
+known before them. PARDISO runs
 with parallel METIS reordering, the two-level parallel factorisation and no
 iterative refinement (`fem.PARDISO_IPARM`); a direct solve is refined once. Do
 not hand PARDISO an ordering of your own (`iparm(5) = 1`) with the two-level
@@ -289,6 +293,22 @@ with it directly, to the same bits. It is kept only when it takes at most a
 quarter of the free memory (`fem.KEEP_FACTOR_SHARE`; 3 GB at a million
 unknowns), and released when another design is shown or the window closes
 (`fem.release_kept`).
+A first run does on threads what does not wait for anything else. A coverage
+mesh comes back from `build_mesh(defer_shares=True)` as soon as it is
+triangulated, and its copper shares are worked out while the parts are placed
+(placing reads only the triangles; `ThermalMesh.finish` waits for the shares at
+the end of the build, `abandon` drops them when the build is stopped). The
+board's conduction pattern is found from the triangles and the stack over the
+same time (`fem.start_structure`). When the model is ready, the pattern of the
+first matrix the solve will factorise is foreseen from it and PARDISO's
+reordering started (`ThermalModel.prepare`, `fem._Ahead`), so it runs while the
+shares finish and the solve assembles its values; a solve not prepared for
+starts the same thread itself. The solve uses that handle only for a matrix
+with exactly the pattern reordered (any other is reordered afresh), and the
+reordering reads no values, so the answer is the same to the bit
+(`fem.ANALYSE_AHEAD` turns it off). None is started while a factorisation of as
+many unknowns is kept, nor for held regions (their rows leave the matrix).
+`tests/test_solver_ahead.py` has the checks.
 A run after editing a power or a condition reuses the last run's copper union,
 mesh, conduction matrix, triangle shares and body metrics, kept in memory by
 what they are made from (`build.REUSE_MESH`); on a large board's first run the
@@ -630,6 +650,16 @@ changed setup (`.fyta` solve inputs, the parts as resolved, the STEP files
 read) shows it marked out of date. The conduction matrix and the mesh's
 per-triangle caches are left out of the file and rebuilt on demand, which
 cuts it to about a quarter (about 6 MB gzipped for 125k nodes).
+
+**Clean open.** *Open Design (Clean)* (`open_design(clean=True)`, whose
+`reset_setup` follows `clean` unless given) skips the caches and the saved run,
+and, as FYPA's clean import does with its setup sidecar, renames the project
+file beside the design to `.bak` first (`project_file.set_aside_beside`: the
+`.fyta`, the legacy `.heta` and the per-user copy), along with that version's
+saved runs (`solve_cache.set_aside_runs`), so the design opens with no setup.
+A project file saved elsewhere, and a Gerber design (its own project file), are
+kept. *Reload Design* and the design watch pass `reset_setup=False`. The
+command line's `--clean` only skips the caches.
 
 **Tests.** `uv run pytest` runs everything on the public sandboxes and on
 synthetic cases (about 15 s). The GUI tests run off screen

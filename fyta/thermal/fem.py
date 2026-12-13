@@ -776,6 +776,10 @@ KEEP_FACTOR_SHARE = 0.25
 KEEP_FACTOR_MB = 1024.0
 _KEPT: list[_Pardiso] = []
 _KEPT_LOCK = threading.Lock()
+#: One thread at a time finds a mesh's conduction pattern (:class:`_Structure`):
+#: the solve waits for the one being found ahead of it, not finds its own.
+_STRUCTURE_LOCK = threading.Lock()
+_MODEL_STRUCTURE_LOCK = threading.Lock()
 
 
 def _free_memory_mb() -> float | None:
@@ -941,6 +945,36 @@ class _Pardiso:
             raise PyPardisoError(err.value)
         return x
 
+    def has_pattern(self, indptr: np.ndarray, indices: np.ndarray) -> bool:
+        """Whether this is the pattern analysed (sorted indices)."""
+        return (self._indptr is not None and self._indices is not None
+                and len(indptr) == self.n + 1 and len(indices) == len(self._indices)
+                and np.array_equal(indptr, self._indptr)
+                and np.array_equal(indices, self._indices))
+
+    def analyse(self, indptr: np.ndarray, indices: np.ndarray,
+                data: np.ndarray | None = None) -> None:
+        """Phase 11 for a whole matrix's pattern (sorted indices), its
+        values (*data*) perhaps still to come: the reordering reads only
+        where the entries are (no scaling or matching: ``iparm`` 11 and 13
+        are 0), so :meth:`factorize` of a matrix with this pattern goes
+        straight to the numbers."""
+        if self._indptr is not None:
+            self.release()
+        n = len(indptr) - 1
+        row = np.repeat(np.arange(n), np.diff(indptr))
+        self._upper = np.nonzero(indices >= row)[0]
+        counts = np.bincount(row[self._upper], minlength=n)
+        if not counts.all():
+            raise ValueError("singular matrix: an empty row")
+        self.n = n
+        self._indptr, self._indices = indptr.copy(), indices.copy()
+        self._data = np.zeros(len(self._upper)) if data is None else data[self._upper]
+        self._ia = np.concatenate(([1], 1 + np.cumsum(counts))).astype(np.int32)
+        self._ja = (indices[self._upper] + 1).astype(np.int32)
+        self._call(11)
+        self.analyses += 1
+
     def factorize(self, a: sp.csr_matrix) -> None:
         if not a.has_sorted_indices:
             a.sort_indices()
@@ -948,20 +982,7 @@ class _Pardiso:
             # The upper triangle's entries are where they were last time.
             self._data = a.data[self._upper]
         else:
-            if self._indptr is not None:
-                self.release()
-            row = np.repeat(np.arange(a.shape[0]), np.diff(a.indptr))
-            self._upper = np.nonzero(a.indices >= row)[0]
-            counts = np.bincount(row[self._upper], minlength=a.shape[0])
-            if not counts.all():
-                raise ValueError("singular matrix: an empty row")
-            self.n = a.shape[0]
-            self._indptr, self._indices = a.indptr.copy(), a.indices.copy()
-            self._data = a.data[self._upper]
-            self._ia = np.concatenate(([1], 1 + np.cumsum(counts))).astype(np.int32)
-            self._ja = (a.indices[self._upper] + 1).astype(np.int32)
-            self._call(11)
-            self.analyses += 1
+            self.analyse(a.indptr, a.indices, a.data)
         self.factorised = False
         self._call(22)
         self.factorisations += 1
@@ -1030,14 +1051,7 @@ class _SheetPattern:
 
     def __init__(self, rows: np.ndarray, cols: np.ndarray, nn: int) -> None:
         self.nn = nn
-        rows = np.ascontiguousarray(rows, dtype=np.int64).ravel()
-        cols = np.ascontiguousarray(cols, dtype=np.int64).ravel()
-        found = self._by_rows(rows, cols, nn)
-        if found is None:
-            key = rows * nn + cols
-            uniq, inv = np.unique(key, return_inverse=True)
-            found = (inv.ravel(), uniq % nn, uniq // nn)
-        self._inv, self.indices, self.rows = found
+        self._inv, self.indices, self.rows = _pattern_of(rows, cols, nn)
         self.row_counts = np.bincount(self.rows, minlength=nn)
 
     @staticmethod
@@ -1092,6 +1106,235 @@ class _SheetPattern:
         out = sp.csr_matrix((data, indices, indptr), shape=(n, n))
         out.has_sorted_indices = True
         return out
+
+
+def _pattern_of(rows: np.ndarray, cols: np.ndarray, n: int
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(place of each entry, columns, rows)`` of the pattern the entries
+    at ``(rows, cols)`` of an n x n matrix make, in row then column order
+    (an entry given twice has one place)."""
+    rows = np.ascontiguousarray(rows, dtype=np.int64).ravel()
+    cols = np.ascontiguousarray(cols, dtype=np.int64).ravel()
+    found = _SheetPattern._by_rows(rows, cols, n)
+    if found is None:
+        key = rows * n + cols
+        uniq, inv = np.unique(key, return_inverse=True)
+        found = (inv.ravel(), uniq % n, uniq // n)
+    return found
+
+
+def _insert(indptr: np.ndarray, indices: np.ndarray, rows: np.ndarray, cols: np.ndarray
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The sorted pattern ``(indptr, indices)`` with the entries at ``(rows,
+    cols)`` (each once, in row then column order) put in where it had none:
+    ``(indptr, indices, where each of them is now, moved)``, an entry that
+    was at ``p`` being at ``p + moved[p]``. Each row is bisected, all the
+    entries at once."""
+    n = len(indptr) - 1
+    lo = indptr[rows].astype(np.int64)
+    end = indptr[rows + 1].astype(np.int64)
+    hi = end.copy()
+    last = max(len(indices) - 1, 0)
+    while True:
+        open_ = lo < hi
+        if not open_.any():
+            break
+        mid = (lo + hi) // 2
+        less = indices[np.minimum(mid, last)] < cols
+        lo = np.where(open_ & less, mid + 1, lo)
+        hi = np.where(open_ & ~less, mid, hi)
+    found = (lo < end) & (indices[np.minimum(lo, last)] == cols)
+    new = np.nonzero(~found)[0]
+    before = lo[new]                        # ascending, so the order holds
+    grown = np.zeros(n + 1, dtype=np.int64)
+    np.add.at(grown, rows[new] + 1, 1)
+    bump = np.zeros(len(indices) + 1, dtype=np.int64)
+    np.add.at(bump, before, 1)
+    moved = np.cumsum(bump)
+    at = np.empty(len(cols), dtype=np.int64)
+    at[found] = lo[found] + moved[lo[found]]
+    at[new] = before + np.arange(len(new))
+    return indptr + np.cumsum(grown), np.insert(indices, before, cols[new]), at, moved
+
+
+class _Base:
+    """The pattern of a board's sheets and the laminate between them, with
+    a diagonal on every row: what a mesh and a stack alone decide (no part,
+    barrel or heatsink), so it is found as soon as the mesh is triangulated
+    (:func:`start_structure`), while the parts are still being placed.
+
+    Numbered compactly: the copper layers' sheets, then the hidden sheets
+    (``inner[l]`` of them between layers l and l + 1), each a full set of
+    mesh nodes. A model's own numbering puts its single unknowns between
+    the two (:class:`_Structure`)."""
+
+    def __init__(self, sheet: _SheetPattern, n_layers: int, inner: tuple[int, ...]) -> None:
+        nn = sheet.nn
+        self.nn, self.n_layers, self.inner = nn, n_layers, tuple(inner)
+        n_sheets = n_layers + sum(inner)
+        n = self.n = n_sheets * nn
+        ptr_s = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(np.tile(sheet.row_counts, n_sheets), out=ptr_s[1:])
+        idx_s = (np.concatenate([sheet.indices + k * nn for k in range(n_sheets)]) if n_sheets
+                 else np.zeros(0, dtype=np.int64))
+        # The sheets joined across the laminate, straight across or down a
+        # chain of hidden sheets: both ways between each pair, node by node.
+        nodes = np.arange(nn, dtype=np.int64)
+        rows, cols = [], []
+        at = n_layers * nn
+        for li in range(n_layers - 1):
+            n_here = inner[li] if li < len(inner) else 0
+            chain = [li * nn, *(at + k * nn for k in range(n_here)), (li + 1) * nn]
+            at += n_here * nn
+            for a0, b0 in zip(chain[:-1], chain[1:], strict=True):
+                rows.extend((a0 + nodes, b0 + nodes))
+                cols.extend((b0 + nodes, a0 + nodes))
+        every = np.arange(n, dtype=np.int64)
+        n_links = sum(len(r) for r in rows)
+        place, idx_r, row_r = _pattern_of(np.concatenate([*rows, every]),
+                                          np.concatenate([*cols, every]), n)
+        ptr_r = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(np.bincount(row_r, minlength=n), out=ptr_r[1:])
+        ns, nr = len(idx_s), len(idx_r)
+        if ns >= 2 ** 32 or nr >= 2 ** 31:
+            raise ValueError("too many entries for one conduction matrix")
+        # The two patterns merged by a sparse sum of labels: each entry of
+        # the sum says which sheet entry (low 32 bits) and which other
+        # (the rest) it is, counted from 1 (labels are never zero, so the
+        # sum drops nothing).
+        a = sp.csr_matrix((np.arange(1, ns + 1, dtype=np.int64), idx_s, ptr_s), shape=(n, n))
+        b = sp.csr_matrix((np.arange(1, nr + 1, dtype=np.int64) << 32, idx_r, ptr_r),
+                          shape=(n, n))
+        both = (a + b).tocsr()
+        if not both.has_sorted_indices:
+            both.sort_indices()
+        self.indptr = both.indptr.astype(np.int64)
+        self.indices = both.indices
+        #: Which entries are in a hidden sheet's column (they move when a
+        #: model numbers its single unknowns before the hidden sheets).
+        self.hidden_at = np.flatnonzero(both.indices >= n_layers * nn)
+        #: Where the stacked sheets' values go, the laminate's (two a node
+        #: for each pair of sheets joined, in the chains' order) and each
+        #: row's diagonal.
+        sheet_at = np.flatnonzero(both.data & 0xFFFFFFFF)
+        other = np.flatnonzero(both.data >> 32)
+        if len(sheet_at) != ns or len(other) != nr:
+            raise ValueError("the conduction matrix's pattern did not merge")
+        # Kept with the mesh: half the size as 32-bit places.
+        small = np.int32 if len(both.indices) < 2 ** 31 else np.int64
+        self.sheet_at = sheet_at.astype(small)
+        self.link_at = other[place[:n_links]].astype(small)
+        self.diag_at = other[place[n_links:]].astype(small)
+
+
+class _Structure:
+    """Where a model's conduction matrix's entries are: the board's own
+    pattern (:class:`_Base`) in the model's numbering (its *single*
+    unknowns, parts' and bodies' and heatsinks', between the copper layers'
+    and the hidden sheets'; *extra* more at the end, the add-ons'), with
+    the entries at ``(rows, cols)`` put in (barrels, parts' resistors, the
+    add-ons' conduction), and where each value goes in it (:meth:`matrix`
+    writes them straight into place).
+
+    The pattern does not depend on the values: an entry that comes to zero
+    is stored (two right-angled triangles across an edge, as a lattice of
+    refinement points makes). So it is known before the values are, and
+    PARDISO's reordering can start while they are still being worked out
+    (:class:`_Ahead`)."""
+
+    def __init__(self, base: _Base, single: int, extra: int, rows: np.ndarray,
+                 cols: np.ndarray) -> None:
+        nb = base.n_layers * base.nn
+        n = self.n = base.n + single + extra
+        p0 = int(base.indptr[nb])           # the hidden sheets' entries start here
+        count = len(base.indices)
+        # The single unknowns' rows go in after the copper layers', a
+        # diagonal each; the hidden sheets move up past them.
+        def up(at: np.ndarray) -> np.ndarray:
+            return at + single * (at >= p0) if single else at
+
+        indices = np.empty(count + single + extra, dtype=base.indices.dtype)
+        indices[:p0] = base.indices[:p0]
+        indices[p0:p0 + single] = nb + np.arange(single)
+        indices[p0 + single:count + single] = base.indices[p0:]
+        if single:
+            indices[up(base.hidden_at)] += single
+        indices[count + single:] = base.n + single + np.arange(extra)
+        indptr = np.concatenate((base.indptr[:nb + 1], p0 + 1 + np.arange(single),
+                                 base.indptr[nb + 1:] + single,
+                                 count + single + 1 + np.arange(extra)))
+        # The sheets' places are in order: those past the single unknowns'
+        # rows move up together.
+        sheet_at = base.sheet_at.astype(np.int64)
+        if single:
+            sheet_at[np.searchsorted(sheet_at, p0):] += single
+        link_at = up(base.link_at.astype(np.int64))
+        diag_at = np.concatenate((base.diag_at[:nb].astype(np.int64), p0 + np.arange(single),
+                                  base.diag_at[nb:].astype(np.int64) + single,
+                                  count + single + np.arange(extra)))
+        # The entries joining single unknowns: found where the pattern has
+        # them (a barrel between two layers with no hidden sheet between is
+        # the laminate's entry too), put in where not.
+        place, idx_u, row_u = _pattern_of(rows, cols, n)
+        indptr, indices, at, moved = _insert(indptr, indices, row_u, idx_u)
+        self.indptr, self.indices = indptr, indices
+        self.nnz = len(indices)
+        sheet_at += moved[sheet_at]
+        small = np.int32 if self.nnz < 2 ** 31 else np.int64
+        self.sheet_at = sheet_at.astype(small)
+        self.loose_at = np.concatenate((link_at + moved[link_at], at[place])).astype(small)
+        self.diag_at = diag_at + moved[diag_at]
+
+    def matrix(self, sheets: np.ndarray, loose: np.ndarray, diag: np.ndarray) -> sp.csr_matrix:
+        """The matrix of the stacked sheets' values (in the mesh pattern's
+        order, the sheets by their first unknown), the loose entries' (the
+        laminate's, two a node for each pair of sheets joined, then those
+        given with their rows and columns; summed where two share a place)
+        and *diag* more on the diagonal."""
+        data = np.bincount(self.loose_at, weights=loose, minlength=self.nnz).astype(np.float64)
+        data[self.sheet_at] += sheets
+        data[self.diag_at] += diag
+        out = sp.csr_matrix((data, self.indices, self.indptr), shape=(self.n, self.n))
+        out.has_sorted_indices = True
+        return out
+
+
+def _sheet_pattern(mesh: ThermalMesh) -> _SheetPattern:
+    """The mesh's own pattern, kept with it."""
+    sheet = mesh._cache.get("sheet_pattern")
+    if sheet is None:
+        sheet = mesh._cache["sheet_pattern"] = _SheetPattern(
+            np.repeat(mesh.tris, 3, axis=1).ravel(), np.tile(mesh.tris, (1, 3)).ravel(),
+            mesh.n_nodes)
+    return sheet
+
+
+def _base(mesh: ThermalMesh, n_layers: int, inner: tuple[int, ...]) -> _Base:
+    """The board's own pattern on *mesh* for this stack, kept with the mesh
+    (one thread at a time: a second waits for the first's)."""
+    key = (n_layers, tuple(inner))
+    with _STRUCTURE_LOCK:
+        hit = mesh._cache.get("base")
+        if hit is None or hit[0] != key:
+            hit = mesh._cache["base"] = (key, _Base(_sheet_pattern(mesh), n_layers, tuple(inner)))
+        return hit[1]
+
+
+def start_structure(mesh: ThermalMesh, n_layers: int, inner_sheets: list[int]) -> None:
+    """Find the board's own conduction pattern on *mesh* on a thread, for
+    the model about to be built on it (the build calls this as soon as the
+    mesh is triangulated: nothing else is needed for it)."""
+    if not ANALYSE_AHEAD:
+        return
+    inner = tuple(int(k) for k in inner_sheets[:max(n_layers - 1, 0)])
+    inner += (0,) * (max(n_layers - 1, 0) - len(inner))
+
+    def run() -> None:
+        try:
+            _base(mesh, n_layers, inner)
+        except Exception:  # noqa: BLE001 - the solve then finds it itself
+            log.debug("No conduction pattern found ahead", exc_info=True)
+    threading.Thread(target=run, name="fyta-structure", daemon=True).start()
 
 
 #: Matrices with at least this many rows are multiplied by a vector on
@@ -1397,6 +1640,99 @@ def _solver(a: sp.csr_matrix, handle: _Pardiso | None = None):
         return f, "superlu", None, None
 
 
+#: Find a model's conduction pattern and start PARDISO's reordering of the
+#: first matrix on a thread of their own (:class:`_Ahead`), while the build
+#: finishes and the solve works out the matrix's values.
+ANALYSE_AHEAD = True
+
+
+class _Ahead:
+    """A model's conduction pattern found (:class:`_Structure`), then the
+    pattern of the first matrix its solve factorises reordered (PARDISO's
+    phase 11, about a third of a first factorisation), on a thread of
+    their own: neither needs a conductance, so both can run while the
+    copper's shares are still being worked out and while the solve assembles
+    the values, which then go straight to the numeric factorisation.
+
+    Nothing is taken on trust: the solve uses the handle only for a matrix
+    with exactly the pattern analysed (:meth:`_Pardiso.matches`; any other
+    is analysed afresh, as without this), and the reordering reads no
+    values, so the factorisation is the one the solve would have made
+    itself, to the same bits. None is started while a factorisation of
+    this many unknowns is kept (:func:`_ahead_wanted`): a repeat run most
+    likely needs no reordering at all."""
+
+    def __init__(self, model: ThermalModel) -> None:
+        from concurrent.futures import Future
+        self.model = model
+        self.n = model.n_unknowns
+        self._handle: Future = Future()
+        self._done = False
+        threading.Thread(target=self._run, name="fyta-ahead", daemon=True).start()
+
+    def __reduce__(self):
+        return (type(None), ())          # a thread's work: not for a file
+
+    def _run(self) -> None:
+        handle = None
+        try:
+            model = self.model
+            st = model._structure()
+            pattern = model._first_pattern(st)
+            if pattern is not None:
+                handle = _Pardiso()
+                handle.analyse(*pattern)
+        except Exception:  # noqa: BLE001 - the solve then does it all itself
+            log.debug("Nothing analysed ahead of the solve", exc_info=True)
+            if handle is not None:
+                try:
+                    handle.release()
+                except Exception:  # noqa: BLE001
+                    pass
+            handle = None
+        self._handle.set_result(handle)
+
+    def take(self) -> _Pardiso | None:
+        """The handle with its analysis (waited for), the caller's to
+        release; None when there is none, or it was taken or dropped."""
+        if self._done:
+            return None
+        self._done = True
+        return self._handle.result()
+
+    def drop(self) -> None:
+        """Not wanted: released when the thread has made it."""
+        if self._done:
+            return
+        self._done = True
+
+        def release(fut) -> None:
+            handle = fut.result()
+            if handle is not None:
+                handle.release()
+        self._handle.add_done_callback(release)
+
+
+def _ahead_wanted(n: int) -> bool:
+    """Whether to start on a solve of *n* unknowns ahead of it: not while
+    a factorisation of as many is kept, which the solve most likely uses
+    as it is (the model edited and run again)."""
+    if not ANALYSE_AHEAD:
+        return False
+    with _KEPT_LOCK:
+        return not (_KEPT and _KEPT[-1].n == n)
+
+
+def _on_air(fn: str, obj, u: int, g: float) -> list[tuple[str, int, int, float]]:
+    """A body's or heatsink's exchange with a warming stream, as ``(face,
+    node, unknown, g)``: at its own node, or shared between the nodes it
+    stands over."""
+    if len(obj.air_nodes):
+        return [(fn, int(k), u, g * float(w))
+                for k, w in zip(obj.air_nodes, obj.air_weights, strict=True)]
+    return [(fn, obj.air_node, u, g)]
+
+
 @dataclass
 class ThermalModel:
     mesh: ThermalMesh
@@ -1646,6 +1982,73 @@ class ThermalModel:
         n = self.n_unknowns
         nn = m.n_nodes
         s = self.sheet_conductance()
+        single, chains, inner_sheets = self._joins()
+
+        key = None
+        if REUSE_CONDUCTION:
+            # Everything the matrix is made from but the mesh it is kept
+            # with: the numbers themselves, not what they were worked out
+            # from, so it cannot be handed back for other numbers.
+            import hashlib
+            h = hashlib.blake2b(digest_size=20)
+            h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
+            for arr in (s, *single):
+                h.update(np.ascontiguousarray(arr))
+            key = h.digest()
+            hit = m._cache.get("conduction")
+            if hit is not None and hit[0] == key:
+                self._k = hit[1]
+                return hit[1]
+
+        p = m.xy[m.tris]
+        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
+                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
+        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
+                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
+        area = m.tri_area
+        local = ((b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :])
+                 / (4.0 * np.maximum(area, 1e-30))[:, None, None]).reshape(len(area), 9)
+        # Every sheet (each copper layer's, each hidden one's) has the same
+        # pattern, the mesh's, and the whole matrix's pattern is found once
+        # (:class:`_Structure`, perhaps already, ahead of this): each
+        # sheet's values are summed into the mesh's pattern and written,
+        # with the loose entries', straight into their places. Assembling
+        # them all as loose entries sorted ~20 million of them.
+        st = self._structure((single, chains, inner_sheets))
+        sheet = _sheet_pattern(m)
+        blocks: list[tuple[int, np.ndarray]] = []      # (first unknown, values)
+        for li in range(self.n_layers):
+            blocks.append((li * nn, sheet.values(local * s[li][:, None])))
+        for start, kt in inner_sheets:
+            blocks.append((start, sheet.values(local * kt)))
+        blocks.sort(key=lambda bl: bl[0])
+        node_a = m.node_area() * 1e-6       # m^2
+        diag = np.zeros(n)
+        between = []
+        for starts, steps, r_m2 in chains:
+            g = node_a * steps / r_m2
+            for a0, b0 in zip(starts[:-1], starts[1:], strict=True):
+                diag[a0:a0 + nn] += g
+                diag[b0:b0 + nn] += g
+                between.extend((-g, -g))
+        k_mat = st.matrix(np.concatenate([v for _s, v in blocks]) if blocks else np.zeros(0),
+                          np.concatenate([*between, single[2]]), diag)
+        self._k = k_mat
+        if key is not None:
+            m._cache["conduction"] = (key, k_mat, st.diag_at)
+        return k_mat
+
+    def _joins(self) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray],
+                              list[tuple[list[int], int, float]], list[tuple[int, float]]]:
+        """What the conduction matrix has besides the layers' own sheets:
+        ``(single, chains, inner_sheets)``. *single*: the entries joining
+        single unknowns (rows, columns, values): the barrels, the
+        two-resistor parts' nodes and the add-ons' own conduction. *chains*:
+        the sheets joined across the laminate, straight across or down a
+        chain of hidden sheets, each step an equal part of the resistance
+        (first unknown of each sheet in the chain, its steps, m^2 K/W).
+        *inner_sheets*: each hidden sheet's (first unknown, k t)."""
+        nn = self.mesh.n_nodes
         rows, cols, vals = [], [], []
 
         def couple(a, bb, g):
@@ -1654,8 +2057,6 @@ class ThermalModel:
             cols.extend((a, bb, bb, a))
             vals.extend((g, g, -g, -g))
 
-        # What joins single unknowns: the barrels, the two-resistor parts'
-        # nodes and the add-ons' own conduction.
         for br in self.barrels:
             if br.node < 0 or br.area_mm2 <= 0:
                 continue
@@ -1683,9 +2084,6 @@ class ThermalModel:
                       np.concatenate(vals).astype(np.float64))
         else:
             single = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0))
-        # The sheets joined across the laminate: straight across, or down a
-        # chain of hidden sheets, each step an equal part of the resistance
-        # (first unknown of each sheet in the chain, its steps, m^2 K/W).
         chains: list[tuple[list[int], int, float]] = []
         inner_sheets: list[tuple[int, float]] = []       # (first unknown, k t)
         for li in range(self.n_layers - 1):
@@ -1693,66 +2091,37 @@ class ThermalModel:
             starts = [li * nn, *(int(u[0]) for u in inner), (li + 1) * nn]
             chains.append((starts, len(starts) - 1, max(self.r_between[li], 1e-12)))
             inner_sheets.extend((int(u[0]), float(self.inner_kt[li])) for u in inner)
+        return single, chains, inner_sheets
 
-        key = None
-        if REUSE_CONDUCTION:
-            # Everything the matrix is made from but the mesh it is kept
-            # with: the numbers themselves, not what they were worked out
-            # from, so it cannot be handed back for other numbers.
-            import hashlib
-            h = hashlib.blake2b(digest_size=20)
-            h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
-            for arr in (s, *single):
-                h.update(np.ascontiguousarray(arr))
-            key = h.digest()
-            hit = m._cache.get("conduction")
-            if hit is not None and hit[0] == key:
-                self._k = hit[1]
-                return hit[1]
-
-        p = m.xy[m.tris]
-        b = np.stack([p[:, 1, 1] - p[:, 2, 1], p[:, 2, 1] - p[:, 0, 1],
-                      p[:, 0, 1] - p[:, 1, 1]], axis=1)
-        c = np.stack([p[:, 2, 0] - p[:, 1, 0], p[:, 0, 0] - p[:, 2, 0],
-                      p[:, 1, 0] - p[:, 0, 0]], axis=1)
-        area = m.tri_area
-        local = ((b[:, :, None] * b[:, None, :] + c[:, :, None] * c[:, None, :])
-                 / (4.0 * np.maximum(area, 1e-30))[:, None, None]).reshape(len(area), 9)
-        # Every sheet (each copper layer's, each hidden one's) has the same
-        # pattern, the mesh's: it is found once, with where each triangle's
-        # nine entries go in it, and each sheet's values summed into it
-        # directly. The sheets then stack down the diagonal as they are;
-        # assembling them all as loose entries sorted ~20 million of them.
-        sheet = m._cache.get("sheet_pattern")         # the mesh's own: kept with it
-        if sheet is None:
-            sheet = m._cache["sheet_pattern"] = _SheetPattern(
-                np.repeat(m.tris, 3, axis=1).ravel(), np.tile(m.tris, (1, 3)).ravel(), nn)
-        blocks: list[tuple[int, np.ndarray]] = []      # (first unknown, values)
-        for li in range(self.n_layers):
-            blocks.append((li * nn, sheet.values(local * s[li][:, None])))
-        for start, kt in inner_sheets:
-            blocks.append((start, sheet.values(local * kt)))
-        node_a = m.node_area() * 1e-6       # m^2
-        nodes = np.arange(nn)
-        rows, cols, vals = [], [], []
-        for starts, steps, r_m2 in chains:
-            g = node_a * steps / r_m2
-            for a0, b0 in zip(starts[:-1], starts[1:], strict=True):
-                couple(a0 + nodes, b0 + nodes, g)
-        rest = sp.coo_matrix((np.concatenate([*vals, single[2]]),
-                              (np.concatenate([*rows, single[0]]),
-                               np.concatenate([*cols, single[1]]))), shape=(n, n)).tocsr()
-        rest.sum_duplicates()
-        k_mat = (sheet.stack(blocks, n) + rest).tocsr()
-        k_mat.sum_duplicates()
-        # Every diagonal entry stored, zero or not: the solve adds each
-        # iteration's coefficients straight onto them (:func:`_add_diagonal`),
-        # and PARDISO wants a symmetric matrix's diagonal stored anyway.
-        k_mat = _with_diagonal(k_mat)
-        self._k = k_mat
-        if key is not None:
-            m._cache["conduction"] = (key, k_mat, _diagonal_positions(k_mat))
-        return k_mat
+    def _structure(self, joins=None) -> _Structure:
+        """The conduction matrix's pattern and places (:class:`_Structure`),
+        kept with the mesh for the models that join the same unknowns on
+        it. It needs no conductance: not the copper's shares, nor any
+        value."""
+        m = self.mesh
+        nn = m.n_nodes
+        n = self.n_unknowns
+        single = (joins if joins is not None else self._joins())[0]
+        inner = tuple(int(self.inner_sheets[li]) if li < len(self.inner_sheets) else 0
+                      for li in range(max(self.n_layers - 1, 0)))
+        n_single = self._inner_base() - self.n_board
+        n_extra = n - self._inner_base() - sum(inner) * nn
+        import hashlib
+        h = hashlib.blake2b(digest_size=20)
+        h.update(repr((n, nn, self.n_layers, inner, n_single, n_extra)).encode())
+        h.update(np.ascontiguousarray(single[0]))
+        h.update(np.ascontiguousarray(single[1]))
+        key = h.digest()
+        hit = m._cache.get("structure")
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        base = _base(m, self.n_layers, inner)
+        with _MODEL_STRUCTURE_LOCK:
+            hit = m._cache.get("structure")
+            if hit is None or hit[0] != key:
+                hit = m._cache["structure"] = (
+                    key, _Structure(base, n_single, n_extra, single[0], single[1]))
+            return hit[1]
 
     #: ``pitch_mm[l]``: centre-to-centre distance of copper layers l, l+1,
     #: set by the builder (used for barrels).
@@ -1862,6 +2231,63 @@ class ThermalModel:
         n = self.n_unknowns
         return sp.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
 
+    def prepare(self) -> None:
+        """Start on what the solve needs that no conductance decides (the
+        conduction pattern, PARDISO's reordering of the first matrix), on
+        a thread (:class:`_Ahead`): for a model that is solved next as it
+        is, called while something else is still being worked out (the
+        copper's shares). A model changed afterwards is solved as if this
+        had not been called."""
+        old = self.mesh._cache.pop("ahead", None)
+        if old is not None:
+            old.drop()
+        if _ahead_wanted(self.n_unknowns):
+            self.mesh._cache["ahead"] = _Ahead(self)
+
+    def _first_pattern(self, st: _Structure) -> tuple[np.ndarray, np.ndarray] | None:
+        """``(indptr, indices)`` of the first matrix :meth:`solve`
+        factorises: the conduction pattern with the couplings that change
+        with the temperatures (gaps under bodies, heatsinks' links, bodies
+        and heatsinks in a warming stream) merged in as the solve merges
+        them, their values left out. None when it is not known from the
+        model alone (regions held at a temperature: their rows go)."""
+        if self.fixed:
+            return None
+        n = self.n_unknowns
+        nn = self.mesh.n_nodes
+        bodies = self.body_nodes()
+        sinks = self.sink_nodes()
+        gap = self._gap_matrix(np.zeros(n), 25.0, bodies)
+        smat = self._sink_matrix([(u, to, s, lk, 1.0) for s, u, tos in sinks
+                                  for lk, to in zip(s.all_links(), tos, strict=True)])
+        air_mat = None
+        faces = (("top", self.top, 0, None), ("bottom", self.bottom, self.n_layers - 1, None))
+        streamed = {name for name, face, _l, _a in faces if face.stream is not None}
+        if streamed:
+            face_of = {0: "top", self.n_layers - 1: "bottom"}
+            on_air: list[tuple[str, int, int, float]] = []
+            for b, u in bodies:
+                fn = face_of.get(b.layer, "top")
+                if fn in streamed and b.air_node >= 0 and b.solved_g is None:
+                    on_air.extend(_on_air(fn, b, u, 1.0))
+            for s, u, _tos in sinks:
+                fn = face_of.get(s.layer, "top")
+                if fn in streamed and s.solved_g is None:
+                    on_air.extend(_on_air(fn, s, u, 1.0))
+            ones = np.ones(nn)
+            air_mat = self._air_terms(faces, streamed, dict.fromkeys(streamed, (ones, ones)),
+                                      on_air, dict.fromkeys(streamed, np.zeros(nn)),
+                                      np.zeros(n), np.zeros(n))
+        more = _sum_sparse([air_mat, gap, smat], n)
+        if more is None:
+            return st.indptr, st.indices
+        if not more.has_sorted_indices:
+            more.sort_indices()
+        more.sum_duplicates()
+        indptr, indices, _at, _moved = _insert(
+            st.indptr, st.indices, np.repeat(np.arange(n), np.diff(more.indptr)), more.indices)
+        return indptr, indices
+
     def solve(self, ambient_c: float = 25.0, *, tol_k: float = 1e-3,
               max_iter: int = 60, t_surround_c: float | None = None,
               on_step: Callable[[int, float], None] | None = None,
@@ -1880,7 +2306,21 @@ class ThermalModel:
         m = self.mesh
         nn = m.n_nodes
         n = self.n_unknowns
-        k_mat = self.conduction_matrix()
+        # The conduction pattern and the first matrix's reordering, started
+        # by the build (:meth:`prepare`) or now, on a thread of their own
+        # while the values are assembled here.
+        ahead = m._cache.pop("ahead", None)
+        if ahead is not None and (ahead.model is not self or ahead.n != n):
+            ahead.drop()
+            ahead = None
+        if ahead is None and self._k is None and _ahead_wanted(n):
+            ahead = _Ahead(self)
+        try:
+            k_mat = self.conduction_matrix()
+        except BaseException:
+            if ahead is not None:
+                ahead.drop()
+            raise
         made = m._cache.get("conduction")           # with its diagonal's positions
         merged = _Merged(k_mat, made[2] if made is not None and made[1] is k_mat
                          else _diagonal_positions(k_mat))
@@ -1929,6 +2369,8 @@ class ThermalModel:
         kept = _take_kept() if KEEP_FACTOR else None
         if kept is not None:
             factor.update(pardiso=kept, release=kept.release, kept=True)
+        if ahead is not None:
+            factor["ahead"] = ahead
         if START_GUESS and not self.fixed and not self.extras:
             # Start the coefficients near where they settle, not at the
             # ambient (where natural convection's is nearly nothing, so the
@@ -1972,12 +2414,6 @@ class ThermalModel:
             if obj is not None and len(obj.air_nodes):
                 return float((air[name][obj.air_nodes] * obj.air_weights).sum())
             return float(air[name][node]) if node >= 0 else 0.0
-
-        def _spread(fn: str, obj, u: int, g: float) -> list[tuple[str, int, int, float]]:
-            if len(obj.air_nodes):
-                return [(fn, int(k), u, g * float(w))
-                        for k, w in zip(obj.air_nodes, obj.air_weights, strict=True)]
-            return [(fn, obj.air_node, u, g)]
 
         # The board's edges: each layer's boundary nodes, with their area
         # (m^2) of edge; convection to the ambient (not a warmed stream).
@@ -2110,7 +2546,7 @@ class ThermalModel:
                                                                      sur_of[fn]) - 1.0))
                     newton[u] += newt_body[u]
                 if fn in streamed and b.air_node >= 0 and b.solved_g is None:
-                    on_air.extend(_spread(fn, b, u, g_conv))
+                    on_air.extend(_on_air(fn, b, u, g_conv))
                 else:
                     diag[u] += g_conv
                     # To its local air: solved air's, or a held face's
@@ -2141,7 +2577,7 @@ class ThermalModel:
                                                                      sur_of[fn]) - 1.0))
                     newton[u] += newt_sink[u]
                 if fn in streamed and s.solved_g is None:
-                    on_air.extend(_spread(fn, s, u, g_conv))
+                    on_air.extend(_on_air(fn, s, u, g_conv))
                 else:
                     diag[u] += g_conv
                     if fn not in streamed or s.solved_g is not None:
@@ -2293,6 +2729,8 @@ class ThermalModel:
                 except BaseException:
                     if factor.get("release") is not None:
                         factor["release"]()
+                    if factor.get("ahead") is not None:
+                        factor.pop("ahead").drop()
                     raise
             if change < tol_k:
                 converged = True
@@ -2302,6 +2740,8 @@ class ThermalModel:
             _keep(factor["pardiso"])
         elif factor.get("release") is not None:
             factor["release"]()
+        if factor.get("ahead") is not None:
+            factor.pop("ahead").drop()         # never needed (the kept one served)
         edge_air = 0.0
         if box is not None:
             # Inside, heat goes to the box's air and radiation nodes: the
@@ -2570,6 +3010,11 @@ class ThermalModel:
         if not exact:
             if handle is None and factor.get("release") is not None:
                 factor["release"]()
+            if handle is None and factor.get("ahead") is not None:
+                # Its pattern reordered ahead (:class:`_Ahead`): only the
+                # numbers are left (a matrix with another pattern is
+                # analysed afresh by the same handle).
+                handle = factor.pop("ahead").take()
             solve, method, release, handle = _solver(a, handle)
             factor.update(solve=solve, method=method, release=release, pardiso=handle,
                           carried=False)

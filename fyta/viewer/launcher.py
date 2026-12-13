@@ -144,7 +144,9 @@ class LauncherWindow(TitledWindow):
         m.addAction(act)
         act = QAction("Open Design (&Clean)…", self)
         act.setShortcut("Ctrl+Shift+L")
-        act.setToolTip("Open without the extract and copper caches")
+        act.setToolTip("Open as if FYTA had never seen the design: without the extract and "
+                       "copper caches, the last run or the setup saved beside it (kept as a "
+                       ".bak)")
         act.triggered.connect(lambda: self.pick_design(clean=True))
         m.addAction(act)
         act = QAction("Open &Gerber Design…", self)
@@ -203,7 +205,8 @@ class LauncherWindow(TitledWindow):
             "part's junction margin, in still or moving air.",
             [("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc or a KiCad .kicad_pcb / "
               ".kicad_pro", lambda _b: self.pick_design(clean=False)),
-             ("Open (Clean)…", "Ctrl+Shift+L: read the design again, without the caches",
+             ("Open (Clean)…", "Ctrl+Shift+L: read the design again, without the caches "
+              "or the saved setup (kept as a .bak)",
               lambda _b: self.pick_design(clean=True))],
             more=("Try an example board…", "Open one of the small boards that ship with "
                   "FYTA", self._example_menu)))

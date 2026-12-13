@@ -82,6 +82,13 @@ the design, its setup and the files they read (STEP models, pick-and-place, BOM,
 model, optionally the last report) in one zip for someone without the design: they unzip
 it anywhere, open the <kbd>.fyta</kbd> and press Run (the last run is not in the zip).
 <kbd>Ctrl</kbd>+<kbd>S</kbd> saves now and says where.</p>
+<p><b>Starting again.</b> <i>File &gt; Open Design (Clean)…</i> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>,
+or the Clean button in the Recent list) opens the design as if FYTA had never seen it: it
+reads the design again without the caches, and sets the setup saved beside it aside as
+<kbd>&lt;design&gt;.fyta.bak</kbd> (with its last run), so only what the design itself
+carries is shown. To bring the setup back, take the <kbd>.bak</kbd> off its name and use
+<i>File &gt; Reload Design</i>, which reads the design again but keeps the setup. A
+<kbd>.fyta</kbd> saved elsewhere and a Gerber design keep theirs.</p>
 """),
     ("Board", """
 <p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
@@ -814,7 +821,8 @@ FYTA's cache, one per variant. If nothing has changed since, the results are sho
 date and Run stays grey. If the setup has changed (a power, the conditions, the stackup,
 or a STEP model a part body or the chassis was read from), they are shown marked
 <i>out of date</i>. If the board or FYTA itself has changed, nothing is shown, as the old
-mesh no longer fits. Open Design (Clean) and Reload Design do not use the saved run.</p>
+mesh no longer fits. Open Design (Clean) and Reload Design do not use the saved run;
+Open Design (Clean) also sets it aside with the setup.</p>
 <p><b>Each part's heat routes</b> (the columns after Power): the net heat leaving the
 part's footprint off its case top, down the vias inside the footprint, through the
 laminate under it, off the board's face there, and sideways in the copper (the rest).

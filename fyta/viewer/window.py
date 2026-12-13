@@ -72,6 +72,7 @@ from fyta.project_file import (
     is_setup_file,
     load_beside,
     save_beside,
+    set_aside_beside,
 )
 from fyta.viewer.setup_chooser import needs_setup
 from fyta.viewer.assets import apply_window_icon
@@ -168,13 +169,16 @@ class SectionTitle(QWidget):
 class _Loaded:
     def __init__(self, board: Board, project: ProjectFile, copper: BoardCopper,
                  features: BoardFeatures | None = None,
-                 restored: solve_cache.Restored | None = None) -> None:
+                 restored: solve_cache.Restored | None = None,
+                 set_aside: list[Path] | None = None) -> None:
         self.board = board
         self.project = project
         self.copper = copper
         self.features = features
         #: The last solve of this design and variant, saved by a run before.
         self.restored = restored
+        #: The project files a clean open renamed to .bak (none otherwise).
+        self.set_aside = list(set_aside or ())
 
 
 class _LoadWorker(QObject):
@@ -186,12 +190,17 @@ class _LoadWorker(QObject):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, path: Path, clean: bool, project_path: Path | None = None) -> None:
+    def __init__(self, path: Path, clean: bool, project_path: Path | None = None,
+                 reset_setup: bool = False) -> None:
         super().__init__()
         self.path = path
         self.clean = clean
         #: A project file saved away from the design (None: the one beside it).
         self.project_path = project_path
+        #: Open Design (Clean): set the project file beside the design aside
+        #: (renamed to .bak) and open with no setup, as FYPA's clean import
+        #: does. Reload Design reads the design again but keeps the setup.
+        self.reset_setup = reset_setup
         # Set by Cancel on the dialog. The steps can't be interrupted, so the
         # load runs on and its result is dropped.
         self.cancel = False
@@ -199,6 +208,11 @@ class _LoadWorker(QObject):
     def run(self) -> None:
         try:
             self.stage_changed.emit(f"Reading {self.path.name}…")
+            set_aside: list[Path] = []
+            if self.reset_setup and self.project_path is None:
+                set_aside = set_aside_beside(self.path)
+                if set_aside:
+                    solve_cache.set_aside_runs(project_cache_dir(self.path))
             project = (ProjectFile.load(self.project_path) if self.project_path is not None
                        else load_beside(self.path))
             board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
@@ -218,7 +232,7 @@ class _LoadWorker(QObject):
                 restored = solve_cache.load(cache_dir, board, ver)
                 if restored is not None:
                     prepare_view(restored.analysis)
-            self.done.emit(_Loaded(board, project, copper, features, restored))
+            self.done.emit(_Loaded(board, project, copper, features, restored, set_aside))
         except Exception as e:  # noqa: BLE001 - reported to the user
             log.exception("Loading %s failed", self.path)
             self.failed.emit(f"{type(e).__name__}: {e}")
@@ -413,7 +427,9 @@ class FytaWindow(TitledWindow):
         m.addAction(act)
         act = QAction("Open Design (&Clean)…", self)
         act.setShortcut("Ctrl+Shift+L")
-        act.setToolTip("Open without the extract and copper caches or the last run")
+        act.setToolTip("Open as if FYTA had never seen the design: without the extract and "
+                       "copper caches, the last run or the setup saved beside it (kept as a "
+                       ".bak)")
         act.triggered.connect(lambda: self._on_open(clean=True))
         m.addAction(act)
         act = QAction("Open &Gerber Design…", self)
@@ -482,7 +498,8 @@ class FytaWindow(TitledWindow):
         m.addAction(act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
-        self.reload_act.setToolTip("Read the design again, ignoring the caches and the last run")
+        self.reload_act.setToolTip("Read the design again, ignoring the caches and the last run; "
+                                   "the setup is kept")
         self.reload_act.triggered.connect(lambda: self._reload(clean=True))
         self.reload_act.setEnabled(False)
         m.addAction(self.reload_act)
@@ -660,6 +677,15 @@ class FytaWindow(TitledWindow):
         self.grid_act.setEnabled(False)
         v.addAction(self.grid_act)
 
+        d = mb.addMenu("&Design")
+        self.setup_chooser_act = QAction("&Set up part powers…", self)
+        self.setup_chooser_act.setStatusTip(
+            "The ways to say what each part dissipates: in Altium / KiCad, on the "
+            "board, Auto setup or the Parts table.")
+        self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
+        self.setup_chooser_act.setEnabled(False)
+        d.addAction(self.setup_chooser_act)
+
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
         self.run_act.setShortcut("F5")
@@ -690,13 +716,6 @@ class FytaWindow(TitledWindow):
         act.setShortcut("F1")
         act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
         h.addAction(act)
-        self.setup_chooser_act = QAction("&Set up part powers…", self)
-        self.setup_chooser_act.setStatusTip(
-            "The ways to say what each part dissipates: in Altium / KiCad, on the "
-            "board, Auto setup or the Parts table.")
-        self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
-        self.setup_chooser_act.setEnabled(False)
-        h.addAction(self.setup_chooser_act)
         act = QAction("&About FYTA", self)
         act.triggered.connect(self._on_about)
         h.addAction(act)
@@ -1173,7 +1192,7 @@ class FytaWindow(TitledWindow):
         self.setup_chooser_check.setChecked(load_show_setup_chooser())
         self.setup_chooser_check.setToolTip(
             "When checked, opening a design in which no part has a power opens the "
-            "chooser of ways to enter them. Help > Set up part powers… opens it either "
+            "chooser of ways to enter them. Design > Set up part powers… opens it either "
             "way. Persists across launches.")
         self.setup_chooser_check.toggled.connect(
             lambda on: save_show_setup_chooser(bool(on)))
@@ -1689,8 +1708,10 @@ class FytaWindow(TitledWindow):
             self.open_design(Path(path), clean=clean)
 
     def _reload(self, clean: bool) -> None:
+        """Reload Design (*clean*) and the design watch: the setup is kept."""
         if self.design is not None:
-            self.open_design(self.design, clean=clean, project_path=self.project_path)
+            self.open_design(self.design, clean=clean, project_path=self.project_path,
+                             reset_setup=False)
 
     def _quit_app(self) -> None:
         from fyta.viewer.launcher import quit_app
@@ -1701,10 +1722,19 @@ class FytaWindow(TitledWindow):
         close_to_launcher(self)
 
     def open_design(self, path: Path, clean: bool = False,
-                    project_path: Path | None = None) -> None:
+                    project_path: Path | None = None,
+                    reset_setup: bool | None = None) -> None:
         """Open a design, or a project file (``.fyta``) saved anywhere: then
         its design, with that file as the project file. *project_path*: a
-        project file for *path* other than the one beside it."""
+        project file for *path* other than the one beside it.
+
+        *clean* reads the design again without the caches and the last run.
+        *reset_setup* (by default the same as *clean*: Open Design (Clean))
+        also sets the project file beside the design aside as a ``.bak``, so
+        the design opens with no setup. A project file saved elsewhere, or a
+        Gerber design (its own project file), is kept."""
+        if reset_setup is None:
+            reset_setup = clean
         path = Path(path)
         if project_path is None and path.is_file() and is_setup_file(path):
             design = self._design_for_setup_file(path)
@@ -1722,7 +1752,7 @@ class FytaWindow(TitledWindow):
         self.stop()
         self._flush_layers_save()
         thread = QThread(self)
-        worker = _LoadWorker(path, clean, project_path)
+        worker = _LoadWorker(path, clean, project_path, reset_setup=reset_setup)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.done.connect(self._on_load_done)
@@ -1847,13 +1877,15 @@ class FytaWindow(TitledWindow):
             return
         self.show_loaded(self._pending_path, res.board, res.project, res.copper,
                          res.features, res.restored,
-                         project_path=getattr(self, "_pending_project_path", None))
+                         project_path=getattr(self, "_pending_project_path", None),
+                         set_aside=res.set_aside)
         self._close_load_dialog()
 
     def show_loaded(self, path: Path, board: Board, project: ProjectFile,
                     copper: BoardCopper, features: BoardFeatures | None = None,
                     restored: solve_cache.Restored | None = None,
-                    project_path: Path | None = None) -> None:
+                    project_path: Path | None = None,
+                    set_aside: list[Path] | None = None) -> None:
         from fyta.thermal.build import board_outline
         self._flush_layers_save()
         if self.design != path:
@@ -1936,6 +1968,13 @@ class FytaWindow(TitledWindow):
             msg += f", variant {board.variant.label}"
         log.info(msg)
         self.statusBar().showMessage(msg, 8000)
+        if set_aside:
+            # A clean open: say where the setup went and how to get it back.
+            names = " and ".join(p.name for p in set_aside)
+            note = (f"Clean open: the saved setup was set aside as {names}. To bring it back, "
+                    "take the .bak off its name and use File > Reload Design.")
+            log.info(note)
+            self.statusBar().showMessage(note, 15000)
         for note in board.stackup.notes:
             log.warning("Stackup: %s", note)
         if restored is not None:
@@ -1965,7 +2004,7 @@ class FytaWindow(TitledWindow):
             show_tip(self, "set_up_powers")
 
     def open_setup_chooser(self, on_load: bool = False):
-        """Help > Set up part powers…: the four ways to enter part powers."""
+        """Design > Set up part powers…: the four ways to enter part powers."""
         if self.board is None or self.project is None:
             return None
         from fyta.viewer.setup_chooser import open_setup_chooser

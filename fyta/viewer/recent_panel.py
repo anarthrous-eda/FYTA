@@ -7,7 +7,8 @@
 
 Lists the recent designs, newest first, with a pastel type chip per row
 (Altium, KiCad, or an Altium board opened without its project) and two
-icons - open, and clean open (ignoring the extract and copper caches).
+icons - open, and clean open (ignoring the extract and copper caches and
+setting the saved setup aside as a .bak).
 
 Collapsed it is a thin "Recent" strip. Expanded, a full-height handle on its
 right edge (the same one the viewer's side panel uses) collapses it on a
@@ -336,7 +337,7 @@ class RecentPanel(QWidget):
                 load_icon, "Open (reuse the cached extract and copper)", row, clean=False))
             table.setCellWidget(row, _COL_CLEAN, self._icon_button(
                 clean_icon, "Clean open (ignore the caches and read the design again; "
-                "the project file's settings are kept)", row, clean=True))
+                "the saved setup is kept as a .bak)", row, clean=True))
 
         has_rows = bool(self._entries)
         table.setVisible(has_rows)

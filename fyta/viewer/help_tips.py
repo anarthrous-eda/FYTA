@@ -35,7 +35,7 @@ TIPS: dict[str, Tip] = {t.key: t for t in (
         "Parts tab: type each part's power in the Power (W) column, or paste a block "
         "from a spreadsheet (Ctrl+V)."),
     Tip("set_up_powers", "No part has a power yet",
-        "No part has a power yet: Help > Set up part powers… shows the ways to "
+        "No part has a power yet: Design > Set up part powers… shows the ways to "
         "enter them."),
     Tip("model_roles", "After importing a 3D model",
         "Set the 3D model's parts' roles and materials on the 3D Model tab, then Run."),

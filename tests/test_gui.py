@@ -3092,7 +3092,7 @@ def test_setup_chooser_on_load(window, monkeypatch):
         # Switched off: no chooser, a status-bar line instead.
         window._offer_setup_chooser(window.design)
         assert len(shown) == 1
-        # Help > Set up part powers… opens it either way, without the tick box.
+        # Design > Set up part powers… opens it either way, without the tick box.
         window.setup_chooser_act.trigger()
         assert len(shown) == 2 and shown[1]._dont_show is None
     finally:
@@ -3176,6 +3176,50 @@ def test_last_solve_reopens(qapp, tmp_path):
     w = opened(clean=True)
     assert w.analysis is None
     closed(w)
+
+
+def test_clean_open_sets_the_setup_aside(qapp, tmp_path):
+    """Open Design (Clean) opens with no setup, the one beside the design kept
+    as a .bak (as FYPA's clean import); Reload Design keeps the setup."""
+    from fyta.viewer.window import FytaWindow
+    for f in KICAD_SANDBOX.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, tmp_path / f.name)
+    design = tmp_path / KICAD_SANDBOX.name
+    beside = design.with_suffix(".fyta")
+    bak = beside.with_name(beside.name + ".bak")
+
+    def power(w):
+        return w.project.parts.get("U1", {}).get("power_w")
+
+    w = FytaWindow()
+    w.show()
+    try:
+        w.open_design(design)
+        assert w.wait_loaded(120000) and w.board is not None
+        t = w.parts_tab.table
+        t.item(_row(t, "U1"), w.parts_tab.C_P).setText("750mW")
+        assert power(w) == pytest.approx(0.75) and beside.is_file()
+
+        # Reload Design reads the design again but keeps the setup.
+        w.reload_act.trigger()
+        assert w.wait_loaded(120000)
+        assert power(w) == pytest.approx(0.75) and not bak.exists()
+
+        # Open Design (Clean): nothing from before, the setup in the backup.
+        w.open_design(design, clean=True)
+        assert w.wait_loaded(120000)
+        assert power(w) is None and bak.is_file()
+        assert "set aside as KiCad_Sandbox.fyta.bak" in w.statusBar().currentMessage()
+
+        # Taken off .bak and reloaded, it is back.
+        bak.replace(beside)
+        w.reload_act.trigger()
+        assert w.wait_loaded(120000)
+        assert power(w) == pytest.approx(0.75)
+    finally:
+        w.editor._baseline = None
+        w.close()
 
 
 def test_symmetry_mismatches():
