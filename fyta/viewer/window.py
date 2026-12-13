@@ -674,6 +674,15 @@ class FytaWindow(TitledWindow):
         self.grid_act.setEnabled(False)
         v.addAction(self.grid_act)
 
+        d = mb.addMenu("&Design")
+        self.setup_chooser_act = QAction("&Set up part powers…", self)
+        self.setup_chooser_act.setStatusTip(
+            "The ways to say what each part dissipates: in Altium / KiCad, on the "
+            "board, Auto setup or the Parts table.")
+        self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
+        self.setup_chooser_act.setEnabled(False)
+        d.addAction(self.setup_chooser_act)
+
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
         self.run_act.setShortcut("F5")
@@ -704,13 +713,6 @@ class FytaWindow(TitledWindow):
         act.setShortcut("F1")
         act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
         h.addAction(act)
-        self.setup_chooser_act = QAction("&Set up part powers…", self)
-        self.setup_chooser_act.setStatusTip(
-            "The ways to say what each part dissipates: in Altium / KiCad, on the "
-            "board, Auto setup or the Parts table.")
-        self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
-        self.setup_chooser_act.setEnabled(False)
-        h.addAction(self.setup_chooser_act)
         act = QAction("&About FYTA", self)
         act.triggered.connect(self._on_about)
         h.addAction(act)
@@ -1151,7 +1153,7 @@ class FytaWindow(TitledWindow):
         self.setup_chooser_check.setChecked(load_show_setup_chooser())
         self.setup_chooser_check.setToolTip(
             "When checked, opening a design in which no part has a power opens the "
-            "chooser of ways to enter them. Help > Set up part powers… opens it either "
+            "chooser of ways to enter them. Design > Set up part powers… opens it either "
             "way. Persists across launches.")
         self.setup_chooser_check.toggled.connect(
             lambda on: save_show_setup_chooser(bool(on)))
@@ -1953,7 +1955,7 @@ class FytaWindow(TitledWindow):
             show_tip(self, "set_up_powers")
 
     def open_setup_chooser(self, on_load: bool = False):
-        """Help > Set up part powers…: the four ways to enter part powers."""
+        """Design > Set up part powers…: the four ways to enter part powers."""
         if self.board is None or self.project is None:
             return None
         from fyta.viewer.setup_chooser import open_setup_chooser

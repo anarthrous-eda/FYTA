@@ -3086,7 +3086,7 @@ def test_setup_chooser_on_load(window, monkeypatch):
         # Switched off: no chooser, a status-bar line instead.
         window._offer_setup_chooser(window.design)
         assert len(shown) == 1
-        # Help > Set up part powers… opens it either way, without the tick box.
+        # Design > Set up part powers… opens it either way, without the tick box.
         window.setup_chooser_act.trigger()
         assert len(shown) == 2 and shown[1]._dont_show is None
     finally:

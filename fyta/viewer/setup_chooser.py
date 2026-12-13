@@ -4,7 +4,7 @@
 """The "Set up part powers" chooser.
 
 Opens when a design loads with nothing to heat it (no part with a power and
-no spread power), and from Help > Set up part powers…. It lays out the four
+no spread power), and from Design > Set up part powers…. It lays out the four
 ways to say what each part dissipates, says when each one fits, and each
 card's button takes the user straight into that route:
 
@@ -163,7 +163,7 @@ class SetupChooserDialog(QDialog):
         if self._on_load:
             self._dont_show = QCheckBox("Don't show this again (Settings > Start-up)")
             self._dont_show.setToolTip(
-                "Help > Set up part powers… opens this either way.")
+                "Design > Set up part powers… opens this either way.")
             foot.addWidget(self._dont_show)
         foot.addStretch(1)
         not_now = QPushButton("Not now" if self._on_load else "Close")
