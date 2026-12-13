@@ -501,8 +501,13 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                   ("left", "right", "front", "back", "above", "below"))
     fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
     coarse = max_mm if max_mm is not None else float(getattr(settings, "air_max_mm", 8.0))
+    # Nested grids save cells; on a graphics card cells are cheap and the
+    # turns between the grids (the coarse one on the processor) cost more
+    # than they save: one grid there (1 mm on the fixture board: 85 s
+    # against 123 s nested).
+    device = air_device(settings)
     nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
-              if bool(getattr(settings, "air_nest", True)) else None)
+              if bool(getattr(settings, "air_nest", True)) and device == "cpu" else None)
     if nested is not None:
         grid = nested.inner
         o = nested.outer
@@ -608,7 +613,6 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     alpha_u = 0.7
     turbulence = str(getattr(settings, "air_turbulence", "laminar"))
     precision = str(getattr(settings, "air_precision", "double"))
-    device = air_device(settings)
     def give_back(air_res) -> None:
         """Steps 3 and 4: what the air solve says to the board model."""
         # 3. Each patch's conductance and air temperature.

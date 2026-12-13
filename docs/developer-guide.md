@@ -165,7 +165,9 @@ fyta/
                         fv3d.py (the 3D SIMPLEC solver, Numba), linsolve.py
                         (multigrid, CG, BiCGStab), nest.py (a fine grid in a coarse
                         one), turbulence.py (LVEL), radiation.py (view factors by
-                        rays), coupling.py (the exchange with the board model);
+                        rays), coupling.py (the exchange with the board model),
+                        gpu.py (the linear solves on an NVIDIA card, CuPy) and
+                        gpu_fv3d.py (the whole iteration there, laminar);
                         fv2d.py is the phase-0 prototype the benchmarks ran on
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
@@ -453,7 +455,12 @@ board's temperatures settle (`coupling.settled`), or at
 `air_max_iterations`. Generated and STEP heatsinks conduct in the grid; the
 air under a body the board model shades is filled (`geometry.shaded_underside`),
 as the board model carries that gap. The window passes the last run's air
-in (`run_analysis(air_start=)`) so a rerun starts from it. The study, the
+in (`run_analysis(air_start=)`) so a rerun starts from it. With CuPy (the
+`gpu` extra) and an NVIDIA card, `air_device` "auto" runs each iteration on
+the card (`gpu_fv3d`, its CUDA kernels the Numba ones translated line for
+line, checked against them in `tests/test_cfd_precision_gpu.py`) on one
+grid; otherwise the processor, nested grids by default. The matrices and
+their solves are single precision by default (`air_precision`). The study, the
 checks and the decisions are in `docs/cfd-engine-study.md` and
 `docs/solved-air-report.md`.
 With an enclosure, `analysis.run_analysis` solves the box first

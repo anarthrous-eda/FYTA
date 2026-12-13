@@ -150,6 +150,7 @@ class ThermalSettings:
     air_max_iterations: int = 3000
     #: Solved air: a fine grid only in a box round the board, nested in a
     #: coarse one over the region (fyta.cfd.nest), else one grid throughout.
+    #: On a graphics card one grid is used either way (faster there).
     air_nest: bool = True
     #: Solved air: the equations' matrices and solves in "single" or
     #: "double" precision (the fields stay double), and where the linear

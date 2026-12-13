@@ -91,3 +91,58 @@ def test_the_card_gives_the_processors_answer(double_cpu):
     assert _nu(res) == pytest.approx(double_cpu, rel=1e-6)
     res = fv3d.solve(_cube(), max_iter=800, tol=1e-6, device="gpu", precision="single")
     assert _nu(res) == pytest.approx(double_cpu, rel=1e-4)
+
+
+def _channel_case():
+    """A small channel with an inlet, an opening, walls, symmetry, a held
+    block and a conducting one: every boundary and solid path of the
+    kernels."""
+    from studies.meinders_cube import case as mc
+    cc = mc.build(4440, fine_mm=2.0, max_mm=6.0, up_h=2.0, down_h=4.0, half_width_h=2.0)
+    return cc.case
+
+
+@needs_gpu
+def test_the_full_card_iteration_is_the_processors():
+    """Laminar, double precision: the card's every-iteration path gives the
+    processor's fields to round-off after the same iterations."""
+    cpu = fv3d.solve(_channel_case(), max_iter=40, tol=1e-12)
+    card = fv3d.solve(_channel_case(), max_iter=40, tol=1e-12, device="gpu")
+    assert card.iterations == cpu.iterations == 40
+    for a, b in ((card.u, cpu.u), (card.v, cpu.v), (card.w, cpu.w), (card.T, cpu.T)):
+        assert np.abs(a - b).max() <= 1e-6 * max(np.abs(b).max(), 1.0)
+
+
+@needs_gpu
+def test_nested_sides_on_the_card_are_the_processors():
+    """A fine grid nested in a coarse one, its sides given by the coarse
+    answer: the card's kernels take them as the processor's do."""
+    from fyta.cfd import mesh
+    from fyta.cfd.nest import Nest
+    lo, hi = (-60.0, -60.0, -51.6), (160.0, 120.0, 120.0)
+    solids = [mesh.Solid("board", (0.0, 0.0, -1.6), (100.0, 60.0, 0.0)),
+              mesh.Solid("part", (30.0, 20.0, 0.0), (50.0, 40.0, 4.0))]
+    fl = fv3d.Fluid.air(25.0, g=(0.0, 0.0, -9.80665))
+
+    def case_of(g):
+        xf, yf, zf = (np.asarray(f) * 1e-3 for f in (g.xf, g.yf, g.zf))
+        sides = [fv3d.Side3D.uniform(tuple(g.shape[b] for b in range(3) if b != f // 2),
+                                     fv3d.OPENING, t=25.0) for f in range(6)]
+        cs = fv3d.Case3D(xf, yf, zf, fl, sides)
+        held = g.owner >= 0
+        cs.solid = held.copy()
+        cs.k = np.where(held, 1e4, fl.k)
+        cs.tfix = np.where(g.owner == 0, 45.0, np.where(g.owner == 1, 70.0, np.nan))
+        cs.zone = np.where(held, g.owner, -1).astype(np.int64)
+        return cs
+
+    n = mesh.build_nested(lo, hi, solids, fine_mm=4.0, max_mm=10.0)
+    assert n is not None
+    outs = []
+    for dev in ("cpu", "gpu"):
+        nest = Nest(n, case_of(n.inner), case_of(n.outer))
+        ri, _ro = nest.solve(60, None, None, tol=1e-12, device=dev)
+        outs.append(ri)
+    a, b = outs
+    assert np.abs(a.T - b.T).max() < 1e-6 * np.abs(b.T).max()
+    assert np.abs(a.w - b.w).max() < 1e-6 * max(np.abs(b.w).max(), 1e-3)

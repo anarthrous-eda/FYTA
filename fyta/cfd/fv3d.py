@@ -698,6 +698,15 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     if device == "gpu":
         from fyta.cfd import gpu as _gpu
         on_gpu = _gpu.available()
+        if on_gpu and turbulence == "laminar":
+            # every iteration on the card (fyta.cfd.gpu_fv3d); with LVEL,
+            # whose wall functions run here, only the linear solves go there
+            from fyta.cfd import gpu_fv3d
+            return gpu_fv3d.solve(case, max_iter=max_iter, tol=tol, alpha_u=alpha_u,
+                                  alpha_p=alpha_p, alpha_t=alpha_t, blend=blend, u_ref=u_ref,
+                                  dt_ref=dt_ref, init=init, inner_rtol=inner_rtol,
+                                  p_rtol=p_rtol, precision=precision, on_iter=on_iter,
+                                  should_stop=should_stop)
 
     def solve_asym(A, b, x, mg_too: bool, maxiter: int):
         # BiCGStab, Jacobi (momentum) or multigrid (energy) preconditioned

@@ -43,12 +43,11 @@ radiation by view factor and a 3D slice of the air are in.
   in a steady solve. The board's temperatures wander by about 0.1 K per
   exchange and creep slowly. A run now stops once their averages have
   settled, which is within about 0.8 K of where 3,000 iterations got to;
-* speed: the 10-minute target is **met at the default and at 1 mm**. With
-  the nested grids (*Local refinement*, below) the test board takes
-  2.4 minutes at 2 mm in still air, 2.2 minutes in forced air, 1.9 minutes
-  for a rerun after a change, 6.6 minutes at 1 mm and 27 at 0.5 mm, all on
-  this 20-thread machine. That's down from 13, 31 and 102 minutes this
-  morning;
+* speed: with the whole iteration on the graphics card (*Speed plan*,
+  below) the test board takes **53 s at the default 2 mm** in still air,
+  38 s in forced air, 85 s at 1 mm and 3 minutes at 0.5 mm. That's down
+  from 13, 31 and 102 minutes at the start of 12 Dec. Without a card
+  (processor only) it is 84 s at 2 mm and 5.4 minutes at 1 mm;
 * **the nested and single grids part at fine cells.** At 2 mm they give
   the same answer (U1 120.8 °C); at 1 mm 120.7 against 119.2; at 0.5 mm
   120.1 against about 116.5. I can't tell from runs alone which is nearer
@@ -57,9 +56,9 @@ radiation by view factor and a 3D slice of the air are in.
 * not done: a STEP chassis model with solved air, the hover readout of a
   sink's field.
 
-Thirteen commits of mine, each with its tests (the last three include
-this report), plus your roadmap commit. The whole suite passes
-(593 passed, on the final code).
+Sixteen commits of mine, each with its tests (the last six include this
+report), plus your roadmap commit. The whole suite passes (712 passed, on
+the final code).
 
 ## What you can do now
 
@@ -289,26 +288,40 @@ stopping (*Speed plan*, below).
 | S2 | Multi-level nesting | not built (decision 30) |
 | S3 | Coupled pressure-velocity solver | 2D prototype; not built in 3D (decision 29) |
 | S4 | Single precision for the matrices and solves | 1.6 times the speed per iteration on the processor at 1M cells; the same answer to 5 digits; now the default |
-| S5 | The linear solves on the graphics card (CuPy, the RTX 5080) | 2.2 times the speed per iteration at 1M cells (with S4); test board at 1 mm 326 → 204 s |
+| S5 | The whole iteration on the graphics card (CuPy, the RTX 5080): assembly and solves | 8 times the speed per iteration at 1M cells, 16 at 2.1M; test board at 1 mm 326 → 85 s, 0.5 mm 30 min → 3 min |
 
-Per iteration on the heated cube (1M cells, 100³):
+Seconds per iteration on the heated cube:
 
-| | Processor, double | Processor, single | Card, double | Card, single |
+| Cells | Processor, double | Processor, single | Card, solves only | Card, whole iteration |
 |---|---|---|---|---|
-| Seconds per iteration | 0.507 | 0.325 | 0.271 | 0.234 |
-| of which the linear solves | 0.343 | 0.181 | 0.106 | 0.086 |
+| 0.26M (64³) | 0.139 | 0.102 | 0.080 | 0.039 |
+| 1.0M (100³) | 0.507 | 0.325 | 0.234 | **0.062** |
+| 2.1M (128³) | 1.255 | 0.827 | 0.470 | **0.080** |
+| 4.1M (160³) | - | - | - | 0.12 |
 
-On the test board (nested grids, U1 within 0.01 K in every column):
+(The card's columns are single precision; on the card, double is as fast.)
+With only the solves on the card, the processor's share (the assembly, the
+axis permutation, the corrections: 0.15 s at 1M) is what is left. With the
+whole iteration on the card, the fields stay there from the first
+iteration to the last, and what is left is the fixed cost of each step
+(Python and synchronising at each dot product). That is why 0.26M cells
+cost two-thirds of what 1M do.
 
-| | Before S1 | Processor, double | Processor, single | Card, single |
-|---|---|---|---|---|
-| Still air, 2 mm | 144 s | 84 s | 76 s | 75 s |
-| Still air, 1 mm | 396 s | 326 s | - | 204 s |
+On the test board (U1 in °C):
 
-With the solves on the card, what remains is the processor's work on each
-iteration: assembling the equations, permuting the axes for each velocity
-component, the corrections. At 1M cells that is about 0.15 s of the
-0.23 s.
+| | Before S1 (nested) | Processor, nested | Card, solves only, nested | Card, whole iteration, nested | **Card, whole iteration, one grid** |
+|---|---|---|---|---|---|
+| Still air, 2 mm | 144 s | 84 s (120.84) | 75 s | 77 s | **53 s (120.89)** |
+| Still air, 1 mm | 396 s | 326 s (120.71) | 204 s | 123 s | **85 s (119.20)** |
+| Still air, 0.5 mm | 1,630 s | - | - | 266 s (120.00) | **182 s (118.77)** |
+| Forced 1 m/s, 2 mm | 133 s | - | - | - | **38 s (102.00)** |
+| Forced 1 m/s, 1 mm | 305 s | - | - | - | **69 s (99.80)** |
+
+The board model's solves are now 9 - 25 s of each run (0.33 - 0.47 s
+each). On the card, the nested grids are slower than one grid (decision
+32). With the same stopping settings, the single grid now reads 118.8 °C
+at 0.5 mm, not 116.3. So the nested and single grids differ by 1.2 K at
+0.5 mm, not 3.5 K: much of the earlier gap was where each run stopped.
 
 ## Decisions for you to review
 
@@ -482,13 +495,19 @@ the order I would look at them in.
     Nusselt number to 5 digits; the test board the same temperatures to
     0.01 K. It is 1.6 times the speed per iteration at 1M cells.
 28. **The graphics card when there is one** (`air_device`: auto, gpu or
-    cpu; auto by default). The linear solves run on an NVIDIA card through
-    CuPy, an optional extra (`uv sync --extra gpu`, CUDA 12 libraries
-    included), with the same methods as the processor's. The assembly stays
-    on the processor for now, so the matrices cross to the card each
-    iteration (about 140 MB at 1M cells, a few milliseconds). Without CuPy
-    or a card, the processor solves as before. CuPy is installed in the
-    `FYTA-CFD` worktree's environment only, not main's.
+    cpu; auto by default). Through CuPy, an optional extra (`uv sync
+    --extra gpu`, CUDA 12 libraries included):
+    * laminar air: the whole iteration runs on the card
+      (`fyta/cfd/gpu_fv3d.py`). Its momentum, energy and pressure kernels
+      are the processor's translated line for line into CUDA, and they give
+      the processor's fields to 10⁻⁶ after 40 iterations (tests on a
+      channel with every kind of side and solid, and on nested sides);
+    * LVEL: its wall functions stay on the processor, so only the linear
+      solves go to the card (`fyta/cfd/gpu.py`);
+    * without CuPy or a card, the processor runs everything, as before.
+
+    CuPy is installed in the `FYTA-CFD` worktree's environment only, not
+    main's.
 29. **No 3D coupled solver (S3).** The 2D prototype
     (`studies/coupled2d/`) solves momentum and continuity together by a
     direct solve each iteration. It converged in 3.4 - 4.8 times fewer
@@ -501,26 +520,33 @@ the order I would look at them in.
     cost per iteration. The net gain I'd expect is 1 - 2 times, for a large
     rewrite that would also need its own benchmark checks. The card (S5)
     gives more for less, so I stopped S3 at the prototype.
-30. **No multi-level nesting yet (S2).** The timings changed the order. At
-    the default 2 mm the run is now dominated by fixed costs per exchange,
-    not cells, and fewer cells would not help. At 1 mm and finer the card
-    makes each cell cheap, and moving the rest of the iteration onto it
-    (S5, full) is a bigger and safer gain than a tree of grids. A tree of
-    grids would need each child grid exchanged with its parent, and the
-    board model's coefficients gathered from whichever grid is finest at
-    each node. Worth doing after the full card path, if fine grids are
-    still slow.
+30. **No multi-level nesting (S2).** The timings changed the order. On
+    the card cells are cheap, and even one level of nesting is slower than
+    one grid (decision 32); more levels would add more turns. On the
+    processor, at the default 2 mm, the run is dominated by fixed costs per
+    exchange, not cells. A tree of grids would also need each child grid
+    exchanged with its parent, and the board model's coefficients gathered
+    from whichever grid is finest at each node. It only pays on a computer
+    without a card, at 1 mm or finer, so I stopped it there.
 31. **Laminar stays the default; LVEL is not to be relied on.** Meinders'
     cube confirms decision 2: laminar −3 %, LVEL +21 - 29 % on the whole
     cube.
+
+32. **On the card, one grid; nested grids on the processor only.** The
+    nested grids take turns with a coarse grid that runs on the processor,
+    copying values each 10 iterations. On the card those turns cost more
+    than the cells they save: 85 s for one grid against 123 s nested at
+    1 mm, 182 s against 266 s at 0.5 mm. The *Fine grid only round the
+    board* switch now applies on the processor only; its tooltip and the
+    Help say so.
 
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples
    (Meinders' cube covered forced air on one component).
 2. LVEL's viscosity limit, tuned on Meinders' cube (decisions 2, 31).
-3. Speed: the rest of each iteration on the card (S5, full); then
-   multi-level nesting if fine grids are still slow (decision 30).
+3. Speed: fewer synchronisations per card iteration (the dot products),
+   which is now the card's limit; the board model's solve per exchange.
 4. Exchange the board's edges (decision 22).
 5. STEP chassis with solved air (decision 11).
 6. Try a frozen build.
@@ -544,4 +570,7 @@ All on `feature/cfd`, oldest first. None of them is merged into `main`.
 | 44d9860 | Roadmap, Help and assumptions brought up to date |
 | 3c17fe6 | This report |
 | 23339e9 | Grid question fixed (air under shading parts left to the board model); runs stop once the board settles; reruns start from the last air; report updated |
-| (latest) | Nested grids (local refinement, step 4); exchanges every 25 iterations at 70 %; report, Help and developer guide updated |
+| 328448e | Nested grids (local refinement, step 4); exchanges every 25 iterations at 70 %; report, Help and developer guide updated |
+| e20be07 | Main merged in (S1); pin sinks capped for the air grid |
+| f5b581d | Meinders' cube checked; the board model starts each exchange from its last answer; single precision; the linear solves on the card; 2D coupled prototype |
+| (latest) | The whole iteration on the card (laminar); one grid on the card; report, Help and developer guide updated |

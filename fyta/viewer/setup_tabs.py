@@ -1592,9 +1592,10 @@ class ConditionsTab(PagedTab):
         self.air_nest = QCheckBox("Fine grid only round the board")
         self.air_nest.setToolTip("Solved air: the smallest cells only in a box round the board "
                                  "and its parts, inside a coarse grid over the rest of the "
-                                 "region (about a third of the cells, the same answer to a "
-                                 "per cent or two). Off: one grid, its fine lines running "
-                                 "the whole way across the region")
+                                 "region (about half the cells, the same answer to a degree "
+                                 "or two). Off: one grid, its fine lines running the whole way "
+                                 "across the region. On an NVIDIA graphics card one grid is "
+                                 "used either way: it is faster there")
         self.air_nest.toggled.connect(self._on_change)
         f.addRow(self.air_nest)
         lay.addStretch(1)
