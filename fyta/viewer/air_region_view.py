@@ -230,3 +230,47 @@ def arrow_segments(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
     w2 = back - 0.2 * L * side
     out = np.stack([pts, tip, tip, w1, tip, w2], axis=1)
     return out.reshape(-1, 3)
+
+
+#: A 3D arrow's head: its length and its base's radius, as shares of the
+#: arrow's length; the cone's sides.
+CONE_LENGTH = 0.35
+CONE_RADIUS = 0.13
+CONE_SIDES = 8
+
+
+def arrow_cones(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
+                sides: int = CONE_SIDES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """3D arrows: ``(shafts as GL_LINES vertices (2n, 3), heads as triangles
+    (n * 2 * sides * 3, 3), each triangle's unit normal (n * 2 * sides,
+    3))``. Each arrow runs from *pts* along *vec*, *length* long; its head a
+    cone ending at the tip, :data:`CONE_LENGTH` of the arrow long and
+    :data:`CONE_RADIUS` of it wide, closed at its base; its shaft a line to
+    the head's base."""
+    n = len(pts)
+    if not n:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3))
+    d = vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-30)
+    # two unit vectors square to each arrow
+    helper = np.where(np.abs(d[:, 2:3]) < 0.9, np.array([0.0, 0.0, 1.0]),
+                      np.array([1.0, 0.0, 0.0]))
+    u = np.cross(d, helper)
+    u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-30)
+    v = np.cross(d, u)
+    L = np.asarray(length, float)[:, None]
+    tip = pts + d * L
+    base = tip - CONE_LENGTH * L * d
+    r = CONE_RADIUS * L
+    ang = np.linspace(0.0, 2.0 * np.pi, sides + 1)[:-1]
+    ring = (base[:, None, :] + r[:, None, :] * (np.cos(ang)[None, :, None] * u[:, None, :]
+                                                + np.sin(ang)[None, :, None] * v[:, None, :]))
+    nxt = np.roll(ring, -1, axis=1)
+    tips = np.broadcast_to(tip[:, None, :], ring.shape)
+    bases = np.broadcast_to(base[:, None, :], ring.shape)
+    side = np.stack([tips, ring, nxt], axis=2)            # (n, sides, 3, 3)
+    cap = np.stack([bases, nxt, ring], axis=2)
+    tris = np.concatenate([side, cap], axis=1)             # (n, 2 sides, 3, 3)
+    nrm = np.cross(tris[:, :, 1] - tris[:, :, 0], tris[:, :, 2] - tris[:, :, 0])
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=2, keepdims=True), 1e-30)
+    shafts = np.stack([pts, base], axis=1).reshape(-1, 3)
+    return shafts, tris.reshape(-1, 3), nrm.reshape(-1, 3)

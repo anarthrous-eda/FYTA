@@ -69,6 +69,8 @@ ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright, along x"),
                      ("along_y", "Upright, along y"), ("volume", "3D"))
 #: The arrows' spacing along x, y and z by default (mm).
 DEFAULT_ARROW_SPACING = (5.0, 5.0, 5.0)
+#: The arrows' look in 3D: flat lines, or a shaft and a solid cone for a head.
+ARROW_STYLES = (("flat", "Flat"), ("3d", "3D"))
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,8 @@ class SurroundStyle:
     offset_mm: float = 0.0
     #: The velocity arrows' spacing along x, y and z (mm).
     spacing_mm: tuple[float, float, float] = DEFAULT_ARROW_SPACING
+    #: The arrows' look (:data:`ARROW_STYLES`).
+    arrow_style: str = "flat"
 
 
 def default_styles() -> dict[str, SurroundStyle]:
@@ -117,7 +121,7 @@ class SurroundingsPanel(QWidget):
         self.st = {k: {"shown": DEFAULT_SHOWN[k], "rgb": list(DEFAULT_COLOURS[k]),
                        "alpha_step": 0, "solid": True, "height_mm": DEFAULT_SLICE_MM,
                        "plane": "level", "offset_mm": 0.0,
-                       "spacing_mm": list(DEFAULT_ARROW_SPACING)}
+                       "spacing_mm": list(DEFAULT_ARROW_SPACING), "arrow_style": "flat"}
                    for k, _l, _s in ROWS}
         self.rebuild()
 
@@ -149,6 +153,8 @@ class SurroundingsPanel(QWidget):
                     pass
             if entry.get("plane") in dict(ARROW_PLANE_NAMES):
                 cur["plane"] = entry["plane"]
+            if entry.get("arrow_style") in dict(ARROW_STYLES):
+                cur["arrow_style"] = entry["arrow_style"]
             try:
                 sp = [float(v) for v in entry.get("spacing_mm", cur["spacing_mm"])]
                 if len(sp) == 3 and all(0.1 <= v <= 1e4 for v in sp):
@@ -305,6 +311,17 @@ class SurroundingsPanel(QWidget):
             row.addWidget(box)
             self.spacing_boxes.append((tag, box))
         row.addStretch(1)
+        style = QComboBox()
+        for data, label in ARROW_STYLES:
+            style.addItem(label, data)
+        style.setCurrentIndex(max(style.findData(sub.get("arrow_style", "flat")), 0))
+        style.setToolTip("Flat: each arrow drawn as lines. 3D: a shaft and a solid cone for "
+                         "its head, easier to read from any angle (3D view; the plan view "
+                         "draws them flat)")
+        style.currentIndexChanged.connect(
+            lambda _i: self._set(AIR_VELOCITY, "arrow_style", str(style.currentData())))
+        self.arrow_style = style
+        row.addWidget(style)
         self._show_spacing(sub)
         return row
 
@@ -332,5 +349,6 @@ class SurroundingsPanel(QWidget):
                                  float(v.get("height_mm", DEFAULT_SLICE_MM)),
                                  str(v.get("plane", "level")),
                                  float(v.get("offset_mm", 0.0)),
-                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)))
+                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)),
+                                 str(v.get("arrow_style", "flat")))
                 for k, v in self.st.items()}

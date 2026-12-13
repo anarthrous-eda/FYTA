@@ -774,6 +774,12 @@ the order I would look at them in.
     the size (0.5 mm at 4 m/s for a 28 mm part). *Alternative: a laminar
     wall model, so a 2 mm grid gives a fine grid's answer.*
 
+43. **3D arrowheads (your request).** The Air velocity row's spacing line
+    ends with *Flat* (lines, as before) or *3D*: each arrow a shaft and a
+    solid, shaded cone for its head (8 sides, 35 % of the arrow long, 13 %
+    wide), drawn with the bodies so it reads from any angle; the plan view
+    draws them flat. Kept in the project file.
+
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples

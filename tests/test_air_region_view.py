@@ -112,3 +112,22 @@ def test_velocity_arrows_on_a_plane():
     seg = arv.arrow_segments(np.zeros((1, 3)), np.array([[0.0, 0.0, 1.0]]), np.array([1.0]),
                              np.array([0.0, 0.0, 1.0]))
     assert np.isfinite(seg).all() and np.ptp(seg[[3, 5]], axis=0).max() > 0
+
+
+def test_3d_arrows_have_a_cone_for_a_head():
+    pts = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
+    vec = np.array([[0.0, 0.0, 2.0], [1.0, 0.0, 0.0]])
+    shafts, tris, nrm = arv.arrow_cones(pts, vec, np.array([10.0, 4.0]))
+    n_side = arv.CONE_SIDES
+    assert shafts.shape == (4, 3) and tris.shape == (2 * 2 * n_side * 3, 3)
+    assert nrm.shape == (2 * 2 * n_side, 3)
+    # the first arrow points up: its tip at z 10, its head's base at 6.5
+    first = tris[: 2 * n_side * 3]
+    assert first[:, 2].max() == pytest.approx(10.0)
+    assert shafts[1] == pytest.approx([0.0, 0.0, 10.0 * (1 - arv.CONE_LENGTH)])
+    r = np.hypot(first[:, 0], first[:, 1])
+    assert r.max() == pytest.approx(arv.CONE_RADIUS * 10.0)
+    # the side normals lean outward and up from the axis, the base's point down
+    side_n = nrm[:n_side]
+    assert np.all(side_n[:, 2] > 0)
+    assert np.all(nrm[n_side:2 * n_side, 2] == pytest.approx(-1.0))

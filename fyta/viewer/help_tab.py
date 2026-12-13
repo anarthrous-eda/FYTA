@@ -150,7 +150,10 @@ shows this one, each arrow the air's level part), <i>Upright, along x</i> or <i>
 at an offset from the board's middle, or <i>3D</i>, filling the whole air region. The line
 under it sets the arrows' <i>Spacing</i> along x, y and z (5 mm each by default; the boxes of
 the axes in use show); a very fine spacing over a large region is widened evenly to keep the
-arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn. Each row has an eye, a colour, transparency, and
+arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn. At
+the end of that line, <i>Flat</i> draws each arrow as lines and <i>3D</i> as a shaft with a
+solid, shaded cone for its head, easier to read from any angle (the plan view draws them
+flat). Each row has an eye, a colour, transparency, and
 (the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>

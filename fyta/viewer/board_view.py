@@ -587,6 +587,9 @@ class BoardView(QWidget):
         self.speed_levels: tuple[float, float] | None = None
         self.speed_cmap = "viridis"
         self._speeds_shown: tuple[float, bool, str] = (0.0, False, "")
+        #: 3D-style velocity arrows' heads: ``(triangles, RGBA per vertex)``,
+        #: drawn with the bodies; None when flat or none.
+        self._arrow_cones: tuple[np.ndarray, np.ndarray] | None = None
         self._arrow_spacing = ""
         self.region_selected = False
         self.region_active_side: str | None = None
@@ -1826,6 +1829,7 @@ class BoardView(QWidget):
         scale; none where the air is still (under 2 % of that scale)."""
         from fyta.viewer import air_region_view as arv
         none = (np.zeros((0, 3)), np.zeros((0, 3)), 0.0)
+        self._arrow_cones = None
         st = self.surround_styles.get("air_velocity")
         air = getattr(self.analysis, "air", None)
         if (st is None or not st.shown or air is None or self.air_region is None
@@ -1875,10 +1879,22 @@ class BoardView(QWidget):
             drawn[:, 2] = 0.0
         normal = np.zeros(3)
         normal[ax if ax is not None else 2] = 1.0
-        segs = arv.arrow_segments(drawn, vel[keep], 0.95 * step * f[keep], normal)
         lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
-        col = np.repeat(lut[np.round(f[keep] * 255).astype(int)], 6, axis=0)
-        return segs, col, fastest
+        rgb = lut[np.round(f[keep] * 255).astype(int)]
+        length = 0.95 * step * f[keep]
+        if self.three_d and getattr(st, "arrow_style", "flat") == "3d":
+            # A shaft and a solid cone for each head, shaded by its facing
+            # (as the 3D models), so it reads from any angle.
+            shafts, tris, nrm = arv.arrow_cones(drawn, vel[keep], length)
+            per = 2 * arv.CONE_SIDES
+            shade = 0.55 + 0.45 * np.abs(nrm @ np.array([0.3, 0.4, 0.866]))
+            tri_rgb = np.repeat(rgb, per, axis=0) * shade[:, None]
+            col4 = np.ones((len(tri_rgb), 4), np.float32)
+            col4[:, :3] = tri_rgb
+            self._arrow_cones = (tris.astype(np.float32), np.repeat(col4, 3, axis=0))
+            return shafts, np.repeat(rgb, 2, axis=0), fastest
+        segs = arv.arrow_segments(drawn, vel[keep], length, normal)
+        return segs, np.repeat(rgb, 6, axis=0), fastest
 
     @property
     def speeds_shown(self) -> tuple[float, bool, str]:
@@ -1889,11 +1905,15 @@ class BoardView(QWidget):
     def push_air_arrows(self) -> None:
         """Draw :meth:`air_arrows` (or clear them) and tell the Air speed
         scale (:attr:`speedsChanged`) when what it shows changes."""
+        had_cones = getattr(self, "_arrow_cones", None) is not None
         segs, col, fastest = self.air_arrows()
         if len(segs):
             self.viewer.set_arrows(segs.astype(np.float32), colors=col)
         else:
             self.viewer.clear_arrows()
+        if self.three_d and (had_cones or self._arrow_cones is not None):
+            # the cones are solid fills, drawn with the bodies
+            self._draw_bodies(self._z_spacing())
         st = self.surround_styles.get("air_velocity")
         shown = (fastest, bool(st is not None and st.shown and fastest > 0),
                  self._arrow_spacing)
@@ -2010,12 +2030,14 @@ class BoardView(QWidget):
         bp, bc = self._body_fills(dz)
         rp, rc = self._region_fills()
         sp, sc = self._air_slice_fills()
+        cones = getattr(self, "_arrow_cones", None) if self.three_d else None
+        ap, ac = ([cones[0]], [cones[1]]) if cones is not None else ([], [])
         solid = [i for i, c in enumerate(fc) if float(c[:, 3].min()) >= 0.999]
         clear = [i for i in range(len(fc)) if i not in solid]
         # The air region's faint faces last, as the viewer's veil: drawn
         # after the copper and writing no depth, so they hide nothing.
-        parts_p = [fp[i] for i in solid] + bp + sp + [fp[i] for i in clear] + rp
-        parts_c = [fc[i] for i in solid] + bc + sc + [fc[i] for i in clear] + rc
+        parts_p = [fp[i] for i in solid] + bp + ap + sp + [fp[i] for i in clear] + rp
+        parts_c = [fc[i] for i in solid] + bc + ac + sc + [fc[i] for i in clear] + rc
         parts_p = [q for q in parts_p if len(q)]
         parts_c = [q for q in parts_c if len(q)]
         if not parts_p:

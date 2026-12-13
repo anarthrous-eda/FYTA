@@ -265,6 +265,16 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
         sp.st[AIR_VELOCITY]["plane"] = "along_x"
         w.view.surround_styles = sp.styles()
         segs3, _c, fastest3 = w.view.air_arrows()
+        # 3D style: shafts as lines (two vertices each) and cones as fills
+        sp.st[AIR_VELOCITY]["arrow_style"] = "3d"
+        w.view.surround_styles = sp.styles()
+        shafts, _sc, _f = w.view.air_arrows()
+        assert len(shafts) == len(segs3) // 3 and w.view._arrow_cones is not None
+        assert w.view._arrow_cones[0].shape[1] == 3
+        sp.st[AIR_VELOCITY]["arrow_style"] = "flat"
+        w.view.surround_styles = sp.styles()
+        w.view.air_arrows()
+        assert w.view._arrow_cones is None
         assert np.ptp(segs3[:, 2]) > 0 and fastest3 > fastest   # upright: up to the top
         w.view.push_air_arrows()
         assert w.view.speeds_shown[:2] == (pytest.approx(fastest3), True)
