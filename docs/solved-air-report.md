@@ -313,6 +313,20 @@ constants: it improves channels and ducts and leaves the cube as it was.
 Laminar stays the default and is the right choice for air over parts
 (decisions 33 - 34).
 
+### A measured board: Eveloy's single-part board
+
+A 3 W, 28 mm PQFP-160 on the SEMI G42-88 test board, vertical, in still
+air and a wind tunnel, junction temperatures measured (Eveloy's DCU thesis,
+2003; full write-up `docs/eveloy-board-check.md`). FYTA reads 15 - 18 K low
+in still air with both air models (-28 % correlations, -25 % solved air at
+2 mm, -23 % at 1 mm), less in moving air. The board's own spreading checks
+out; the part sheds too much from its own surface (36 - 40 % of the power
+from its top and sides, the thesis's model 24 %). Two causes are found and
+not yet fixed: a part with no 3D model gets a body as big as its pads'
+outline (32.2 mm, not 28 mm), and the part's convection per area is about
+1.6 times the thesis's model's. The part's junction-to-board resistance is
+worked out from its published cross-section and is uncertain (+-3 K).
+
 ### Why Icepak is faster, and what closes the gap
 
 Icepak solves a tutorial board in minutes because:

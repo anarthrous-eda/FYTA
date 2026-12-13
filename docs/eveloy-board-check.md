@@ -1,0 +1,120 @@
+# Against a measured board: Eveloy's single-part board
+
+*Branch `feature/cfd`. Study: `studies/eveloy_semi/` (`case.py` the board,
+part and air; `run.py` the runs, `results.json`; `sweep.py` a theta_JB
+diagnostic, `sweep.json`).*
+
+## Summary
+
+A measured board, from published data: a 3 W, 28 mm, 160-lead PQFP on the
+SEMI G42-88 test board (116 x 78 x 1.6 mm FR-4, 35 um tracks both sides),
+vertical, in still air and a wind tunnel at 1, 2 and 4 m/s, junction
+temperatures to +-0.7 C. FYTA reads **15 - 18 K low in still air and at
+1 m/s** (25 - 35 % of the rise), with both air models, less at 2 and 4 m/s.
+The board side of the model checks out (its spreading resistance beside the
+part is within about 10 % of the measured). The shortfall is in how the
+part sheds heat: FYTA sends 36 - 40 % of the power out of the part's top
+and sides, the thesis's model 24 %. Two causes are identified, neither
+fixed yet:
+
+1. **The body's footprint.** A part with no 3D model and no library package
+   gets a body as big as its pads' outline: 32.2 mm square here, not the
+   package's 28 mm (32 % more top area).
+2. **The part's convection.** Per area, both air models give about 1.6
+   times what the thesis's FloTHERM model gives from the top and sides.
+   Not yet explained.
+
+The part's junction-to-board resistance, worked out from the published
+cross-section (6 K/W), is the least certain input; 4 - 9 K/W moves the
+answer +-3 K. Matching the junction by raising it alone takes about 30
+K/W, which then puts only 42 % of the heat into the board (the thesis:
+76 %): not the fix.
+
+## The experiment
+
+V. Eveloy, *An experimental assessment of computational fluid dynamics
+predictive accuracy for electronic component operational temperature*, PhD
+thesis, Dublin City University, 2003 (open in the DCU repository); the
+measurements are Lohan and Davies's and Davies et al.'s (Nokia Research
+Centre, University of Limerick). Thesis page numbers:
+
+| Item | Value | Where |
+|---|---|---|
+| Board | SEMI G42-88, 116 x 78 x 1.6 mm FR-4, the same 35 um tracking both sides, no planes | p. 37, Fig. 3.9 |
+| Part | Amkor PowerQuad 2 PQFP-160, 28 x 28 x 3.43 mm, design II: 7.5 mm test die under a 1.7 mm copper slug exposed on top (16 mm square), 25 um die attach | p. 34 - 35, 60 - 61, Fig. 3.7, 3.23 |
+| Materials | encapsulant 0.63, die attach 1.9, lead frame 302 (151 smeared), slug 398, insulating tape 0.2 W/m K | Tables 4.1, 4.2 |
+| Surfaces | parts sprayed matte black (0.96), the board measured 0.92 | p. 41 |
+| Still air | vertical board, free air (enclosure checked to make no difference) | p. 38, 140 - 142, Table 4.23 |
+| Wind tunnel | the board vertical on its connector, air along its 78 mm width from the part's side; test section 128 x 125 mm | p. 141, Fig. 4.23, Table 4.23 |
+| Measured | junction 80.6, 67.3, 58.8, 48.2 C at 0, 1, 2, 4 m/s, ambient 17 C, 3 W, +-0.7 C; case top 79.1 C in still air | Table 3.13 |
+| Heat paths (their model) | still air: top 22 %, underside 18 %, leads 58 %, sides 2 % | Table 5.3 |
+| Their FloTHERM model | -2.3, -2.1, -1.7, +2.0 C (laminar; k-e +0.9 at 4 m/s) | Table 5.2 |
+
+## The model
+
+* The board built in code. Fig. 3.9 is a sketch: the part's lead ring is
+  read off it as centred 25 mm from the left edge and 54 mm below the top;
+  one track runs from each of the 160 lands out to the board's edge (the
+  bottom row's to the connector), the same on both sides, 0.40 mm wide for
+  the first 10 mm and 0.16 mm beyond: 62 % and 25 % copper at the 0.65 mm
+  pitch, as the thesis's own model's 60 % and 21 - 29 % (Fig. 4.12(b)).
+* The part: 3 W, two resistors from its geometry, body 3.43 mm high on a
+  0.25 mm standoff. theta_JC 0.38 K/W (die attach 0.23, die 0.12, slug
+  0.03; the measured junction to top centre, 0.54 K/W for the heat through
+  the slug, includes the top's hot centre). theta_JB 6 K/W (the slug 0.38,
+  the tape assumed 50 um over the lip's 100 mm^2: 2.5, the lead frame 2.0,
+  the leads 1.15).
+* Still air: Table 4.23's domain (57.5 mm past each vertical edge, 62 mm in
+  front, 61.4 mm behind, 84 mm above, a floor at the bottom edge). Wind
+  tunnel: 57.5 mm upstream, 100 mm downstream, the test section's walls.
+  FYTA's emissivity 0.9.
+
+## Results
+
+Junction, C, against the measurement (K, and the share of the measured rise):
+
+| Air | Measured | Correlations | Solved air, 2 mm | Solved air, 1 mm |
+|---|---|---|---|---|
+| Still | 80.6 | 62.8 (-17.8, -28 %) | 64.5 (-16.1, -25 %) | 66.0 (-14.6, -23 %) |
+| 1 m/s | 67.3 | 49.8 (-17.5, -35 %) | 51.8 (-15.5, -31 %) | |
+| 2 m/s | 58.8 | 44.6 (-14.2, -34 %) | 49.1 (-9.7, -23 %) | 44.6 (-14.2, -34 %) |
+| 4 m/s | 48.2 | 39.8 (-8.4, -27 %) | 47.5 (-0.7, -2 %); LVEL 53.4 (+5.2) | |
+
+Sensitivity (solved air, 2 mm): theta_JB 4 / 9 K/W: -18.7 / -12.7 K in
+still air, -12.3 / -7.0 K at 2 m/s. An emissivity of 0.3 (not this
+experiment's: its surfaces were painted or measured at 0.92 - 0.96)
+moves it 3 - 5 K up.
+
+Run times: correlations 5 s, solved air 30 - 37 s each.
+
+## What it shows
+
+* **The board is about right.** FYTA's board beside the part sits about
+  35 K above ambient with 1.8 W going in (19 K/W). The measured profiles
+  (Fig. 5.2) give about 40 K with the thesis's 2.3 W (17.5 K/W).
+* **The part sheds too much from its own surface.** FYTA's part top and
+  sides carry 1.07 - 1.19 W at 62 - 64 C in still air, the thesis's model
+  0.72 W at 79 C: about twice the conductance. A third of that is the
+  body's footprint (32.2 mm, from the pads, not 28 mm); the rest is
+  convection per area about 1.6 times the thesis's, in both air models,
+  grid-independent at 1 mm. More heat leaving through the top means less
+  into the board, a cooler board and a cooler junction.
+* **The solved air at 2 m/s moves 4.5 K between 2 and 1 mm.** The 4 m/s
+  near-match at 2 mm should not be trusted until that is checked.
+* **Caveats.** The board's tracks are rebuilt from a sketch. theta_JC and
+  theta_JB are worked out from the published cross-section and materials,
+  not measured; the tape's thickness is assumed. The connector and the
+  board's mechanical support are left out.
+
+## Next steps (for you to decide)
+
+1. Give a part a body size of its own (or use the package's from a 3D
+   model), so a QFP's body is its package, not its pads' outline. Then run
+   this again.
+2. Find why the part's top and side convection is about 1.6 times the
+   thesis's: the side faces' coefficient (3.4 mm tall strips get a high
+   natural-convection coefficient), and whether the top sees the board's
+   warm boundary layer.
+3. Check the 2 m/s grid sensitivity in solved air.
+4. Then the 15-part board (Table 3.4, all powered, still air), for parts
+   heating each other.
