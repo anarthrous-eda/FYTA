@@ -12,14 +12,39 @@ import sys
 from pathlib import Path
 
 
+def _nvidia_card() -> bool:
+    """Whether this computer has an NVIDIA graphics card: its driver puts
+    ``nvidia-smi`` on the path (Windows: System32; Linux: /usr/bin), and on
+    Linux /proc/driver/nvidia. Quick, and nothing is started."""
+    if shutil.which("nvidia-smi"):
+        return True
+    windir = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if windir and (Path(windir) / "System32" / "nvidia-smi.exe").is_file():
+        return True
+    return Path("/proc/driver/nvidia/version").is_file()
+
+
+def _has_cupy() -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec("cupy") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def _sync_venv_if_stale() -> None:
-    """Bring the project's .venv up to date when a pull changed its dependencies.
+    """Bring the project's .venv up to date when a pull changed its dependencies,
+    and give solved air the graphics card when there is one.
 
     ``uv run`` syncs before every run, but launching ``.venv\\Scripts\\python.exe
     FYTA.py`` directly (as VS Code's Run button does) skips that, so a pull that
     adds a dependency would fail with ModuleNotFoundError. A stamp file in the
     venv records the last sync; when pyproject.toml or uv.lock is newer, run
     ``uv sync --inexact`` (--inexact keeps opt-in extras and groups installed).
+    On a computer with an NVIDIA card the sync takes the ``gpu`` extra (CuPy,
+    with its CUDA libraries), and it is run once when that is not installed
+    yet, so solved air uses the card by default (``air_device`` "auto") with
+    nothing to install by hand; if it fails, the processor solves.
     Does nothing in a frozen build, outside the project's own .venv, or without uv.
     """
     if getattr(sys, "frozen", False):
@@ -40,11 +65,26 @@ def _sync_venv_if_stale() -> None:
         stamp_time = stamp.stat().st_mtime
     except OSError:
         stamp_time = 0.0
-    if all(not p.exists() or p.stat().st_mtime <= stamp_time for p in sources):
+    stale = any(p.exists() and p.stat().st_mtime > stamp_time for p in sources)
+    card = _nvidia_card()
+    gave_up = venv / ".fyta-gpu-failed"  # a failed install is tried again only after a pull
+    gpu_missing = card and not _has_cupy() and (stale or not gave_up.exists())
+    if not stale and not gpu_missing:
         return
-    print("FYTA: dependencies changed, running 'uv sync'...", file=sys.stderr)
-    result = subprocess.run([uv, "sync", "--inexact"], cwd=root)
+    cmd = [uv, "sync", "--inexact"] + (["--extra", "gpu"] if card else [])
+    if gpu_missing:
+        print("FYTA: an NVIDIA graphics card is here: installing its library for solved air "
+              "(once; a few minutes)...", file=sys.stderr)
+    else:
+        print("FYTA: dependencies changed, running 'uv sync'...", file=sys.stderr)
+    result = subprocess.run(cmd, cwd=root)
     if result.returncode == 0:
+        stamp.touch()
+        gave_up.unlink(missing_ok=True)
+    elif gpu_missing and not stale:
+        gave_up.touch()
+        print("FYTA: the graphics card's library could not be installed; solved air runs on "
+              "the processor. Run 'uv sync --extra gpu' by hand to see why.", file=sys.stderr)
         stamp.touch()
     else:
         print("FYTA: 'uv sync' failed; run it by hand to see why.", file=sys.stderr)

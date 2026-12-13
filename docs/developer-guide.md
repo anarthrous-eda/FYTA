@@ -476,7 +476,8 @@ board's temperatures settle (`coupling.settled`), or at
 air under a body the board model shades is filled (`geometry.shaded_underside`),
 as the board model carries that gap. The window passes the last run's air
 in (`run_analysis(air_start=)`) so a rerun starts from it. With CuPy (the
-`gpu` extra) and an NVIDIA card, `air_device` "auto" runs each iteration on
+`gpu` extra, which `FYTA.py`'s `_sync_venv_if_stale` installs itself on a
+computer with an NVIDIA card, `_nvidia_card`) and that card, `air_device` "auto" runs each iteration on
 the card (`gpu_fv3d`, its CUDA kernels the Numba ones translated line for
 line, checked against them in `tests/test_cfd_precision_gpu.py`) on one
 grid; otherwise the processor, nested grids by default. LVEL's viscosity
