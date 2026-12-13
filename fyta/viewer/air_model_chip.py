@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -28,12 +28,24 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
 )
-from PySide6.QtWidgets import QMenu, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QMenu,
+    QStyle,
+    QStyleOptionToolButton,
+    QStylePainter,
+    QToolButton,
+    QWidget,
+)
 
 from fyta.settings import AIR_MODEL_LABELS
 
 #: The icon's side on the chip and in the menu (px), as the board view's buttons.
 ICON_PX = 20
+#: The chip's layout (px): the margin each side, the gap between the icon and
+#: the drop-down chevron, and the chevron's width.
+_PAD = 7
+_GAP = 6
+_MARK_W = 7
 #: The warning triangle's fill (a run that will use the correlations instead).
 WARN_AMBER = "#f5a100"
 
@@ -95,13 +107,23 @@ def _draw_warning(p: QPainter) -> None:
     p.drawPoint(QPointF(29.5, 35.6))
 
 
-def _pixmap(model: str, ink: QColor, px: int, warn: bool) -> QPixmap:
+def _pixmap(model: str, ink: QColor, px: int, warn: bool,
+            tile: tuple[QColor, QColor] | None = None) -> QPixmap:
+    """*tile*: a (fill, edge) rounded square behind the glyph, for the menu
+    item that is the current choice."""
     pm = QPixmap(px, px)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(px / 40, px / 40)
-    pen = QPen(ink, 2.6)
+    if tile is not None:
+        p.setPen(QPen(tile[1], 2.0))
+        p.setBrush(tile[0])
+        p.drawRoundedRect(QRectF(1, 1, 38, 38), 7, 7)
+        # The glyph a little smaller, clear of the tile's edge.
+        p.translate(5, 5)
+        p.scale(0.75, 0.75)
+    pen = QPen(ink, 2.6 if tile is None else 3.2)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
@@ -114,20 +136,43 @@ def _pixmap(model: str, ink: QColor, px: int, warn: bool) -> QPixmap:
 
 
 def air_model_icon(model: str, ink: QColor, *, selected: QColor | None = None,
-                   warn: bool = False) -> QIcon:
+                   warn: bool = False,
+                   checked: tuple[QColor, QColor, QColor] | None = None) -> QIcon:
     """The icon of *model* ("correlations" or "solved") in *ink*, greyed when
     its widget is off; *selected*: its colour on a menu's highlighted row.
-    *warn* adds the warning triangle."""
+    *warn* adds the warning triangle. *checked*, for a menu's checkable item:
+    the (ink, fill, edge) of the tile its icon sits on while it is the
+    current choice."""
     icon = QIcon()
     off = QColor(ink)
     off.setAlphaF(0.4)
-    for px in (ICON_PX, ICON_PX * 3 // 2, ICON_PX * 2, ICON_PX * 3):
-        icon.addPixmap(_pixmap(model, ink, px, warn), QIcon.Mode.Normal)
-        icon.addPixmap(_pixmap(model, off, px, warn), QIcon.Mode.Disabled)
+    on, off_state = QIcon.State.On, QIcon.State.Off
+    for px in (16, ICON_PX, 24, ICON_PX * 3 // 2, 32, ICON_PX * 2, ICON_PX * 3):
+        icon.addPixmap(_pixmap(model, ink, px, warn), QIcon.Mode.Normal, off_state)
+        icon.addPixmap(_pixmap(model, off, px, warn), QIcon.Mode.Disabled, off_state)
         if selected is not None:
             for mode in (QIcon.Mode.Active, QIcon.Mode.Selected):
-                icon.addPixmap(_pixmap(model, selected, px, warn), mode)
+                icon.addPixmap(_pixmap(model, selected, px, warn), mode, off_state)
+        if checked is not None:
+            c_ink, fill, edge = checked
+            faded = tuple(QColor(c.red(), c.green(), c.blue(), 110) for c in checked)
+            for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected):
+                icon.addPixmap(_pixmap(model, c_ink, px, warn, (fill, edge)), mode, on)
+            icon.addPixmap(_pixmap(model, faded[0], px, warn, (faded[1], faded[2])),
+                           QIcon.Mode.Disabled, on)
     return icon
+
+
+def menu_icon_colours(menu: QMenu) -> dict:
+    """:func:`air_model_icon`'s colours for an item of *menu*, from the
+    theme: the menu's text, its highlighted text, and the accent tile of the
+    current choice."""
+    from fyta.viewer.fypa_copies.theme import _T
+    t = _T()
+    pal = menu.palette()
+    return {"ink": pal.color(QPalette.ColorRole.Text),
+            "selected": pal.color(QPalette.ColorRole.HighlightedText),
+            "checked": (QColor("#ffffff"), QColor(t["accent_btn"]), QColor(t["accent"]))}
 
 
 _TIPS = {
@@ -151,6 +196,9 @@ class AirModelChip(QToolButton):
         self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setIconSize(QSize(ICON_PX, ICON_PX))
+        # The icon, a gap, then the drop-down mark: laid out here
+        # (paintEvent), as the style puts its own mark over the icon's corner.
+        self.setFixedWidth(_PAD + ICON_PX + _GAP + _MARK_W + _PAD)
         self.setAutoRaise(False)
         self.setProperty("airModelChip", True)
         self.set_model("correlations")
@@ -184,6 +232,35 @@ class AirModelChip(QToolButton):
         if key != self._icon_key:           # set_model is called on every refresh
             self._icon_key = key
             self.setIcon(air_model_icon(self._model, ink, warn=self._overridden))
+
+    def paintEvent(self, _e) -> None:  # noqa: N802 - Qt override
+        """The button's frame from the style, then the icon at the left and
+        a chevron at the right, a clear gap between them."""
+        p = QStylePainter(self)
+        opt = QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        # The frame alone: no icon, and not the style's own menu mark.
+        opt.features &= ~(QStyleOptionToolButton.ToolButtonFeature.HasMenu
+                          | QStyleOptionToolButton.ToolButtonFeature.MenuButtonPopup)
+        opt.icon = QIcon()
+        opt.text = ""
+        p.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, opt)
+        on = self.isEnabled()
+        top = (self.height() - ICON_PX) // 2
+        self.icon().paint(p, QRect(_PAD, top, ICON_PX, ICON_PX), Qt.AlignmentFlag.AlignCenter,
+                          QIcon.Mode.Normal if on else QIcon.Mode.Disabled)
+        ink = QColor(self.palette().color(QPalette.ColorRole.ButtonText))
+        if not on:
+            ink.setAlphaF(0.4)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(ink, 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        cx = _PAD + ICON_PX + _GAP + _MARK_W / 2
+        cy = self.height() / 2 + 0.5
+        p.drawPolyline(QPolygonF([QPointF(cx - _MARK_W / 2, cy - 1.75), QPointF(cx, cy + 1.75),
+                                  QPointF(cx + _MARK_W / 2, cy - 1.75)]))
 
     def changeEvent(self, e) -> None:  # noqa: N802 - Qt override
         super().changeEvent(e)

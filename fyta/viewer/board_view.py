@@ -1962,12 +1962,29 @@ class BoardView(QWidget):
     def region_side_at(self, x: float, y: float) -> str | None:
         """Editor mode, plan view: the region's wall under (x, y) mm (within
         a few pixels), or None."""
-        if self.air_region is None or self.three_d:
+        if self.air_region is None or self.three_d or not self._region_pickable():
             return None
         from fyta.viewer import air_region_view as arv
         tol = 6.0 * max(float(getattr(self.viewer, "_mm_per_pixel", 0.1)), 1e-6)
         lo, hi = self.air_region
         return arv.plan_side_at(lo, hi, x, y, tol)
+
+    def _region_pickable(self) -> bool:
+        """The region can be clicked: drawn (its Surroundings row on, the
+        relief view off)."""
+        st = self.surround_styles.get("air_region")
+        return st is not None and st.shown and not self.relief_active()
+
+    def region_under_px(self, px: float, py: float, tol_px: float = 6.0) -> bool:
+        """3D: whether the widget pixel (*px*, *py*) is on one of the
+        region's edges as drawn (within *tol_px*)."""
+        b = self.region_drawn()
+        if not self.three_d or b is None or not self._region_pickable():
+            return False
+        from fyta.viewer import air_region_view as arv
+        segs = arv.box_edges(*b)
+        scr = np.array([self.viewer.world_to_screen(*p) for p in segs], float)
+        return arv.distance_to_segments(scr, (px, py)) <= tol_px
 
     def _sink_fields(self, tri, owner, solids, col, lut, lo: float, hi: float,
                      dz: float) -> None:

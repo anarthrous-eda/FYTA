@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -175,7 +175,21 @@ class SurroundingsPanel(QWidget):
     def rebuild(self) -> None:
         self.list.clear()
         for key, label, fill in ROWS:
-            _row_item(self.list, self._row(key, label, fill))
+            row = self._row(key, label, fill)
+            _row_item(self.list, row)
+            # A row that changes size (a box shown or hidden, a box following
+            # its text) gets its room in the list again.
+            row.installEventFilter(self)
+        self._fit_rows()
+
+    def eventFilter(self, obj: QObject, e: QEvent) -> bool:  # noqa: N802 - Qt override
+        if e.type() == QEvent.Type.LayoutRequest:
+            self._fit_rows()
+        return super().eventFilter(obj, e)
+
+    def _fit_rows(self) -> None:
+        """Each row's room in the list as its contents now need: the list
+        scrolls sideways only for a row that is wider than it."""
         total = 0
         for i in range(self.list.count()):
             item = self.list.item(i)
@@ -279,17 +293,25 @@ class SurroundingsPanel(QWidget):
         h.addWidget(pick)
         h.addWidget(at)
 
-    def _spacing_controls(self, sub: dict) -> QHBoxLayout:
-        """The arrows' spacing along x, y and z: the boxes of the axes the
-        plane spans show."""
+    def _spacing_controls(self, sub: dict) -> QVBoxLayout:
+        """The arrows' spacing along x, y and z, under a small "Spacing"
+        heading: the boxes of the axes the plane spans show."""
         from fyta import display_units as du
         from fyta.viewer.unit_widgets import CompactUnitSpinBox, UnitSpinBox
-        row = QHBoxLayout()
-        row.setContentsMargins(30, 0, 6, 2)
-        row.setSpacing(4)
+        col = QVBoxLayout()
+        col.setContentsMargins(12, 0, 2, 2)
+        col.setSpacing(1)
         lab = QLabel("Spacing")
+        f = lab.font()
+        if f.pointSizeF() > 0:
+            f.setPointSizeF(f.pointSizeF() - 1)
+            lab.setFont(f)
         themed_style(lab, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
-        row.addWidget(lab)
+        col.addWidget(lab)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        col.addLayout(row)
         self.spacing_boxes: list[tuple[QLabel, UnitSpinBox]] = []
         for a, name in enumerate("XYZ"):
             tag = QLabel(name)
@@ -308,12 +330,16 @@ class SurroundingsPanel(QWidget):
                 self._set(AIR_VELOCITY, "spacing_mm", sp)
 
             box.valueChanged.connect(on_value)
-            row.addWidget(tag)
-            row.addWidget(box)
+            pair = QHBoxLayout()                # the axis's letter close to its box
+            pair.setContentsMargins(0, 0, 0, 0)
+            pair.setSpacing(2)
+            pair.addWidget(tag)
+            pair.addWidget(box)
+            row.addLayout(pair)
             self.spacing_boxes.append((tag, box))
         row.addStretch(1)
         self._show_spacing(sub)
-        return row
+        return col
 
     def _show_spacing(self, sub: dict) -> None:
         from fyta.viewer.air_region_view import arrow_axes

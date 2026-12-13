@@ -17,7 +17,7 @@ default `uv sync`) because it is only needed by whoever is doing the build,
 not by users of the tool. Pull it in once:
 
 ```sh
-uv sync --group build --extra spacemouse
+uv sync --group build --extra spacemouse --extra gpu
 ```
 
 ### Building
@@ -25,7 +25,7 @@ uv sync --group build --extra spacemouse
 From the project root, double-click **`packaging\build_dist.bat`** (or run
 it from a terminal). It will:
 
-1. Sync the venv with the `build` group and the `spacemouse` extra
+1. Sync the venv with the `build` group and the `spacemouse` and `gpu` extras
 2. Wipe any previous `build/` and `dist/` folders
 3. Run `pyinstaller packaging\FYTA.spec`
 4. Copy `README.md` into the staged output so it travels with the bundle
@@ -114,18 +114,22 @@ All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:
 
 | Setting | Default | Notes |
 |---|---|---|
-| `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Set to `True` for a build whose console shows errors on a crash. |
+| `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Build with the environment variable `FYTA_CONSOLE=1` for one that keeps a console (errors on a crash, `FYTA.exe -v run <design>` showing "Solving on the graphics card (...)"). |
 | `datas` | `assets/icon.ico`, the three `assets/logo/fyta_*.svg` files, `assets/modes/*.svg`, `fyta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
-| `binaries` | Intel MKL's DLLs (`collect_dynamic_libs('mkl')`) | pypardiso loads MKL through ctypes. Without them the solver falls back to SciPy's SuperLU: correct, several times slower. |
-| `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
+| `binaries` | Intel MKL's DLLs, from the environment's `Library\bin` to the bundle's (the runtime, core, OpenMP threading and the kernels for each processor type); CUDA's runtime and NVRTC from their wheels' `nvidia\<lib>\bin` | pypardiso loads MKL through ctypes, looking under `sys.prefix`. Without them the solver falls back to SciPy's SuperLU: correct, about 25 times slower on the SEMI example (95 s against 3.6 s a solve). The CUDA maths libraries (cuBLAS, cuSOLVER, cuSPARSE, cuFFT, cuRAND: about 2 GB) are never called: the `gpu` extra does not install them. |
+| `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader; all of CuPy, `cuda.pathfinder`, `fastrlock` and `graphlib` (CuPy's compiled modules import them unseen; `cupy.testing` too, which CuPy registers as it imports) | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
+| `datas` (CuPy) | CuPy's own headers and data, `cuda.pathfinder`'s, and the CUDA runtime's headers at `nvidia\cuda_runtime\include` | NVRTC builds CuPy's operations from them when a run starts. Without the CUDA headers `cuda.pathfinder` starts `sys.executable` (here `FYTA.exe`) to look for them, which fails. |
 | `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by FYTA, which reads STEP with cascadio: about 43 MB of OpenCASCADE DLLs, collected with `collect_delvewheel_libs_directory`) and QML/PDF Qt modules. |
 
 After editing the spec, re-run `packaging\build_dist.bat` to rebuild.
 
-> FYTA has not yet been packaged: the spec follows FYSA's, which is built
-> and released, with FYTA's data files and solver libraries added, but it
-> has not been run. Check a first build on a machine without Python
-> (open the QFN 10 W example, Run, and look in Messages for "pardiso").
+> Checked 2026-12-13 on a machine with an NVIDIA card: the bundle (about
+> 1.2 GB unpacked) solves the SEMI validation example with solved air on
+> the card and PARDISO for the board, the same temperatures as from source
+> (76.6 °C) in the same time (about a minute). Built without the `gpu`
+> extra it runs solved air on the processor. Not yet checked on a machine
+> without Python: open an example, Run, and look in Messages for "pardiso"
+> and "Solving on the graphics card".
 
 ## Architecture
 

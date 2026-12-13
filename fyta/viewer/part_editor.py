@@ -83,6 +83,7 @@ _EDITOR_HEADING = "<b>Part Editor</b>"
 _VIEW_HEADING = "<b>Part Details</b>"
 _VIEW_HINT = ("Read only. Edit (or E) opens editor mode with this part selected, to change "
               "its values.")
+_VIEW_EDIT_TIP = "Editor mode (E) with this part selected, to change its values"
 #: A read-only field with no value.
 _NONE = "—"
 _BTN = 34
@@ -572,7 +573,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.v_rows = QWidget()
         self._view_lay.addWidget(self.v_rows)
         self.edit_btn = QPushButton("Edit")
-        self.edit_btn.setToolTip("Editor mode (E) with this part selected, to change its values")
+        self.edit_btn.setToolTip(_VIEW_EDIT_TIP)
         self.edit_btn.clicked.connect(self.editRequested.emit)
         self._view_lay.addWidget(self.edit_btn)
         self._view_lay.addStretch(1)
@@ -584,9 +585,21 @@ class PartPanel(_ClickAbsorbingPanel):
         """One part, read only: *sections* are ``(heading, [(label, value),
         ...])`` (:func:`part_details`)."""
         kind = "Placed part" if placed else "Component"
-        self.heading.setText(_VIEW_HEADING)
-        self.hint.setText(_VIEW_HINT)
-        self.v_title.setText(f"{kind} <b>{html.escape(designator)}</b>")
+        self.show_details(_VIEW_HEADING, _VIEW_HINT, f"{kind} <b>{html.escape(designator)}</b>",
+                          sections, _VIEW_EDIT_TIP)
+
+    def show_details(self, heading: str, hint: str, title: str,
+                     sections: list[tuple[str, list[tuple[str, str]]]],
+                     edit_tip: str) -> None:
+        """Something's values read only (a part's, the air region's): the
+        panel's *heading* and *hint*, a *title* line (HTML), *sections* of
+        ``(heading, [(label, value), ...])`` as text, and the Edit button
+        with *edit_tip*."""
+        self.heading.setText(heading)
+        self.hint.setText(hint)
+        self.hint.setVisible(bool(hint))
+        self.v_title.setText(title)
+        self.edit_btn.setToolTip(edit_tip)
         rows = QWidget()
         rl = QVBoxLayout(rows)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -1339,8 +1352,11 @@ class PartEditor(QObject):
             self.position()
 
     def panel_open(self) -> bool:
-        """The panel is up: editor mode, or a part shown read only."""
-        return self.active or self.viewing is not None
+        """The panel is up: editor mode, or a part or the air region shown
+        read only."""
+        region = getattr(self, "region", None)
+        return (self.active or self.viewing is not None
+                or (region is not None and region.selected))
 
     def toggle_panel(self) -> None:
         """Collapse or expand the panel (its handle, or Shift+B), while it
@@ -1364,6 +1380,9 @@ class PartEditor(QObject):
         # A part shown read only is carried into editor mode, selected; the
         # one part selected is carried out of it, shown read only.
         carry = self.viewing if on else (None if self.multi else self.selected)
+        # The air region selected goes across either way (its form in editor
+        # mode, its values read only out of it).
+        carry_region = self.region.selected
         self.viewing = None
         self.active = on
         self.viewer.set_editor_mode(on)
@@ -1388,7 +1407,6 @@ class PartEditor(QObject):
             self.contact_btn.setChecked(False)
             self.copper_btn.setChecked(False)
             self.select(None)
-            self.region.select(False)
             self.viewer.editor_snap_mm = None
         else:
             self.panel.clear()
@@ -1397,6 +1415,8 @@ class PartEditor(QObject):
                 self.select(carry)
         self._drag = None
         self._sync_snap()
+        if carry_region:
+            self.region.select(True)
         self.position()
         if not on and carry is not None and carry in self.win.view.part_bodies:
             self.win.show_part(carry, switch=False, frame=False, details=True)
@@ -1693,8 +1713,12 @@ class PartEditor(QObject):
                                         or designator not in w.view.part_bodies)):
             designator = None
         self.viewing = designator
+        region = getattr(self, "region", None)
+        if designator is not None and region is not None and region.selected:
+            region.select(False)                  # a part shown lets the region go
         if designator is None:
-            self.panel.hide_view()
+            if region is None or not region.selected:
+                self.panel.hide_view()
         else:
             data = self._part_data(designator)
             self.panel.show_view(designator, data[0] is not None,
@@ -1705,6 +1729,9 @@ class PartEditor(QObject):
         """Show the part shown read only again (its values, the units or
         the board changed); closed when the board no longer highlights it
         (another design loaded)."""
+        region = getattr(self, "region", None)
+        if region is not None and region.selected and not self.active:
+            region.refresh()
         if self.viewing is None:
             return
         self.view_part(self.viewing if self.win.view.highlight == self.viewing else None)
@@ -1759,9 +1786,11 @@ class PartEditor(QObject):
     def click(self, x: float, y: float) -> bool:
         """A click in editor mode: select the part under it (True: handled).
         Shift+click adds the part to the selection, Ctrl+click adds or takes
-        it away (FYPA's)."""
+        it away (FYPA's). Out of editor mode a wall of the air region still
+        selects it, its values shown read only (True); anything else is the
+        window's (False)."""
         if not self.active:
-            return False
+            return self.region.click(x, y)
         # A wall of the air region round the board selects the region.
         if self.region.click(x, y):
             return True

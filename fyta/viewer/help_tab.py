@@ -340,7 +340,10 @@ body height and standoff), with <b>*</b> in a field where they differ. <i>Apply 
 writes only the fields you edit to every selected part, so typing one power gives each of
 them that power; fields left on <b>*</b> are not touched.</li>
 <li><b>The air region</b> (the box of air round the board, see <i>Surroundings</i>): click
-one of its walls in the 2D view to select it (it turns yellow) and open its panel: its six
+one of its walls in the 2D view (or one of its edges in 3D) to select it (it turns yellow)
+and open its panel. Out of editor mode the panel shows its values read only, as a part's,
+with <i>Edit</i> (or <kbd>E</kbd>) into editor mode with it still selected. In editor mode
+the panel holds its form: its six
 <b>clearances</b> from the board (left and right from the board's lowest and highest x,
 front and back from its lowest and highest y, above from the top face, below from the bottom
 face), its <b>size</b> along x, y and z (typing a size keeps the two clearances on that axis
@@ -784,12 +787,14 @@ hardly circulates and the board runs warmer than computed. <b>Board standoff</b>
 gap between the board's bottom face and the wall it faces (the floor, for a board lying
 flat); it moves no temperature, but with it the Checklist judges each face's gap where the
 board really sits, not the best case.</p>
-<p><b>Which air model, at a glance</b>: the chip beside Run names the air model the next
-run uses, and a click on it (or Analysis &gt; Air) picks the other; <i>Air model
-settings…</i> opens this page. The results say which model made them: the RESULTS caption
+<p><b>Which air model, at a glance</b>: the icon beside Run shows the air model the next
+run uses: equal arrows rising off a board for the correlations, air curving over a part
+for solved air (its tooltip names it). A click on it (or Analysis &gt; Air) lists both by
+name, the current one marked, to pick the other; <i>Air model settings…</i> opens this
+page. The results say which model made them: the RESULTS caption
 over the tabs, Run's tooltip, the colour scale's title and the report's Conditions table.
 With a 3D model around the board a run uses the correlations even when solved air is set:
-the chip shows a warning mark, the Checklist says so, and the results read
+the icon carries a warning triangle, the Checklist says so, and the results read
 <i>Correlations</i>.</p>
 <p><b>Air model</b>: <i>Correlations (fast)</i> is everything above, textbook formulas for
 each face, part and heatsink, in seconds. <i>Solved air (CFD)</i> solves the air round the
@@ -806,7 +811,7 @@ its copper and vias: the air solve gives each node of the board's faces, each bo
 heatsink its convection and the temperature of the air beside it, the board model gives the
 surfaces' temperatures back, until they agree. Each node of the board's faces also radiates
 to what it sees through the grid (the parts beside it, the box's walls, the room through an
-open side). It uses every core of the processor, and an NVIDIA graphics card when there is one (FYTA installs the card's library itself the first time it starts on such a computer), and takes minutes, not seconds; the
+open side). It uses every core of the processor, and an NVIDIA graphics card when there is one (FYTA installs the card's library itself the first time it starts on such a computer; the progress line names the card, or the processor, and should the card fail partway the run carries on on the processor), and takes minutes, not seconds; the
 <i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of

@@ -1,11 +1,13 @@
 """Editor mode's air region (:mod:`fyta.cfd.region`): select it, drag its
 walls, type its clearances and size.
 
-* **Select**: in editor mode, click one of the region's walls in the plan
-  view. The editor panel shows the region's form: its six clearances from
-  the board, its size along x, y and z (typing a size keeps the two
-  clearances on that axis in their ratio), each face's condition, and the
-  snap step.
+* **Select**: click one of the region's walls in the plan view (in 3D, one
+  of its edges). In editor mode the editor panel shows the region's form:
+  its six clearances from the board, its size along x, y and z (typing a
+  size keeps the two clearances on that axis in their ratio), each face's
+  condition, and the snap step. Out of editor mode the same values show
+  read only, as a part's do, with an Edit button into editor mode; the
+  selection goes across either way.
 * **Drag a wall** (plan view): press on the left, right, front or back wall
   and drag. The wall lands on the snap grid (multiples of the step from the
   board's origin, the grid editor mode draws); hold Alt to drag freely. A
@@ -111,6 +113,24 @@ def dimension_text(region: AirRegion, env: Envelope, side: str) -> str:
     size = region.size(env)[axis]
     return (f"{CLEAR_NAMES[side]}: {du.fmt(region.clear(side), du.LENGTH)}\n"
             f"Region in {'xyz'[axis]}: {du.fmt(size, du.LENGTH)}")
+
+
+_VIEW_HINT = ("Read only. Edit (or E) opens editor mode with the air region selected, to "
+              "change it.")
+_VIEW_EDIT_TIP = "Editor mode (E) with the air region selected, to change it"
+
+
+def region_details(region: AirRegion, env: Envelope) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The region's values as the panel shows them read only: ``(heading,
+    [(label, value), ...])`` sections, the form's own."""
+    size = region.size(env)
+    return [
+        ("Clearance from the board",
+         [(SIDE_LABELS[s], du.fmt(region.clear(s), du.LENGTH_BIG)) for s in SIDES]),
+        ("Size", [(name, du.fmt(size[axis], du.LENGTH_BIG)) for name, axis in _AXES]),
+        ("Faces", [(SIDE_LABELS[s], FACE_LABELS.get(region.face(s), region.face(s)))
+                   for s in SIDES]),
+    ]
 
 
 class RegionForm(QWidget):
@@ -382,24 +402,62 @@ class RegionEditor(QObject):
     # --- selection ----------------------------------------------------------------
 
     def _show_form(self) -> None:
+        """The region in the editor panel: its form in editor mode, else its
+        values read only."""
         r, env = self.region(), self.env()
         if r is None or env is None:
             return
-        self.form.show_region(r, env, self.snap_on, self.snap_mm)
-        self.ed.panel.show_extra(self.form, "<b>Air Region</b>")
+        if self.ed.active:
+            self.form.show_region(r, env, self.snap_on, self.snap_mm)
+            self.ed.panel.show_extra(self.form, "<b>Air Region</b>")
+        else:
+            self.ed.panel.show_details("<b>Air Region</b>", _VIEW_HINT, "<b>Air region</b>",
+                                       region_details(r, env), _VIEW_EDIT_TIP)
+        self.ed.position()
 
     def select(self, on: bool) -> None:
         self.selected = bool(on)
         self.view.region_selected = self.selected
         if on:
+            if not self.ed.active:
+                # Out of editor mode the region takes the place of a part
+                # shown read only (and of its highlight).
+                w = self.win
+                self.ed.viewing = None
+                if self.view.highlight is not None:
+                    self.view.highlight = None
+                    w.select_in_part_list(None)
             self._show_form()
+        elif not self.ed.active:
+            self.ed.panel.hide_view()
+            self.ed.position()
         self.view.redraw()
 
+    def refresh(self) -> None:
+        """Out of editor mode: show the selected region's values again (the
+        units or the design changed); let it go once there is none."""
+        if not self.selected:
+            return
+        if self.view.air_region is None or self.region() is None:
+            self.select(False)
+        else:
+            self._show_form()
+
+    def hit_click(self, x: float, y: float) -> bool:
+        """Whether a click at (x, y) mm is on the region: one of its walls in
+        the plan view, one of its edges (by the cursor's pixel) in 3D."""
+        if self.view.air_region is None:
+            return False
+        if self.view.three_d:
+            px = self.view.viewer.last_hover_pixel()
+            return self.view.region_under_px(px[0], px[1])
+        return self.view.region_side_at(x, y) is not None
+
     def click(self, x: float, y: float) -> bool:
-        """A click in editor mode: on one of the region's walls selects it
-        (True); anywhere else lets it go (False: the part editor goes on)."""
-        side = self.view.region_side_at(x, y) if self.view.air_region is not None else None
-        if side is None:
+        """A click, in editor mode or out of it: on the region selects it
+        (True); anywhere else lets it go (False: the part editor, or the
+        window, goes on)."""
+        if not self.hit_click(x, y):
             if self.selected:
                 self.select(False)
             return False

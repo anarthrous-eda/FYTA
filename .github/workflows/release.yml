@@ -55,8 +55,9 @@ jobs:
 
       - name: Add build + spacemouse for packaging
         # Mirrors packaging/build_dist.bat: the `build` group pulls in
-        # PyInstaller, the spacemouse extra ships pynavlib in the bundle.
-        run: uv sync --group build --extra spacemouse
+        # PyInstaller, the spacemouse extra ships pynavlib in the bundle, the
+        # gpu extra CuPy (solved air on an NVIDIA card; no card needed to build).
+        run: uv sync --group build --extra spacemouse --extra gpu
 
       - name: Stamp version from tag
         # The built exe reports the release version instead of the source-tree

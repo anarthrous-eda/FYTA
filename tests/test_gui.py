@@ -1039,12 +1039,20 @@ def test_stackup_figures_and_cross_section_heights():
 def test_setup_change_marks_results_stale(window):
     w = window
     assert w.analysis is not None and not w._stale
+    before = w.conditions_tab.ambient.value()
     w.conditions_tab.ambient.setValue(40.0)
     assert w._stale
     assert w.project.thermal_settings["ambient_c"] == 40.0
     assert "out of date" in w.run_btn.toolTip()
     # Run is green again: a plain run and F5 are back.
     assert not w.run_btn.up_to_date and w.run_act.isEnabled()
+    # Set back as it was (the run's settings were sparse, the tab now
+    # writes them all): the results are the setup's again.
+    w.conditions_tab.ambient.setValue(before)
+    assert not w._stale and w.run_btn.up_to_date and "out of date" not in w.run_btn.toolTip()
+    assert w._tab_strip.group_caption("results")[0] == "RESULTS (CORRELATIONS)"
+    w.conditions_tab.ambient.setValue(40.0)     # the tests after this one run at 40 °C
+    assert w._stale
 
 
 def test_run_greys_while_up_to_date_and_ctrl_click_forces(window):
@@ -1071,10 +1079,15 @@ def test_run_greys_while_up_to_date_and_ctrl_click_forces(window):
     assert w.wait_solved(120000)
     assert w.analysis is not a and w.run_btn.up_to_date and not w.run_act.isEnabled()
     # A setup change turns it green: a plain click runs.
-    w._mark_stale()
+    ambient = w.conditions_tab.ambient.value()
+    w.conditions_tab.ambient.setValue(ambient + 1.0)
     assert not w.run_btn.up_to_date and w.run_act.isEnabled()
     QTest.mouseClick(w.run_btn, Qt.MouseButton.LeftButton)
     assert w._solve_thread is not None
+    assert w.wait_solved(120000) and w.run_btn.up_to_date
+    # The tests after this one run at the ambient before.
+    w.conditions_tab.ambient.setValue(ambient)
+    w.run()
     assert w.wait_solved(120000) and w.run_btn.up_to_date
 
 
@@ -1089,8 +1102,18 @@ def test_air_model_chip_menu_and_results_label(window):
         assert w.wait_solved(120000)
     combo = w.conditions_tab.air_model
     assert w.run_btn.parent() is w.air_chip.parent()
+    # The chip is its icon; its name is in the tooltip (and for a screen reader).
+    from PySide6.QtCore import Qt
+    assert w.air_chip.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+    assert not w.air_chip.icon().isNull()
     assert w.air_chip.isEnabled() and w.air_chip.text() == "Correlations"
+    assert w.air_chip.toolTip().startswith("Air model: Correlations")
+    corr_icon = w.air_chip.icon().cacheKey()
     assert w.air_model_acts["correlations"].isChecked()
+    # The menu's items carry the icons beside their names, the current one bold.
+    assert all(not a.icon().isNull() for a in w.air_model_acts.values())
+    assert w.air_model_acts["correlations"].font().bold()
+    assert not w.air_model_acts["solved"].font().bold()
     assert w._tab_strip.group_caption("results")[0] == "RESULTS (CORRELATIONS)"
     assert "Correlations: solved in" in w.run_btn.toolTip()
     assert w.scale.bar._label.endswith("(correlations)")
@@ -1099,7 +1122,17 @@ def test_air_model_chip_menu_and_results_label(window):
         assert combo.currentData() == "solved"
         assert w.project.thermal_settings["air_model"] == "solved"
         assert w.air_chip.text() == "Solved air (CFD)" and not w.air_chip.overridden
+        assert w.air_chip.toolTip().startswith("Air model: Solved air (CFD)")
+        assert w.air_chip.icon().cacheKey() != corr_icon
         assert w.air_model_acts["solved"].isChecked()
+        assert w.air_model_acts["solved"].font().bold()
+        # A 3D model that will take over: a warning on the icon, and why.
+        solved_icon = w.air_chip.icon().cacheKey()
+        w.air_chip.set_model("solved", True)
+        assert w.air_chip.icon().cacheKey() != solved_icon
+        assert "3D model" in w.air_chip.toolTip()
+        w._refresh_air_chip()
+        assert not w.air_chip.overridden
         # The results on screen are still the correlations', out of date.
         assert w._stale
         assert w._tab_strip.group_caption("results")[0] == \
@@ -1108,6 +1141,10 @@ def test_air_model_chip_menu_and_results_label(window):
         combo.setCurrentIndex(combo.findData("correlations"))
         assert w.air_chip.text() == "Correlations"
         assert w.air_model_acts["correlations"].isChecked()
+        # Back on the air model they were solved with: up to date again.
+        assert not w._stale and w.run_btn.up_to_date and not w.run_act.isEnabled()
+        assert w._tab_strip.group_caption("results")[0] == "RESULTS (CORRELATIONS)"
+        assert "Correlations: solved in" in w.run_btn.toolTip()
     finally:
         w.set_air_model("correlations")
     w.air_settings_act.trigger()

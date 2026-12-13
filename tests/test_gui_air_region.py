@@ -187,6 +187,78 @@ def test_select_and_drag_a_wall_with_snapping(window):
         ed.set_active(False)
 
 
+def test_selected_out_of_editor_mode_read_only(window):
+    """Out of editor mode a click on a wall selects the region as one on a
+    part does: yellow, its values read only in the panel (no form), carried
+    into editor mode by Edit and back out again; a part clicked, a click
+    off it or Escape lets it go."""
+    from fyta import display_units as du
+    from fyta.viewer.region_editor import region_details
+    w = window
+    ed = w.editor
+    assert not ed.active
+    env = ed.region.env()
+    r0 = ed.region.region()
+    lo, hi = w.view.air_region
+    ymid = 0.5 * (lo[1] + hi[1])
+    w._on_board_click(hi[0], ymid)
+    try:
+        assert ed.region.selected and w.view.region_selected
+        assert ed.panel_open() and ed.panel.view_host.isVisibleTo(ed.panel)
+        assert not ed.region.form.isVisibleTo(ed.panel)
+        shown = {lab: v for _h, rows in region_details(r0, env) for lab, v in rows}
+        assert ed.panel.v_values == shown
+        assert du.fmt(r0.size(env)[0], du.LENGTH_BIG) in ed.panel.v_values.values()
+        # Nothing to drag or type out of editor mode: the region is unchanged.
+        assert ed.region.region() == r0
+        # Edit: editor mode with the region still selected, its form up.
+        ed.panel.edit_btn.click()
+        assert ed.active and ed.region.selected
+        assert ed.region.form.isVisibleTo(ed.panel)
+        # Back out: still selected, read only again.
+        ed.set_active(False)
+        assert not ed.active and ed.region.selected
+        assert ed.panel.view_host.isVisibleTo(ed.panel)
+        # Escape lets it go and closes the panel.
+        w._on_escape()
+        assert not ed.region.selected and not w.view.region_selected
+        assert not ed.panel_open()
+        # A click on a part after it: the part's details take the panel.
+        w._on_board_click(lo[0], ymid)
+        assert ed.region.selected
+        des = next(iter(w.view.part_bodies))
+        w.show_part(des, switch=False, frame=False)
+        assert not ed.region.selected and ed.viewing == des
+        # A click off everything lets both go.
+        w._on_board_click(lo[0] - 1000.0, lo[1] - 1000.0)
+        assert not ed.region.selected and ed.viewing is None and not ed.panel_open()
+    finally:
+        ed.set_active(False)
+        ed.region.select(False)
+        w.show_part(None)
+
+
+def test_3d_click_on_an_edge_selects_it(window):
+    from fyta.viewer import air_region_view as arv
+    w = window
+    ed = w.editor
+    w.view.three_d = True
+    w.view.redraw()
+    try:
+        segs = arv.box_edges(*w.view.region_drawn())
+        v = w.view.viewer
+        px, py = v.world_to_screen(*(0.5 * (segs[0] + segs[1])))
+        assert w.view.region_under_px(px, py)
+        v.set_last_hover_pixel(px, py)
+        assert ed.click(0.0, 0.0) and ed.region.selected
+        v.set_last_hover_pixel(-5000.0, -5000.0)
+        assert not ed.click(0.0, 0.0) and not ed.region.selected
+    finally:
+        ed.region.select(False)
+        w.view.three_d = False
+        w.view.redraw()
+
+
 def test_form_size_and_clearance_edits(window):
     w = window
     ed = w.editor

@@ -76,7 +76,9 @@ the final code).
 3. **Editor mode** (E): click a wall of the air region (2D) to select it;
    its panel has the six clearances, X/Y/Z size, each face (wall, open, air
    in) and the snap step. Drag walls in 2D (snap to the grid; Alt drags
-   freely), or a face's square handle in 3D.
+   freely), or a face's square handle in 3D. Out of editor mode a click on
+   a wall (or a 3D edge) still selects it, its values shown read only with
+   an Edit button; the selection carries into and out of editor mode.
 4. **Board view**: with solved air, the Air temperature and Convection
    coefficient modes show the air beside each node and the coefficient to
    the room's air; a generated or STEP heatsink is coloured by its own

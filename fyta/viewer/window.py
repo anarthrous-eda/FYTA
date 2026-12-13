@@ -270,6 +270,9 @@ class _SolveWorker(QObject):
         #: The project file version the run is saved for (solve_cache.cache_path).
         self.version = version
         self.cancel = False
+        #: The setup this run solves (solve_cache.setup_key), None when it
+        #: couldn't be keyed: the window compares later setups against it.
+        self.setup: str | None = None
 
     def run(self) -> None:
         try:
@@ -277,6 +280,10 @@ class _SolveWorker(QObject):
         except Exception as e:  # noqa: BLE001 - the solve goes on, unsaved
             log.warning("Couldn't key the solve's setup (%s); it won't be saved.", e)
             setup = None
+        try:
+            self.setup = solve_cache.setup_key(self.board, self.project, normalise=True)
+        except Exception:  # noqa: BLE001 - out of date at the next change
+            self.setup = None
         try:
             a = an.run_analysis(self.board, self.shapes, self.project,
                                 progress=self.stage_changed.emit,
@@ -359,6 +366,11 @@ class FytaWindow(TitledWindow):
         self._solve_thread: QThread | None = None
         self._solver: _SolveWorker | None = None
         self._stale = False
+        #: The setup the results shown were solved for (solve_cache.setup_key)
+        #: and what Run said of them: a setup changed back to it makes them
+        #: up to date again. None when unknown (always out of date once changed).
+        self._results_setup: str | None = None
+        self._results_note = ""
         self.last_report: Path | None = None
         #: Every file the last report wrote (Save Package offers them).
         self.last_report_files: list[Path] = []
@@ -794,7 +806,7 @@ class FytaWindow(TitledWindow):
         self.air_chip.setFixedHeight(self.run_btn.sizeHint().height())
         #: The inks the menus' air model icons were last drawn in (a theme
         #: switch draws them again).
-        self._air_icon_ink: tuple[int, int] | None = None
+        self._air_icon_ink: tuple[int, ...] | None = None
         self._run_corner = QWidget()
         corner_lay = QHBoxLayout(self._run_corner)
         corner_lay.setContentsMargins(0, 0, 0, 0)
@@ -1606,8 +1618,9 @@ class FytaWindow(TitledWindow):
         self.scenarios_tab.units_changed()
         if self.analysis is not None:
             self.temps_tab.show_analysis(self.analysis)
+            self._results_note = self._run_summary(self.analysis)   # in the new units
             if not self._stale:
-                self._refresh_run_button(self._run_summary(self.analysis))
+                self._refresh_run_button(self._results_note)
         self._fill_part_list()
         if getattr(self, "editor", None) is not None:
             self.editor.units_changed()
@@ -1758,10 +1771,22 @@ class FytaWindow(TitledWindow):
             strip.set_tab_state(self._tab_temps, "")
 
     def _mark_stale(self) -> None:
+        """After a setup change: the results are out of date, unless the
+        setup is back to the one they were solved for (an air model chosen
+        and then chosen back, say), when they are up to date again."""
         self.scenarios_tab.clear_results()
         if self.analysis is not None:
-            self._stale = True
-            self._refresh_run_button("The setup changed: the results are out of date.")
+            same = False
+            if self._results_setup is not None:
+                try:
+                    same = (solve_cache.setup_key(self.board, self.project, normalise=True)
+                            == self._results_setup)
+                except Exception as e:  # noqa: BLE001 - out of date, to be safe
+                    log.warning("Couldn't compare the setup with the run's (%s).", e)
+            self._stale = not same
+            self._refresh_run_button(
+                self._results_note if same
+                else "The setup changed: the results are out of date.")
         else:
             self._refresh_air_chip()        # a 3D model switched on or off
         self._refresh_tab_strip_state()
@@ -2011,6 +2036,7 @@ class FytaWindow(TitledWindow):
         self._set_change_mode_offered(False)
         self._set_modes_available(False)
         self._stale = False
+        self._results_setup = None
         self._refresh_title()
         self.reload_act.setEnabled(True)
         is_sandbox = board.kind == "sandbox"
@@ -2679,18 +2705,21 @@ class FytaWindow(TitledWindow):
         self.air_chip.set_model(model, overridden)
         self.air_chip.setEnabled(loaded and idle)
         # The menus' items carry the same icons, in the menu's own ink.
-        from PySide6.QtGui import QPalette
-
-        from fyta.viewer.air_model_chip import air_model_icon
-        pal = self.air_chip.menu().palette()
-        ink = pal.color(QPalette.ColorRole.Text)
-        lit = pal.color(QPalette.ColorRole.HighlightedText)
+        # The current choice sits on an accent tile, its name in bold.
+        from fyta.viewer.air_model_chip import air_model_icon, menu_icon_colours
+        cols = menu_icon_colours(self.air_chip.menu())
+        inks = (cols["ink"].rgba(), cols["selected"].rgba(),
+                *(c.rgba() for c in cols["checked"]))
         for key, act in self.air_model_acts.items():
-            if self._air_icon_ink != (ink.rgba(), lit.rgba()):
-                act.setIcon(air_model_icon(key, ink, selected=lit))
+            if self._air_icon_ink != inks:
+                act.setIcon(air_model_icon(key, cols["ink"], selected=cols["selected"],
+                                           checked=cols["checked"]))
             act.setChecked(key == model)
+            font = act.font()
+            font.setBold(key == model)
+            act.setFont(font)
             act.setEnabled(loaded and idle)
-        self._air_icon_ink = (ink.rgba(), lit.rgba())
+        self._air_icon_ink = inks
         self.air_settings_act.setEnabled(loaded)
 
     def set_air_model(self, model: str) -> None:
@@ -2866,7 +2895,8 @@ class FytaWindow(TitledWindow):
 
     def _on_solved(self, a: an.Analysis) -> None:
         self._close_solve_dialog()
-        self._show_analysis(a, self._run_summary(a))
+        self._show_analysis(a, self._run_summary(a),
+                            setup=getattr(self._solver, "setup", None))
         if not a.result.converged:
             self.notify("The convection / radiation iteration did not converge: the results "
                         "are approximate (see Messages).", 15000)
@@ -2884,7 +2914,16 @@ class FytaWindow(TitledWindow):
             log.warning("Couldn't compare the saved solve's setup (%s).", e)
             same_setup = False
         changed = restored.changed_files()
-        self._show_analysis(a, f"Restored the run of {when}. {self._run_summary(a)}")
+        # The setup to compare later changes with: today's when it is the
+        # run's; none when it isn't, or a STEP model changed since.
+        current = None
+        if same_setup and not changed:
+            try:
+                current = solve_cache.setup_key(self.board, self.project, normalise=True)
+            except Exception:  # noqa: BLE001 - out of date at the next change
+                pass
+        self._show_analysis(a, f"Restored the run of {when}. {self._run_summary(a)}",
+                            setup=current)
         if same_setup and not changed:
             log.info("Showing the saved solve of %s: nothing has changed since.", when)
             self.statusBar().showMessage(
@@ -2900,11 +2939,14 @@ class FytaWindow(TitledWindow):
         self.statusBar().showMessage(
             f"Showing the last run ({when}), out of date: {why} since. Run again.", 12000)
 
-    def _show_analysis(self, a: an.Analysis, note: str) -> None:
+    def _show_analysis(self, a: an.Analysis, note: str, setup: str | None = None) -> None:
         """Put the design's results *a* on screen, up to date; *note* is
-        what the Run button says about them."""
+        what the Run button says about them, *setup* the setup they were
+        solved for (solve_cache.setup_key)."""
         self.analysis = a
         self._stale = False
+        self._results_setup = setup
+        self._results_note = note
         self._refresh_run_button(note)
         self._shown = None
         self._refresh_sources()
@@ -3128,7 +3170,9 @@ class FytaWindow(TitledWindow):
         the panel, once up, follows the highlight, and closes with it."""
         self.view.highlight = designator
         ed = getattr(self, "editor", None)
-        if ed is not None and not ed.active and (details or ed.viewing is not None):
+        if ed is not None and not ed.active and (details or ed.viewing is not None
+                                                 or (designator is not None
+                                                     and ed.region.selected)):
             ed.view_part(designator)
         body = self.view.part_bodies.get(designator) if designator else None
         if body is not None:
@@ -3525,9 +3569,14 @@ class FytaWindow(TitledWindow):
             ed.contact_btn.setChecked(False)
             self.editor.select(None)
             return
+        if ed.region.selected:
+            ed.region.select(False)
+            return
         self.show_part(None)
 
     def _on_board_click(self, x: float, y: float) -> None:
+        # Editor mode's click, or out of it the air region's (selected, its
+        # values read only).
         if self.editor.click(x, y):
             return
         # A part clicked is highlighted where it is (no zoom) and its values

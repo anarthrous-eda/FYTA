@@ -92,13 +92,28 @@ def design_key(board) -> dict | None:
             "code": code_key()}
 
 
-def setup_key(board, project) -> str:
+def _settings_as_solved(ts: dict) -> dict:
+    """*ts* as the solve reads it: every setting, a missing one at its
+    default (so a sparse dict and the Conditions tab's full one of the same
+    values agree), and any key ThermalSettings doesn't know kept as it is."""
+    from fyta.settings import ThermalSettings
+    known = ThermalSettings.from_dict(ts).to_dict()
+    return {**{k: v for k, v in ts.items() if k not in known}, **known}
+
+
+def setup_key(board, project, normalise: bool = False) -> str:
     """What the solve takes from the setup: the ``.fyta``'s solve inputs and
-    the parts as resolved from the design (powers from its parameters too)."""
+    the parts as resolved from the design (powers from its parameters too).
+    *normalise*: the thermal settings as the solve reads them
+    (:func:`_settings_as_solved`), for the window to tell a setup changed
+    back from one changed; the saved solves keep the plain key."""
     from fyta.parts import resolve_parts
     doc = {}
     if project is not None:
-        doc = {"thermal_settings": project.thermal_settings, "parts": project.parts,
+        ts = project.thermal_settings
+        if normalise:
+            ts = _settings_as_solved(ts or {})
+        doc = {"thermal_settings": ts, "parts": project.parts,
                "stackup_overrides": project.stackup_overrides,
                "ply_materials": project.ply_materials,
                "placed_parts": project.placed_parts}
