@@ -114,6 +114,22 @@ def test_the_full_card_iteration_is_the_processors():
 
 
 @needs_gpu
+@pytest.mark.parametrize("cap", [True, False])
+def test_lvel_on_the_card_is_the_processors(cap):
+    """LVEL, capped and bare: the card works out the eddy viscosity with the
+    processor's code, so the fields and the viscosity match to round-off."""
+    from fyta.cfd import turbulence as turb
+    opts = turb.Lvel() if cap else turb.UNCAPPED
+    cpu = fv3d.solve(_channel_case(), max_iter=40, tol=1e-12, turbulence="lvel", lvel=opts)
+    card = fv3d.solve(_channel_case(), max_iter=40, tol=1e-12, turbulence="lvel", lvel=opts,
+                      device="gpu")
+    assert card.mu_t is not None and cpu.mu_t is not None
+    assert card.mu_t.max() > 0
+    for a, b in ((card.u, cpu.u), (card.T, cpu.T), (card.mu_t, cpu.mu_t)):
+        assert np.abs(a - b).max() <= 1e-6 * max(np.abs(b).max(), 1.0)
+
+
+@needs_gpu
 def test_nested_sides_on_the_card_are_the_processors():
     """A fine grid nested in a coarse one, its sides given by the coarse
     answer: the card's kernels take them as the processor's do."""

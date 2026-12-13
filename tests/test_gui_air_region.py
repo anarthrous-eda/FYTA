@@ -213,3 +213,58 @@ def test_reset_forgets_the_region(window):
     w = window
     w.editor.region.reset()
     assert _settings(w).air_region == {}
+
+
+def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
+    """Surroundings: Air velocity draws arrows over any colour mode after a
+    run with solved air (here a stand-in air moving along x, faster higher
+    up), the Air speed scale shows with them; the plane is kept with the
+    project."""
+    from types import SimpleNamespace
+
+    from fyta.viewer.surroundings_panel import AIR_VELOCITY
+    w = window
+
+    def velocity_at(pts):
+        v = np.zeros((len(pts), 3))
+        v[:, 0] = 0.1 + 0.01 * np.maximum(pts[:, 2], 0.0)
+        return v
+
+    sp = w.surroundings_panel
+    assert w.view.air_arrows()[0].shape == (0, 3)      # before a run: none
+    fake = SimpleNamespace(air=SimpleNamespace(velocity_at=velocity_at))
+    monkeypatch.setattr(w.view, "analysis", fake)
+    sp.st[AIR_VELOCITY]["shown"] = True
+    # (the styles set directly: a whole redraw needs a real run's model)
+    w.view.surround_styles = sp.styles()
+    segs, col, fastest = w.view.air_arrows()
+    assert len(segs) and len(segs) % 6 == 0 and col.shape == segs.shape
+    assert fastest == pytest.approx(0.1 + 0.01 * 5.0)  # the level plane at 5 mm
+    assert np.all(segs[:, 2] == 0.0)                    # flat in the plan view
+    w.view.three_d = True
+    try:
+        sp.st[AIR_VELOCITY]["plane"] = "along_x"
+        w.view.surround_styles = sp.styles()
+        segs3, _c, fastest3 = w.view.air_arrows()
+        assert np.ptp(segs3[:, 2]) > 0 and fastest3 > fastest   # upright: up to the top
+        w.view.push_air_arrows()
+        assert w.view.speeds_shown == (pytest.approx(fastest3), True)
+        assert w.speed_scale.isVisibleTo(w) or not w.isVisible()
+        hi = w.speed_scale.selectedRange()[1]
+        assert hi == pytest.approx(fastest3, rel=1e-6)
+        # narrowing the scale shortens the arrows
+        w._on_speed_range(0.0, 10.0 * fastest3)
+        short = w.view.air_arrows()[0]
+        assert np.linalg.norm(short[1] - short[0]) < np.linalg.norm(segs3[1] - segs3[0])
+    finally:
+        monkeypatch.undo()
+        w.view.three_d = False
+        sp.st[AIR_VELOCITY]["shown"] = False
+        sp.changed.emit()
+    w.view.push_air_arrows()
+    assert w.view.speeds_shown[1] is False
+    state = sp.state()
+    assert state[AIR_VELOCITY]["plane"] == "along_x"
+    sp.set_state({AIR_VELOCITY: {"plane": "nonsense", "offset_mm": 12.0}})
+    assert sp.st[AIR_VELOCITY]["plane"] == "along_x" and sp.st[AIR_VELOCITY]["offset_mm"] == 12.0
+    sp.reset_state()

@@ -44,6 +44,27 @@ def test_wall_distance_between_two_plates():
     assert L[5, 0, :] == pytest.approx(exact, rel=0.03, abs=2e-5)
 
 
+def test_the_cap_holds_away_from_the_walls_only():
+    """Dhinsa's AUTO_CAP between two plates: the viscosity is held to
+    0.01 rho (max L / 3) V in the core, and the law of the wall is kept
+    within an eighth of the half gap of each plate."""
+    cs, res = _channel(3.0, 40, 40, turbulence="lvel")
+    L, D = turb.wall_scales(cs)
+    bare = turb.eddy_viscosity(cs, L, res.u, res.v, res.w)
+    capped = turb.eddy_viscosity(cs, L, res.u, res.v, res.w, D=D)
+    vol = turb.cell_volumes(cs)
+    speed = turb.cell_speed(res.u, res.v, res.w)
+    cap = turb.cap_value(cs.fluid, L, cs.solid, vol, speed, turb.Lvel())
+    assert cap == pytest.approx(0.01 * cs.fluid.rho * L.max() / 3
+                                * float((vol * speed).sum() / vol.sum()))
+    far = L > 0.125 * D
+    assert capped[far].max() <= cap * (1 + 1e-12)
+    assert bare[far].max() > 2 * cap                  # the core is capped
+    assert np.array_equal(capped[~far], bare[~far])   # the wall layers not
+    # the plates' half gap is D (5 mm), to the grid
+    assert D[5, 0, 20] == pytest.approx(0.005, rel=0.02)
+
+
 def test_laminar_channel_reaches_its_developed_nusselt_number():
     """Air between two plates at a fixed temperature: far downstream Nu on
     the hydraulic diameter is 7.541 (Incropera, Table 8.4 for parallel

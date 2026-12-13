@@ -411,6 +411,9 @@ class BoardView(QWidget):
     #: The shown barrels changed (a design opened, a run, a scenario shown):
     #: the Board Features panel's via rows follow (:meth:`barrel_counts`).
     barrelsChanged = Signal()
+    #: The air velocity arrows' speeds (m/s): ``(fastest, shown)``; shown
+    #: False when no arrows are drawn (the Air speed scale hides).
+    speedsChanged = Signal(float, bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -576,6 +579,11 @@ class BoardView(QWidget):
         self.gravity_dir: tuple[float, float, float] = (0.0, 0.0, -1.0)
         from fyta.viewer.surroundings_panel import default_styles as _surround_defaults
         self.surround_styles = _surround_defaults()
+        #: The Air speed scale's window (m/s) and colour map; None: 0 to the
+        #: fastest arrow.
+        self.speed_levels: tuple[float, float] | None = None
+        self.speed_cmap = "viridis"
+        self._speeds_shown: tuple[float, bool] = (0.0, False)
         self.region_selected = False
         self.region_active_side: str | None = None
         #: Shift measure: the board point (mm) Shift was pressed over, while
@@ -1318,6 +1326,7 @@ class BoardView(QWidget):
     def redraw(self, fit: bool = False) -> None:
         try:
             self._redraw(fit)
+            self.push_air_arrows()
         finally:
             self.redrawn.emit()
 
@@ -1800,6 +1809,84 @@ class BoardView(QWidget):
         col = lut[np.round(f * 255).astype(int)].copy()
         col[:, 3] = st.alpha
         return [pos.astype(np.float32)], [col.astype(np.float32)]
+
+    def air_arrows(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """``(GL_LINES vertices (6k, 3), RGB per vertex, fastest m/s)``:
+        after a run with solved air, the Surroundings panel's velocity
+        arrows on its plane, as drawn (3D: z on the pulled-apart stack; the
+        plan view: the level plane, flat, each arrow the air's in-plane
+        part). Each arrow's length and colour is its speed on the Air speed
+        scale; none where the air is still (under 2 % of that scale)."""
+        from fyta.viewer import air_region_view as arv
+        none = (np.zeros((0, 3)), np.zeros((0, 3)), 0.0)
+        st = self.surround_styles.get("air_velocity")
+        air = getattr(self.analysis, "air", None)
+        if (st is None or not st.shown or air is None or self.air_region is None
+                or self.board is None or self.relief_active()
+                or not hasattr(air, "velocity_at")):
+            return none
+        plane = st.plane if self.three_d else "level"
+        if plane not in arv.ARROW_PLANES:
+            plane = "level"
+        t = float(self.board.stackup.total_thickness_mm)
+        lo, hi = self.air_region
+        if plane == "level":
+            at = st.height_mm if st.height_mm >= 0 else -t + st.height_mm
+        else:
+            ax = arv.ARROW_PLANES[plane]
+            b = self.outline.bounds if self.outline is not None else (lo[0], lo[1], hi[0],
+                                                                      hi[1])
+            mid = 0.5 * (b[ax] + b[ax + 2])
+            at = mid + st.offset_mm
+        pts, step = arv.plane_points(lo, hi, plane, float(at))
+        if not len(pts):
+            return none
+        vel = air.velocity_at(pts)
+        if not self.three_d:
+            vel[:, 2] = 0.0
+        speed = np.linalg.norm(vel, axis=1)
+        ok = np.isfinite(speed)
+        if not ok.any():
+            return none
+        fastest = float(speed[ok].max())
+        s_lo, s_hi = self.speed_levels if self.speed_levels is not None else (0.0, fastest)
+        if s_hi <= s_lo:
+            s_hi = s_lo + 1e-9
+        f = np.clip((speed - s_lo) / (s_hi - s_lo), 0.0, 1.0)
+        keep = ok & (f > 0.02)
+        if not keep.any():
+            return np.zeros((0, 3)), np.zeros((0, 3)), fastest
+        drawn = pts[keep].copy()
+        if self.three_d:
+            drawn[:, 2] = self._model_z(drawn[:, 2], self._z_spacing())
+        else:
+            drawn[:, 2] = 0.0
+        normal = np.zeros(3)
+        normal[arv.ARROW_PLANES[plane]] = 1.0
+        segs = arv.arrow_segments(drawn, vel[keep], 0.95 * step * f[keep], normal)
+        lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
+        col = np.repeat(lut[np.round(f[keep] * 255).astype(int)], 6, axis=0)
+        return segs, col, fastest
+
+    @property
+    def speeds_shown(self) -> tuple[float, bool]:
+        """The arrows' fastest speed (m/s) and whether they are drawn, as
+        :attr:`speedsChanged` last said."""
+        return self._speeds_shown
+
+    def push_air_arrows(self) -> None:
+        """Draw :meth:`air_arrows` (or clear them) and tell the Air speed
+        scale (:attr:`speedsChanged`) when what it shows changes."""
+        segs, col, fastest = self.air_arrows()
+        if len(segs):
+            self.viewer.set_arrows(segs.astype(np.float32), colors=col)
+        else:
+            self.viewer.clear_arrows()
+        st = self.surround_styles.get("air_velocity")
+        shown = (fastest, bool(st is not None and st.shown and fastest > 0))
+        if shown != self._speeds_shown:
+            self._speeds_shown = shown
+            self.speedsChanged.emit(*shown)
 
     def region_side_at(self, x: float, y: float) -> str | None:
         """Editor mode, plan view: the region's wall under (x, y) mm (within

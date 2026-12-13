@@ -675,6 +675,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
           u_ref: float | None = None, dt_ref: float | None = None,
           init: Result3D | None = None, inner_rtol: float = 0.4, p_rtol: float = 0.1,
           turbulence: str = "laminar", precision: str = "double", device: str = "cpu",
+          lvel=None,
           on_iter: Callable[[int, float, float, float], None] | None = None,
           should_stop: Callable[[], bool] | None = None) -> Result3D:
     """Iterate SIMPLEC to a steady state (as :func:`fyta.cfd.fv2d.solve`):
@@ -685,49 +686,34 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     momentum and energy solves go (a share of their starting residual);
     *p_rtol*: the pressure correction's, tighter, as a loose one lets mass
     errors grow where air can leave through an opening. *turbulence*:
-    "laminar" or "lvel" (:mod:`fyta.cfd.turbulence`). *precision*: "double",
+    "laminar" or "lvel" (:mod:`fyta.cfd.turbulence`), with *lvel* its settings
+    (a :class:`fyta.cfd.turbulence.Lvel`; None: the default, capped). *precision*: "double",
     or "single" for the equations' matrices and their solves (the fields
     stay double): half the memory each solve streams through. *device*:
-    "cpu", or "gpu" for the linear solves on an NVIDIA card
-    (:mod:`fyta.cfd.gpu`; the processor when there is none)."""
+    "cpu", or "gpu" for every iteration on an NVIDIA card
+    (:mod:`fyta.cfd.gpu_fv3d`; the processor when there is none)."""
     t0 = time.perf_counter()
     cs, fl = case, case.fluid
     nx, ny, nz = cs.shape
     mt = np.float32 if precision == "single" else np.float64
-    on_gpu = False
     if device == "gpu":
         from fyta.cfd import gpu as _gpu
-        on_gpu = _gpu.available()
-        if on_gpu and turbulence == "laminar":
-            # every iteration on the card (fyta.cfd.gpu_fv3d); with LVEL,
-            # whose wall functions run here, only the linear solves go there
+        if _gpu.available():
+            # every iteration on the card (fyta.cfd.gpu_fv3d)
             from fyta.cfd import gpu_fv3d
             return gpu_fv3d.solve(case, max_iter=max_iter, tol=tol, alpha_u=alpha_u,
                                   alpha_p=alpha_p, alpha_t=alpha_t, blend=blend, u_ref=u_ref,
                                   dt_ref=dt_ref, init=init, inner_rtol=inner_rtol,
                                   p_rtol=p_rtol, precision=precision, on_iter=on_iter,
-                                  should_stop=should_stop)
+                                  should_stop=should_stop, turbulence=turbulence, lvel=lvel)
 
     def solve_asym(A, b, x, mg_too: bool, maxiter: int):
         # BiCGStab, Jacobi (momentum) or multigrid (energy) preconditioned
-        if on_gpu:
-            Ad = _gpu.to_device(A)
-            xd = _gpu.to_device(x)
-            _gpu.bicgstab(Ad, _gpu.to_device(b), xd,
-                          _gpu.GpuMultigrid.build(Ad) if mg_too else None,
-                          rtol=inner_rtol, maxiter=maxiter)
-            return _gpu.to_host(xd)
         ls.bicgstab(A, b, x, ls.Multigrid.build(A) if mg_too else None, rtol=inner_rtol,
                     maxiter=maxiter)
         return x
 
     def solve_sym(A, b, x):
-        if on_gpu:
-            Ad = _gpu.to_device(A)
-            xd = _gpu.to_device(x)
-            _gpu.pcg(Ad, _gpu.to_device(b), xd, _gpu.GpuMultigrid.build(Ad), rtol=p_rtol,
-                     maxiter=100)
-            return _gpu.to_host(xd)
         ls.pcg(A, b, x, ls.Multigrid.build(A), rtol=p_rtol, maxiter=100)
         return x
     solid = np.ascontiguousarray(cs.solid)
@@ -783,14 +769,16 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
 
     # Turbulence: the eddy viscosity in the momentum equations and its heat
     # diffusion in the energy equation, refreshed every other iteration.
-    lvel = turbulence == "lvel"
+    opts = None
+    use_lvel = turbulence == "lvel"
     mut = None
     mue = np.full(cs.shape, fl.mu)
     keff = cs.k
-    wall_l = None
-    if lvel:
+    wall_l = wall_d = None
+    if use_lvel:
         from fyta.cfd import turbulence as turb
-        wall_l = turb.wall_distance(cs)
+        opts = lvel if lvel is not None else turb.Lvel()
+        wall_l, wall_d = turb.wall_scales(cs)
         mut = init.mu_t.copy() if init is not None and init.mu_t is not None \
             else np.zeros(cs.shape)
     history: list[tuple[float, float, float]] = []
@@ -808,11 +796,13 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     it = 0
     for it in range(1, max_iter + 1):
         clock[0] = time.perf_counter()
-        if lvel and wall_l is not None and mut is not None and (it == 1 or it % 2 == 0):
-            new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2])
+        if opts is not None and wall_l is not None and mut is not None and \
+                (it == 1 or it % 2 == 0):
+            new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2], D=wall_d,
+                                          opts=opts)
             mut = mut + 0.5 * (new_mut - mut)
             mue = fl.mu + mut
-            keff = np.where(cs.solid, cs.k, cs.k + fl.cp * mut / turb.PR_T)
+            keff = np.where(cs.solid, cs.k, cs.k + fl.cp * mut / opts.pr_t)
         ds = []
         dvel = 0.0
         new_vel = []
@@ -887,4 +877,4 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             break
     return Result3D(case, vel[0], vel[1], vel[2], p, T, it, converged,
                     time.perf_counter() - t0, history, stage, mut,
-                    keff if lvel else None)
+                    keff if use_lvel else None)

@@ -133,8 +133,15 @@ as its twelve edges and, when its row is solid, faint faces. <i>Gravity</i> is a
 beside it pointing down: in 3D always, in 2D only for a vertical board (a flat board's down
 points into the screen). <i>Air slice</i>, after a run with solved air (Conditions: Air
 model), shows in 3D the air's temperature on a level plane at the height you type over the
-board's top face (negative: under the bottom face), on the board's colour scale. Each row has
-an eye, a colour, transparency, and (the region) wire or solid. Edit the region in editor
+board's top face (negative: under the bottom face), on the board's colour scale. <i>Air
+velocity</i>, after a run with solved air, draws arrows on a plane through the region over
+whatever the board view shows: each points the way the air moves there, and its length and
+colour give its speed on the <i>Air speed</i> scale, which shows with them under the colour
+scale (drag its ends to narrow it: slower air then shows longer arrows; still air has none).
+Pick the plane beside it: <i>Level</i> at the height you type over the top face (the plan view
+shows this one, each arrow the air's level part), or <i>Upright, along x</i> or <i>along y</i>
+at an offset from the board's middle (3D). Each row has an eye, a colour, transparency, and
+(the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>
 <tr><th>Mode</th><th>Meaning</th></tr>
@@ -711,7 +718,10 @@ board really sits, not the best case.</p>
 <p><b>Air model</b>: <i>Correlations (fast)</i> is everything above, textbook formulas for
 each face, part and heatsink, in seconds. <i>Solved air (CFD)</i> solves the air round the
 board instead, on a 3D grid over the air region (Surroundings, and editor mode to size it):
-the air's flow and temperature, laminar or with LVEL turbulence, round the board, the
+the air's flow and temperature, laminar or with LVEL turbulence (laminar for air over the
+board and its parts, within 4 % on a measured heated cube; LVEL, capped as the electronics
+tools cap it, for long ducts and channels, where it reads about 16 % high, while over parts
+it reads about 25 % high), round the board, the
 parts' bodies and the heatsinks' fins. A generated or STEP heatsink becomes conducting
 cells of the grid, joined to its part through the interface, so it has its own temperature
 everywhere (hottest in the base over the part, coolest at the fin tips; its 3D colouring

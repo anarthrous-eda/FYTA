@@ -14,9 +14,11 @@ whole cube's heat transfer coefficient came out:
 * **LVEL turbulence: 21 - 29 % high** at every Reynolds number. The top face
   is the worst at +62 - 83 %; a finer grid changes that by only 4 points.
 
-So the default holds up on a forced, separated flow round a component, and
-LVEL should not be relied on until its viscosity is limited (decision 2 of
-the solved-air report).
+So the default holds up on a forced, separated flow round a component.
+*Later the same day:* LVEL now carries the electronics tools' published
+cap, which brings a turbulent channel from +55 % to +16 %, but no setting
+of the cap moves the cube (*Tuning LVEL*, below): for air over parts,
+laminar is the model to use.
 
 ## The experiment
 
@@ -111,3 +113,67 @@ Run times: 5.5 - 11 minutes each (CPU, double precision).
   turbulence. It is a single case, forced air, a single component. It does
   not check natural convection or a populated board; a measured board is
   still the next step there.
+
+## Tuning LVEL
+
+*Study: `studies/lvel_tuning/` (`run.py`: the variants on this cube and on
+a turbulent channel; `profiles.py`: LVEL's viscosity near the faces;
+`results.json`). Run on the graphics card (single precision matrices,
+FYTA's default), each cube run about 100 s; the card reproduces the
+processor's runs above to a point (laminar −3.6 %, bare LVEL +24 %).*
+
+**The cap.** FloTHERM's capped LVEL ("Revised Algebraic") holds the eddy
+viscosity to `0.01 ρ L V` for a length and speed the user gives; the 0.01
+was set on a channel's pressure drop. Dhinsa's AUTO_CAP (K. Dhinsa, PhD
+thesis, University of Greenwich, 2006, eq. 4.12 - 4.16 and section 6.2)
+works both out: L the largest wall distance over 3, V the air's
+volume-averaged speed, applied only where the wall distance is over 0.125
+of the local half-gap. On this cube that is about 25 times the air's
+viscosity, applied 3 mm or more from the faces. Dhinsa compares Meinders'
+cube by surface temperature only (no face coefficients); the capped LVEL
+was closer on the top face there.
+
+**The second case.** Air at Re_Dh 10 000 between two plates 10 mm apart at
+40 °C, 120 hydraulic diameters long; Nu and friction at 100 diameters,
+against Gnielinski and Petukhov (Incropera eq. 8.62, 8.21). Those are tube
+correlations used on the hydraulic diameter, so a few per cent either way
+is within their own fit for plates. The laminar run gives the laminar
+values there (Nu 7.56, f = 96/Re), so the case itself is sound.
+
+| Variant | Channel Nu | Channel f | Front | Back | Top | Side | Cube |
+|---|---|---|---|---|---|---|---|
+| Laminar | −75 % | −68 % | −7 % | −13 % | +20 % | −9 % | **−4 %** |
+| Bare LVEL | +55 % | +38 % | +25 % | −7 % | +70 % | +21 % | +24 % |
+| **Capped (published)** | **+16 %** | **+13 %** | +24 % | −9 % | +72 % | +20 % | +24 % |
+| Capped, Re 2750 | | | +16 % | −11 % | +85 % | +37 % | +25 % |
+| Capped, Re 4970 | | | +30 % | −4 % | +67 % | +30 % | +28 % |
+| Cap 0.002 | −46 % | −37 % | +26 % | −12 % | +69 % | +24 % | +25 % |
+| Cap 0.002 at the walls too | −47 % | −38 % | +26 % | −9 % | +75 % | +21 % | +25 % |
+| Cap 0.005 at the walls too | −16 % | −11 % | +25 % | −10 % | +68 % | +17 % | +22 % |
+
+Cube at Re 4440 unless stated, 0.5 mm, averaged as above.
+
+**Where LVEL's excess is.** Bare LVEL's viscosity over the air's along three
+lines from the faces' middles (`profiles.py`):
+
+| Distance from the face | 0.3 mm | 0.8 - 1.0 mm | 1.3 - 1.5 mm | 2.4 mm | 4.7 mm |
+|---|---|---|---|---|---|
+| Above the top | 0.8 | 2.0 | 5.4 | 11 | 42 |
+| Upstream of the front | 0.1 | 0.4 | 1.4 | 4.1 | 15 |
+| Beside a side | 0.3 | 2.0 | 6.4 | 13 | 34 |
+
+The faces' boundary layers here are about a millimetre thick and laminar
+(15 mm faces at Re 4440). Eddy viscosity a few times the air's inside them
+roughly doubles the heat they carry. That is where the +24 % comes from,
+and it is the same law LVEL applies to the wall layer of a turbulent
+channel, which is really turbulent. Any cap low enough to reach it
+collapses the channel first (−47 % at the walls, the cube still +25 %).
+LVEL decides from the local speed and wall distance only. It has no way to
+know a face's boundary layer is 15 mm old and laminar, not developed and
+turbulent. That needs a model that carries turbulence with the flow.
+
+**Outcome.** FYTA's LVEL is now the capped one with the published
+constants, which helps the flows it suits (ducts, channels). It is not
+tuned to this cube: no setting of the cap moves the cube without breaking
+the channel. For air over components, laminar is the model; it is FYTA's
+default.

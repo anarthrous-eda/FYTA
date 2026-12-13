@@ -164,10 +164,10 @@ fyta/
                         grids), geometry.py (board, bodies, sinks as grid solids),
                         fv3d.py (the 3D SIMPLEC solver, Numba), linsolve.py
                         (multigrid, CG, BiCGStab), nest.py (a fine grid in a coarse
-                        one), turbulence.py (LVEL), radiation.py (view factors by
+                        one), turbulence.py (LVEL with Dhinsa's cap; numpy or CuPy), radiation.py (view factors by
                         rays), coupling.py (the exchange with the board model),
                         gpu.py (the linear solves on an NVIDIA card, CuPy) and
-                        gpu_fv3d.py (the whole iteration there, laminar);
+                        gpu_fv3d.py (the whole iteration there, laminar or LVEL);
                         fv2d.py is the phase-0 prototype the benchmarks ran on
   fans.py               a fan's curve against the system's resistance: the flow
   data/heatsinks.json   manufacturers' rated heatsinks (the sink library)
@@ -459,7 +459,12 @@ in (`run_analysis(air_start=)`) so a rerun starts from it. With CuPy (the
 `gpu` extra) and an NVIDIA card, `air_device` "auto" runs each iteration on
 the card (`gpu_fv3d`, its CUDA kernels the Numba ones translated line for
 line, checked against them in `tests/test_cfd_precision_gpu.py`) on one
-grid; otherwise the processor, nested grids by default. The matrices and
+grid; otherwise the processor, nested grids by default. LVEL's viscosity
+there comes from `turbulence`'s own functions on CuPy arrays. After a run
+the board view samples the air's velocity (`AirSolution.velocity_at`) on
+the Surroundings panel's plane for the velocity arrows
+(`air_region_view.plane_points`, `arrow_segments`; drawn by the viewer's
+`set_arrows`, a colour per vertex). The matrices and
 their solves are single precision by default (`air_precision`). The study, the
 checks and the decisions are in `docs/cfd-engine-study.md` and
 `docs/solved-air-report.md`.

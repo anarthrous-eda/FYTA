@@ -205,3 +205,25 @@ def test_settled_by_the_means_not_each_exchange():
     assert not settled(track[:9], 25.0)
     climbing = [np.array([25.0 + 2.0 * k]) for k in range(20)]
     assert not settled(climbing, 25.0)
+
+
+def test_the_air_velocity_at_points():
+    """AirSolution.velocity_at: the cell centre's velocity (the mean of its
+    faces'), NaN in solids and outside the region."""
+    from types import SimpleNamespace
+
+    from fyta.cfd.coupling import AirSolution
+    xf = np.array([0.0, 1.0, 2.0])
+    yf = np.array([0.0, 1.0])
+    zf = np.array([0.0, 1.0])
+    owner = np.array([[[-1]], [[0]]])
+    g = SimpleNamespace(xf=xf, yf=yf, zf=zf, owner=owner)
+    u = np.array([[[1.0]], [[3.0]], [[5.0]]])
+    v = np.zeros((2, 2, 1))
+    w = np.full((2, 1, 2), 0.5)
+    air = SimpleNamespace(grid=g, result=SimpleNamespace(u=u, v=v, w=w), nested=None,
+                          outer_result=None)
+    vel = AirSolution.velocity_at(air, np.array([[0.5, 0.5, 0.5], [1.5, 0.5, 0.5],
+                                                 [9.0, 0.5, 0.5]]))
+    assert vel[0] == pytest.approx([2.0, 0.0, 0.5])
+    assert np.isnan(vel[1]).all() and np.isnan(vel[2]).all()

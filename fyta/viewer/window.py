@@ -761,6 +761,10 @@ class FytaWindow(TitledWindow):
         self._scale_overlay = self.scale.bar
         self._scale_overlay.setParent(self.view.viewer)
         self._scale_overlay.setVisible(False)
+        self._speed_overlay = self.speed_scale.bar
+        self._speed_overlay.setParent(self.view.viewer)
+        self._speed_overlay.setVisible(False)
+        self.view.speedsChanged.connect(self._on_speeds)
         self.view.viewer.installEventFilter(self)
         self._position_scale_overlay()
         from fyta.viewer.part_editor import PartEditor
@@ -958,7 +962,9 @@ class FytaWindow(TitledWindow):
             "round the board: the enclosure's inside (Conditions: Enclosure), or in open "
             "air how far round the board the air is solved. In editor mode click one of its "
             "walls to select it and set its clearances, size and faces, or drag a wall "
-            "(snapping to the grid; Alt drags freely). Gravity shows which way is down. The "
+            "(snapping to the grid; Alt drags freely). Gravity shows which way is down. After "
+            "a run with solved air, the air slice shows its temperature on a level plane and "
+            "air velocity its movement as arrows on a plane you pick. The "
             "eye shows or hides a row; the swatch, transparency and wire / solid buttons "
             "style it. Click the title to collapse or expand the list.",
             self.surroundings_panel)
@@ -1110,6 +1116,20 @@ class FytaWindow(TitledWindow):
         self.scale.rangeChanged.connect(self._on_scale_range)
         self.scale.colormapChanged.connect(self._on_cmap)
         side.addWidget(self.scale)
+        # The solved air's velocity arrows have their own scale, shown with
+        # them (Surroundings: Air velocity).
+        self.speed_scale = ScaleController()
+        self.speed_scale.title_label.setText("<b>Air speed</b>")
+        self.speed_scale.setLogVisible(False)
+        self.speed_scale.setColormap(self.view.speed_cmap)
+        self.speed_scale.cmap_combo.setToolTip("Colour scheme for the air velocity arrows")
+        self.speed_scale.bar.setToolTip("The air velocity arrows' colours and lengths: drag "
+                                        "an end handle to narrow the range, or double-click "
+                                        "it to type a value.")
+        self.speed_scale.rangeChanged.connect(self._on_speed_range)
+        self.speed_scale.colormapChanged.connect(self._on_speed_cmap)
+        self.speed_scale.setVisible(False)
+        side.addWidget(self.speed_scale)
 
         side.addSpacing(8)
         side.addLayout(self._section_header(
@@ -1467,6 +1487,8 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_scale_bar_imperial(u.distance == du.IMPERIAL)
         self.view.units_changed()
         self._update_scale(reset=True)
+        fastest, shown = self.view.speeds_shown
+        self._on_speeds(fastest, shown)
         if self.project is None:
             return
         self.parts_tab.fill(self.parts)
@@ -3094,6 +3116,12 @@ class FytaWindow(TitledWindow):
         margin = 12
         bar.move(margin, max(margin, gl.height() - bar.height() - margin))
         bar.raise_()
+        speed = getattr(self, "_speed_overlay", None)
+        if speed is not None:
+            # the Air speed strip over the colour scale's (or in its place)
+            below = bar.y() if bar.isVisibleTo(gl) else gl.height() - margin
+            speed.move(margin, max(margin, below - speed.height() - 6))
+            speed.raise_()
         # The 2D scale bar keeps clear of the strip while it shows.
         gl.set_bottom_left_inset(bar.x() + bar.width() if bar.isVisibleTo(gl) else 0.0)
 
@@ -3118,6 +3146,30 @@ class FytaWindow(TitledWindow):
         self.scale.setRange(lo, hi, sel_min=lo, sel_max=sel_hi, reset_selection=reset)
         if reset:
             self._on_scale_range(*self.scale.selectedRange())
+
+    def _on_speeds(self, fastest: float, shown: bool) -> None:
+        """The velocity arrows' speeds changed (a run, the plane moved, the
+        row shown or hidden): the Air speed scale follows, from still to
+        the fastest arrow."""
+        from fyta import display_units as du
+        self.speed_scale.setLabelUnit("Air speed", du.unit(du.SPEED))
+        self.speed_scale.setVisible(shown)
+        self._speed_overlay.setVisible(shown)
+        if shown:
+            hi = max(du.to_display(fastest, du.SPEED), 1e-9)
+            self.speed_scale.setRange(0.0, hi, reset_selection=True)
+            self.view.speed_levels = None
+        self._position_scale_overlay()
+
+    def _on_speed_range(self, lo: float, hi: float) -> None:
+        from fyta import display_units as du
+        self.view.speed_levels = (du.from_display(lo, du.SPEED),
+                                  du.from_display(hi, du.SPEED))
+        self.view.push_air_arrows()
+
+    def _on_speed_cmap(self, name: str) -> None:
+        self.view.speed_cmap = name
+        self.view.push_air_arrows()
 
     def _on_scale_range(self, lo: float, hi: float) -> None:
         self.view.levels = (lo, hi)

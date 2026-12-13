@@ -159,6 +159,38 @@ class AirSolution:
             out.append((o.xf, o.yf, res.T[:, :, ko], keep))
         return out
 
+    def velocity_at(self, pts_mm: np.ndarray) -> np.ndarray:
+        """The air's velocity (m/s, ``(n, 3)``) at points *pts_mm* (``(n,
+        3)``, the board's frame): the centre value of the cell holding each,
+        from the fine grid where it reaches, else the coarse one; NaN in
+        solids and outside the region."""
+        pts = np.asarray(pts_mm, float).reshape(-1, 3)
+        out = np.full((len(pts), 3), np.nan)
+        todo = np.ones(len(pts), bool)
+        grids = [(self.grid, self.result)]
+        nested = getattr(self, "nested", None)
+        res = getattr(self, "outer_result", None)
+        if nested is not None and res is not None:
+            grids.append((nested.outer, res))
+        for g, r in grids:
+            idx = []
+            inside = todo.copy()
+            for a, f in enumerate((g.xf, g.yf, g.zf)):
+                f = np.asarray(f)
+                inside &= (pts[:, a] >= f[0]) & (pts[:, a] <= f[-1])
+                idx.append(np.clip(np.searchsorted(f, pts[:, a]) - 1, 0, len(f) - 2))
+            if not inside.any():
+                continue
+            i, j, k = (x[inside] for x in idx)
+            air = g.owner[i, j, k] < 0
+            vc = np.stack([0.5 * (r.u[i, j, k] + r.u[i + 1, j, k]),
+                           0.5 * (r.v[i, j, k] + r.v[i, j + 1, k]),
+                           0.5 * (r.w[i, j, k] + r.w[i, j, k + 1])], axis=1)
+            vc[~air] = np.nan
+            out[inside] = vc
+            todo &= ~inside
+        return out
+
 
 _STOPPED = {"settled": "the board settled", "converged": "converged",
             "limit": "stopped at the iteration limit before the board settled"}

@@ -604,8 +604,9 @@ class ThermalSettings:
             out.append(f"Solved air: the air round the board solved on a Cartesian grid over "
                        f"the air region (cells {du.fmt_g(self.air_fine_mm, du.LENGTH)} at the "
                        f"solids to {du.fmt_g(self.air_max_mm, du.LENGTH_BIG)}), "
-                       + ("turbulent by LVEL (an algebraic model; overpredicts a smooth "
-                          "channel's friction and heat transfer), " if self.air_turbulence == "lvel"
+                       + ("turbulent by LVEL (an algebraic model, capped as the electronics "
+                          "tools cap it; a channel's heat transfer about 16 % high, air over "
+                          "parts about 25 % high), " if self.air_turbulence == "lvel"
                           else "laminar, ")
                        + "constant properties (Boussinesq), exchanged with the board model "
                        "until no surface moves by more than 0.05 K. It carries the board "

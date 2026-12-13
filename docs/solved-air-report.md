@@ -31,9 +31,12 @@ radiation by view factor and a 3D slice of the air are in.
 * it has not been validated against a measured board (one measured
   component in forced air is checked; still air and a populated board are
   not);
-* LVEL turbulence overpredicts: a smooth channel's heat transfer by 45 %,
-  Meinders' cube by 21 - 29 % (top face +62 - 83 %). It is off by default
-  and should stay off until its viscosity is limited;
+* LVEL turbulence now has the electronics tools' published cap (Dhinsa's
+  AUTO_CAP, the automatic form of FloTHERM's LVEL_CAP): a turbulent
+  channel's heat transfer +16 % (was +55 %), friction +13 % (was +38 %).
+  Flow over components it still overpredicts: Meinders' cube +24 - 28 %,
+  and no setting of the cap moves that (*Tuning LVEL*, below). It stays off
+  by default; laminar is the right model for air over parts;
 * the grid study first showed a 15 K jump at the finest grid. **That was
   a coupling error, now fixed** (*The grid question*, below). On the
   single grid the hottest part then read 120.7 °C at 2 mm, 119.0 °C at
@@ -102,7 +105,7 @@ the final code).
 | 3D heated cube (Tric et al. 2000) | +0.17 % (10⁴, 32³), +0.08 % (10⁵, 48³), +0.002 % (10⁶, 64³) |
 | 3D gravity along each axis | identical to round-off (the axis permutation is right) |
 | 3D laminar channel, developed Nu 7.541 | 7.485 (-0.7 %) |
-| 3D turbulent channel, LVEL vs Gnielinski | +45 % (Nu), friction +32 % (LVEL's own limit in a channel core) |
+| 3D turbulent channel, LVEL vs Gnielinski | bare LVEL +45 - 55 % (Nu), friction +32 - 38 %; with the cap (FYTA's LVEL now) +16 % and +13 % |
 | View factor to a parallel square (closed form) | within 2 % |
 | Coupled solve on the fixture board | heat balance 10⁻⁹ W; converging with the grid (grid study below) |
 
@@ -261,6 +264,55 @@ LVEL by 3 points: the error is the model, not the grid. The laminar solve
 resolves the separated flow itself and lands within the measurement's
 own 10 %.
 
+### Tuning LVEL on the cube
+
+LVEL now runs on the graphics card too (its viscosity worked out there by
+the same code), so each cube run takes 100 s instead of 11 minutes. That
+made a sweep practical. Study: `studies/lvel_tuning/` (`run.py`,
+`profiles.py`, `results.json`); write-up in `docs/meinders-cube-check.md`.
+
+**What the electronics tools do.** FloTHERM's capped LVEL ("Revised
+Algebraic") limits the eddy viscosity to `0.01 ρ L V`, with a length and a
+speed the user gives (for a channel, a sixth of its width and the inlet's
+mean speed; the 0.01 was set on a channel's pressure drop). Dhinsa's
+AUTO_CAP (University of Greenwich PhD thesis, 2006, section 4.4) takes both
+from the solve: L the largest wall distance over 3, V the air's
+volume-averaged speed. It applies the cap only away from walls (wall
+distance over an eighth of the local half-gap), so the wall layers keep
+the law of the wall. Dhinsa's own Meinders comparison is by surface
+temperature only; it notes the capped LVEL is closer on the top face.
+
+**Each variant on both cases** (cube at Re 4440 unless stated, the
+channel at Re_Dh 10 000 against Gnielinski's Nu and Petukhov's friction):
+
+| LVEL variant | Channel Nu | Channel friction | Cube | Cube top |
+|---|---|---|---|---|
+| Laminar (no LVEL) | −75 % | −68 % | −4 % | +20 % |
+| Bare LVEL | +55 % | +38 % | +24 % | +70 % |
+| **Cap, published constants (now FYTA's LVEL)** | **+16 %** | **+13 %** | **+24 %** | +72 % |
+| ... at Re 2750 / 4970 | | | +25 % / +28 % | +85 % / +67 % |
+| Cap 0.002 (a fifth) | −46 % | −37 % | +25 % | +69 % |
+| Cap 0.002, at the walls too | −47 % | −38 % | +25 % | +75 % |
+| Cap 0.005, at the walls too | −16 % | −11 % | +22 % | +68 % |
+
+**Why the cube does not tune.** Above the cube's top face, bare LVEL's
+viscosity is 5 times the air's 1.3 mm up and 11 times 2.4 mm up. Upstream
+of the front face it is 4 times at 2.4 mm. That is inside the faces' own
+boundary layers, which on a 15 mm face at these speeds are laminar. The
+published cap is about 25 times the air's there and applies only farther
+out, so it changes nothing. Lowering the cap, or applying it at the walls
+too, cuts the channel's wall layers by the same law (they are really
+turbulent) long before it reaches the cube's: the channel falls to −47 %
+while the cube stays at +25 %. LVEL works from the local speed and wall
+distance alone, so it cannot tell a short laminar face from a developed
+turbulent wall. Fixing that needs a model that carries turbulence along
+with the flow (one or two transport equations, or a transition model).
+
+**Result.** FYTA's LVEL is now the capped one with the published
+constants: it improves channels and ducts and leaves the cube as it was.
+Laminar stays the default and is the right choice for air over parts
+(decisions 33 - 34).
+
 ### Why Icepak is faster, and what closes the gap
 
 Icepak solves a tutorial board in minutes because:
@@ -340,7 +392,9 @@ the order I would look at them in.
    forced air over boards is laminar (Re 6 000 - 12 000 over 100 mm at
    1 - 2 m/s). An outer-layer limit on LVEL's viscosity would likely fix
    the channel; it is not in, as there is no measured case to tune it
-   against yet (Meinders' cubes are the planned one).
+   against yet (Meinders' cubes are the planned one). *Since: the cap is in
+   (decision 33) and fixes most of the channel; the cube does not tune
+   (decision 34).*
 3. **The coupling: Dirichlet-Robin, every 50 air iterations, halfway
    damping.** The board model hands the air its surfaces' temperatures; the
    air hands back each patch's conductance to the air cell beside it and
@@ -502,8 +556,8 @@ the order I would look at them in.
       are the processor's translated line for line into CUDA, and they give
       the processor's fields to 10⁻⁶ after 40 iterations (tests on a
       channel with every kind of side and solid, and on nested sides);
-    * LVEL: its wall functions stay on the processor, so only the linear
-      solves go to the card (`fyta/cfd/gpu.py`);
+    * LVEL (since decision 35): the whole iteration too, its viscosity
+      worked out on the card by the processor's own code;
     * without CuPy or a card, the processor runs everything, as before.
 
     CuPy is installed in the `FYTA-CFD` worktree's environment only, not
@@ -530,7 +584,7 @@ the order I would look at them in.
     without a card, at 1 mm or finer, so I stopped it there.
 31. **Laminar stays the default; LVEL is not to be relied on.** Meinders'
     cube confirms decision 2: laminar −3 %, LVEL +21 - 29 % on the whole
-    cube.
+    cube. *Since: decisions 33 - 34.*
 
 32. **On the card, one grid; nested grids on the processor only.** The
     nested grids take turns with a coarse grid that runs on the processor,
@@ -540,11 +594,57 @@ the order I would look at them in.
     board* switch now applies on the processor only; its tooltip and the
     Help say so.
 
+33. **FYTA's LVEL is now capped, with the published constants.** The cap
+    is Dhinsa's AUTO_CAP: `mu_t <= 0.01 ρ (max L / 3) V`, V the air's
+    volume-averaged speed, applied where the wall distance is over 0.125 of
+    the local half-gap (`fyta.cfd.turbulence.Lvel`). The constants are the
+    thesis's (FloTHERM's 0.01, its 1/3 and 0.125), not fitted by me. It
+    takes a turbulent channel from +55 % to +16 % on Nu and +38 % to +13 %
+    on friction, and changes nothing on the cube. In still air the cap is
+    tiny (V is small), so LVEL there stays near laminar as before. The bare
+    model is kept only for comparison (`turbulence.UNCAPPED`); there is no
+    setting for it. *Alternative: keep bare LVEL (simpler, but 55 % high on
+    the case it is meant for).*
+34. **No further tuning on the cube.** I tried a fifth of the cap, and the
+    cap applied at the walls as well (at two strengths). The cube stayed at
+    +22 - 25 % in every one while the channel went to −16 to −47 %
+    (*Tuning LVEL on the cube*). The excess on the cube sits in the first
+    1 - 2 mm of each face, in laminar boundary layers that LVEL, a local
+    model, takes for turbulent ones. Fitting it would mean a knob that
+    breaks the channel. So: laminar for air over parts (the default, −4 %
+    on the cube); LVEL for long ducts and channels at Re_Dh over about
+    5 000, where the boundary layers are really turbulent. The Turbulence
+    field's tooltip and the Help say so. *Alternative: a transport-equation
+    model (k-ω SST, or a transition model); a larger piece of work, and
+    only needed if forced air over parts must beat laminar's accuracy.*
+35. **LVEL runs on the card too.** Its viscosity each other iteration is
+    worked out on the card by `fyta.cfd.turbulence`'s own functions (they
+    take numpy or CuPy arrays); the wall distance once, on the processor.
+    The card gives the processor's fields and viscosity to 10⁻⁶ after 40
+    iterations, capped and bare (tests). A cube run: 100 s against 11
+    minutes. With it the card's "solves only" path in `fv3d.solve` could
+    never run, so it is gone.
+36. **Air velocity arrows (your request).** A Surroundings row, *Air
+    velocity*: after a run with solved air, arrows on a plane through the
+    region over whatever the board view shows, each the air's direction
+    there, its length and colour its speed. The plane is level at a height
+    over the top face (the plan view shows that one, each arrow the air's
+    level part), or upright along x or along y at an offset from the
+    board's middle (3D). They have their own *Air speed* scale (scheme
+    Viridis, its ends draggable) under the colour scale, shown with them.
+    About 36 arrows along the plane's longer side; none where the air is
+    under 2 % of the scale. The plane and its place are kept in the project
+    file. *Choices to review: the spacing (not adjustable yet), one plane
+    at a time, arrows only after a solved-air run (the correlations have no
+    air movement).*
+
 ## What to do next (my recommendation)
 
 1. Validate in still air: a natural-convection board with thermocouples
    (Meinders' cube covered forced air on one component).
-2. LVEL's viscosity limit, tuned on Meinders' cube (decisions 2, 31).
+2. Turbulence over parts: a transport-equation model (k-ω SST or a
+   transition model) if forced air over components matters beyond what
+   laminar gives; LVEL cannot do it (decisions 33, 34).
 3. Speed: fewer synchronisations per card iteration (the dot products),
    which is now the card's limit; the board model's solve per exchange.
 4. Exchange the board's edges (decision 22).

@@ -82,3 +82,23 @@ def test_air_slice_quads():
     assert area == pytest.approx(2.0)                  # the one 1 x 2 cell
     assert arv.slice_layer(np.array([0.0, 1.0, 2.0, 3.0]), 1.5) == 1
     assert arv.slice_layer(np.array([0.0, 1.0, 2.0, 3.0]), 99.0) == 2
+
+
+def test_velocity_arrows_on_a_plane():
+    pts, step = arv.plane_points(LO, HI, "level", 5.0, n_long=12)
+    assert step == pytest.approx(10.0)                 # 120 mm over 12
+    assert len(pts) == 12 * 7 and np.all(pts[:, 2] == 5.0)
+    assert pts[:, 0].min() == pytest.approx(LO[0] + 5.0)   # half a spacing in
+    up, _ = arv.plane_points(LO, HI, "along_x", 30.0, n_long=12)
+    assert np.all(up[:, 1] == 30.0) and np.ptp(up[:, 2]) > 0
+    assert len(arv.plane_points(LO, HI, "level", 99.0)[0]) == 0     # out of the box
+    seg = arv.arrow_segments(np.array([[0.0, 0.0, 0.0]]), np.array([[2.0, 0.0, 0.0]]),
+                             np.array([4.0]), np.array([0.0, 0.0, 1.0]))
+    assert seg.shape == (6, 3)
+    assert seg[1] == pytest.approx([4.0, 0.0, 0.0])    # the tip, 4 mm along the air
+    wings = seg[[3, 5]]
+    assert np.all(wings[:, 2] == 0.0) and wings[0, 1] == -wings[1, 1] != 0.0   # in the plane
+    # an arrow along the plane's normal still gets wings
+    seg = arv.arrow_segments(np.zeros((1, 3)), np.array([[0.0, 0.0, 1.0]]), np.array([1.0]),
+                             np.array([0.0, 0.0, 1.0]))
+    assert np.isfinite(seg).all() and np.ptp(seg[[3, 5]], axis=0).max() > 0

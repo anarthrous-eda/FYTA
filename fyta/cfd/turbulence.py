@@ -26,8 +26,28 @@ the usual value for air near walls). Constants: kappa = 0.417, E = 8.6, as
 given for LVEL (an assumption to check against the paper when it is to
 hand; the classic log law's are 0.41 and 9.0 - the difference moves nu_t a
 few per cent).
+
+**The cap.** Bare LVEL treats every point as if it sat in a developed
+turbulent wall layer, so far from walls (a channel's core) its viscosity
+grows with ``|U| L`` without bound: 45 - 55 % too much heat transfer in a
+channel. The electronics tools cap it. FloTHERM's LVEL_CAP ("Revised Algebraic") holds
+``mu_t <= 0.01 rho L V`` with the user's length and speed (1/6 of the
+channel's width and the inlet's mean speed, for a channel; the 0.01 set to
+give a channel's pressure drop). Dhinsa's AUTO_CAP (K. Dhinsa, PhD thesis,
+University of Greenwich, 2006, section 4.4, eq. 4.12 - 4.16, and 6.2) takes
+both from the solve: L the largest wall distance over 3, V the air's
+volume-averaged speed, and applies the cap only where ``L / D`` is over
+0.125 (D the local largest length, ``sqrt(|grad phi|^2 + 2 phi)``: half the
+gap between two plates), so the wall layers keep the law of the wall.
+:class:`Lvel` holds those constants; FYTA uses AUTO_CAP's form. It brings a
+channel to +16 % (friction +13 %); it does not change Meinders' cube
+(+24 %), whose excess is in the faces' laminar boundary layers, which a
+local model takes for turbulent ones (docs/meinders-cube-check.md,
+*Tuning LVEL*).
 """
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -40,10 +60,33 @@ PR_T = 0.85
 MAX_RATIO = 1.0e4
 
 
+@dataclass(frozen=True)
+class Lvel:
+    """LVEL's settings. *cap*: the coefficient C in ``mu_t <= C rho L V``
+    (None: no cap); *cap_length*: L as a share of the largest wall distance;
+    *cap_l_plus*: the cap applies where ``L / D`` is over this; *pr_t*: the
+    turbulent Prandtl number. The defaults are Dhinsa's AUTO_CAP."""
+    cap: float | None = 0.01
+    cap_length: float = 1.0 / 3.0
+    cap_l_plus: float = 0.125
+    pr_t: float = PR_T
+
+
+#: Bare LVEL, without the cap (for comparison).
+UNCAPPED = Lvel(cap=None)
+
+
 def wall_distance(case) -> np.ndarray:
     """Each cell's distance to the nearest wall or solid (m), by the
     Poisson estimate. Openings and inlets are not walls (no gradient
     there); symmetry faces are not either."""
+    return wall_scales(case)[0]
+
+
+def wall_scales(case) -> tuple[np.ndarray, np.ndarray]:
+    """Each cell's distance to the nearest wall, L, and its local largest
+    length, ``D = sqrt(|grad phi|^2 + 2 phi)`` (half the gap between two
+    plates), both in m and 0 in solids (:func:`wall_distance`)."""
     from fyta.cfd import fv3d
     nx, ny, nz = case.shape
     sides = []
@@ -68,49 +111,99 @@ def wall_distance(case) -> np.ndarray:
     gx, gy, gz = (np.gradient(phi, c, axis=a) if len(c) > 1 else np.zeros_like(phi)
                   for a, c in enumerate((xc, yc, zc)))
     g = np.sqrt(gx * gx + gy * gy + gz * gz)
-    L = np.sqrt(g * g + 2.0 * phi) - g
+    D = np.sqrt(g * g + 2.0 * phi)
+    L = D - g
     L[case.solid] = 0.0
-    return np.maximum(L, 0.0)
+    D[case.solid] = 0.0
+    return np.maximum(L, 0.0), D
 
 
-def spalding_u_plus(re: np.ndarray, kappa: float = KAPPA, e: float = E_WALL) -> np.ndarray:
+def _xp(a):
+    """numpy, or cupy for an array on the card (the same code runs on
+    both: :mod:`fyta.cfd.gpu_fv3d`)."""
+    if type(a).__module__.startswith("cupy"):
+        import cupy
+        return cupy
+    return np
+
+
+def spalding_u_plus(re, kappa: float = KAPPA, e: float = E_WALL):
     """u+ with ``u+ y+(u+) = Re`` on Spalding's law (Newton)."""
-    re = np.maximum(np.asarray(re, float), 0.0)
-    u = np.minimum(np.sqrt(re), np.log(np.maximum(e * re, 1.0) + 1.0) / kappa + 1.0)
-    for _ in range(40):
+    xp = _xp(re)
+    re = xp.maximum(xp.asarray(re, dtype=float), 0.0)
+    u = xp.minimum(xp.sqrt(re), xp.log(xp.maximum(e * re, 1.0) + 1.0) / kappa + 1.0)
+    for i in range(40):
         ku = kappa * u
-        ex = np.exp(np.minimum(ku, 60.0))
+        ex = xp.exp(xp.minimum(ku, 60.0))
         yp = u + (ex - 1 - ku - ku ** 2 / 2 - ku ** 3 / 6) / e
         dyp = 1 + kappa * (ex - 1 - ku - ku ** 2 / 2) / e
         f = u * yp - re
         df = yp + u * dyp
-        step = f / np.maximum(df, 1e-30)
-        u = np.maximum(u - step, 0.0)
-        if np.all(np.abs(step) <= 1e-10 * (1 + u)):
+        step = f / xp.maximum(df, 1e-30)
+        u = xp.maximum(u - step, 0.0)
+        # (asked every few steps: on the card each asking waits for it)
+        if i % 4 == 3 and bool(xp.all(xp.abs(step) <= 1e-10 * (1 + u))):
             break
     return u
 
 
-def lvel_ratio(re: np.ndarray, kappa: float = KAPPA, e: float = E_WALL) -> np.ndarray:
+def lvel_ratio(re, kappa: float = KAPPA, e: float = E_WALL):
     """nu_t / nu at the local Reynolds number ``|U| L / nu``."""
+    xp = _xp(re)
     ku = kappa * spalding_u_plus(re, kappa, e)
-    ex = np.exp(np.minimum(ku, 60.0))
-    return np.clip(kappa / e * (ex - 1 - ku - ku ** 2 / 2), 0.0, MAX_RATIO)
+    ex = xp.exp(xp.minimum(ku, 60.0))
+    return xp.clip(kappa / e * (ex - 1 - ku - ku ** 2 / 2), 0.0, MAX_RATIO)
 
 
-def cell_speed(u: np.ndarray, v: np.ndarray, w: np.ndarray) -> np.ndarray:
+def cell_speed(u, v, w):
     """|U| at the cell centres from the face velocities."""
+    xp = _xp(u)
     uc = 0.5 * (u[1:] + u[:-1])
     vc = 0.5 * (v[:, 1:] + v[:, :-1])
     wc = 0.5 * (w[:, :, 1:] + w[:, :, :-1])
-    return np.sqrt(uc * uc + vc * vc + wc * wc)
+    return xp.sqrt(uc * uc + vc * vc + wc * wc)
 
 
-def eddy_viscosity(case, L: np.ndarray, u, v, w) -> np.ndarray:
-    """LVEL's turbulent viscosity in each air cell (Pa s; 0 in solids)."""
+def cap_value(fluid, L, solid, vol, speed, opts: Lvel) -> float | None:
+    """The cap ``C rho L V`` (Pa s), or None for none: L the largest wall
+    distance times ``opts.cap_length``, V the air's volume-averaged speed
+    (Dhinsa's eq. 4.14 - 4.16)."""
+    if opts.cap is None:
+        return None
+    air = ~solid
+    va = vol[air]
+    if not va.size:
+        return None
+    v_mean = float((va * speed[air]).sum() / va.sum())
+    l_cap = opts.cap_length * float(L.max())
+    return opts.cap * fluid.rho * l_cap * v_mean
+
+
+def eddy_viscosity(case, L, u, v, w, D=None, opts: Lvel | None = None, solid=None,
+                   vol=None):
+    """LVEL's turbulent viscosity in each air cell (Pa s; 0 in solids), with
+    the cap of *opts* where ``L / D`` is over ``opts.cap_l_plus`` (no cap
+    when *D* is not given). The arrays may be on the card (cupy); *solid*
+    and *vol* (each cell's volume) are then given there too."""
+    xp = _xp(L)
+    opts = opts if opts is not None else Lvel()
     fl = case.fluid
     nu = fl.mu / fl.rho
-    re = cell_speed(u, v, w) * L / nu
-    mut = fl.mu * lvel_ratio(re)
-    mut[case.solid] = 0.0
-    return mut
+    if solid is None:
+        solid = xp.asarray(case.solid)
+    speed = cell_speed(u, v, w)
+    mut = fl.mu * lvel_ratio(speed * L / nu)
+    if D is not None and opts.cap is not None:
+        if vol is None:
+            vol = xp.asarray(cell_volumes(case))
+        cap = cap_value(fl, L, solid, vol, speed, opts)
+        if cap is not None:
+            far = L > opts.cap_l_plus * D
+            mut = xp.where(far, xp.minimum(mut, cap), mut)
+    return xp.where(solid, 0.0, mut)
+
+
+def cell_volumes(case) -> np.ndarray:
+    """Each cell's volume (m^3)."""
+    dx, dy, dz = np.diff(case.xf), np.diff(case.yf), np.diff(case.zf)
+    return dx[:, None, None] * dy[None, :, None] * dz[None, None, :]

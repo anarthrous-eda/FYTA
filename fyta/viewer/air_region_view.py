@@ -1,7 +1,8 @@
 """The air region (fyta.cfd.region) as drawn on the board view: its box's
-edges and faces, one face's edges picked out, the gravity arrow, and which
+edges and faces, one face's edges picked out, the gravity arrow, which
 wall of the box a point in the plan view is on (for dragging it in editor
-mode). No Qt here.
+mode), and the solved air's velocity arrows on a plane through it. No Qt
+here.
 
 Positions are the board's frame (mm): x and y as the design, z up from the
 top face (the bottom face at -thickness). The board view maps z to its
@@ -148,3 +149,60 @@ def gravity_arrow(lo: Vec3, hi: Vec3, g: Vec3) -> np.ndarray:
     back = -gv * 0.3 * length
     barbs = [tip + back + 0.15 * length * side, tip + back - 0.15 * length * side]
     return np.array([start, tip, tip, barbs[0], tip, barbs[1]], np.float64)
+
+
+#: The velocity arrows' planes: level (z fixed), upright along x (y fixed),
+#: upright along y (x fixed); each one's fixed axis.
+ARROW_PLANES = {"level": 2, "along_x": 1, "along_y": 0}
+#: Arrows along the plane's longer side.
+ARROWS_ALONG = 36
+
+
+def plane_points(lo: Vec3, hi: Vec3, plane: str, at: float,
+                 n_long: int = ARROWS_ALONG) -> tuple[np.ndarray, float]:
+    """``(points (n, 3), spacing)``: an even lattice over the region's
+    section by *plane* (:data:`ARROW_PLANES`) at the fixed coordinate *at*
+    (mm), *n_long* points along its longer side, half a spacing in from the
+    walls. None of it when *at* is outside the region."""
+    fixed = ARROW_PLANES[plane]
+    if not lo[fixed] <= at <= hi[fixed]:
+        return np.zeros((0, 3)), 0.0
+    a, b = (ax for ax in range(3) if ax != fixed)
+    la, lb = hi[a] - lo[a], hi[b] - lo[b]
+    step = max(la, lb) / max(n_long, 1)
+    if step <= 0:
+        return np.zeros((0, 3)), 0.0
+    na, nb = max(int(la / step), 1), max(int(lb / step), 1)
+    ca = lo[a] + (np.arange(na) + 0.5) * la / na
+    cb = lo[b] + (np.arange(nb) + 0.5) * lb / nb
+    ga, gb = np.meshgrid(ca, cb, indexing="ij")
+    pts = np.empty((ga.size, 3))
+    pts[:, a] = ga.ravel()
+    pts[:, b] = gb.ravel()
+    pts[:, fixed] = at
+    return pts, float(step)
+
+
+def arrow_segments(pts: np.ndarray, vec: np.ndarray, length: np.ndarray,
+                   normal: np.ndarray) -> np.ndarray:
+    """GL_LINES vertices (6 per arrow: the shaft and two head wings) for
+    arrows from *pts* (n, 3) along *vec* (n, 3), each *length* (n,) long,
+    the wings in the plane through the arrow square to *normal* (or square
+    to the arrow and z when the arrow runs along *normal*)."""
+    n = len(pts)
+    if not n:
+        return np.zeros((0, 3))
+    d = vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-30)
+    side = np.cross(d, np.broadcast_to(np.asarray(normal, float), d.shape))
+    bad = np.linalg.norm(side, axis=1) < 1e-6
+    if bad.any():
+        side[bad] = np.cross(d[bad], np.array([0.0, 1.0, 0.0]) if abs(normal[2]) > 0.5
+                             else np.array([0.0, 0.0, 1.0]))
+    side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-30)
+    L = np.asarray(length, float)[:, None]
+    tip = pts + d * L
+    back = tip - 0.35 * L * d
+    w1 = back + 0.2 * L * side
+    w2 = back - 0.2 * L * side
+    out = np.stack([pts, tip, tip, w1, tip, w2], axis=1)
+    return out.reshape(-1, 3)

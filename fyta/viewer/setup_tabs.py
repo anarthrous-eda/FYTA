@@ -1583,11 +1583,12 @@ class ConditionsTab(PagedTab):
         f.addRow("Smallest cell", self.air_fine)
         f.addRow("Largest cell", self.air_max)
         self.air_turb = combo([("Laminar", "laminar"), ("LVEL (turbulent)", "lvel")],
-                              "Solved air: laminar suits still air and most forced air over a "
-                              "board (a 100 mm board at 1 - 2 m/s is laminar). LVEL, the "
-                              "electronics tools' algebraic turbulence model, for fast or "
-                              "cluttered flow; it overpredicts a long smooth channel's heat "
-                              "transfer (by about 45 % in FYTA's check)")
+                              "Solved air: laminar suits still air and air over parts and "
+                              "boards (within 4 % on a measured heated cube). LVEL, the "
+                              "electronics tools' algebraic turbulence model with their cap, "
+                              "for long ducts and channels at Re_Dh over about 5 000 (a "
+                              "channel's heat transfer within 16 %); over parts it reads "
+                              "about 25 % high")
         f.addRow("Turbulence", self.air_turb)
         self.air_nest = QCheckBox("Fine grid only round the board")
         self.air_nest.setToolTip("Solved air: the smallest cells only in a box round the board "

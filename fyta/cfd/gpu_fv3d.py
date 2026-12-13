@@ -3,11 +3,10 @@
 into CUDA (one thread per face or cell), the fields kept on the card from
 the first iteration to the last.
 
-``fv3d.solve(device="gpu")`` comes here for laminar air (LVEL's wall
-functions run on the processor, so a turbulent run keeps the processor's
-assembly and solves only the linear systems on the card,
-:mod:`fyta.cfd.gpu`). The answer is the processor's to round-off
-(``tests/test_cfd_precision_gpu.py``).
+``fv3d.solve(device="gpu")`` comes here, laminar or LVEL (LVEL's wall
+distance is worked out once on the processor; its viscosity each other
+iteration on the card, by :mod:`fyta.cfd.turbulence`'s own code). The
+answer is the processor's to round-off (``tests/test_cfd_precision_gpu.py``).
 
 The axis permutation that lets one momentum kernel serve all three
 components stays: on the card a transpose is a cheap copy.
@@ -306,9 +305,11 @@ def _launch(fn, n: int, args) -> None:
 
 def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, alpha_t: float,
           blend: float, u_ref, dt_ref, init, inner_rtol: float, p_rtol: float,
-          precision: str, on_iter, should_stop):
-    """:func:`fyta.cfd.fv3d.solve` for laminar air, every iteration on the
-    card. Returns a :class:`fyta.cfd.fv3d.Result3D` (host arrays)."""
+          precision: str, on_iter, should_stop, turbulence: str = "laminar", lvel=None):
+    """:func:`fyta.cfd.fv3d.solve`, every iteration on the card, laminar or
+    LVEL (its wall distance worked out on the processor once, its viscosity
+    on the card, by the same code). Returns a :class:`fyta.cfd.fv3d.Result3D`
+    (host arrays)."""
     from fyta.cfd import fv3d
     cp = g._cp
     t0 = time.perf_counter()
@@ -382,6 +383,17 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
     p = f64(p_h)
     T = f64(T_h)
     mue = cp.full(cs.shape, fl.mu)
+    keff = kc
+    mut = None
+    if turbulence == "lvel":
+        from fyta.cfd import turbulence as turb
+        opts = lvel if lvel is not None else turb.Lvel()
+        wl_h, wd_h = turb.wall_scales(cs)
+        wall_l, wall_d = f64(wl_h), f64(wd_h)
+        solid_b = dev(solid_h)
+        vol = f64(turb.cell_volumes(cs))
+        mut = f64(init.mu_t) if init is not None and init.mu_t is not None \
+            else cp.zeros(cs.shape)
     fmom, fen, fpr = _fn("momentum", mt), _fn("energy", mt), _fn("pressure", mt)
     history: list[tuple[float, float, float]] = []
     converged = False
@@ -392,6 +404,12 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
         return cp.ascontiguousarray(cp.transpose(x, perm))
 
     for it in range(1, max_iter + 1):
+        if mut is not None and (it == 1 or it % 2 == 0):
+            new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2], D=wall_d,
+                                          opts=opts, solid=solid_b, vol=vol)
+            mut = mut + 0.5 * (new_mut - mut)
+            mue = fl.mu + mut
+            keff = cp.where(solid_b, kc, kc + fl.cp * mut / opts.pr_t)
         ds = []
         new_vel = []
         dvel = 0.0
@@ -441,7 +459,7 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
         p += alpha_p * pc
         At = cp.empty((7, nx, ny, nz), dtype=mt)
         bt_ = cp.empty((nx, ny, nz), dtype=mt)
-        _launch(fen, n, (np.int32(nx), np.int32(ny), np.int32(nz), xf, yf, zf, kc, q, tfix,
+        _launch(fen, n, (np.int32(nx), np.int32(ny), np.int32(nz), xf, yf, zf, keff, q, tfix,
                          zone, vel[0], vel[1], vel[2], T, np.float64(rhocp), bk_d, bt_d, bf_d,
                          np.int32(m1), np.int32(m2), np.float64(blend), At, bt_))
         tn = T.astype(mt)
@@ -462,5 +480,6 @@ def solve(case, *, max_iter: int, tol: float, alpha_u: float, alpha_p: float, al
             break
     host = cp.asnumpy
     return fv3d.Result3D(case, host(vel[0]), host(vel[1]), host(vel[2]), host(p), host(T), it,
-                         converged, time.perf_counter() - t0, history, {"card": 0.0}, None,
-                         None)
+                         converged, time.perf_counter() - t0, history, {"card": 0.0},
+                         None if mut is None else host(mut),
+                         None if mut is None else host(keff))

@@ -11,7 +11,8 @@
 # For FYTA's air region: the editor grid can follow a snap step (editor_snap_mm),
 # 3D editor handles can be dragged (set_editor_handle_hit_test,
 # editorHandleDrag*) and overlay fills can end in a veil drawn without depth
-# (set_overlay_fills veil_count). AGPL-3.0-or-later; see NOTICE.
+# (set_overlay_fills veil_count). set_arrows takes a colour per vertex (colors), for
+# the solved air's velocity arrows. AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
 This is the high-performance replacement for the pyqtgraph
@@ -2278,6 +2279,7 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_arrows(self, positions: np.ndarray,
                    color: tuple[float, float, float] = (1.0, 1.0, 1.0),
+                   colors: np.ndarray | None = None,
                    ) -> None:
         """Push a batch of arrow line segments to the GPU.
 
@@ -2286,7 +2288,9 @@ class GLMeshViewer(OffscreenGLWidget):
         (shaft + two head wings, three segments). A (N, 2) array is
         broadcast to z=0. ``color`` is a single RGB tuple in [0..1]
         applied to every vertex - arrows are drawn flat-coloured so the
-        underlying heatmap colour stays readable.
+        underlying heatmap colour stays readable. FYTA: ``colors``, an
+        (N, 3) RGB array, colours each vertex instead (the solved air's
+        arrows, by speed).
         """
         pos2_or_3 = np.ascontiguousarray(positions, dtype=np.float32)
         if pos2_or_3.ndim != 2 or pos2_or_3.shape[1] not in (2, 3):
@@ -2299,9 +2303,12 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             pos = pos2_or_3
         n = pos.shape[0]
-        cols = np.broadcast_to(
-            np.asarray(color, dtype=np.float32), (n, 3)
-        ).copy()
+        if colors is not None:
+            cols = np.ascontiguousarray(colors, dtype=np.float32).reshape(n, 3)
+        else:
+            cols = np.broadcast_to(
+                np.asarray(color, dtype=np.float32), (n, 3)
+            ).copy()
         self._pending_arrow_positions = pos
         self._pending_arrow_colors = cols
         self._n_arrow_vertices = n
