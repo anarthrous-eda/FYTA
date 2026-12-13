@@ -129,6 +129,11 @@ ignore = [
 "fyta/thermal/fypa_grid.py" = ["B"]
 "fyta/importers/gerber/extract.py" = ["B"]
 
+[tool.ty.analysis]
+# CuPy is the optional gpu extra (only a computer with an NVIDIA card has it),
+# so the checks pass in an environment without it.
+allowed-unresolved-imports = ["cupy", "cupy.**"]
+
 [tool.ty.src]
 # FYPA excludes its importers and geometry from ty too (pre-typed code), and
 # its Qt modules (enum stubs). FYTA's own modules are checked.
