@@ -98,6 +98,49 @@ def test_two_layers_with_one_name_cannot_be_saved(qapp):
     assert "differ" in dlg.problem_label.text()
 
 
+def test_a_partial_layer_takes_a_coverage(qapp):
+    dlg = _dialog()
+    assert not dlg._spin(0, 4).isEnabled()
+    dlg._fill(0).setCurrentIndex(dlg._fill(0).findData(sb.FILL_PARTIAL))
+    assert dlg._spin(0, 4).isEnabled()
+    dlg._spin(0, 4).setValue(40)
+    top = dlg.board().layers[0]
+    assert top.partial and top.coverage == pytest.approx(0.4)
+
+
+def test_outline_holes_pours_and_part_copper(qapp):
+    dlg = _dialog()
+    assert not dlg.corner_spin.isEnabled() and not dlg.points_edit.isEnabled()
+    dlg.shape_combo.setCurrentIndex(dlg.shape_combo.findData(sb.OUTLINE_ROUNDED))
+    assert dlg.corner_spin.isEnabled()
+    dlg.corner_spin.setValue(5.0)
+    assert dlg.board().outline == sb.OUTLINE_ROUNDED and dlg.board().corner_mm == 5.0
+    dlg.shape_combo.setCurrentIndex(dlg.shape_combo.findData(sb.OUTLINE_POLYGON))
+    assert dlg.points_edit.isEnabled() and not dlg.width_spin.isEnabled()
+    assert not _ok(dlg).isEnabled()                      # no corners yet
+    dlg.points_edit.setPlainText("0, 0\n120, 0\n120, 70\n0, 70")
+    assert _ok(dlg).isEnabled() and dlg.width_spin.value() == pytest.approx(120)
+    dlg.points_edit.setPlainText("0, 0\nwhat")
+    assert "Line 2" in dlg.problem_label.text()
+    dlg.points_edit.setPlainText("0, 0\n120, 0\n120, 70\n0, 70")
+
+    dlg.add_hole()
+    assert dlg.board().holes == [sb.SandboxHole(4.0, 4.0, 3.2)]
+    dlg.add_pour()
+    pour = dlg.board().pours[0]
+    assert (pour.layer, pour.w_mm, pour.net) == ("Top", 20.0, "GND")
+    dlg.pours_table.cellWidget(0, 0).setCurrentText("Bottom")
+    assert dlg.board().pours[0].layer == "Bottom"
+    assert _ok(dlg).isEnabled()
+    dlg.pours_table.selectRow(0)
+    dlg.remove_pour()
+    assert dlg.board().pours == []
+
+    assert dlg.board().part_copper_mm == sb.DEFAULT_PART_COPPER_MM
+    dlg.part_copper_check.setChecked(False)
+    assert dlg.board().part_copper_mm is None and not dlg.part_copper_spin.isEnabled()
+
+
 def test_the_edit_window_shows_the_stackup_tabs_changes(qapp, monkeypatch):
     from PySide6.QtWidgets import QDialog
 
@@ -167,6 +210,57 @@ def test_a_new_board_opens_in_editor_mode_and_edits_keep_the_setup(qapp, tmp_pat
         assert pf.stackup_overrides == {}
         assert pf.sandbox["width_mm"] == 90
     finally:
+        _closed(w)
+
+
+def test_parts_placed_and_copper_drawn_in_editor_mode(qapp, tmp_path, monkeypatch):
+    from fyta.project_file import ProjectFile
+    from fyta.viewer import help_tips
+    monkeypatch.setattr(help_tips, "show_tip", lambda *a, **k: None)
+    path = sb.create_sandbox_design(tmp_path / "edit", preset="4-layer", width_mm=80,
+                                    height_mm=60)
+    w = _opened(path)
+    try:
+        ed = w.editor
+        ed.set_active(True)
+        assert ed.copper_btn.isVisible()
+
+        def pads():
+            x = w.board.extract
+            return {x.nets[r.net_index].name for r in x.regions}
+        # A part placed stands on copper at once, drawn in the view.
+        ed.place_btn.setChecked(True)
+        des = ed.place(30, 20, 40, 30)
+        assert des is not None and f"{des}_PAD" in pads()
+        assert any(net == f"{des}_PAD" for _lid, net in w.copper.shapes)
+        # Place Copper on the layer shown.
+        ed.copper_btn.setChecked(True)
+        assert not ed.place_btn.isChecked()
+        w.view.layer_index = 3                      # Bottom
+        assert ed.place_copper(5, 5, 25, 15)
+        assert not ed.copper_btn.isChecked()
+        pours = ProjectFile.load(path).sandbox["pours"]
+        assert pours == [{"layer": "Bottom", "x_mm": 5.0, "y_mm": 5.0, "w_mm": 20.0,
+                          "h_mm": 10.0, "net": "GND"}]
+        assert any(lid == 32 for lid, _net in w.copper.shapes)
+        # Off the board: refused, nothing saved.
+        assert not w.add_sandbox_pour("Top", 200, 200, 210, 210)
+        assert len(ProjectFile.load(path).sandbox["pours"]) == 1
+    finally:
+        _closed(w)
+
+
+def test_no_place_copper_on_other_designs(qapp):
+    from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
+    w = _opened(KICAD_INTERNAL_TEST_DESIGN)
+    try:
+        w.editor.set_active(True)
+        assert not w.editor.copper_btn.isVisible()
+        w.editor.arm_copper()
+        assert not w.editor.copper_btn.isChecked()
+        assert not w.add_sandbox_pour("F.Cu", 0, 0, 5, 5)
+    finally:
+        w.editor.set_active(False)
         _closed(w)
 
 

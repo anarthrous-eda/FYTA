@@ -177,6 +177,26 @@ def _contact_icon() -> QIcon:
     return icon
 
 
+def _copper_icon() -> QIcon:
+    """A filled copper-coloured rectangle with a corner handle: draw a pour."""
+    icon = QIcon()
+    for tint, state in (("#e0a050", QIcon.State.Off), ("#1d2128", QIcon.State.On)):
+        pm = QPixmap(40, 40)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(tint), 2.5))
+        fill = QColor(tint)
+        fill.setAlpha(140)
+        p.setBrush(fill)
+        p.drawRect(QRectF(7, 10, 22, 18))
+        p.setBrush(QColor(tint))
+        p.drawEllipse(QPointF(29, 28), 4, 4)
+        p.end()
+        icon.addPixmap(pm, QIcon.Mode.Normal, state)
+    return icon
+
+
 def _grid_icon() -> QIcon:
     """A square ruled into 3 x 3 cells: snap to the grid."""
     icon = QIcon()
@@ -1200,6 +1220,19 @@ class PartEditor(QObject):
         themed_style(self.contact_btn, qss)
         self.contact_btn.toggled.connect(self._on_contact_armed)
         self.contact_btn.hide()
+        # A sandbox board's Place Copper: a copper rectangle on the layer
+        # shown (fyta.importers.sandbox pours).
+        self.copper_btn = QToolButton(v)
+        self.copper_btn.setCheckable(True)
+        self.copper_btn.setIcon(_copper_icon())
+        self.copper_btn.setIconSize(QSize(20, 20))
+        self.copper_btn.setFixedSize(_BTN, _BTN)
+        self.copper_btn.setToolTip("Place Copper (C): drag a rectangle on the board for a "
+                                   "copper pour on the layer shown. File > Edit Sandbox Board… "
+                                   "lists the pours, to change or delete them.")
+        themed_style(self.copper_btn, qss)
+        self.copper_btn.toggled.connect(self._on_copper_armed)
+        self.copper_btn.hide()
         # The snap grid (fyta.viewer.snap_grid): this button turns it on or
         # off, right-click or Ctrl+G opens its spacing menu.
         from fyta.viewer.snap_grid import GridControl
@@ -1265,11 +1298,14 @@ class PartEditor(QObject):
         self.toggle_btn.move(8, 8)
         self.place_btn.move(8, 8 + _BTN + 6)
         self.contact_btn.move(8, 8 + 2 * (_BTN + 6))
-        self.grid_btn.move(8, 8 + 3 * (_BTN + 6))
-        self.toggle_btn.raise_()
-        self.place_btn.raise_()
-        self.contact_btn.raise_()
-        self.grid_btn.raise_()
+        row = 3
+        if self._sandbox():
+            self.copper_btn.move(8, 8 + 3 * (_BTN + 6))
+            row = 4
+        self.grid_btn.move(8, 8 + row * (_BTN + 6))
+        for b in (self.toggle_btn, self.place_btn, self.contact_btn, self.copper_btn,
+                  self.grid_btn):
+            b.raise_()
         # FYPA's _position_editor_panel: flush right, full height, the width
         # kept within the view; the handle on its left edge (or the view's
         # right edge while collapsed); the legend moved clear.
@@ -1333,6 +1369,7 @@ class PartEditor(QObject):
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
         self.contact_btn.setVisible(on)
+        self.copper_btn.setVisible(on and self._sandbox())
         self.grid_btn.setVisible(on)
         grid_act = getattr(self.win, "grid_act", None)
         if grid_act is not None:
@@ -1349,6 +1386,7 @@ class PartEditor(QObject):
         if not on:
             self.place_btn.setChecked(False)
             self.contact_btn.setChecked(False)
+            self.copper_btn.setChecked(False)
             self.select(None)
             self.region.select(False)
             self.viewer.editor_snap_mm = None
@@ -1381,9 +1419,38 @@ class PartEditor(QObject):
         if self.active:
             self.place_btn.toggle()
 
+    def _sandbox(self) -> bool:
+        """The open design is a sandbox board (Place Copper is offered)."""
+        b = getattr(self.win, "board", None)
+        return b is not None and getattr(b, "kind", "") == "sandbox"
+
+    def arm_copper(self) -> None:
+        if self.active and self._sandbox():
+            self.copper_btn.toggle()
+
+    def _on_copper_armed(self, on: bool) -> None:
+        if on:
+            for b in (self.place_btn, self.contact_btn):
+                if b.isChecked():
+                    b.setChecked(False)
+        self._on_place_armed(on or self.place_btn.isChecked())
+
+    def place_copper(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        """A pour over the rectangle (mm) on the layer shown (a sandbox
+        board's; :meth:`fyta.viewer.window.FytaWindow.add_sandbox_pour`)."""
+        w = self.win
+        layers = getattr(w.view, "layers", None) or []
+        if not layers or abs(x1 - x0) < 0.2 or abs(y1 - y0) < 0.2:
+            return False
+        idx = min(max(int(w.view.layer_index or 0), 0), len(layers) - 1)
+        self.copper_btn.setChecked(False)
+        return bool(w.add_sandbox_pour(layers[idx][1], x0, y0, x1, y1))
+
     def _on_contact_armed(self, on: bool) -> None:
         if on and self.place_btn.isChecked():
             self.place_btn.setChecked(False)
+        if on and self.copper_btn.isChecked():
+            self.copper_btn.setChecked(False)
         self._on_place_armed(on or self.place_btn.isChecked())
 
     def place_contact(self, x0: float, y0: float, x1: float, y1: float) -> str | None:
@@ -1411,8 +1478,10 @@ class PartEditor(QObject):
         return name
 
     def _on_place_armed(self, on: bool) -> None:
-        if on and self.contact_btn.isChecked() and self.place_btn.isChecked():
-            self.contact_btn.setChecked(False)
+        if on and self.place_btn.isChecked():
+            for b in (self.contact_btn, self.copper_btn):
+                if b.isChecked():
+                    b.setChecked(False)
         if on:
             self.viewer.setCursor(Qt.CursorShape.CrossCursor)
         else:
@@ -1425,8 +1494,9 @@ class PartEditor(QObject):
     # --- snap grid --------------------------------------------------------------------
 
     def _placing(self) -> bool:
-        """Place Part is armed (a part, not a chassis contact)."""
-        return self.active and self.place_btn.isChecked()
+        """Place Part or Place Copper is armed (drawn on the snap grid; not a
+        chassis contact)."""
+        return self.active and (self.place_btn.isChecked() or self.copper_btn.isChecked())
 
     def _sync_snap(self) -> None:
         """Show the grid on the view as the state asks: its lines over the
@@ -1823,6 +1893,15 @@ class PartEditor(QObject):
             return
         if self.contact_btn.isChecked():
             self.place_contact(x0, y0, x1, y1)
+        elif self.copper_btn.isChecked():
+            x0, y0 = self.grid.snap(x0, y0)
+            x1, y1 = self.grid.snap(x1, y1)
+            self.viewer.set_cursor_readout(None)
+            if abs(x1 - x0) < 0.2 or abs(y1 - y0) < 0.2:
+                self.win.notify("Too small to place: drag over at least one grid step each "
+                                "way, or hold Ctrl to draw it freely.")
+            else:
+                self.place_copper(x0, y0, x1, y1)
         elif self.place_btn.isChecked():
             # The corners on the snap grid (unless it is off or Ctrl held),
             # as the band showed them.
@@ -1840,7 +1919,8 @@ class PartEditor(QObject):
             self.set_multi(hits)
 
     def _hit_placed(self, x: float, y: float) -> bool:
-        if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked():
+        if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked() \
+                or self.copper_btn.isChecked():
             return False
         return any(_inside(p, x, y) for p in self._placed()) or self.region.hit(x, y)
 

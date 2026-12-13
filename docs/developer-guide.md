@@ -670,11 +670,18 @@ per copper layer (copper, the dielectric below, `solid` or `bare`)
 to tell it from a Gerber design; `is_project_design` holds for both, so the
 setup is saved in the design file, Save a Copy makes a board of its own and a
 package holds the file alone. `board_extract` builds the record the rest of
-FYTA reads: the rectangle as the outline, the stackup and ply stack, and a
-rectangle of copper on each solid layer; parts are placed parts. Its
-`pcbdoc_path` is an inputs stamp in the cache folder, rewritten only when the
-board's definition changes, so the copper cache and the saved run follow the
-board rather than every save of the `.fyta`. The stackups offered are
+FYTA reads: the outline (rectangle, rounded or polygon), holes as board
+cut-outs, the stackup and ply stack, and copper regions: the board's shape on
+each solid or partial layer, the pours, and the copper each placed part stands
+on (its body grown by `part_copper_mm`, net `<designator>_PAD`; parts are
+placed parts). A partial layer is listed in the record's `copper_coverage`, and
+`thermal.build._stack` gives that layer's copper the share of the conductor's
+k. Its `pcbdoc_path` is an inputs stamp in the cache folder, rewritten only
+when the board's definition or where its placed parts stand changes, so the
+copper cache and the saved run follow the copper rather than every save of the
+`.fyta`. When placed parts change or a pour is drawn (editor mode's Place
+Copper), the window rebuilds the board and its copper in place
+(`FytaWindow.refresh_sandbox_board`). The stackups offered are
 `fyta/data/stackups.json`. *File > Edit Sandbox Board…* writes the Stackup
 tab's ply thicknesses into the board and clears them from
 `stackup_overrides`, then reloads.

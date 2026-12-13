@@ -502,10 +502,14 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
         edge[k] += 0.5 * gap_t[k]
         edge[k + 1] += 0.5 * gap_t[k]
     layers = []
+    # A layer whose copper stands for a partly covered one (a sandbox board's
+    # partial layer) conducts at that share of the conductor's k.
+    share = dict(getattr(board.extract, "copper_coverage", ()) or ())
     for k, ci in enumerate(cu_idx):
         p = plies[ci]
         layers.append(SheetLayer(name=st.copper[k].name, layer_id=p.layer_id,
-                                 copper_t_mm=p.thickness_mm, k_copper=cu.k,
+                                 copper_t_mm=p.thickness_mm,
+                                 k_copper=cu.k * float(share.get(p.layer_id, 1.0)),
                                  laminate_kt=kt[k]))
     pitch = []
     for k in range(n - 1):

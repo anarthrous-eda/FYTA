@@ -1690,6 +1690,7 @@ class FytaWindow(TitledWindow):
                           ("3", lambda: self.view3d_act.setChecked(True)),
                           ("Z", self._hotkey_toggle_relief),
                           ("P", lambda: self.editor.arm_place()),
+                          ("C", lambda: self.editor.arm_copper()),
                           ("G", lambda: self.editor.toggle_grid()),
                           ("Shift+B", lambda: self.editor.toggle_panel()),
                           ("M", lambda: self._cycle_mode(+1)),
@@ -2015,6 +2016,10 @@ class FytaWindow(TitledWindow):
         is_sandbox = board.kind == "sandbox"
         self.edit_sandbox_act.setEnabled(is_sandbox)
         self.edit_sandbox_act.setVisible(is_sandbox)
+        if not is_sandbox:
+            self.editor.copper_btn.setChecked(False)
+        self.editor.copper_btn.setVisible(self.editor.active and is_sandbox)
+        self.editor.position()
         self.report_act.setEnabled(True)
         self.auto_act.setEnabled(True)
         self.setup_chooser_act.setEnabled(True)
@@ -2261,6 +2266,9 @@ class FytaWindow(TitledWindow):
         """Editor mode changed placed parts or part setups."""
         self.preview_placed_parts()
         self._save_project()
+        if self.board is not None and self.board.kind == "sandbox":
+            # Its placed parts stand on copper of their own: built again.
+            self.refresh_sandbox_board()
         self._resolve_parts()
         self._mark_stale()
         self.checklist.refresh()
@@ -2280,6 +2288,77 @@ class FytaWindow(TitledWindow):
         path = import_gerber_dialog(self, start)
         if path is not None:
             self.open_design(Path(path))
+
+    def refresh_sandbox_board(self) -> bool:
+        """A sandbox board read again from its (saved) project, its copper
+        built again and drawn, in place: what its copper is made from (the
+        placed parts, the pours) changed. The selection, the view and the
+        last run stay (the run marked out of date by the caller). Quick: a
+        sandbox board's copper is a few polygons. False when nothing was
+        done (not a sandbox board, or it can't be read)."""
+        from fyta.thermal.build import board_outline
+        if self.design is None or self.project is None or self.design_board is None \
+                or self.design_board.kind != "sandbox":
+            return False
+        try:
+            board = load_board(self.design)
+        except (OSError, ValueError) as e:
+            log.warning("Couldn't read the sandbox board again: %s", e)
+            self.notify(f"Couldn't rebuild the board: {e}", 10000)
+            return False
+        board.set_stackup_overrides(self.project.stackup_overrides)
+        copper = load_or_build_copper(board, project_cache_dir(self.design))
+        board.attach_copper(copper.shapes)
+        self.design_board = board
+        self.copper = copper
+        self.board = with_placed_parts(board, placed_parts(self.project.placed_parts))
+        try:
+            self.outline = board_outline(self.board)
+        except ValueError as e:
+            self.outline = None
+            log.warning("%s", e)
+        layers = [(c.layer_id, c.name) for c in self.board.stackup.copper]
+        active = self.view.active_layer
+        self.view.set_board(self.board, copper.shapes, self.outline, layers,
+                            meshes=copper.layers, barrels=self._design_barrels())
+        self.view.active_layer = active
+        if self.analysis is not None:
+            self.view.set_analysis(self.analysis)
+        self._update_part_bodies()
+        sel = getattr(self.editor, "selected", None)
+        if sel:
+            self.view.set_selected(sel)
+        self.view.redraw()
+        return True
+
+    def add_sandbox_pour(self, layer: str, x0: float, y0: float, x1: float,
+                         y1: float) -> bool:
+        """Editor mode's Place Copper on a sandbox board: a copper rectangle
+        on *layer*, saved in the board and drawn at once. False when it
+        can't be (off the board, not a sandbox board)."""
+        from fyta.importers import sandbox as sb
+        if self.project is None or self.board is None or self.board.kind != "sandbox":
+            return False
+        try:
+            board = sb.SandboxBoard.from_dict(self.project.sandbox)
+        except ValueError:
+            return False
+        pour = sb.SandboxPour(layer=layer, x_mm=round(min(x0, x1), 4),
+                              y_mm=round(min(y0, y1), 4), w_mm=round(abs(x1 - x0), 4),
+                              h_mm=round(abs(y1 - y0), 4))
+        new = board.with_pour(pour)
+        bad = new.problems()
+        if bad:
+            self.notify(" ".join(bad), 8000)
+            return False
+        self.project.sandbox = new.to_dict()
+        self._save_project()
+        self.refresh_sandbox_board()
+        self._mark_stale()
+        self.checklist.refresh()
+        self.notify(f"Copper {pour.w_mm:g} x {pour.h_mm:g} mm on {layer}; File > Edit Sandbox "
+                    "Board… lists the pours.", 8000)
+        return True
 
     def _on_new_sandbox(self) -> None:
         """File > New Sandbox Board…: its size and stackup, then where to

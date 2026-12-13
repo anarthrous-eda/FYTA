@@ -38,10 +38,12 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
     (p, os.path.join('assets', 'modes'))
     for p in glob.glob(os.path.join(_REPO_ROOT, 'assets', 'modes', '*.svg'))
 ] + [
-    # The material, package, heatsink and sandbox stackup libraries
-    # (fyta/thermal/materials.py reads them from fyta/data, under _MEIPASS when frozen).
+    # The material, package, heatsink, sandbox stackup and chassis material libraries
+    # (fyta/thermal/materials.py and fyta/chassis/setup.py read them from fyta/data,
+    # under _MEIPASS when frozen).
     (os.path.join(_REPO_ROOT, 'fyta', 'data', name), os.path.join('fyta', 'data'))
-    for name in ('materials.json', 'packages.json', 'heatsinks.json', 'stackups.json')
+    for name in ('materials.json', 'packages.json', 'heatsinks.json', 'stackups.json',
+                 'chassis_materials.json')
 ] + [
     # The example designs the launcher opens (fyta/examples.py): the shipped
     # source files only, never a project file or cache left beside them.

@@ -694,6 +694,11 @@ class ExtractedProject:
     # FYTA: each part's 3D body as the design describes it (RawComponentBody).
     # Empty when the design has none.
     component_bodies: tuple[RawComponentBody, ...] = ()
+    # FYTA: ``(copper layer id, share)`` of layers whose copper stands for a
+    # partly covered layer: the thermal model gives that layer's copper this
+    # share of the conductor's conductivity (a sandbox board's partial
+    # layers, fyta.importers.sandbox). Empty for a design's own copper.
+    copper_coverage: tuple[tuple[int, float], ...] = ()
 
     def __getstate__(self) -> dict:
         """Drop :attr:`sheet_netlists` from the pickle.

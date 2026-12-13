@@ -85,8 +85,10 @@ much margin each part's junction has, in still or moving air.
   (with X2/X3 attributes and the `.gbrjob` stackup when there are), and parts from
   a pick-and-place file with their BOM values and part numbers.
 - **Sandbox boards**: before there is a layout, a board made in FYTA from its
-  width, height and a standard 1.6 mm stackup (2, 4, 6 or 8 layers, each layer
-  solid copper or bare, any row changed), with parts placed by hand.
+  outline (rectangle, rounded corners or a polygon, with mounting holes) and a
+  standard 1.6 mm stackup (2, 4, 6 or 8 layers, each layer solid, partial or bare,
+  any row changed), with parts placed by hand standing on copper of their own and
+  copper pours drawn on any layer.
 - **Where each part's heat goes**: the watts leaving through its case to the
   air, down its vias, through the laminate, from the board face under it and
   sideways through the copper.

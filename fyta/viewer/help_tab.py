@@ -395,21 +395,31 @@ moved onto the board, and says which it used.</p>
 """),
     ("Sandbox boards", """
 <p><b>File &gt; New Sandbox Board…</b> (or the launcher's <i>Sandbox</i> card) makes a
-board in FYTA, for a first look before there is a layout: a rectangle of the width and
-height you give, with a stackup. Pick a standard 1.6 mm FR-4 stackup (2, 4, 6 or 8
-layers) and change any row: each copper layer's name, its copper, the dielectric below it,
-and whether it is <i>Solid</i> (copper over the whole board, as a plane or a pour) or
-<i>Bare</i> (no copper modelled). Add Layer and Remove Layer change the count; the
-soldermask covers both faces. FYTA saves the board as a <kbd>.fyta</kbd>: the file is the
-design, and the setup is kept in it as with a Gerber design.</p>
-<p>The board opens in editor mode: draw each part with <i>Place Part</i>, enter its power
-and package, and run. A pick-and-place file can place them instead (File &gt; Import
-Pick-and-Place…). <b>File &gt; Edit Sandbox Board…</b> changes the size and stackup later;
-the parts, conditions and scenarios stay, and the Stackup tab's thickness changes are
-written into the board. A smaller board can leave parts off it: FYTA says which.</p>
-<p>The copper is idealised: tracks, the pads under the parts, pour gaps and vias are left
-out. A part on a bare layer reaches the copper below only through the laminate, so it reads
-hot; on a solid outer layer it reads cool. Try thermal vias under a hot part as a
+board in FYTA, for a first look before there is a layout. Its window has three tabs:</p>
+<ul>
+<li><b>Board</b>: the outline (a rectangle, one with rounded corners, or a polygon typed
+one <kbd>x, y</kbd> corner a line), its size, and mounting holes cut out of it.</li>
+<li><b>Stackup</b>: a standard 1.6 mm FR-4 stackup (2, 4, 6 or 8 layers), any row
+changed: each copper layer's name, its copper, the dielectric below it, and whether it is
+<i>Solid</i> (copper over the whole board, as a plane or a pour), <i>Partial</i> (a routed
+layer: copper over the board at its coverage's share of copper's conductivity; about
+20 - 40 % for signals) or <i>Bare</i> (no copper modelled). Add Layer and Remove Layer
+change the count; the soldermask covers both faces.</li>
+<li><b>Copper</b>: the copper each placed part stands on, its body grown by a margin (1 mm
+to begin with: its pads and the copper round them), and pours: copper rectangles on a
+layer.</li>
+</ul>
+<p>FYTA saves the board as a <kbd>.fyta</kbd>: the file is the design, and the setup is
+kept in it as with a Gerber design. It opens in editor mode: draw each part with <i>Place
+Part</i> (P), enter its power and package, and run; <i>Place Copper</i> (C) draws a pour on
+the layer shown. A pick-and-place file can place the parts instead (File &gt; Import
+Pick-and-Place…). <b>File &gt; Edit Sandbox Board…</b> changes it all later; the parts,
+conditions and scenarios stay, and the Stackup tab's thickness changes are written into the
+board. A smaller board can leave parts off it: FYTA says which.</p>
+<p>The copper is idealised: tracks, the pads' own shapes, pour gaps and vias are left out,
+and a partial layer's pours and part copper conduct at its coverage too. A part on a bare
+layer without copper under it reaches the copper below only through the laminate, so it
+reads hot; on a solid outer layer it reads cool. Try thermal vias under a hot part as a
 scenario.</p>
 """),
     ("Checklist", """

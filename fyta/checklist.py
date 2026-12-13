@@ -247,17 +247,41 @@ def _sandbox_gaps(board, parts: list[ResolvedPart], hot: list[ResolvedPart],
                            (BOARD, JUNCTIONS), TAB_PARTS,
                            "Enter the power of the parts that get warm, on the Parts tab or "
                            "with the part selected in editor mode."))
-    solid = {r.layer_id for r in board.extract.regions}
-    bare = [c.name for c in board.stackup.copper if c.layer_id not in solid]
+    from fyta.importers.sandbox import PART_COPPER_SUFFIX
+    x = board.extract
+    names = {c.layer_id: c.name for c in board.stackup.copper}
+    share = dict(x.copper_coverage)
+    whole = {r.layer_id for r in x.regions if not r.is_board_cutout
+             and 0 <= r.net_index < len(x.nets)
+             and not x.nets[r.net_index].name.endswith(PART_COPPER_SUFFIX)
+             and _covers_board(r, x.board_outline)}
+    items = [f"{n} {share[lid]:.0%}" if lid in share else f"{n} bare"
+             for lid, n in names.items() if lid in share or lid not in whole]
     out.append(Gap("sandbox-copper-idealised", LOW, "The sandbox board's copper is idealised",
-                   "Each copper layer is solid over the whole board or bare: tracks, the pads "
-                   "under the parts, pour gaps and thermal vias are left out. A part on a bare "
-                   "layer reaches the copper below only through the laminate, so it reads "
-                   "hot; a part on a solid outer layer reads cool.", (BOARD, JUNCTIONS),
-                   TAB_BOARD, "Set each layer Solid or Bare in File > Edit Sandbox Board…; "
+                   "Each copper layer is solid over the board, partial (a uniform sheet at "
+                   "its coverage) or bare, with rectangles for pours and for the copper under "
+                   "each part: tracks, pads' own shapes, pour gaps and thermal vias are left "
+                   "out. A part on a bare layer without copper under it reaches the copper "
+                   "below only through the laminate, so it reads hot; a part on a solid outer "
+                   "layer reads cool.", (BOARD, JUNCTIONS), TAB_BOARD,
+                   "Set each layer Solid, Partial or Bare, the copper under the parts and the "
+                   "pours in File > Edit Sandbox Board… (or draw pours with Place Copper); "
                    "try thermal vias under a hot part as a scenario (Scenarios tab).",
-                   _few(f"{n} bare" for n in bare)))
+                   _few(items)))
     return out
+
+
+def _covers_board(region, outline) -> bool:
+    """A sandbox region spanning the board (a solid or partial layer's), not
+    a pour."""
+    if not outline or not region.outline:
+        return False
+    xs = [p.x for p in region.outline]
+    ys = [p.y for p in region.outline]
+    bx = [p.x for p in outline]
+    by = [p.y for p in outline]
+    return (max(xs) - min(xs) >= 0.999 * (max(bx) - min(bx))
+            and max(ys) - min(ys) >= 0.999 * (max(by) - min(by)))
 
 
 #: Solved forced air: the smallest cell should be at most this share of the

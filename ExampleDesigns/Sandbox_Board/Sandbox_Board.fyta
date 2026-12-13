@@ -211,6 +211,33 @@
       "top": 0.02,
       "bottom": 0.02
     },
+    "part_copper_mm": 1.0,
+    "outline": {
+      "shape": "rounded",
+      "corner_mm": 3.0
+    },
+    "holes": [
+      {
+        "x_mm": 4.0,
+        "y_mm": 4.0,
+        "d_mm": 3.2
+      },
+      {
+        "x_mm": 4.0,
+        "y_mm": 76.0,
+        "d_mm": 3.2
+      },
+      {
+        "x_mm": 96.0,
+        "y_mm": 4.0,
+        "d_mm": 3.2
+      },
+      {
+        "x_mm": 96.0,
+        "y_mm": 76.0,
+        "d_mm": 3.2
+      }
+    ],
     "preset": "4-layer"
   }
 }

@@ -2,9 +2,11 @@
 ``uv run python tools/make_sandbox_example.py``.
 
 ``ExampleDesigns/Sandbox_Board/Sandbox_Board.fyta``: a 100 x 80 mm board with
-the 4-layer stackup (fyta/data/stackups.json), three parts placed by hand with
-library packages and powers, still air, and two scenarios (the top layer
-poured, thermal vias under the regulator). ``fyta/examples.py`` lists it.
+rounded corners, four M3 mounting holes and the 4-layer stackup
+(fyta/data/stackups.json), three parts placed by hand with library packages and
+powers, each on copper 1 mm beyond its body, still air, and two scenarios (the
+top layer poured, thermal vias under the regulator).
+``fyta/examples.py`` lists it.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from fyta.importers.sandbox import create_sandbox_design  # noqa: E402
+from fyta.importers import sandbox as sb  # noqa: E402
 from fyta.project_file import ProjectFile  # noqa: E402
 from fyta.settings import ThermalSettings  # noqa: E402
 from fyta.thermal import materials as mt  # noqa: E402
@@ -31,22 +33,25 @@ PARTS = (
 README = """# Sandbox board
 
 A board made in FYTA before there is a layout (File > New Sandbox Board...): 100 x 80
-mm, the standard 4-layer stackup (1.6 mm FR-4: signal, ground plane, power plane,
-signal), horizontal in still 25 C air.
+mm with 3 mm corners and four M3 mounting holes, the standard 4-layer stackup (1.6 mm
+FR-4: signal, ground plane, power plane, signal), horizontal in still 25 C air.
 
 | Part | Package | Power |
 |---|---|---|
 {rows}
 
-The parts were drawn with editor mode's Place Part, each the size of its package.
-The top and bottom layers are bare (no copper modelled), so the parts reach the
-ground plane through 0.2 mm of laminate only and read hot. Two scenarios show
-what the layout could change:
+The parts were drawn with editor mode's Place Part, each the size of its package and
+standing on copper 1 mm beyond it (its pads and the copper round them). The top and
+bottom layers are otherwise bare (no copper modelled), so the heat reaches the ground
+plane through 0.2 mm of laminate under that copper. Two scenarios show what the
+layout could change:
 
 * *Top layer poured*: the top layer solid copper.
 * *Vias under U2*: a 4 x 4 array of 0.3 mm thermal vias under the regulator.
 
-File > Edit Sandbox Board... changes the size and stackup (try the 8-layer).
+File > Edit Sandbox Board... changes the board, stackup and copper (try the top layer
+Partial at 30 %, a routed layer, or the 8-layer); editor mode's Place Copper (C) draws
+a pour.
 """
 
 
@@ -55,7 +60,11 @@ def main() -> None:
     path = OUT / "Sandbox_Board.fyta"
     if path.exists():
         path.unlink()
-    create_sandbox_design(path, preset="4-layer", width_mm=100.0, height_mm=80.0)
+    board = sb.board_from_preset("4-layer", 100.0, 80.0)
+    board.outline = sb.OUTLINE_ROUNDED
+    board.corner_mm = 3.0
+    board.holes = [sb.SandboxHole(x, y, 3.2) for x in (4.0, 96.0) for y in (4.0, 76.0)]
+    sb.save_sandbox_design(path, board, keep_setup=False)
     pf = ProjectFile.load(path)
     pkgs = mt.packages()
     pf.placed_parts = []
