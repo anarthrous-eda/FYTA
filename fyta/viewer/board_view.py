@@ -32,6 +32,15 @@ Physical layers) and in what colour,
 transparency and style. Solid rows go to the viewer's overlay-fill
 batch (with the 3D bodies), wire rows to the outlines, texts to its labels.
 
+Realistic board (View > Realistic Board, :mod:`fyta.viewer.realistic`): where
+the view shows the board's copper (before a run, and in the Copper view), it
+is drawn as made: solder mask, the copper under it, bare copper in its finish
+in the mask's openings, silkscreen and holes, lit as it would catch the light.
+In 2D the face nearer the active layer; in 3D the board as one solid of its
+true thickness (the Layer spacing does not apply). The Physical layers and the
+Board Features rows the picture stands for (pads, overlay, solder mask, holes,
+the copper outline) step aside while it is shown.
+
 Relief view (3D only, as FYPA's): every point is raised by its value on the
 colour scale, per layer (each layer from its own plane) or ignoring layers
 (every layer from one base, with an optional value ruler beside the board).
@@ -80,6 +89,7 @@ from fyta.viewer.fypa_copies.gl_mesh_viewer import (
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
 from fyta.viewer.mesh_locator import mesh_locator
+from fyta.viewer.realistic import RealisticBoard, RealisticLook
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +126,8 @@ MODES = ((MODE_TEMPERATURE, "Temperature", "Board temperature", "°C"),
          (MODE_AIR, "Air temperature", "Air temperature", "°C"),
          (MODE_HTC, "Convection coefficient", "Convection coefficient", "W/m²K"),
          (MODE_COPPER, "Copper", "Copper", ""))
+#: The 3D view's note while the realistic board is drawn.
+_REALISTIC_NOTE_3D = "<br><i>3D: the board as made, to scale</i>"
 #: Offered only while a scenario is shown (BoardView.base is set).
 MODE_CHANGE = "change"
 CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
@@ -497,6 +509,14 @@ class BoardView(QWidget):
         self.relief_axis_on = False
         #: 3D: the sidebar's Layer spacing (x), see :meth:`_z_spacing`.
         self.layer_spacing = LAYER_SPACING_DEFAULT
+        #: View > Realistic Board, and its colours (Settings > Appearance).
+        self.realistic = False
+        self.look = RealisticLook()
+        #: The design's realistic geometry, built when first shown; the token
+        #: names its buffers in the viewer (a new design, new buffers).
+        self._rl: RealisticBoard | None = None
+        self._rl_failed = False
+        self._rl_token = 0
         self._star: tuple[float, float, float, float] | None = None   # x, y, value, z
         #: The layer the flame (or star) is on: (index, name).
         self._peak_layer: tuple[int, str] | None = None
@@ -651,6 +671,9 @@ class BoardView(QWidget):
         self._densified_copper = {}
         self._net_index = {}
         self._preview_mesh = self._outline_mesh(outline)
+        self._rl = None
+        self._rl_failed = False
+        self._rl_token += 1
         self.readout.setText("Hover the board to read the position, net and value.")
         self.barrelsChanged.emit()
         self.redraw(fit=True)
@@ -876,7 +899,7 @@ class BoardView(QWidget):
         """3D: the barrels as tubes (not in the relief view, whose surfaces
         leave the layers' planes)."""
         v = self.viewer
-        if not self.three_d or self.relief_active():
+        if not self.three_d or self.relief_active() or self.realistic_shown():
             v.clear_cylinders()
             return
         pos, col = self.barrel_tubes(dz)
@@ -1109,7 +1132,95 @@ class BoardView(QWidget):
         put it."""
         n = len(self.layers or ())
         t = float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
-        return self.layer_spacing * max(t, 1e-3) / max(n - 1, 1)
+        spacing = 1.0 if self.realistic_shown() else self.layer_spacing
+        return spacing * max(t, 1e-3) / max(n - 1, 1)
+
+    # --- the realistic board ----------------------------------------------------------
+
+    def realistic_shown(self) -> bool:
+        """The realistic board is drawn: asked for, and the view shows copper
+        (before a run, or the Copper view, which has no relief)."""
+        return (self.realistic and self.outline is not None and not self._rl_failed
+                and (self.analysis is None or self.mode == MODE_COPPER))
+
+    def set_realistic(self, on: bool) -> None:
+        """View > Realistic Board."""
+        if bool(on) == self.realistic:
+            return
+        self.realistic = bool(on)
+        self.redraw()
+
+    def set_look(self, look: RealisticLook) -> None:
+        """Settings > Appearance: the realistic board's colours."""
+        if look == self.look:
+            return
+        self.look = look
+        if self.realistic_shown():
+            self.redraw()
+
+    def realistic_face(self) -> str:
+        """2D: the face drawn, the one nearer the active layer."""
+        n = len(self.layers)
+        return BOTTOM if n > 1 and self.layer_index > (n - 1) / 2 else TOP
+
+    def _board_depth(self) -> float:
+        """3D: the depth of the bottom face below the top (mm)."""
+        n = len(self.layers)
+        if n > 1:
+            return (n - 1) * self._z_spacing()
+        return float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
+
+    def _realistic_board(self) -> RealisticBoard | None:
+        """The design's realistic geometry, built on first use."""
+        if self._rl is None and not self._rl_failed:
+            import time
+            t0 = time.perf_counter()
+            try:
+                pm = self._preview_mesh
+                tris = (pm[0][pm[1].reshape(-1)] if pm is not None
+                        else np.zeros((0, 2)))
+                n = len(self.layers)
+                outer = {TOP: self.layers[0][0]} if n else {}
+                if n > 1:
+                    outer[BOTTOM] = self.layers[-1][0]
+                self._rl = RealisticBoard(tris, self.outline, self.shapes, self.features,
+                                          outer)
+            except Exception:  # noqa: BLE001 - a picture: fall back to the plain one
+                log.exception("Couldn't build the realistic board")
+                self._rl_failed = True
+                return None
+            log.info("Realistic board built in %.2fs", time.perf_counter() - t0)
+        return self._rl
+
+    def _push_realistic(self) -> None:
+        """Hand the lit pass the realistic board's draws, or none."""
+        v = self.viewer
+        rl = self._realistic_board() if self.realistic_shown() else None
+        if rl is None:
+            v.set_surface_draws([])
+            return
+        n = len(self.layers)
+        bottom_key = n - 1 if n > 1 and (n - 1) in self._copper_keys else None
+        top_key = 0 if 0 in self._copper_keys else None
+        if self.three_d:
+            depth = self._board_depth()
+            sides = [(BOTTOM, bottom_key, -depth)] if n > 1 else [(BOTTOM, None, -depth)]
+            sides.append((TOP, top_key, 0.0))
+            rl.push(v, self._rl_token, depth)
+        else:
+            face = self.realistic_face()
+            sides = [(face, top_key if face == TOP else bottom_key, 0.0)]
+            rl.push(v, self._rl_token, None)
+        v.set_surface_draws(rl.draws(self.look, sides, three_d=self.three_d))
+
+    def _realistic_z(self) -> float:
+        """3D: the face nearer the active layer, just off it (where the
+        outlines of what lies on the board are drawn)."""
+        n = len(self.layers)
+        lift = FEATURE_LIFT * self._z_spacing() * 0.25
+        if n > 1 and self.layer_index > (n - 1) / 2:
+            return -self._board_depth() - lift
+        return lift
 
     def set_layer_spacing(self, value: int) -> None:
         """Rebuild the 3D stack at *value* (x). The spacing is for the eye
@@ -1237,7 +1348,7 @@ class BoardView(QWidget):
         in 2D the active layer last, on top. The other views draw the field
         instead."""
         v = self.viewer
-        if self.outline is None:
+        if self.outline is None or self.realistic_shown():
             v.set_copper_draws([])
             return
         solved = self.analysis is not None
@@ -1354,6 +1465,7 @@ class BoardView(QWidget):
             v.clear_cylinders()
             v.clear_overlay_fills()
             v.clear_overlay_labels()
+            v.set_surface_draws([])
             return
         x0, y0, x1, y1 = self.outline.bounds
         bounds = (x0, x1, y0, y1)
@@ -1361,6 +1473,8 @@ class BoardView(QWidget):
         name = self.layers[li][1] if self.layers else ""
         dz = self._z_spacing()
         self._push_copper_draws()
+        self._push_realistic()
+        realistic = self.realistic_shown()
         if a is None:
             pm = self._preview_mesh
             if pm is None:
@@ -1374,9 +1488,9 @@ class BoardView(QWidget):
                 v.set_values(np.zeros(len(xy), np.float32))
                 v.set_colormap(_flat_lut(_BOARD_RGB, _BOARD_RGB))
                 v.set_levels(0.0, 1.0)
-                if self.three_d:
+                if self.three_d or realistic:
                     # The layers' copper alone: a board under each would
-                    # hide the layers below.
+                    # hide the layers below. The realistic board is its own.
                     v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
             self._shown_values = None
             self._star = None
@@ -1384,8 +1498,11 @@ class BoardView(QWidget):
             v.set_relief_height(0.0)
             v.clear_relief_axis()
             v.set_overlay_top_right_legend(self.legend_rows())
-            v.set_overlay_top_left(f"<b>{name}</b><br>Copper.")
-            self._draw_outlines(-li * dz if self.three_d else 0.0)
+            v.set_overlay_top_left(f"<b>{name}</b><br>Copper."
+                                   + (_REALISTIC_NOTE_3D if realistic and self.three_d
+                                      else ""))
+            self._draw_outlines(self._realistic_z() if realistic and self.three_d
+                                else -li * dz if self.three_d else 0.0)
             self._draw_bodies(dz)
             self._draw_barrels(dz)
             self._draw_features()
@@ -1459,6 +1576,11 @@ class BoardView(QWidget):
                                else None)
             shown = np.concatenate(vals)
             z_here = 0.0
+        if realistic:
+            # The realistic board stands for the Copper view's plain board.
+            v.set_mesh_draw_ranges(np.zeros(0, np.int64), np.zeros(0, np.int64))
+            if self.three_d:
+                z_here = self._realistic_z()
         self._shown_values = values[li]
         v.set_values(shown.astype(np.float32))
         self._push_mesh_edges()
@@ -1512,7 +1634,9 @@ class BoardView(QWidget):
                     f"{self._peak_layer[1]}")
         if self.source_label:
             txt = f"<b>{self.source_label}</b><br>" + txt
-        if self.three_d:
+        if self.three_d and realistic:
+            txt += _REALISTIC_NOTE_3D
+        elif self.three_d:
             txt += "<br><i>3D: layers pulled apart, not to scale</i>"
             if self.relief_active():
                 txt += (f"<br><i>Relief, {RELIEF_NAMES[self.relief_mode]}: height is the "
@@ -2283,12 +2407,12 @@ class BoardView(QWidget):
     def _feature_runs(self):
         """``(key, face, mesh, style)`` of every pad / silkscreen / hole mesh
         drawn, in draw order (non-plated holes last, on both faces in 3D)."""
-        if not self._features_drawn():
+        if not self._features_drawn() or self.realistic_shown():
             return
         assert self.features is not None
         st = self.feature_styles
         for side in self._feature_faces():
-            for key in ("pads", "silkscreen"):
+            for key in ("soldermask", "pads", "silkscreen"):
                 mesh = self.features.meshes.get((key, side))
                 style = st.get((key, side))
                 if mesh is not None and mesh.n_items and self._side_shown(style, side):
@@ -2325,6 +2449,8 @@ class BoardView(QWidget):
             return []
         assert self.features is not None
         st = self.feature_styles
+        if self.realistic_shown():
+            return self._realistic_labels()
         out = []
         for t in self.features.texts:
             style = st.get((t.key, t.side))
@@ -2335,6 +2461,35 @@ class BoardView(QWidget):
                         "color": _label_colour(style.rgb, style.alpha),
                         "height_mm": t.height_mm, "rotation_deg": t.rotation_deg,
                         "center": True})
+        return out
+
+    def _realistic_labels(self) -> list[dict]:
+        """The realistic board's printed texts, in the silkscreen's colour:
+        the silkscreen strings, and the designators while their row is on.
+        In 2D the drawn face's; in 3D each face's, shown while it faces the
+        camera."""
+        assert self.features is not None
+        colour = self.look.silk_hex()
+        faces = [TOP, BOTTOM] if self.three_d else [self.realistic_face()]
+        out = []
+        for t in self.features.texts:
+            if t.side not in faces:
+                continue
+            if t.key == "designators":
+                style = self.feature_styles.get((t.key, t.side))
+                if style is None or style.vis is None:
+                    continue
+            if self.three_d:
+                z = 0.0 if t.side == TOP else -self._board_depth()
+                face = 1 if t.side == TOP else -1
+            else:
+                z, face = 0.0, 0
+            lab = {"x": t.x, "y": t.y, "z": z, "text": t.text, "color": colour,
+                   "height_mm": t.height_mm, "rotation_deg": t.rotation_deg,
+                   "center": True}
+            if face:
+                lab["face"] = face
+            out.append(lab)
         return out
 
     def _draw_features(self) -> None:
@@ -2702,7 +2857,10 @@ class BoardView(QWidget):
         # are its own; else (editor mode) they lie flat on their own layer's.
         own = pl == self.layer_index
         z_parts = z if own or not self.three_d else -pl * self._z_spacing()
-        if not self.layer_shown(self.layer_index):
+        realistic = self.realistic_shown()
+        if realistic and self.three_d:
+            z_parts = z
+        if not self.layer_shown(self.layer_index) and not realistic:
             # The active layer is hidden: the board edge, on the nearest
             # shown layer's plane in 3D (on its own empty plane it floats
             # away from everything drawn), and the other layers; in editor
@@ -2737,16 +2895,18 @@ class BoardView(QWidget):
                                  (self._copper_segments(self.layer_index), None))
             step = 0.0
         edge = self._outline_rgba()
-        if edge is not None:
+        if edge is not None and not (realistic and self.three_d):
             parts.append((board_e[0], edge, board_e[1]))
         copper_rgba = self._copper_outline_rgba()
-        if self._layer_filled(self.layer_index) and copper_rgba is not None:
+        if (self._layer_filled(self.layer_index) and copper_rgba is not None
+                and not realistic):
             # (else drawn by _layer_outlines; before a run too, over the
             # copper's fill)
             parts.append((copper_e[0], copper_rgba, copper_e[1]))
         # The drilled holes: per Board Features row, the barrels that reach
         # this layer (or all of them, for a row shown everywhere).
-        parts += self.barrel_ring_groups(self.layer_index)
+        if not realistic:
+            parts += self.barrel_ring_groups(self.layer_index)
         part_groups = self._part_outline_groups(pl, step if own and relief_on else 0.0)
         if own:
             parts += part_groups
@@ -2760,7 +2920,7 @@ class BoardView(QWidget):
                 continue
             segs = ring_segments(sp.outline)
             parts.append((self._densify(segs, step) if relief_on else segs, _rgb("#8fb3d9")))
-        flat = self._layer_outlines()
+        flat = [] if realistic else self._layer_outlines()
         flat += self._feature_outlines()
         if not own:
             flat += [(p, c, z_parts) for p, c in part_groups]

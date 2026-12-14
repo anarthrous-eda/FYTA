@@ -100,6 +100,9 @@ LAYER_ID_DRILL: int = -11
 LAYER_ID_IGNORE: int = -12
 LAYER_ID_SILK_TOP: int = 33
 LAYER_ID_SILK_BOT: int = 34
+# FYTA: the solder mask files (Altium's Top / Bottom Solder layer ids).
+LAYER_ID_MASK_TOP: int = 37
+LAYER_ID_MASK_BOT: int = 38
 
 LAYER_ID_TOP: int = 1
 LAYER_ID_BOTTOM: int = 32
@@ -167,6 +170,15 @@ _CLASSIFIER_RULES: list[tuple[re.Pattern[str], int, int | None]] = [
     (_re(r"\.gbo$"), LAYER_ID_SILK_BOT, None),
     (_re(r"[._-]F[._-]?SilkS"), LAYER_ID_SILK_TOP, None),
     (_re(r"[._-]B[._-]?SilkS"), LAYER_ID_SILK_BOT, None),
+    # FYTA: solder mask - Altium .GTS / .GBS, KiCad F.Mask / B.Mask
+    (_re(r"\.gts$"), LAYER_ID_MASK_TOP, None),
+    (_re(r"\.gbs$"), LAYER_ID_MASK_BOT, None),
+    (_re(r"[._-]F[._-]?Mask"), LAYER_ID_MASK_TOP, None),
+    (_re(r"[._-]B[._-]?Mask"), LAYER_ID_MASK_BOT, None),
+    (_re(r"(?:^|[._-])(?:solder[._-]?)?mask[._-]?top\b"), LAYER_ID_MASK_TOP, None),
+    (_re(r"(?:^|[._-])(?:solder[._-]?)?mask[._-]?bot(?:tom)?\b"), LAYER_ID_MASK_BOT, None),
+    (_re(r"(?:^|[._-])top[._-]?(?:solder[._-]?)?mask\b"), LAYER_ID_MASK_TOP, None),
+    (_re(r"(?:^|[._-])bot(?:tom)?[._-]?(?:solder[._-]?)?mask\b"), LAYER_ID_MASK_BOT, None),
     # Internal plane - Altium .GP1 / .GP2 ... (negative-image artwork). These
     # ARE copper layers (power/ground planes); the renderer detects the
     # %IPNEG negative image and floods+subtracts. Must precede the .G<n> rule

@@ -1,0 +1,166 @@
+"""The realistic board: the solder mask read from each kind of design, the
+Board Features' Solder mask row and holes, the realistic geometry and the lit
+pass's strips."""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pytest
+import shapely
+
+from tests.conftest import REPO
+
+KICAD_QFN = REPO / "ExampleDesigns" / "KiCad_QFN_10W" / "KiCad_QFN_10W.kicad_pcb"
+
+
+# --- reading the mask ----------------------------------------------------------------
+
+def test_kicad_pads_follow_their_mask_layers():
+    from fyta.importers.kicad.extract import extract_kicad_project
+    x = extract_kicad_project(KICAD_QFN)
+    # SMD pads on F.Cu name F.Mask: open on the top only.
+    assert Counter((p.mask_open_top, p.mask_open_bottom) for p in x.pads) == {
+        (True, False): len(x.pads)}
+    # The board says nothing about tenting: KiCad's default, tented.
+    assert all(not v.mask_open_top and not v.mask_open_bottom for v in x.vias)
+
+
+def test_kicad_silkscreen_and_reference_texts():
+    from fyta.importers.kicad.extract import extract_kicad_project
+    x = extract_kicad_project(KICAD_QFN)
+    assert any(t.layer_id == 33 for t in x.tracks)                # silkscreen lines
+    refs = {t.text for t in x.texts if t.is_designator}
+    assert {"U1", "C1"} <= refs
+    # Mirrored into FYTA's Y-up frame with the rest of the board.
+    u1 = next(c for c in x.pcb_components if c.designator == "U1")
+    t = next(t for t in x.texts if t.text == "U1")
+    assert abs(t.center.y - u1.center.y) < 15
+
+
+@pytest.mark.parametrize("setup, tented", [
+    ("(setup (tenting front back))", (True, True)),
+    ("(setup (tenting none))", (False, False)),
+    ("(setup (tenting front))", (True, False)),
+    ("(setup (tenting (front yes) (back no)))", (True, False)),
+    ("(setup (pcbplotparams (viasonmask yes)))", (False, False)),
+    ("(setup)", (True, True)),
+])
+def test_kicad_board_tenting(setup, tented):
+    from fyta.importers.kicad import sexpr
+    from fyta.importers.kicad.extract import _board_tenting
+    assert _board_tenting(sexpr.parse(setup)) == tented
+
+
+def test_altium_pads_and_vias_carry_mask(internal_test_design):
+    x = internal_test_design.extract
+    assert x.pads and all(p.mask_expansion_mm > 0 for p in x.pads)
+    assert all(isinstance(v.mask_open_top, bool) for v in x.vias)
+
+
+def test_gerber_mask_roles():
+    from fyta.importers.gerber.attributes import role_from_file_function
+    from fyta.importers.gerber.design import ROLE_DRILL, ROLE_MASK_BOT, ROLE_MASK_TOP
+    from fyta.importers.gerber.extract import classify_file
+    assert classify_file(Path("b.GTS")) == ROLE_MASK_TOP
+    assert classify_file(Path("b-B_Mask.gbr")) == ROLE_MASK_BOT
+    assert role_from_file_function(("Soldermask", "Top")) == ROLE_MASK_TOP
+    assert role_from_file_function(("Soldermask", "Bot")) == ROLE_MASK_BOT
+    # KiCad's merged plated + non-plated drill file.
+    assert role_from_file_function(("MixedPlating", "1", "4")) == ROLE_DRILL
+
+
+def test_gerber_mask_file_becomes_openings(tmp_path):
+    from fyta.importers.gerber.design import ROLE_MASK_TOP, _art_regions
+    g = tmp_path / "board-F_Mask.gbr"
+    g.write_text("%FSLAX46Y46*%\n%MOMM*%\n%TF.FileFunction,Soldermask,Top*%\n"
+                 "%ADD10C,1.000000*%\nD10*\nX0Y0D03*\nX5000000Y0D03*\nM02*\n")
+    regions, notes = _art_regions({ROLE_MASK_TOP: g})
+    assert not notes
+    assert len(regions) == 2 and {r.layer_id for r in regions} == {37}
+
+
+# --- Board Features --------------------------------------------------------------------
+
+def test_tented_board_has_no_openings(kicad_internal_test_design):
+    from fyta.viewer.features import TOP, build_features
+    board = kicad_internal_test_design
+    f = build_features(board)
+    # Its pads name no mask layer and its vias are tented (KiCad's default).
+    assert f.mask_openings[TOP].is_empty and not f.has("soldermask")
+    open_holes, tented = f.holes[TOP]
+    assert open_holes.n_items == 0 and tented.n_items == len(board.extract.vias)
+
+
+@pytest.fixture(scope="module")
+def kicad_qfn():
+    from fyta.board import load_board
+    return load_board(KICAD_QFN, use_cache=False)
+
+
+def test_mask_openings_hold_the_open_pads(kicad_qfn):
+    from fyta.viewer.features import TOP, BOTTOM, build_features
+    f = build_features(kicad_qfn)
+    top = f.mask_openings[TOP]
+    for p in kicad_qfn.extract.pads:
+        assert top.contains(shapely.Point(p.center.x, p.center.y))
+    assert f.has("soldermask") and f.mask_openings[BOTTOM].is_empty
+
+
+def test_mask_openings_grow_by_the_expansion(internal_test_design):
+    from fyta.viewer.features import TOP, mask_openings, pad_polygon
+    x = internal_test_design.extract
+    top = mask_openings(internal_test_design)[TOP]
+    p = next(p for p in x.pads if p.layer_id == 1 and p.mask_open_top)
+    grown = pad_polygon(p).buffer(p.mask_expansion_mm * 0.9)
+    assert top.contains(grown)
+
+
+# --- the realistic board ----------------------------------------------------------------
+
+def test_realistic_board_bare_copper_is_in_the_openings(kicad_qfn):
+    from fyta.copper import build_copper
+    from fyta.viewer.features import build_features
+    from fyta.viewer.realistic import RealisticBoard, RealisticLook
+    board = kicad_qfn
+    copper = build_copper(board)
+    f = build_features(board)
+    outline = shapely.Polygon([(p.x, p.y) for p in board.extract.board_outline])
+    tris = np.array([[0, 0], [1, 0], [0, 1]], float)
+    rl = RealisticBoard(tris, outline, copper.shapes, f, {"top": 1, "bottom": 32})
+    cu = rl.verts["cu:top"][:, :2]
+    assert len(cu)
+    grown = f.mask_openings["top"].buffer(1e-4)       # float32 vertices
+    assert all(grown.contains(shapely.Point(x, y)) for x, y in cu[::3])
+    draws = rl.draws(RealisticLook(), [("top", 0, 0.0)], three_d=False)
+    metals = [d for d in draws if d.metal]
+    assert metals and all(d.key[1].startswith("cu") for d in metals)
+    assert draws[0].key == ("rl", "board")
+    d3 = rl.draws(RealisticLook(), [("bottom", None, -1.6), ("top", 0, 0.0)], three_d=True)
+    assert [d.key for d in d3 if d.base] == [("rl", "board"), ("rl", "board"), ("rl", "walls")]
+
+
+def test_look_from_saved_settings():
+    from fyta.viewer.realistic import RealisticLook, look_from_dict
+    assert look_from_dict(None) == RealisticLook()
+    assert look_from_dict({"mask": "black", "finish": "hasl", "silk": "nope"}) == \
+        RealisticLook(mask="black", finish="hasl")
+
+
+def test_bevel_strips_face_outward():
+    from fyta.viewer.lit_surface import STRIDE, bevel_strips, wall_vertices
+    sq = shapely.box(0, 0, 10, 10).difference(shapely.box(4, 4, 6, 6))
+    v = bevel_strips(sq)
+    assert v.shape[1] == STRIDE and len(v) % 6 == 0
+    # Each strip's normal leans away from the copper: out of the square on
+    # its outer edges, into the hole on its inner ones.
+    for k in range(0, len(v), 6):
+        mid = v[k:k + 6, :2].mean(axis=0)
+        n = v[k, 3:5]
+        inside = sq.buffer(-0.01).contains(shapely.Point(*(mid - 0.5 * n)))
+        outside = not sq.buffer(-0.01).contains(shapely.Point(*(mid + 0.5 * n)))
+        assert inside and outside
+    w = wall_vertices(shapely.box(0, 0, 2, 2), 0.0, -1.6)
+    assert len(w) == 4 * 6
+    assert np.allclose(np.abs(w[:, 3:5]).sum(axis=1), 1.0) and np.allclose(w[:, 5], 0.0)

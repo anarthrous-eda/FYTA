@@ -69,6 +69,10 @@ much margin each part's junction has, in still or moving air.
   wakes behind tall parts.
 - **Seeing the air**: air temperature and convection coefficient views, flow arrows, the
   air's paths, duct walls and animated particles.
+- **Realistic board**: the board drawn as it is made, in 2D and 3D: solder mask over
+  the copper, bare copper in its finish (ENIG, HASL or bare) where the mask is open,
+  silkscreen and holes, lit so the gold catches the light. The solder mask is read from
+  Altium, KiCad and Gerber designs, and has its own Board Features row.
 - **More heatsinks**: a library of over 200 manufacturers' rated sinks (each with its
   source) that you browse by maker, style, size and rating, and of interface materials;
   a maker's STEP model fitted to the sink for drawing; sinks shared by several parts,

@@ -78,6 +78,15 @@ def parse_rotation_string(s: str) -> float:
     return float(str(s).strip())
 
 
+# FYTA: Altium's solder mask layers (the Top / Bottom Solder layer ids). Every
+# importer files what it draws on a mask layer (an opening in the mask) there.
+TOP_SOLDER_LAYER_ID = 37
+BOTTOM_SOLDER_LAYER_ID = 38
+#: Altium's default solder mask expansion (4 mil), for a pad or via with no
+#: expansion of its own.
+DEFAULT_MASK_EXPANSION_MM = 0.1016
+
+
 # --- typed dataclasses --------------------------------------------------------
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +157,12 @@ class RawVia:
     # no pad data; the Altium path leaves it empty. Such a layer gets no pad
     # disc and no barrel coupling - see :func:`via_connected_layers`.
     unconnected_layer_ids: tuple[int, ...] = ()
+    # FYTA: the solder mask over the via, side by side: open (the via's pad
+    # bare in a mask opening ``mask_expansion_mm`` larger all round) or
+    # tented (covered). Most boards tent their vias.
+    mask_open_top: bool = False
+    mask_open_bottom: bool = False
+    mask_expansion_mm: float = 0.0
 
 
 def via_connected_layers(v, span) -> list[int]:
@@ -210,6 +225,12 @@ class RawPad:
     # (KiCad's ``pinfunction``). Altium pin names come from the compiled
     # netlist instead, so this stays empty there.
     pin_name: str = ""
+    # FYTA: the solder mask over the pad, on each side it has copper: open
+    # (the pad bare in a mask opening ``mask_expansion_mm`` larger all round)
+    # or tented (covered).
+    mask_open_top: bool = True
+    mask_open_bottom: bool = True
+    mask_expansion_mm: float = 0.0
 
 
 def slot_hole_geometry(pad) -> tuple[str, float, float, float] | None:
@@ -699,6 +720,11 @@ class ExtractedProject:
     # share of the conductor's conductivity (a sandbox board's partial
     # layers, fyta.importers.sandbox). Empty for a design's own copper.
     copper_coverage: tuple[tuple[int, float], ...] = ()
+    # FYTA: the sides ("top", "bottom") whose solder mask openings are
+    # exactly what is drawn on the mask layer (a Gerber mask file). On the
+    # other sides the openings are the pads' and the open vias', and
+    # whatever the mask layer adds.
+    mask_from_layer: tuple[str, ...] = ()
 
     def __getstate__(self) -> dict:
         """Drop :attr:`sheet_netlists` from the pickle.
@@ -967,6 +993,9 @@ def _extract_vias(pcb, ox_mm: float, oy_mm: float) -> tuple[RawVia, ...]:
             net_index=_net_index(v.net_index),
             ipc4761_via_type=int(getattr(v, "ipc4761_via_type", 0) or 0),
             fill_material=_via_fill_material(v),
+            mask_open_top=not bool(getattr(v, "is_tent_top", False)),
+            mask_open_bottom=not bool(getattr(v, "is_tent_bottom", False)),
+            mask_expansion_mm=_mask_expansion_mm(v, "top"),
         ))
     return tuple(out)
 
@@ -1077,8 +1106,27 @@ def _extract_pads(pcb, ox_mm: float, oy_mm: float) -> tuple[RawPad, ...]:
             slot_rotation_deg=float(getattr(p, 'slot_rotation', 0.0) or 0.0),
             layer_variations=_pad_layer_variations(
                 p, shape, width_mm, height_mm, corner_pct),
+            mask_open_top=not bool(getattr(p, "is_tenting_top", False)),
+            mask_open_bottom=not bool(getattr(p, "is_tenting_bottom", False)),
+            mask_expansion_mm=_mask_expansion_mm(p, None),
         ))
     return tuple(out)
+
+
+def _mask_expansion_mm(obj, side: str | None) -> float:
+    """A pad's (*side* None) or a via's solder mask expansion (mm), as
+    altium_monkey's exporters resolve it: the object's own, else Altium's
+    default. The board's mask expansion rule is not read."""
+    try:
+        from altium_monkey.altium_pcb_mask_paste_rules import (
+            get_pad_mask_expansion_iu,
+            get_via_mask_expansion_iu,
+        )
+        iu = (get_pad_mask_expansion_iu(obj) if side is None
+              else get_via_mask_expansion_iu(obj, side))
+        return region_raw_to_mm(float(iu))
+    except Exception:  # noqa: BLE001 - an older altium_monkey: the default
+        return DEFAULT_MASK_EXPANSION_MM
 
 
 def _vertex_to_pt(v, ox_mm: float = 0.0, oy_mm: float = 0.0) -> Pt2D:
