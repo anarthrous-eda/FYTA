@@ -26,6 +26,8 @@ _SHOW_SCALE_BAR_QS_KEY = "ui/show_scale_bar"
 _ORTHOGRAPHIC_3D_QS_KEY = "ui/orthographic_3d"
 _MODEL_COLOURS_QS_KEY = "ui/model_colours"
 _ARROWS_3D_QS_KEY = "ui/air_arrows_3d"
+_REALISTIC_QS_KEY = "ui/realistic_board"
+_REALISTIC_LOOK_QS_PREFIX = "ui/realistic_"
 _RECENT_QS_KEY = "files/recent_designs"
 _SETUP_CHOOSER_QS_KEY = "ui/show_setup_chooser"
 _FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
@@ -198,6 +200,34 @@ def load_air_arrows_3d() -> bool:
 
 def save_air_arrows_3d(enabled: bool) -> None:
     _save(_ARROWS_3D_QS_KEY, bool(enabled))
+
+
+def load_realistic_board() -> bool:
+    """Whether the board view draws the realistic board (View > Realistic
+    Board). Default: no."""
+    return _load_bool(_REALISTIC_QS_KEY, False)
+
+
+def save_realistic_board(enabled: bool) -> None:
+    _save(_REALISTIC_QS_KEY, bool(enabled))
+
+
+def load_realistic_look():
+    """The realistic board's colours (Settings > Appearance):
+    :class:`fyta.viewer.realistic.RealisticLook`, VisualGerber's defaults
+    (green mask, ENIG, white silkscreen) where none is saved."""
+    from fyta.viewer.realistic import look_from_dict
+    try:
+        s = _settings()
+        return look_from_dict({k: s.value(_REALISTIC_LOOK_QS_PREFIX + k)
+                               for k in ("mask", "finish", "silk")})
+    except Exception:  # noqa: BLE001 - a preference is never worth a crash
+        return look_from_dict(None)
+
+
+def save_realistic_look(look) -> None:
+    for k in ("mask", "finish", "silk"):
+        _save(_REALISTIC_LOOK_QS_PREFIX + k, str(getattr(look, k)))
 
 
 def load_show_setup_chooser() -> bool:

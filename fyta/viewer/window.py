@@ -611,6 +611,18 @@ class FytaWindow(TitledWindow):
             "plain grey. A body coloured by its temperature keeps that colour. Remembered.")
         self.model_colours_act.toggled.connect(self._on_model_colours)
         v.addAction(self.model_colours_act)
+        from fyta.viewer.prefs import load_realistic_board
+        self.realistic_act = QAction("&Realistic Board", self)
+        self.realistic_act.setCheckable(True)
+        self.realistic_act.setChecked(load_realistic_board())
+        self.realistic_act.setShortcut("R")
+        self.realistic_act.setToolTip(
+            "Draw the board as it is made: solder mask over the copper, bare copper in its "
+            "finish where the mask is open, silkscreen and holes, lit as it catches the "
+            "light. Before a run and in the Copper view; in 3D the board is drawn to scale. "
+            "The colours are in Settings > Appearance. Remembered.")
+        self.realistic_act.toggled.connect(self._on_realistic)
+        v.addAction(self.realistic_act)
         self.animate_act = QAction("&Animate Air Flow", self)
         self.animate_act.setCheckable(True)
         self.animate_act.setToolTip("Moving air: particles drift along the flow, coloured by "
@@ -837,6 +849,9 @@ class FytaWindow(TitledWindow):
         self.view.viewer.set_projection(
             "orthographic" if self.ortho_act.isChecked() else "perspective")
         self.view.model_colours = self.model_colours_act.isChecked()
+        from fyta.viewer.prefs import load_realistic_look
+        self.view.realistic = self.realistic_act.isChecked()
+        self.view.look = load_realistic_look()
         from fyta.viewer.prefs import load_air_arrows_3d
         self.view.arrows_3d = load_air_arrows_3d()
         try:
@@ -1280,6 +1295,27 @@ class FytaWindow(TitledWindow):
             "Remembered across launches.")
         self.arrow_style_combo.currentIndexChanged.connect(self._on_arrow_style)
         f.addRow("Air velocity arrows", self.arrow_style_combo)
+        # The realistic board's colours (View > Realistic Board).
+        from fyta.viewer import realistic as rl
+        from fyta.viewer.prefs import load_realistic_look
+        look = load_realistic_look()
+        self.realistic_combos = {}
+        for attr, label, table, tip in (
+                ("mask", "Solder mask", rl.MASK_COLOURS,
+                 "The realistic board's solder mask colour (View > Realistic Board)."),
+                ("finish", "Surface finish", rl.FINISHES,
+                 "How bare copper is finished where the mask is open, on the realistic "
+                 "board: ENIG gold, HASL silver or bare copper."),
+                ("silk", "Silkscreen", rl.SILK_COLOURS,
+                 "The realistic board's silkscreen colour.")):
+            combo = QComboBox()
+            for key, text, _c in table:
+                combo.addItem(text, key)
+            combo.setCurrentIndex(max(0, combo.findData(getattr(look, attr))))
+            combo.setToolTip(tip + " Remembered across launches.")
+            combo.currentIndexChanged.connect(lambda _i: self._on_realistic_look())
+            self.realistic_combos[attr] = combo
+            f.addRow(label, combo)
         lay.addStretch(1)
 
         lay = tab.add_page("units", "Units")
@@ -2630,6 +2666,26 @@ class FytaWindow(TitledWindow):
     def _on_theme(self, index: int) -> None:
         switch_theme("dark" if index == 0 else "light")
 
+    def _on_realistic(self, on: bool) -> None:
+        """View > Realistic Board: persist and apply."""
+        from fyta.viewer.prefs import save_realistic_board
+        save_realistic_board(on)
+        self.view.set_realistic(on)
+        self._sync_relief_controls()
+        tb = getattr(self, "view_toolbar", None)
+        if tb is not None:
+            tb.sync()
+
+    def _on_realistic_look(self) -> None:
+        """Settings > Appearance: the realistic board's colours."""
+        from fyta.viewer.prefs import save_realistic_look
+        from fyta.viewer.realistic import RealisticLook
+        look = RealisticLook(**{k: str(c.currentData())
+                                for k, c in self.realistic_combos.items()})
+        save_realistic_look(look)
+        self.view.set_look(look)
+        self._show_settings_status()
+
     def _on_arrow_style(self, index: int) -> None:
         """Settings > Appearance > Air velocity arrows: persist and apply."""
         from fyta.viewer.prefs import save_air_arrows_3d
@@ -3329,6 +3385,8 @@ class FytaWindow(TitledWindow):
         self._sync_cmap()
         self.view.redraw()
         self._update_scale(reset=True)
+        if hasattr(self, "layer_spacing_slider") and hasattr(self, "relief_axis_box"):
+            self._sync_relief_controls()      # the realistic board hides the spacing
 
     def _on_copper_only(self, on: bool) -> None:
         self.view.copper_only = on
@@ -3364,7 +3422,8 @@ class FytaWindow(TitledWindow):
         mode = self.relief_combo.currentIndex() if in_3d and solved else 0
         self.relief_row.setVisible(in_3d and solved)
         self.relief_act.setEnabled(solved)
-        show_spacing = in_3d and mode != 2
+        # The realistic board is drawn to scale: no spacing to set.
+        show_spacing = in_3d and mode != 2 and not self.view.realistic_shown()
         self.layer_spacing_label.setVisible(show_spacing)
         self.layer_spacing_slider.setVisible(show_spacing)
         self.relief_height_label.setVisible(mode != 0)

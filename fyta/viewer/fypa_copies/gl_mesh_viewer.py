@@ -14,6 +14,9 @@
 # (set_overlay_fills veil_count). set_arrows takes a colour per vertex (colors), for
 # the solved air's velocity arrows. The orthographic depth slab also holds an extra
 # box (set_scene_extra_box: the air region, which can reach well past the board).
+# FYTA adds a lit pass drawn first in every scene, for the realistic board
+# (fyta.viewer.lit_surface: set_surface_geometry, set_surface_draws), and an
+# overlay label may name the face of the board it is printed on ("face").
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -1162,6 +1165,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._copper_bufs: dict = {}
         self._copper_trash: list = []
         self._copper_draws: list[CopperDraw] = []
+        # FYTA: the lit pass (the realistic board), drawn first.
+        from fyta.viewer.lit_surface import LitSurfacePass
+        self._lit = LitSurfacePass()
 
         # Wireframe overlay over the main heatmap mesh. Off by default;
         # toggled by :meth:`set_show_mesh_edges`. When on, paintGL redraws
@@ -2473,6 +2479,28 @@ class GLMeshViewer(OffscreenGLWidget):
     def clear_copper_geometry(self) -> None:
         self._copper_draws = []
         self.retain_copper_geometry(())
+
+    # FYTA: the lit pass (fyta.viewer.lit_surface).
+    def has_surface_geometry(self, key, version=None) -> bool:
+        """True when the lit buffer *key* is held (or queued) at *version*."""
+        return self._lit.has_geometry(key, version)
+
+    def set_surface_geometry(self, key, verts: np.ndarray, version=None) -> None:
+        """Hand over a lit buffer: ``(N, 8)`` vertices (position, normal,
+        bevel offset), N a multiple of 3; kept until dropped."""
+        self._lit.set_geometry(key, verts, version)
+        self.update()
+
+    def retain_surface_geometry(self, keep) -> None:
+        """Free every lit buffer whose key is not in *keep*."""
+        self._lit.retain(keep)
+        self.update()
+
+    def set_surface_draws(self, draws) -> None:
+        """The lit draws this frame, in order (:class:`SurfaceDraw`); empty
+        for none."""
+        self._lit.draws = list(draws)
+        self.update()
 
     def set_copper_draws(self, draws: list[CopperDraw]) -> None:
         """Set which copper layers are drawn, in draw order (bottom of the
@@ -3914,6 +3942,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._copper_u_color_loc = copper_prog.uniformLocation("u_color")
         self._copper_vao = QOpenGLVertexArrayObject()
         self._copper_vao.create()
+        self._lit.init_gl()        # FYTA
 
         # Supersampling (SSAA) downsample shader - a textured fullscreen
         # triangle that resolves the oversized offscreen buffer into the
@@ -4012,6 +4041,7 @@ class GLMeshViewer(OffscreenGLWidget):
             buf["vbo"] = None
             if buf.get("pending") is None:
                 del self._copper_bufs[key]
+        self._lit.context_lost()   # FYTA
 
     def update(self, *args) -> None:  # noqa: D401 (Qt override)
         """Ask for a redraw, marking the frame as needing a real render
@@ -4629,6 +4659,12 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         self._flush_pending_uploads()
+        # FYTA: the lit pass (the realistic board) first: in 3D its solid
+        # writes depth for everything after; in 2D it is the background.
+        if self._lit.draws:
+            self._lit.draw(self, self._current_mvp(), self._copper_bufs, in_2d=in_2d)
+            if not in_2d:
+                GL.glEnable(GL.GL_DEPTH_TEST)
         # Editor grid straight onto the cleared background, so every
         # copper / feature pass below paints over it.
         if (in_2d and self._editor_mode
@@ -4962,6 +4998,7 @@ class GLMeshViewer(OffscreenGLWidget):
             buf["vbo"].allocate(pending.tobytes(), pending.nbytes)
             buf["vbo"].release()
             buf["pending"] = None
+        self._lit.flush()          # FYTA
 
     def _draw_mesh(self, *, cover: bool = False) -> None:
         """Draw the heatmap mesh. ``cover`` draws only its see-through
@@ -6164,9 +6201,15 @@ class GLMeshViewer(OffscreenGLWidget):
             _zs = np.fromiter((float(l.get("z", 0.0) or 0.0)
                                for l in pass_labels), np.float64, n_pass)
             _px_arr, _py_arr = self._project_points_screen(_xs, _ys, _zs)
+        # FYTA: a label with a "face" (+1 up, -1 down: printed on a face of
+        # the board) shows in 3D only while that face is toward the camera.
+        cam_z = self._camera_position()[2] if self._view_mode == "3d" else None
         for _i, lab in enumerate(pass_labels):
             text = lab.get("text") or ""
             if not text:
+                continue
+            face = lab.get("face")
+            if face and cam_z is not None and (cam_z - float(_zs[_i])) * face <= 0:
                 continue
             px, py = float(_px_arr[_i]), float(_py_arr[_i])
             if px < -1e8 or py < -1e8:

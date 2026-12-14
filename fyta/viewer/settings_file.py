@@ -32,6 +32,7 @@ from fyta import __version__
 from fyta import display_units as du
 from fyta.importers.part_data import PARAMS, clean_headings
 from fyta.viewer import prefs
+from fyta.viewer import realistic as _rl
 
 FORMAT = "fyta-settings"
 VERSION = 1
@@ -136,6 +137,16 @@ def _write_spread_names(v: list[str]) -> None:
     prefs.save_spread_names(None if same else v)
 
 
+def _write_look(**change: str) -> None:
+    """One of the realistic board's colours, the others kept."""
+    from dataclasses import replace
+    prefs.save_realistic_look(replace(prefs.load_realistic_look(), **change))
+
+
+def _rl_label(table, key: str) -> str:
+    return next((label for k, label, _c in table if k == key), key)
+
+
 def _heading_setting(key: str, label: str) -> Setting:
     def read() -> list[str]:
         return prefs.load_import_headings()[key]
@@ -157,6 +168,15 @@ SETTINGS: tuple[Setting, ...] = (
             _choice("dark", "light"), lambda v: v.capitalize()),
     Setting("appearance", "air_arrows_3d", "Air velocity arrows: 3D",
             prefs.load_air_arrows_3d, prefs.save_air_arrows_3d, _bool, _on_off),
+    Setting("appearance", "realistic_mask", "Realistic board: solder mask",
+            lambda: prefs.load_realistic_look().mask, lambda v: _write_look(mask=v),
+            _choice(*(k for k, _l, _c in _rl.MASK_COLOURS)), lambda v: _rl_label(_rl.MASK_COLOURS, v)),
+    Setting("appearance", "realistic_finish", "Realistic board: surface finish",
+            lambda: prefs.load_realistic_look().finish, lambda v: _write_look(finish=v),
+            _choice(*(k for k, _l, _c in _rl.FINISHES)), lambda v: _rl_label(_rl.FINISHES, v)),
+    Setting("appearance", "realistic_silk", "Realistic board: silkscreen",
+            lambda: prefs.load_realistic_look().silk, lambda v: _write_look(silk=v),
+            _choice(*(k for k, _l, _c in _rl.SILK_COLOURS)), lambda v: _rl_label(_rl.SILK_COLOURS, v)),
     Setting("units", "distance", "Units: distance", lambda: prefs.load_units()[0],
             _write_distance, _choice(*du.DISTANCES), lambda v: v.capitalize()),
     Setting("units", "temperature", "Units: temperature", lambda: prefs.load_units()[1],
@@ -170,6 +190,8 @@ SETTINGS: tuple[Setting, ...] = (
             _bool, _on_off),
     Setting("view", "orthographic_3d", "View: orthographic 3D",
             prefs.load_orthographic_3d, prefs.save_orthographic_3d, _bool, _on_off),
+    Setting("view", "realistic_board", "View: realistic board",
+            prefs.load_realistic_board, prefs.save_realistic_board, _bool, _on_off),
     Setting("view", "model_colours", "View: model colours",
             prefs.load_model_colours, prefs.save_model_colours, _bool, _on_off),
     Setting("view", "show_relief_axis", "View: relief axis",

@@ -4,8 +4,8 @@
 # (fyta.thermal.barrels) instead, the board outline is the board view's own, and a
 # row has one eye, which follows the Physical layers (FYSA's two: selected signals /
 # everywhere). AGPL-3.0-or-later; see NOTICE.
-"""Board features (the Board Features control): pads, silkscreen, designators,
-vias, plated and non-plated holes, board outline, copper outline.
+"""Board features (the Board Features control): pads, silkscreen, solder mask,
+designators, vias, plated and non-plated holes, board outline, copper outline.
 
 No Qt here. Rows follow FYPA's Board Features control (:data:`FEATURE_ROWS`,
 from fypa/viewer/overlays.py ``_OVERLAY_LAYERS``): Pads, Overlay (silkscreen)
@@ -23,8 +23,16 @@ barrels, drawn by the board view; the board and copper outlines are the board
 view's.
 
 Geometry follows FYPA's loader (``_build_overlay_records``): silkscreen is the
-tracks and arcs on the overlay layers (Altium 33 / 34); designators are the
-designator texts.
+tracks and arcs on the overlay layers (Altium 33 / 34), and FYTA adds their
+regions and fills (logos, a Gerber silk file); designators are the designator
+texts.
+
+FYTA's Solder mask row draws the mask's openings on each side
+(:func:`mask_openings`): what is drawn on the mask layer (Altium 37 / 38), and
+unless the design's mask came from a mask file (a Gerber's), every pad's and
+untented via's opening, its copper grown by its mask expansion. The realistic
+board (:mod:`fyta.viewer.realistic`) uses them, with the drilled holes
+(:attr:`BoardFeatures.holes`), to tell bare copper from copper under the mask.
 
 A row's visibility is ``None`` (hidden) or :data:`ON` (shown, following the
 Physical layers: a Top / Bottom row while that side's copper layer is shown, a
@@ -58,6 +66,7 @@ LEGACY_ON = frozenset({"layers", "all"})
 FEATURE_ROWS: list[tuple[str, str, bool]] = [
     ("pads", "Pads", True),
     ("silkscreen", "Overlay", True),
+    ("soldermask", "Solder mask", True),
     ("designators", "Designators", True),
     ("vias", "Vias", False),
     ("pths", "Plated TH", False),
@@ -80,6 +89,8 @@ ADDED_LABEL = "Added by scenario"
 # would vanish over the hot copper.
 DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
     "silkscreen": (1.00, 1.00, 0.00),
+    # FYTA: Altium's Top / Bottom Solder colours.
+    "soldermask": (0.50, 0.00, 0.50),
     "pads": (1.00, 0.82, 0.29),
     "designators": (1.00, 1.00, 1.00),
     "vias": (0xD7 / 255, 0xDB / 255, 0xE2 / 255),
@@ -92,6 +103,7 @@ DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
 }
 DEFAULT_BOTTOM_COLOURS: dict[str, tuple[float, float, float]] = {
     "silkscreen": (0.50, 0.50, 0.00),
+    "soldermask": (1.00, 0.00, 1.00),
     "pads": (0xB0 / 255, 0x89 / 255, 0x16 / 255),
     "designators": (0xC0 / 255, 0xC0 / 255, 0xC0 / 255),
 }
@@ -105,6 +117,8 @@ DEFAULT_VISIBLE: dict[str, str] = {"vias": ON, "pths": ON, "board_outline": ON,
 TOP_OVERLAY_LAYER_ID = 33
 BOTTOM_OVERLAY_LAYER_ID = 34
 MULTI_LAYER_ID = 74
+TOP_SOLDER_LAYER_ID = 37
+BOTTOM_SOLDER_LAYER_ID = 38
 _SILK_MIN_WIDTH_MM = 0.05
 _CIRCLE_SEGS = 24
 
@@ -134,9 +148,16 @@ class TextRecord:
 
 @dataclass
 class BoardFeatures:
-    #: ``(key, side)`` -> mesh, for pads, silkscreen (TOP / BOTTOM) and npth (BOTH).
+    #: ``(key, side)`` -> mesh, for pads, silkscreen, soldermask (TOP / BOTTOM)
+    #: and npth (BOTH).
     meshes: dict[tuple[str, str], FeatureMesh]
     texts: list[TextRecord]
+    #: FYTA: the solder mask's openings on each side (TOP / BOTTOM), one
+    #: geometry each (empty when the side has none).
+    mask_openings: dict[str, BaseGeometry] = field(default_factory=dict)
+    #: FYTA: the drilled holes seen on each side, ``(open, tented)``: those
+    #: bare there and those the mask covers.
+    holes: dict[str, tuple[FeatureMesh, FeatureMesh]] = field(default_factory=dict)
 
     def has(self, key: str) -> bool:
         """Whether the board has anything for the row *key* (of the rows built here)."""
@@ -290,8 +311,18 @@ def build_features(board: Board) -> BoardFeatures:
             side = TOP if a.layer_id == TOP_OVERLAY_LAYER_ID else BOTTOM
             silk[side].append(_arc_line(a).buffer(max(a.width_mm, _SILK_MIN_WIDTH_MM) / 2,
                                                   quad_segs=2))
+    # FYTA: the overlay layers' regions and fills too (logos, a Gerber silk file).
     for side, g in silk.items():
+        g.extend(_layer_areas(x, TOP_OVERLAY_LAYER_ID if side == TOP
+                              else BOTTOM_OVERLAY_LAYER_ID))
         meshes[("silkscreen", side)] = _mesh_from("silkscreen", side, g)
+
+    # FYTA: the solder mask's openings, and the drilled holes each side shows.
+    openings = mask_openings(board)
+    for side, g in openings.items():
+        meshes[("soldermask", side)] = _mesh_from(
+            "soldermask", side, [q for q in shapely.get_parts(g) if not q.is_empty])
+    holes = _holes(x, top_id, bottom_id)
 
     # Non-plated holes: unplated pad drills and the free mounting holes.
     npth: list[BaseGeometry] = []
@@ -317,7 +348,107 @@ def build_features(board: Board) -> BoardFeatures:
             side = TOP if t.layer_id == TOP_OVERLAY_LAYER_ID else BOTTOM
             texts.append(TextRecord("silkscreen", side, t.text, t.center.x, t.center.y,
                                     t.height_mm, t.rotation_deg, t.is_mirrored))
-    return BoardFeatures(meshes=meshes, texts=texts)
+    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings, holes=holes)
+
+
+def _layer_areas(x, layer_id: int) -> list[BaseGeometry]:
+    """FYTA: the regions, shape-based regions and fills drawn on *layer_id*
+    (a silkscreen or mask layer) as shapes, and its tracks and arcs."""
+    from fyta.geometry.altium_geometry import (
+        _arc_polygon,
+        _fill_polygon,
+        _region_polygon,
+        _shape_based_region_polygon,
+        _track_polygon,
+    )
+    out: list[BaseGeometry] = []
+    for r in getattr(x, "regions", ()) or ():
+        if r.layer_id == layer_id and not r.is_keepout and len(r.outline) >= 3:
+            out.append(_region_polygon(r))
+    for r in getattr(x, "shape_based_regions", ()) or ():
+        if r.layer_id == layer_id and not r.is_keepout and len(r.outline) >= 3:
+            out.append(_shape_based_region_polygon(r))
+    for f in getattr(x, "fills", ()) or ():
+        if f.layer_id == layer_id and not f.is_keepout:
+            fill = _fill_polygon(f)
+            if fill is not None:
+                out.append(fill)
+    if layer_id in (TOP_SOLDER_LAYER_ID, BOTTOM_SOLDER_LAYER_ID):
+        # The overlay's tracks and arcs are taken above (at a least width).
+        for t in x.tracks:
+            if t.layer_id == layer_id and not t.is_keepout and t.width_mm > 0:
+                out.append(_track_polygon(t))
+        for a in x.arcs:
+            if a.layer_id == layer_id and not a.is_keepout and a.width_mm > 0:
+                out.append(_arc_polygon(a))
+    return [g for g in out if g is not None and not g.is_empty]
+
+
+def _grown(g: BaseGeometry, by: float) -> BaseGeometry:
+    return g.buffer(by, quad_segs=4, join_style="mitre", mitre_limit=1.5) if by else g
+
+
+def mask_openings(board: Board) -> dict[str, BaseGeometry]:
+    """FYTA: the solder mask's openings on each side: what is drawn on the
+    side's mask layer, and (unless the design's mask came from a mask file,
+    :attr:`~fyta.importers.altium.extract.ExtractedProject.mask_from_layer`)
+    every pad open there and every untented via reaching the side, grown by
+    its mask expansion."""
+    x = board.extract
+    cu = [c.layer_id for c in board.stackup.copper]
+    top_id, bottom_id = (cu[0], cu[-1]) if cu else (1, 32)
+    exact = set(getattr(x, "mask_from_layer", ()) or ())
+    out: dict[str, BaseGeometry] = {}
+    for side, mask_id, sname in ((TOP, TOP_SOLDER_LAYER_ID, "top"),
+                                 (BOTTOM, BOTTOM_SOLDER_LAYER_ID, "bottom")):
+        geoms = _layer_areas(x, mask_id)
+        if sname not in exact:
+            attr = "mask_open_top" if side == TOP else "mask_open_bottom"
+            for p in x.pads:
+                if side in _pad_sides(p, top_id, bottom_id) and getattr(p, attr, True):
+                    geoms.append(_grown(pad_polygon(p),
+                                        float(getattr(p, "mask_expansion_mm", 0.0) or 0.0)))
+            outer = top_id if side == TOP else bottom_id
+            for v in x.vias:
+                if (getattr(v, attr, False) and outer in (v.layer_start, v.layer_end)
+                        and v.diameter_mm > 0):
+                    exp = float(getattr(v, "mask_expansion_mm", 0.0) or 0.0)
+                    geoms.append(_circle(v.center.x, v.center.y, v.diameter_mm + 2 * exp))
+        geoms = [g for g in geoms if not g.is_empty]
+        out[side] = (shapely.union_all(geoms) if geoms
+                     else shapely.geometry.GeometryCollection())
+    return out
+
+
+def _holes(x, top_id: int, bottom_id: int) -> dict[str, tuple[FeatureMesh, FeatureMesh]]:
+    """FYTA: the drilled holes each side shows, ``(open, tented)``: vias
+    reaching the side, plated and non-plated pad holes and the free
+    mounting holes; a via or pad the mask covers there is tented."""
+    found: dict[str, tuple[list[BaseGeometry], list[BaseGeometry]]] = {
+        TOP: ([], []), BOTTOM: ([], [])}
+    for side, outer, attr in ((TOP, top_id, "mask_open_top"),
+                              (BOTTOM, bottom_id, "mask_open_bottom")):
+        bare, tented = found[side]
+        for v in x.vias:
+            if v.hole_diameter_mm > 0 and outer in (v.layer_start, v.layer_end):
+                (bare if getattr(v, attr, False) else tented).append(
+                    _circle(v.center.x, v.center.y, v.hole_diameter_mm))
+        for p in x.pads:
+            if p.hole_mm > 0:
+                hole = _circle(p.center.x, p.center.y, p.hole_mm)
+                if p.hole_shape == 2 and p.slot_length_mm > p.hole_mm:
+                    import shapely.affinity
+                    half = (p.slot_length_mm - p.hole_mm) / 2
+                    a = math.radians(p.rotation_deg + p.slot_rotation_deg)
+                    hole = shapely.LineString(
+                        [(p.center.x - half * math.cos(a), p.center.y - half * math.sin(a)),
+                         (p.center.x + half * math.cos(a), p.center.y + half * math.sin(a))]
+                    ).buffer(p.hole_mm / 2, quad_segs=6)
+                (bare if (not p.is_plated or getattr(p, attr, True)) else tented).append(hole)
+        for h in getattr(x, "npth_holes", ()) or ():
+            bare.append(_circle(h.center.x, h.center.y, h.diameter_mm))
+    return {side: (_mesh_from("holes", side, b), _mesh_from("holes", side, t))
+            for side, (b, t) in found.items()}
 
 
 # --- cache (as the copper cache; building a large board's features takes seconds) --

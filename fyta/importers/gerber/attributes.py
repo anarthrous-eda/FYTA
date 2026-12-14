@@ -200,10 +200,12 @@ def role_from_file_function(ff: tuple[str, ...] | None,
         if pos is None:
             return None
         return copper_layer_id(pos, ff[2], n_copper)
-    if kind in ("plated", "nonplated"):
+    if kind in ("plated", "nonplated", "mixedplating"):   # FYTA: KiCad's merged PTH + NPTH
         return d.ROLE_DRILL
     if kind == "profile":
         return d.ROLE_OUTLINE
+    if kind == "soldermask" and len(ff) >= 2:     # FYTA
+        return d.ROLE_MASK_TOP if ff[1].strip().lower() == "top" else d.ROLE_MASK_BOT
     if kind == "legend" and len(ff) >= 2:
         return d.ROLE_SILK_TOP if ff[1].strip().lower() == "top" else d.ROLE_SILK_BOT
     if kind == "component" and len(ff) >= 3:

@@ -2,10 +2,11 @@
 board view, for the view switches used most.
 
 It holds no state of its own. Each button mirrors a window action (the
-View menu's 3D View, Part Bodies in 3D and Orthographic 3D) or the
-sidebar's Relief list, so a button, the menu entry and the hotkey always
-agree. The buttons shown depend on the view: in 2D only the 2D / 3D switch;
-in 3D also relief, part bodies and projection, which have no meaning in 2D.
+View menu's 3D View, Realistic Board, Part Bodies in 3D and Orthographic 3D)
+or the sidebar's Relief list, so a button, the menu entry and the hotkey
+always agree. The buttons shown depend on the view: in 2D the 2D / 3D switch
+and the board's style (layers or realistic); in 3D also relief, part bodies
+and projection, which have no meaning in 2D.
 Relief is shown only once a solve has run: it raises the board by its
 heatmap, and before a run there is none.
 
@@ -84,6 +85,26 @@ def draw_view3d(p: QPainter, _tint: QColor) -> None:
     p.drawLine(front.bottomRight(), back.bottomRight())
     p.drawLine(back.topLeft(), back.topRight())
     p.drawLine(back.topRight(), back.bottomRight())
+
+
+def draw_style_layers(p: QPainter, _tint: QColor) -> None:
+    """Three sheets offset from one another: the board's layers, each in its
+    own colour."""
+    for i in range(3):
+        o = 6 * i
+        p.drawPolygon(QPolygonF([QPointF(6 + o, 30 - o), QPointF(14 + o, 24 - o),
+                                 QPointF(28 + o, 24 - o), QPointF(20 + o, 30 - o)]))
+
+
+def draw_style_realistic(p: QPainter, tint: QColor) -> None:
+    """A board with a pad row and a trace: the board as made."""
+    p.drawRoundedRect(QRectF(5, 9, 30, 22), 3, 3)
+    p.setBrush(tint)
+    for x in (10, 16, 22, 28):
+        p.drawRect(QRectF(x - 1.6, 12, 3.2, 4.5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPolyline(QPolygonF([QPointF(10, 17), QPointF(10, 23), QPointF(17, 27),
+                              QPointF(30, 27)]))
 
 
 def draw_relief_off(p: QPainter, _tint: QColor) -> None:
@@ -212,6 +233,7 @@ class ViewToolbar(QWidget):
 
         # Each button's icons are in the order of its modes (its state).
         self.view3d_btn = button(draw_view2d, draw_view3d)
+        self.style_btn = button(draw_style_layers, draw_style_realistic)
         self.relief_btn = button(draw_relief_off, draw_relief_per_layer,
                                  draw_relief_ignoring_layers)
         self.bodies_btn = button(draw_bodies_hidden, draw_bodies_shown)
@@ -220,10 +242,12 @@ class ViewToolbar(QWidget):
         # Click: drive the action / list. The buttons' states follow them
         # back (sync), so a click never leaves a button out of step.
         self.view3d_btn.clicked.connect(lambda _on: window.view3d_act.toggle())
+        self.style_btn.clicked.connect(lambda _on: window.realistic_act.toggle())
         self.bodies_btn.clicked.connect(lambda _on: window.bodies_act.toggle())
         self.ortho_btn.clicked.connect(lambda _on: window.ortho_act.toggle())
         self.relief_btn.clicked.connect(lambda _on: self._cycle_relief())
         window.view3d_act.toggled.connect(lambda _on: self.sync())
+        window.realistic_act.toggled.connect(lambda _on: self.sync())
         window.bodies_act.toggled.connect(lambda _on: self.sync())
         window.ortho_act.toggled.connect(lambda _on: self.sync())
         window.relief_combo.currentIndexChanged.connect(lambda _i: self.sync())
@@ -244,13 +268,21 @@ class ViewToolbar(QWidget):
         bodies = w.bodies_act.isChecked()
         ortho = w.ortho_act.isChecked()
         relief = max(0, w.relief_combo.currentIndex())
+        realistic = w.realistic_act.isChecked()
         self.view3d_btn.set_state(int(in_3d))
+        self.style_btn.set_state(int(realistic))
         self.relief_btn.set_state(relief)
         self.bodies_btn.set_state(int(bodies))
         self.ortho_btn.set_state(int(ortho))
         self.view3d_btn.setToolTip(
             f"View (2 / 3): {'3D' if in_3d else '2D'}. Click for {'2D' if in_3d else '3D'}. "
             "3D shows every layer stacked and pulled apart.")
+        self.style_btn.setToolTip(
+            f"Board style (R): {'realistic' if realistic else 'layers'}. Click for "
+            + ("the layers, each in its own colour." if realistic else
+               "the realistic board: solder mask, bare copper in its finish, silkscreen "
+               "and holes, as it is made.")
+            + " The realistic board shows before a run and in the Copper view.")
         self.relief_btn.setToolTip(
             f"Relief (Z): {_RELIEF_NAMES[min(relief, 2)]}. Click for the next: Off, Per layer, "
             "Ignoring layers. Raises the board by its heatmap value, so a hotspot is a peak.")

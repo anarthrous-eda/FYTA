@@ -209,7 +209,8 @@ fyta/
   viewer/               the Qt application (window, board view, tabs, launcher);
                         report_dialog.py (Generate Report and its background build),
                         part_editor.py (editor mode), gerber_import.py (the import window),
-                        layers_panel.py (FYSA's Physical layers rows)
+                        layers_panel.py (FYSA's Physical layers rows),
+                        realistic.py and lit_surface.py (the realistic board)
     fypa_copies/        FYPA's viewer modules, copied (GL mesh viewer, tab strip, ...)
 ```
 
@@ -396,6 +397,38 @@ it after the after-mesh copper, where FYPA draws it just after the mesh,
 because the Copper view puts the exact copper over the meshed board; in 3D
 that copper is lifted a hair, so the wireframe is too
 (`set_mesh_edges_lift`) and is depth-tested with `LEQUAL`.
+
+**The realistic board.** *View > Realistic Board* draws the board as made
+(`viewer/realistic.py`, after VisualGerber's Realistic style, credited in
+NOTICE). Every importer reads the solder mask into the extract:
+`RawPad` / `RawVia` carry `mask_open_top` / `mask_open_bottom` (tenting) and
+`mask_expansion_mm`; what a design draws on a mask layer goes on Altium's
+Top / Bottom Solder layers (37 / 38) as tracks, arcs, fills and regions, and
+the silkscreen on 33 / 34. Altium's come from altium_monkey's pad and via
+records (tenting flags, the expansion as its exporters resolve it), KiCad's
+from each pad's mask layers and margins, the board's or a via's
+`(tenting …)` (KiCad 8's `viasonmask` plot option; KiCad's default, tented,
+when nothing says) and the `F/B.Mask` and `F/B.SilkS` graphics, footprint
+references and texts. A Gerber design's mask and silk files (roles 37 / 38 and
+33 / 34, `design._art_regions`) become regions, and
+`ExtractedProject.mask_from_layer` names the sides whose openings are the
+mask file alone. `features.mask_openings` makes each side's openings (the
+Solder mask row), and `features._holes` the drills each side shows, open or
+tented. `RealisticBoard` builds the rest once a design (the bare copper is
+the outer copper intersected with the openings through an STR tree) and the
+board view hands it to the GL viewer's lit pass (`viewer/lit_surface.py`):
+buffers of position, normal and bevel offset, drawn first in each scene with
+a camera-borne key light, a fill and, for metals, a studio reflection in the
+camera's frame. The outer copper is drawn from the viewer's own copper
+buffers (`("copper", k)`), so it is not uploaded twice; the copper's edges are
+strips whose normals lean outward, a pixel or two wide at any zoom, to read
+as raised. In 3D the board's faces and edge are the depth-writing solid and
+every other draw a decal over it (polygon offset, no depth write), so the
+board hides what is behind it; the realistic board ignores the Layer spacing
+(`_z_spacing` is 1x while it shows), so bodies sit on its true faces. A label
+may carry a `face` so a face's silkscreen text shows only while that face is
+toward the camera. The lit pass is self-contained, meant to go to FYPA's
+viewer as it is.
 
 **Heatsinks and the air.** A part's `PartSetup.heatsink` (a
 `heatsinks.Heatsink` dict) becomes a `fem.SinkNode` in `build._sinks`: one

@@ -115,7 +115,9 @@ carries the outlines and the peak marker. The <i>All layers</i> row sets every l
 hidden top or bottom layer hides the part bodies standing on it. These settings are kept
 in the project file.</p>
 <p><b>Board Features</b> (as in FYPA): what else the board carries - <i>Pads</i>, the
-<i>Overlay</i> (silkscreen), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
+<i>Overlay</i> (silkscreen), the <i>Solder mask</i> (its openings: what the design draws on
+the mask layer, and the pads and untented vias it leaves bare, each grown by its mask
+expansion; a Gerber design's mask file as drawn), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
 holes), <i>Non Plated TH</i> (mounting holes), the <i>Board outline</i> and the <i>Copper
 outline</i>; a row shows only when the design has that feature. The copper outline is the
 edge of the active layer's copper, near-black, in every view (the Copper view too). On a board with dense copper these lines merge into dark blocks when
@@ -125,7 +127,7 @@ layers: a Top or Bottom feature shows while the copper layer on its side is show
 or plated hole where it reaches a shown layer (in 2D, the active layer); the board outline and
 the mounting holes, on no copper layer, whenever their eye is on. The swatch picks its colour, the transparency button fades it a quarter
 at a click, and the wire-mesh / solid button draws pads, overlay and holes as outlines. The
-split button gives Pads, Overlay and Designators separate <i>Top</i> and <i>Bottom</i> rows;
+split button gives Pads, Overlay, Solder mask and Designators separate <i>Top</i> and <i>Bottom</i> rows;
 merged, the bottom side keeps a darker colour of its own. With more than one kind of via the
 arrow on the Vias row lists them (through, blind, buried, micro) with their counts, each with
 its own eye and colour (the Vias row's eye is half open while they differ); while a scenario that adds vias is shown, <i>Added by scenario</i>
@@ -281,9 +283,24 @@ the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its
 gives it (a black package, silver leads) wherever the body is not coloured by its
 temperature; off, bodies are plain grey. A model whose file has no colours stays grey.
 Remembered.</p>
+<p><b>View &gt; Realistic Board</b> (<kbd>R</kbd>, or the board button above the board) draws
+the board as it is made: the solder mask over the copper, which shows through it as a
+lighter, raised trace; bare copper in its finish where the mask is open; the laminate in an
+opening with no copper; the silkscreen and its texts; and the drilled holes, dark (a tented
+via's under the mask). The board is lit as it would catch the light, so the gold glints as
+you turn it in 3D. It shows where the view shows copper: before a run and in the Copper view
+(the result views keep their heatmap). In 2D it shows the face nearer the active layer; in
+3D the board is one solid of its true thickness, so the Layer spacing slider is hidden.
+While it shows, the Physical layers and the Board Features rows it stands for (pads,
+overlay, solder mask, holes and the copper outline) step aside; designators show while
+their row is on. Settings &gt; Appearance sets its colours: the <i>Solder mask</i>, the
+<i>Surface finish</i> (ENIG gold, HASL silver or bare copper) and the <i>Silkscreen</i>.
+Remembered.</p>
 <p>The <b>buttons along the top of the board</b> switch the view. Each shows its current
 mode: the icon changes with the mode, and the dots under it (one per mode) have the
-current one lit. The first switches 2D (a flat sheet) and 3D (a cube); in 3D the next
+current one lit. The first switches 2D (a flat sheet) and 3D (a cube); the second the
+board's style, its layers in their colours (offset sheets) or the realistic board (a board
+with pads, as <kbd>R</kbd>); in 3D the next
 cycles the relief (as <kbd>Z</kbd>: flat lines for off, a peak on each layer for
 <i>Per layer</i>, one tall peak for <i>Ignoring layers</i>), the box shows or hides the
 part bodies (as <kbd>Shift+Z</kbd>; dashed when hidden) and the last switches between
@@ -387,7 +404,9 @@ open so you can fix the files or their roles. It is on the launcher's File menu 
 <kbd>.P</kbd>); X3 component layers give each part's position, rotation, footprint,
 manufacturer part number and height (a body with an assumed gap); a job file gives the
 stackup and the board thickness. Plain Gerbers have copper but no parts: place them in
-editor mode, or import a pick-and-place file.</p>
+editor mode, or import a pick-and-place file. The silkscreen (<i>Top Silk</i>, <i>Bottom
+Silk</i>) and solder mask (<i>Top Mask</i>, <i>Bottom Mask</i>) files are read for the
+board's look: the Overlay and Solder mask rows of Board Features and the realistic board.</p>
 <p><b>File &gt; Import Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
 placement file, or any CSV with designator, X, Y, rotation and side columns, and
 optionally a BOM (values, manufacturer part numbers for Auto Setup). Each part the
@@ -953,8 +972,9 @@ board.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
-<b>Appearance</b> (the theme, and whether the 3D view draws the air velocity arrows flat or
-solid), <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
+<b>Appearance</b> (the theme, whether the 3D view draws the air velocity arrows flat or
+solid, and the realistic board's solder mask, surface finish and silkscreen colours),
+<b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
 <b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
 designators, spread power rows and import heading names) and <b>Share settings</b> (export
 and import them). Beside each name is a word on how it is set.</p>

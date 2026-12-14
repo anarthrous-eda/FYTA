@@ -65,6 +65,7 @@ from fyta.importers.altium.extract import (
     RawComponentBody,
     RawPcbComponent,
     RawRegionVertex,
+    RawText,
     RawSchComponent,
     RawShapeBasedRegion,
     RawStackPly,
@@ -474,6 +475,30 @@ def via_ipc4761_type(via: SNode, defaults: SNode | None = None) -> int:
     return 0
 
 
+def _board_tenting(setup: SNode | None) -> tuple[bool, bool]:
+    """FYTA: whether the board tents its vias, front and back: its
+    ``(tenting …)`` (KiCad 9: ``front`` / ``back`` / ``none``; KiCad 10:
+    ``(front yes)``), else KiCad 8's plot option ``(viasonmask yes)`` (vias
+    open), else KiCad's default, tented."""
+    n = setup.node("tenting") if setup is not None else None
+    if setup is not None and n is not None:
+        if n.node("front") is not None or n.node("back") is not None:
+            f, b = _front_back(setup, "tenting")
+            return f is True, b is True
+        return "front" in n.atoms, "back" in n.atoms
+    plot = setup.node("pcbplotparams") if setup is not None else None
+    if plot is not None and _flag(plot, "viasonmask") is True:
+        return False, False
+    return True, True
+
+
+def _via_tented(via: SNode, board: tuple[bool, bool], side: int) -> bool:
+    """FYTA: whether the solder mask covers *via* on *side* (0 front, 1
+    back): its own ``(tenting …)`` (KiCad 10), else the board's."""
+    own = _front_back(via, "tenting")[side]
+    return own if own is not None else board[side]
+
+
 # How a via treats copper layers it doesn't connect to (KiCad's padstack
 # "unconnected layer mode").
 VIA_KEEP_ALL = "keep_all"
@@ -754,6 +779,70 @@ class _CopperShapes:
                         component_index=comp, is_keepout=False))
 
 
+# FYTA: the silkscreen and solder mask layers, as Altium's layer ids (33 / 34
+# Top / Bottom Overlay, 37 / 38 Top / Bottom Solder): what is drawn there
+# becomes the board's silkscreen and its mask openings.
+_ART_LAYER_IDS = {"F.SilkS": 33, "B.SilkS": 34, "F.Mask": 37, "B.Mask": 38}
+
+
+class _LayerArt:
+    """FYTA: graphics on the silkscreen and mask layers, collected while the
+    file is read and turned into regions (filled shapes) and tracks (stroked
+    edges and lines) on those layers, with no net."""
+
+    def __init__(self) -> None:
+        self.items: list[tuple[int, list[list[Pt2D]], list[tuple[Pt2D, Pt2D]], float]] = []
+        self.texts: list[RawText] = []
+
+    @staticmethod
+    def layer_id(g: SNode) -> int | None:
+        return _ART_LAYER_IDS.get(g.s("layer") or "")
+
+    def add(self, layer_id: int, rings, segs, width: float) -> None:
+        if rings or segs:
+            self.items.append((layer_id, rings, segs, width))
+
+    def emit(self, regions: list, tracks: list) -> None:
+        for lid, rings, segs, w in self.items:
+            for ring in rings:
+                regions.append(RawShapeBasedRegion(
+                    outline=tuple(RawRegionVertex(pos=q) for q in ring),
+                    holes=(), layer_id=lid, net_index=NO_NET, kind=0,
+                    is_polygon_outline=False, is_keepout=False,
+                    is_board_cutout=False))
+            if w > 0.0:
+                for a, b in segs:
+                    tracks.append(RawTrack(
+                        a=a, b=b, width_mm=w, layer_id=lid, net_index=NO_NET,
+                        polygon_index=NO_POLYGON, is_polygon_outline=False,
+                        component_index=-1, is_keepout=False))
+
+    def add_text(self, t: SNode, text: str, center: Pt2D, rotation: float,
+                 component_index: int = -1, is_designator: bool = False) -> None:
+        """A text on a silkscreen layer, unless hidden."""
+        lid = self.layer_id(t)
+        if lid not in (33, 34) or not text or _text_hidden(t):
+            return
+        effects = t.node("effects")
+        font = effects.node("font") if effects is not None else None
+        size = font.node("size") if font is not None else None
+        height = size.f_at(0) if size is not None else 1.0
+        thick = font.f("thickness") if font is not None else 0.0
+        self.texts.append(RawText(
+            text=text, center=center, height_mm=height, rotation_deg=rotation,
+            layer_id=lid, component_index=component_index,
+            is_designator=is_designator, is_comment=False, is_mirrored=lid == 34,
+            stroke_width_mm=thick))
+
+
+def _text_hidden(t: SNode) -> bool:
+    """A KiCad text's hide flag, on the text or in its effects."""
+    if _flag(t, "hide") is True:
+        return True
+    effects = t.node("effects")
+    return effects is not None and _flag(effects, "hide") is True
+
+
 def _shape_touches_pad(rings, segs, width: float, pad: dict) -> bool:
     """True when a footprint shape overlaps the middle of a pad (a disc of the
     pad's smaller half-size) - enough to say whose net the shape carries."""
@@ -920,6 +1009,8 @@ def _parse_footprint(
     comp_index: int,
     net_index: _NetTable,
     shapes: _CopperShapes | None = None,
+    art: _LayerArt | None = None,
+    mask_margin: float = 0.0,
 ) -> tuple[RawPcbComponent, list[RawVia], list[RawHole], list[dict]]:
     """Parse one ``(footprint ...)`` into a component + its pad-derived records.
 
@@ -929,6 +1020,8 @@ def _parse_footprint(
     """
     if shapes is None:
         shapes = _CopperShapes()
+    if art is None:
+        art = _LayerArt()
     at = fp.node("at")
     fx, fy = (at.f_at(0), at.f_at(1)) if at else (0.0, 0.0)
     frot = at.f_at(2) if at else 0.0
@@ -1063,7 +1156,20 @@ def _parse_footprint(
                                [[pad_xf(q) for q in r] for r in rings],
                                [(pad_xf(a), pad_xf(b)) for a, b in segs], w,
                                comp_index)
+        # FYTA: the solder mask over the pad: open on a side whose mask layer
+        # the pad names, by its own margin, else the footprint's, else the
+        # board's.
+        pad_layers = set(pad.node("layers").atoms) if pad.node("layers") else set()
+        if pad.node("solder_mask_margin") is not None:
+            pad_margin = pad.f("solder_mask_margin")
+        elif fp.node("solder_mask_margin") is not None:
+            pad_margin = fp.f("solder_mask_margin")
+        else:
+            pad_margin = mask_margin
         pad_dicts.append({
+            "mask_open_top": bool(pad_layers & {"F.Mask", "*.Mask"}),
+            "mask_open_bottom": bool(pad_layers & {"B.Mask", "*.Mask"}),
+            "mask_expansion_mm": float(pad_margin),
             "center": center,
             "width_mm": w,
             "height_mm": h,
@@ -1121,6 +1227,32 @@ def _parse_footprint(
                 if net == NO_NET and (rings or segs):
                     shapes.netless += 1
                 shapes.add(glid, net, rings, segs, w, comp_index)
+            # FYTA: silkscreen and mask openings the footprint draws.
+            alid = _LayerArt.layer_id(g)
+            if alid is not None:
+                rings, segs, w = _shape_geometry(g, kind)
+                art.add(alid, [[fp_xf(q) for q in r] for r in rings],
+                        [(fp_xf(a), fp_xf(b)) for a, b in segs], w)
+    # FYTA: the footprint's texts on the silkscreen (KiCad 8+ properties,
+    # older fp_text): the reference is the designator. Their positions are
+    # the footprint's; their angles absolute, as the pads'.
+    for t in [*fp.nodes("property"), *fp.nodes("fp_text")]:
+        kind_tok = t.atom(0, "") or ""
+        text = t.atom(1, "") or ""
+        if t.tag == "property":
+            if kind_tok != "Reference":
+                continue
+            is_ref = True
+        else:
+            if kind_tok not in ("reference", "user"):
+                continue
+            is_ref = kind_tok == "reference"
+        if text == "${REFERENCE}" or is_ref:
+            text = designator or text
+        tat = t.node("at")
+        tx, ty = (tat.f_at(0), tat.f_at(1)) if tat else (0.0, 0.0)
+        art.add_text(t, text, fp_xf(Pt2D(tx, ty)), tat.f_at(2) if tat else 0.0,
+                     comp_index, is_ref)
     return comp, fp_vias, npth, pad_dicts
 
 
@@ -1526,6 +1658,12 @@ def extract_kicad_project(
     # --- vias ---
     vias: list[RawVia] = []
     via_modes: list[tuple[str, frozenset[str] | None]] = []
+    # FYTA: the board's mask margin, and its via tenting (a via's own, else the
+    # board's, see _board_tenting).
+    setup = pcb.node("setup")
+    mask_margin = setup.f("pad_to_mask_clearance") if setup is not None else 0.0
+    board_tent = _board_tenting(setup)
+    art = _LayerArt()
     for via in pcb.nodes("via"):
         layers = via.node("layers")
         lnames = layers.atoms if layers else []
@@ -1539,6 +1677,9 @@ def extract_kicad_project(
             layer_end=le if le is not None else LAYER_ID_BOTTOM,
             net_index=nets.of(via, "via net"),
             ipc4761_via_type=via_ipc4761_type(via, pcb.node("setup")),
+            mask_open_top=not _via_tented(via, board_tent, 0),
+            mask_open_bottom=not _via_tented(via, board_tent, 1),
+            mask_expansion_mm=float(mask_margin),
         ))
         via_modes.append(via_layer_mode(via))
 
@@ -1557,8 +1698,14 @@ def extract_kicad_project(
             unfilled_nets.append(zone.s("net_name") or "(no net)")
             continue
         for fpoly in filled:
-            lid = kicad_layer_to_fypa_id(fpoly.s("layer") or zone.s("layer") or "")
+            lname = fpoly.s("layer") or zone.s("layer") or ""
+            lid = kicad_layer_to_fypa_id(lname)
             if lid is None:
+                # FYTA: a zone filled on a mask or silkscreen layer.
+                alid = _ART_LAYER_IDS.get(lname)
+                pts_node = fpoly.node("pts")
+                if alid is not None and pts_node is not None:
+                    art.add(alid, [_pts_with_arcs(pts_node)], [], 0.0)
                 continue
             pts_node = fpoly.node("pts")
             if pts_node is None:
@@ -1590,7 +1737,8 @@ def extract_kicad_project(
     dnp: set[str] = set()
     for fp in pcb.nodes("footprint"):
         idx = len(pcb_components)
-        comp, fp_vias, npth, pad_dicts = _parse_footprint(fp, idx, nets, shapes)
+        comp, fp_vias, npth, pad_dicts = _parse_footprint(fp, idx, nets, shapes, art,
+                                                          mask_margin)
         pcb_components.append(comp)
         body = _footprint_body(fp, idx)  # FYTA
         if body is not None:
@@ -1622,6 +1770,17 @@ def extract_kicad_project(
                 rings, segs, w = _shape_geometry(g, kind)
                 shapes.add(glid, nets.of(g, "shape net") if g.node("net")
                            else NO_NET, rings, segs, w)
+            # FYTA: board graphics on the silkscreen and mask layers.
+            alid = _LayerArt.layer_id(g)
+            if alid is not None:
+                rings, segs, w = _shape_geometry(g, kind)
+                art.add(alid, rings, segs, w)
+    for t in pcb.nodes("gr_text"):     # FYTA: free texts on the silkscreen
+        tat = t.node("at")
+        art.add_text(t, t.atom(0, "") or "",
+                     Pt2D(tat.f_at(0), tat.f_at(1)) if tat else Pt2D(0.0, 0.0),
+                     tat.f_at(2) if tat else 0.0)
+    art.emit(shape_based_regions, tracks)
 
     # --- stackup ---
     for lid, *_ in shapes.items:
@@ -1680,7 +1839,7 @@ def extract_kicad_project(
         compiled_netlist=None,
         board_origin_mm=Pt2D(0.0, 0.0),
         board_outline=board_outline,
-        texts=(),
+        texts=tuple(art.texts),  # FYTA
         npth_holes=tuple(npth_holes),
         load_notes=tuple(load_notes),
         not_fitted_designators=not_fitted,
@@ -1744,6 +1903,7 @@ def _to_fypa_frame(proj: ExtractedProject) -> ExtractedProject:
         board_outline=tuple(_flip_pt(p) for p in proj.board_outline),
         npth_holes=tuple(replace(h, center=_flip_pt(h.center))
                          for h in proj.npth_holes),
+        texts=tuple(replace(t, center=_flip_pt(t.center)) for t in proj.texts),  # FYTA
         component_bodies=tuple(replace(b, outline=tuple(_flip_pt(p) for p in b.outline))
                                for b in proj.component_bodies),  # FYTA
     )

@@ -22,7 +22,7 @@ The ``gerber`` section (:data:`GERBER_SCHEMA` 1)::
     }
 
 Roles are FYPA's layer ids: 1 top copper, 32 bottom, 2..31 inner copper,
-33 / 34 silk, -10 outline (profile), -11 drill, -12 ignored; and FYTA's
+33 / 34 silk, 37 / 38 solder mask (FYTA), -10 outline (profile), -11 drill, -12 ignored; and FYTA's
 -20 / -21 top / bottom component layer (Gerber X3) and -22 the job file.
 
 Classification (:func:`classify_paths`) takes, in order: the job file's
@@ -51,6 +51,8 @@ from fyta.importers.gerber.extract import (
     LAYER_ID_BOTTOM,
     LAYER_ID_DRILL,
     LAYER_ID_IGNORE,
+    LAYER_ID_MASK_BOT,
+    LAYER_ID_MASK_TOP,
     LAYER_ID_OUTLINE,
     LAYER_ID_SILK_BOT,
     LAYER_ID_SILK_TOP,
@@ -81,6 +83,8 @@ ROLE_DRILL = LAYER_ID_DRILL
 ROLE_IGNORE = LAYER_ID_IGNORE
 ROLE_SILK_TOP = LAYER_ID_SILK_TOP
 ROLE_SILK_BOT = LAYER_ID_SILK_BOT
+ROLE_MASK_TOP = LAYER_ID_MASK_TOP
+ROLE_MASK_BOT = LAYER_ID_MASK_BOT
 ROLE_COMPONENT_TOP = -20
 ROLE_COMPONENT_BOT = -21
 ROLE_JOB = -22
@@ -96,6 +100,7 @@ ROLE_LABELS: list[tuple[int, str]] = (
     + [(1 + n, f"Inner {n}") for n in range(1, MAX_INNER_LAYERS + 1)]
     + [(ROLE_BOTTOM, "Bottom"),
        (ROLE_SILK_TOP, "Top Silk"), (ROLE_SILK_BOT, "Bottom Silk"),
+       (ROLE_MASK_TOP, "Top Mask"), (ROLE_MASK_BOT, "Bottom Mask"),
        (ROLE_OUTLINE, "Outline"), (ROLE_DRILL, "Drill (Excellon or Gerber X2)"),
        (ROLE_COMPONENT_TOP, "Top Components (X3)"),
        (ROLE_COMPONENT_BOT, "Bottom Components (X3)"),
@@ -196,6 +201,8 @@ class MappingCheck:
     outline: Path | None = None
     silk_top: Path | None = None
     silk_bot: Path | None = None
+    mask_top: Path | None = None
+    mask_bot: Path | None = None
     component_top: Path | None = None
     component_bot: Path | None = None
     job: Path | None = None
@@ -262,6 +269,8 @@ def validate_mapping(assignments: Sequence[tuple[Path, int]]) -> MappingCheck:
     chk.outline = first_only(ROLE_OUTLINE)
     chk.silk_top = first_only(ROLE_SILK_TOP)
     chk.silk_bot = first_only(ROLE_SILK_BOT)
+    chk.mask_top = first_only(ROLE_MASK_TOP)
+    chk.mask_bot = first_only(ROLE_MASK_BOT)
     chk.component_top = first_only(ROLE_COMPONENT_TOP)
     chk.component_bot = first_only(ROLE_COMPONENT_BOT)
     chk.job = first_only(ROLE_JOB)
@@ -476,6 +485,8 @@ class GerberInputs:
     stackup: list[GerberStackupLayer]
     soldermask_mm: dict[str, float]
     notes: list[str]
+    #: FYTA: the silkscreen and solder mask files, by layer id (33 / 34, 37 / 38).
+    art: dict[int, Path] = field(default_factory=dict)
 
 
 def gerber_inputs(g: Mapping[str, Any]) -> GerberInputs:
@@ -514,13 +525,19 @@ def gerber_inputs(g: Mapping[str, Any]) -> GerberInputs:
     if chk.component_bot is not None:
         comps["BOTTOM"] = chk.component_bot
     sm = g.get("soldermask_mm") or {}
+    # FYTA: the silkscreen and mask files, for the picture only: one gone
+    # is left out.
+    art = {lid: p for lid, p in ((ROLE_SILK_TOP, chk.silk_top), (ROLE_SILK_BOT, chk.silk_bot),
+                                 (ROLE_MASK_TOP, chk.mask_top), (ROLE_MASK_BOT, chk.mask_bot))
+           if p is not None and p.is_file()}
     return GerberInputs(
         copper=chk.copper, drills=chk.drills, outline=chk.outline, components=comps,
         stackup=[by_id[i] for i in ordered],
         soldermask_mm={str(k): float(v) for k, v in sm.items()} if isinstance(sm, dict)
         else {},
         notes=[n for n in chk.notes if not n.startswith("No drill") and
-               not n.startswith("No outline")])
+               not n.startswith("No outline")],
+        art=art)
 
 
 def gerber_source_files(design: str | Path) -> list[Path]:
@@ -536,8 +553,29 @@ def gerber_source_files(design: str | Path) -> list[Path]:
     roles = list(g.get("roles") or ())
     files = [Path(f) for f in g.get("files") or ()]
     return [f for i, f in enumerate(files)
-            if i >= len(roles) or int(roles[i]) not in (ROLE_IGNORE, ROLE_SILK_TOP,
-                                                         ROLE_SILK_BOT)]
+            if i >= len(roles) or int(roles[i]) != ROLE_IGNORE]
+
+
+def _art_regions(art: Mapping[int, Path]) -> tuple[list, list[str]]:
+    """FYTA: the silkscreen and solder mask files drawn as regions on their
+    layers (33 / 34, 37 / 38): the board's look, not its copper. A file
+    that can't be read is left out, with a note."""
+    from fyta.importers.gerber.extract import (
+        _polygon_to_shape_based_region,
+        _polygons_in,
+        render_gerber_to_shapely,
+    )
+    out, notes = [], []
+    for lid, path in sorted(art.items()):
+        try:
+            geom = render_gerber_to_shapely(path)
+        except Exception as e:  # noqa: BLE001 - the picture only
+            notes.append(f"Couldn't read {role_label(lid)} file {path.name} "
+                         f"({type(e).__name__}: {e}); the board is drawn without it.")
+            continue
+        out.extend(_polygon_to_shape_based_region(poly, lid)
+                   for poly in _polygons_in(geom) if poly.area > 0)
+    return out, notes
 
 
 def _code_hash() -> str:
@@ -566,6 +604,7 @@ def _fingerprint(inp: GerberInputs) -> dict[str, Any]:
         "stackup": [[s.layer_id, s.name, s.copper_thickness_mm, s.dielectric_thickness_mm]
                     for s in inp.stackup],
         "soldermask": inp.soldermask_mm,
+        "art": {str(k): st(v) for k, v in sorted(inp.art.items())},
     }
 
 
@@ -631,8 +670,13 @@ def extract_gerber_design(design: str | Path, g: Mapping[str, Any], *,
     if not proj.pcb_components:
         notes.append("The Gerber files name no parts (no X2 .P / .C attributes and no X3 "
                      "component layer): place parts by hand to give them power.")
+    art, art_notes = _art_regions(inp.art)
     proj = replace(proj, stack_plies=stack_plies(inp.stackup, inp.soldermask_mm),
-                   load_notes=(*inp.notes, *warnings, *notes))
+                   shape_based_regions=(*proj.shape_based_regions, *art),
+                   mask_from_layer=tuple(side for side, lid in (("top", ROLE_MASK_TOP),
+                                                                ("bottom", ROLE_MASK_BOT))
+                                         if lid in inp.art),
+                   load_notes=(*inp.notes, *warnings, *notes, *art_notes))
     if cdir is not None and cache is not None:
         tmp = cache.with_name(cache.name + ".tmp")
         try:
