@@ -43,6 +43,12 @@ BEVEL_TILT_DEG = 50.0
 BEVEL_PX = 2.2
 BEVEL_MIN_MM = 0.004
 BEVEL_MAX_MM = 0.12
+#: Edges meeting at a turn under this (degrees) share a normal there, so an
+#: arc or a circle (many short edges) shades smoothly; a sharper corner keeps
+#: its crease.
+SMOOTH_DEG = 35.0
+#: The longest a strip's mitred corner may grow, in strip widths.
+MITRE_MAX = 2.0
 
 VERTEX_SRC = """
 #version 330 core
@@ -166,51 +172,105 @@ def ring_segments_outward(geom) -> tuple[np.ndarray, np.ndarray]:
     return xy[:-1][same], xy[1:][same]
 
 
+@dataclass
+class _Edges:
+    """Boundary edges ``a -> b`` of a geometry (outward to the right), with
+    per-end normals (*na*, *nb*: shared with the neighbouring edge where the
+    turn is gentle, so curves shade smoothly) and per-end mitre offsets (*ma*,
+    *mb*: the same point for both edges meeting at a corner, so strips built
+    on them close up)."""
+    a: np.ndarray
+    b: np.ndarray
+    na: np.ndarray
+    nb: np.ndarray
+    ma: np.ndarray
+    mb: np.ndarray
+
+
+def _ring_edges(geom) -> _Edges | None:
+    import shapely
+    polys = [p for p in shapely.get_parts(geom) if p.geom_type == "Polygon" and not p.is_empty]
+    if not polys:
+        return None
+    polys = shapely.orient_polygons(np.asarray(polys, dtype=object))
+    xy, idx = shapely.get_coordinates(shapely.get_rings(polys), return_index=True)
+    same = idx[:-1] == idx[1:]
+    a, b, ring = xy[:-1][same], xy[1:][same], idx[:-1][same]
+    d = b - a
+    ln = np.hypot(d[:, 0], d[:, 1])
+    keep = ln > 1e-9
+    a, b, d, ln, ring = a[keep], b[keep], d[keep], ln[keep], ring[keep]
+    m = len(a)
+    if not m:
+        return None
+    n = np.stack([d[:, 1], -d[:, 0]], axis=1) / ln[:, None]     # outward
+    # Each edge's neighbours on its own (closed) ring.
+    i = np.arange(m)
+    first = np.r_[True, ring[1:] != ring[:-1]]
+    last = np.r_[ring[1:] != ring[:-1], True]
+    start = np.maximum.accumulate(np.where(first, i, 0))
+    end = np.minimum.accumulate(np.where(last, i, m - 1)[::-1])[::-1]
+    prev = np.where(first, end, i - 1)
+    nxt = np.where(last, start, i + 1)
+
+    def corner(n0, n1):
+        """At the corner from edge normal *n0* to *n1*: its bisector, the
+        mitre offset and whether the turn is gentle enough to smooth."""
+        s = n0 + n1
+        sl = np.hypot(s[:, 0], s[:, 1])
+        bis = np.where(sl[:, None] > 1e-6, s / np.maximum(sl, 1e-12)[:, None], n1)
+        half = np.clip((bis * n1).sum(axis=1), 1.0 / MITRE_MAX, None)
+        smooth = (n0 * n1).sum(axis=1) > math.cos(math.radians(SMOOTH_DEG))
+        return bis, bis / half[:, None], smooth
+
+    bis_a, ma, sm_a = corner(n[prev], n)
+    bis_b, mb, sm_b = corner(n, n[nxt])
+    na = np.where(sm_a[:, None], bis_a, n)
+    nb = np.where(sm_b[:, None], bis_b, n)
+    return _Edges(a, b, na, nb, ma, mb)
+
+
 def bevel_strips(geom) -> np.ndarray:
     """Lit vertices of a strip along every edge of *geom* (copper): its
     normal tilted out from the face by :data:`BEVEL_TILT_DEG`, so the edges
     facing the light catch it and the others fall dark, as a raised edge.
-    The strip straddles the edge; its width is set at draw time."""
-    a, b = ring_segments_outward(geom)
-    if not len(a):
+    The strip straddles the edge; its width is set at draw time. Its corners
+    are mitred and its normals shared along a curve, so a round pad's or an
+    arc's edge reads as one smooth bevel, not a fan of facets."""
+    e = _ring_edges(geom)
+    if e is None:
         return np.zeros((0, STRIDE), np.float32)
-    d = b - a
-    ln = np.hypot(d[:, 0], d[:, 1])
-    keep = ln > 1e-9
-    a, b, d, ln = a[keep], b[keep], d[keep], ln[keep]
-    n = np.stack([d[:, 1], -d[:, 0]], axis=1) / ln[:, None]     # outward
     s, c = math.sin(math.radians(BEVEL_TILT_DEG)), math.cos(math.radians(BEVEL_TILT_DEG))
-    nrm = np.concatenate([n * s, np.full((len(n), 1), c)], axis=1)
-    m = len(a)
-    out = np.zeros((m, 6, STRIDE), np.float32)
+
+    def tilt(v):
+        return np.concatenate([v * s, np.full((len(v), 1), c)], axis=1)
+
+    nra, nrb = tilt(e.na), tilt(e.nb)
+    out = np.zeros((len(e.a), 6, STRIDE), np.float32)
     # (a in, b in, b out), (a in, b out, a out)
-    pts = [a, b, b, a, b, a]
-    side = [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5]
-    for i in range(6):
-        out[:, i, :2] = pts[i]
-        out[:, i, 3:6] = nrm
-        out[:, i, 6:8] = n * side[i]
+    ends = [(e.a, nra, e.ma, -0.5), (e.b, nrb, e.mb, -0.5), (e.b, nrb, e.mb, 0.5),
+            (e.a, nra, e.ma, -0.5), (e.b, nrb, e.mb, 0.5), (e.a, nra, e.ma, 0.5)]
+    for k, (p, nrm, mitre, side) in enumerate(ends):
+        out[:, k, :2] = p
+        out[:, k, 3:6] = nrm
+        out[:, k, 6:8] = mitre * side
     return out.reshape(-1, STRIDE)
 
 
 def wall_vertices(geom, z_top: float, z_bottom: float) -> np.ndarray:
     """Lit vertices of *geom*'s side walls from *z_bottom* to *z_top*, each
-    facing out of the solid (the board's edge, its cutouts' sides)."""
-    a, b = ring_segments_outward(geom)
-    if not len(a):
+    facing out of the solid (the board's edge, its cutouts' sides); normals
+    shared along a curve, so a round hole's wall shades smoothly."""
+    e = _ring_edges(geom)
+    if e is None:
         return np.zeros((0, STRIDE), np.float32)
-    d = b - a
-    ln = np.hypot(d[:, 0], d[:, 1])
-    keep = ln > 1e-9
-    a, b, d, ln = a[keep], b[keep], d[keep], ln[keep]
-    n = np.stack([d[:, 1], -d[:, 0], np.zeros(len(d))], axis=1) / ln[:, None]
-    m = len(a)
-    out = np.zeros((m, 6, STRIDE), np.float32)
-    corners = [(a, z_bottom), (b, z_bottom), (b, z_top), (a, z_bottom), (b, z_top), (a, z_top)]
-    for i, (p, z) in enumerate(corners):
-        out[:, i, :2] = p
-        out[:, i, 2] = z
-        out[:, i, 3:6] = n
+    out = np.zeros((len(e.a), 6, STRIDE), np.float32)
+    corners = [(e.a, e.na, z_bottom), (e.b, e.nb, z_bottom), (e.b, e.nb, z_top),
+               (e.a, e.na, z_bottom), (e.b, e.nb, z_top), (e.a, e.na, z_top)]
+    for k, (p, nrm, z) in enumerate(corners):
+        out[:, k, :2] = p
+        out[:, k, 2] = z
+        out[:, k, 3:5] = nrm
     return out.reshape(-1, STRIDE)
 
 

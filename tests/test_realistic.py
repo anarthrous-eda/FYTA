@@ -164,3 +164,25 @@ def test_bevel_strips_face_outward():
     w = wall_vertices(shapely.box(0, 0, 2, 2), 0.0, -1.6)
     assert len(w) == 4 * 6
     assert np.allclose(np.abs(w[:, 3:5]).sum(axis=1), 1.0) and np.allclose(w[:, 5], 0.0)
+
+
+def test_bevel_strips_smooth_on_curves():
+    """A round pad's bevel closes up (each strip's corners land on its
+    neighbour's) and shares normals there, so it does not draw as a fan of
+    facets; a square's corners keep their crease."""
+    from fyta.viewer.lit_surface import STRIDE, bevel_strips
+    ring = shapely.Point(0, 0).buffer(1.0, quad_segs=16).difference(
+        shapely.Point(0, 0).buffer(0.4, quad_segs=16))
+    v = bevel_strips(ring).reshape(-1, 6, STRIDE)
+    # Per strip: corner 2 is b's outer corner, corner 5 a's outer corner;
+    # corner 1 b's inner, corner 0 a's inner. Strips run in ring order.
+    for k in range(len(v)):
+        nxt = v[(k + 1) % len(v)]
+        if not np.allclose(v[k, 1, :2], nxt[0, :2]):
+            continue                      # the last edge of one ring
+        assert np.allclose(v[k, 2, 6:8], nxt[5, 6:8], atol=1e-6)   # outer corner shared
+        assert np.allclose(v[k, 1, 6:8], nxt[0, 6:8], atol=1e-6)   # inner corner shared
+        assert np.allclose(v[k, 2, 3:6], nxt[5, 3:6], atol=1e-6)   # one normal there
+    sq = bevel_strips(shapely.box(0, 0, 1, 1)).reshape(-1, 6, STRIDE)
+    # A right-angle corner: each side keeps its own normal (a crease).
+    assert not np.allclose(sq[0, 1, 3:6], sq[1, 0, 3:6])

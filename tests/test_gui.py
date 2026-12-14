@@ -670,6 +670,7 @@ def test_view_menu_order(window):
              for a in menu.actions()]
     assert texts == [
         "3D View", "Relief View", "Relief axis", "Show Mesh", "Part Bodies in 3D", "Model Colours",
+        "Realistic Board",
         "Animate Air Flow",
         "Board origin (0, 0)", "Scale bar", "---",
         "Fit to board", "Find part…", "---",
