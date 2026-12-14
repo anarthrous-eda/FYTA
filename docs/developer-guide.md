@@ -117,7 +117,7 @@ All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:
 | `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Build with the environment variable `FYTA_CONSOLE=1` for one that keeps a console (errors on a crash, `FYTA.exe -v run <design>` showing "Solving on the graphics card (...)"). |
 | `datas` | `assets/icon.ico`, the three `assets/logo/fyta_*.svg` files, `assets/modes/*.svg`, `fyta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
 | `binaries` | Intel MKL's DLLs, from the environment's `Library\bin` to the bundle's (the runtime, core, OpenMP threading and the kernels for each processor type); CUDA's runtime and NVRTC from their wheels' `nvidia\<lib>\bin` | pypardiso loads MKL through ctypes, looking under `sys.prefix`. Without them the solver falls back to SciPy's SuperLU: correct, about 25 times slower on the SEMI example (95 s against 3.6 s a solve). The CUDA maths libraries (cuBLAS, cuSOLVER, cuSPARSE, cuFFT, cuRAND: about 2 GB) are never called: the `gpu` extra does not install them. |
-| `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader; all of CuPy, `cuda.pathfinder`, `fastrlock` and `graphlib` (CuPy's compiled modules import them unseen; `cupy.testing` too, which CuPy registers as it imports) | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
+| `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader, every `allegro_brd` module (imported lazily); all of CuPy, `cuda.pathfinder`, `fastrlock` and `graphlib` (CuPy's compiled modules import them unseen; `cupy.testing` too, which CuPy registers as it imports) | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
 | `datas` (CuPy) | CuPy's own headers and data, `cuda.pathfinder`'s, and the CUDA runtime's headers at `nvidia\cuda_runtime\include` | NVRTC builds CuPy's operations from them when a run starts. Without the CUDA headers `cuda.pathfinder` starts `sys.executable` (here `FYTA.exe`) to look for them, which fails. |
 | `excludes` | `tkinter`, `cadquery`/`OCP`/`vtk`/`casadi`, unused PySide6 modules | Trims ~400 MB by dropping the `altium_monkey` STEP-bounds 3D stack (never used by FYTA, which reads STEP with cascadio: about 43 MB of OpenCASCADE DLLs, collected with `collect_delvewheel_libs_directory`) and QML/PDF Qt modules. |
 
@@ -187,6 +187,7 @@ fyta/
   placed.py             parts placed by hand (editor mode, pick-and-place) as components
   copper.py             per-(layer, net) copper polygons, cached (from FYSA)
   importers/, geometry/ Altium and KiCad readers, copper geometry (from FYPA via FYSA);
+                        allegro/ (FYTA's: the Allegro .brd adapter over allegro-brd-decoder);
                         gerber/ (FYPA's, with X2/X3 and the job file), placement.py and
                         bom.py (pick-and-place and BOM readers), placement_parts.py;
                         tables.py (CSV, pasted text and .xlsx to a grid of cells) and
@@ -689,6 +690,31 @@ Copper), the window rebuilds the board and its copper in place
 `fyta/data/stackups.json`. *File > Edit Sandbox Board…* writes the Stackup
 tab's ply thicknesses into the board and clears them from
 `stackup_overrides`, then reloads.
+
+**Allegro boards.** `fyta/importers/allegro/` adapts a `.brd` read by
+[allegro-brd-decoder](https://github.com/anarthrous-eda/allegro-brd-decoder)
+(`allegro_brd`, GPL-3.0-or-later; a git dependency pinned to a tag in
+`[tool.uv.sources]`) into `ExtractedProject`. `is_allegro_path` checks the first
+four bytes, since Eagle also uses `.brd`; `design_source.kind_of_path` returns
+`ALLEGRO` and `extract_project` dispatches to `extract_allegro_project`, which
+is not cached (fast enough, as KiCad). The decoder's model is already in mm,
+y up, counter-clockwise angles, so nothing is mirrored. Layer ids are 1, 2..31,
+32 top to bottom; more than 32 copper layers is refused. Through pads are
+Multi-Layer with a `layer_variations` entry where the padstack changes (size 0
+where it has no pad); chamfered and shape-symbol pads get a small record plus
+the exact outline as a region, as KiCad's custom pads do. Negative plane layers
+are turned into ordinary copper here (`_plane_regions`): each plane shape less
+the antipads of pads and vias of other nets (an STRtree query per shape) less
+the void lines; a pad or via joins a plane only inside a shape of its own net
+(`_PlaneRegions`, so split planes work), and elsewhere it gets no ring there
+(a size-0 variation, or the via's `unconnected_layer_ids`). The stack-up is
+FYTA's default with the board's layer names, and a load note says so. To work
+on the decoder alongside FYTA, `uv pip install -e ../allegro-brd-decoder`
+replaces the pinned copy in the venv. `tests/test_allegro_import.py` covers a
+board built in code, the decoder's public test boards when downloaded
+(`ALLEGRO_BRD_TESTDATA`, or `testdata/kicad` in a decoder checkout beside FYTA),
+and a private board named by `ALLEGRO_BRD_PRIVATE` (copied to a temporary
+folder; nothing about it is asserted or printed).
 
 **Tests.** `uv run pytest` runs everything on the internal test designs and on
 synthetic cases (about 15 s). The GUI tests run off screen

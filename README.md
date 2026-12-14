@@ -1,7 +1,7 @@
 # FYTA - FEM Ψ-parameter Thermal Analyser
 
-**Free, open-source thermal analysis for PCBs.** FYTA reads an Altium or
-KiCad design (or a set of Gerber files) directly and shows you how hot the board gets, where, and how
+**Free, open-source thermal analysis for PCBs.** FYTA reads an Altium,
+KiCad or Cadence Allegro design (or a set of Gerber files) directly and shows you how hot the board gets, where, and how
 much margin each part's junction has, in still or moving air.
 
 ![FYTA board view](screenshots/viewer.png)
@@ -133,7 +133,8 @@ extract it somewhere permanent and double-click `FYTA.exe`. Or run it from sourc
 ## Quick start
 
 1. **Open your design.** *File > Open Design…* (`Ctrl+O`): an Altium
-   `.PrjPcb` / `.PcbDoc` or a KiCad `.kicad_pcb` / `.kicad_pro`; or *File >
+   `.PrjPcb` / `.PcbDoc`, a KiCad `.kicad_pcb` / `.kicad_pro` or an Allegro
+   `.brd` (Allegro 16.0 to 17.5; see the note below); or *File >
    Open Gerber Design…* to make one from Gerbers, or *File > New Sandbox
    Board…* to make one here before there is a layout.
 2. **Say which parts get warm.** On the *Parts* tab, type each one's power
@@ -172,10 +173,24 @@ test board. [`docs/validation-report.md`](docs/validation-report.md) gives
 FYTA's results on each and on the exact solutions and benchmarks, with the
 reasons for the differences.
 
+
+### Allegro boards
+
+FYTA opens a Cadence Allegro `.brd` (16.0 to 17.5) with no Allegro or KiCad
+install, through [allegro-brd-decoder](https://github.com/anarthrous-eda/allegro-brd-decoder).
+The board's layer thicknesses and materials are not read yet: it opens with
+FYTA's default stack-up (1 oz copper, 1.6 mm), so set the real one on the
+*Stackup* tab. Negative plane layers are cut around other nets' pads and vias
+using each padstack's antipad. There is no schematic, and no 3D models (the
+file names them only). Newer (18.0+) and older (pre-16.0) files are refused by
+name. Not affiliated with or endorsed by Cadence. Allegro is a trademark of
+Cadence Design Systems.
+
 ## Documentation
 
 | | |
 |---|---|
+| [Quick-start tutorial](docs/quick-start.md) | A first run step by step, with screenshots: open a design, enter the heat, set the cooling, read the results |
 | [Validation](docs/validation.md) | FYTA against closed-form answers and FYPA's grid solver; what is not validated yet |
 | [Developer guide](docs/developer-guide.md) | Architecture, building the executable, releases |
 | Help tab | In the application: every tab, the model and its accuracy |

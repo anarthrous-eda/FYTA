@@ -18,11 +18,14 @@ import json
 import re
 from pathlib import Path
 
+from fyta.importers.allegro import is_allegro_path
 from fyta.importers.kicad import is_kicad_path
 
 ALTIUM = "altium"
 KICAD = "kicad"
 GERBER = "gerber"
+#: FYTA: a Cadence Allegro board (``.brd``), fyta.importers.allegro.
+ALLEGRO = "allegro"
 #: A board made in FYTA (fyta.importers.sandbox): a ``.fyta`` whose
 #: ``source_kind`` is ``"sandbox"``.
 SANDBOX = "sandbox"
@@ -36,11 +39,14 @@ GERBER_DESIGN_SUFFIXES = (GERBER_DESIGN_SUFFIX, ".heta")
 
 
 def kind_of_path(path: str | Path | None) -> str:
-    """``"kicad"`` for a KiCad board / project path, ``"sandbox"`` for a
-    sandbox board's ``.fyta``, ``"gerber"`` for any other ``.fyta`` (a
-    Gerber design), else ``"altium"``. Reads a ``.fyta``."""
+    """``"kicad"`` for a KiCad board / project path, ``"allegro"`` for an
+    Allegro ``.brd``, ``"sandbox"`` for a sandbox board's ``.fyta``,
+    ``"gerber"`` for any other ``.fyta`` (a Gerber design), else
+    ``"altium"``. Reads a ``.fyta``, and the first bytes of a ``.brd``."""
     if is_kicad_path(path):
         return KICAD
+    if is_allegro_path(path):
+        return ALLEGRO
     if path and Path(path).suffix.lower() in GERBER_DESIGN_SUFFIXES:
         return SANDBOX if _source_kind(path) == SANDBOX else GERBER
     return ALTIUM
@@ -81,12 +87,12 @@ def is_gerber_design_path(path: str | Path | None) -> bool:
 
 def is_design_path(path: str | Path | None) -> bool:
     """True for a file FYTA can read: an Altium ``.PrjPcb`` or ``.PcbDoc``,
-    a KiCad ``.kicad_pcb`` / ``.kicad_pro``, or a Gerber design or sandbox
-    board ``.fyta``."""
+    a KiCad ``.kicad_pcb`` / ``.kicad_pro``, an Allegro ``.brd``, or a Gerber
+    design or sandbox board ``.fyta``."""
     if not path:
         return False
     return (Path(path).suffix.lower() == ALTIUM_PROJECT_SUFFIX
-            or is_board_only_path(path) or is_kicad_path(path)
+            or is_board_only_path(path) or is_kicad_path(path) or is_allegro_path(path)
             or is_gerber_design_path(path) or is_sandbox_design_path(path))
 
 

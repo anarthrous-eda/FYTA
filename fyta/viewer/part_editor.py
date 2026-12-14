@@ -81,8 +81,6 @@ _DEFAULT_HINT = ("Click a part on the board to set its power, thermal values and
                  "The board's own values are below.")
 _EDITOR_HEADING = "<b>Part Editor</b>"
 _VIEW_HEADING = "<b>Part Details</b>"
-_VIEW_HINT = ("Read only. Edit (or E) opens editor mode with this part selected, to change "
-              "its values.")
 _VIEW_EDIT_TIP = "Editor mode (E) with this part selected, to change its values"
 #: A read-only field with no value.
 _NONE = "—"
@@ -585,7 +583,7 @@ class PartPanel(_ClickAbsorbingPanel):
         """One part, read only: *sections* are ``(heading, [(label, value),
         ...])`` (:func:`part_details`)."""
         kind = "Placed part" if placed else "Component"
-        self.show_details(_VIEW_HEADING, _VIEW_HINT, f"{kind} <b>{html.escape(designator)}</b>",
+        self.show_details(_VIEW_HEADING, "", f"{kind} <b>{html.escape(designator)}</b>",
                           sections, _VIEW_EDIT_TIP)
 
     def show_details(self, heading: str, hint: str, title: str,
@@ -822,8 +820,8 @@ class PartPanel(_ClickAbsorbingPanel):
         self._hide_extras()
         self.title.setText(f"{kind} <b>{html.escape(designator)}</b>")
         self.hint.setText("Placed by hand: its pads are the copper under it. Drag it to "
-                          "move it." if placed is not None else
-                          "From the design: its position is the design's.")
+                          "move it." if placed is not None else "")
+        self.hint.setVisible(placed is not None)
         self._idle_fill.hide()
         self.board_box.hide()
         self.hide_multi()

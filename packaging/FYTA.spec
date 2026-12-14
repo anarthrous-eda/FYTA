@@ -158,6 +158,8 @@ a = Analysis(
         # The thermal solver and mesher.
         'pypardiso',
         'triangle',
+        # The Allegro .brd decoder, imported lazily by fyta/importers/allegro.
+        *collect_submodules('allegro_brd'),
         # The report's temperature maps.
         'matplotlib.backends.backend_agg',
         # Excel workbooks (Import Part Data), imported lazily inside

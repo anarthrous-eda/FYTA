@@ -48,8 +48,8 @@ each part dissipates. From the board temperature under each part and the part's
 package model it estimates the junction temperature and how much of its thermal budget
 it uses.</p>
 <ol>
-<li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc
-or a KiCad .kicad_pcb / .kicad_pro; or make one from Gerber files (File &gt; Import
+<li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc,
+a KiCad .kicad_pcb / .kicad_pro or a Cadence Allegro .brd; or make one from Gerber files (File &gt; Import
 Gerber Files…), or make a board here before there is a layout (File &gt; New Sandbox
 Board…, below).</li>
 <li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
@@ -395,6 +395,26 @@ design lacks becomes a placed part: its size is its package's when the footprint
 one in the library (otherwise 3 x 3 mm, to set in the editor), and its pads are the
 copper under it. If the file's frame does not match the board, FYTA tries Y mirrored and
 moved onto the board, and says which it used.</p>
+"""),
+    ("Allegro boards", """
+<p><b>File &gt; Open Design…</b> also opens a Cadence Allegro board file (<kbd>.brd</kbd>,
+Allegro 16.0 to 17.5) directly, with no Allegro or KiCad install. Files from Allegro 18.0
+and later, and from before 16.0, are refused with a message naming the version; save
+such a board as 17.x in Allegro, or export Gerbers and use Open Gerber Design. Eagle also
+uses <kbd>.brd</kbd>: FYTA tells the two apart from the file's first bytes.</p>
+<p>The board's copper layers and their names, nets, parts with their pads, tracks, vias
+(blind and buried ones keep their span), copper shapes and the outline are read. Each
+part's value, device type and part number come in as its parameters when the board
+has them. There is no schematic, so the CAD-parameter route of Setup is not offered.</p>
+<p><b>Plane layers.</b> Allegro stores a negative plane as its outline only; FYTA cuts
+each pad's and via's antipad out of the plane where they are on another net, and joins
+pads of the plane's own net to it solidly (the thermal-relief spokes are not drawn).</p>
+<p><b>Stackup.</b> The file's layer thicknesses and materials are not read yet, so the
+board opens with FYTA's default stackup (1 oz copper, 1.6 mm board), as a Gerber design
+does. Set the real one on the <i>Stackup</i> tab. 3D models are not in the file either:
+parts get their bodies the usual way.</p>
+<p>Not affiliated with or endorsed by Cadence. Allegro is a trademark of Cadence Design
+Systems.</p>
 """),
     ("Sandbox boards", """
 <p><b>File &gt; New Sandbox Board…</b> (or the launcher's <i>Sandbox</i> card) makes a

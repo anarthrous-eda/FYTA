@@ -67,6 +67,7 @@ from fyta.viewer.fypa_copies.widgets import SidebarToggleButton
 _KIND_CHIPS: dict[str, tuple[str, str]] = {
     "altium":   ("Altium",   "#f6c1b8"),
     "kicad":    ("KiCad",    "#bcd8f0"),
+    "allegro":  ("Allegro",  "#cfe6e2"),     # a Cadence Allegro board (.brd)
     "board":    ("Board",    "#f6e2a6"),     # an Altium .PcbDoc without its project
     "whatif":   ("What-if",  "#c9e8c3"),     # a pre-layout topology (.whatif)
     "gerber":   ("Gerber",   "#e3d3f2"),     # an imported Gerber design (.fyta)

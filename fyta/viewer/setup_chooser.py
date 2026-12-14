@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fyta.importers.design_source import GERBER, KICAD, SANDBOX, kind_of_path
+from fyta.importers.design_source import ALLEGRO, GERBER, KICAD, SANDBOX, kind_of_path
 from fyta.viewer.fypa_copies.theme import _T
 
 ROUTE_CAD = "cad"
@@ -84,8 +84,8 @@ _CARDS = (
 
 # Why a route is unavailable on a design with no schematic (Gerber import).
 _NO_SCHEMATIC_REASON = {
-    ROUTE_CAD: "Needs an Altium or KiCad design - this one was made from "
-               "Gerber files.",
+    ROUTE_CAD: "Needs an Altium or KiCad design with its schematic - this one "
+               "has none (a Gerber design or an Allegro board).",
 }
 
 
@@ -370,9 +370,10 @@ def open_setup_chooser(window, *, on_load: bool = False) -> SetupChooserDialog:
     from fyta.viewer.prefs import save_show_setup_chooser
 
     kind = _design_kind(window)
-    dlg = SetupChooserDialog(window, has_schematic=kind not in (GERBER, SANDBOX),
+    dlg = SetupChooserDialog(window, has_schematic=kind not in (GERBER, SANDBOX, ALLEGRO),
                              on_load=on_load,
-                             tool="KiCad" if kind == KICAD else "Altium")
+                             tool=("KiCad" if kind == KICAD else
+                                   "Allegro" if kind == ALLEGRO else "Altium"))
     dlg.exec()
     if dlg.dont_show_again():
         save_show_setup_chooser(False)

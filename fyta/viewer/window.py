@@ -107,9 +107,10 @@ log = logging.getLogger(__name__)
 #: The Physical layers panel's state in the project's viewer settings.
 LAYERS_KEY = "physical_layers"
 
-DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.brd *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
+                 "Allegro board (*.brd);;"
                  "FYTA project, Gerber design or sandbox board (*.fyta *.heta)")
 
 
@@ -1819,7 +1820,8 @@ class FytaWindow(TitledWindow):
     def _show_empty_state(self) -> None:
         self.view.viewer.set_overlay_top_left(
             "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
-            ".PcbDoc or a KiCad .kicad_pcb; File &gt; Open Gerber Design… makes a design "
+            ".PcbDoc, a KiCad .kicad_pcb or an Allegro .brd; File &gt; Open Gerber "
+            "Design… makes a design "
             "from Gerber and drill files; File &gt; New Sandbox Board… makes a board here.")
 
     def _on_open(self, clean: bool = False) -> None:
@@ -1908,7 +1910,7 @@ class FytaWindow(TitledWindow):
         if box.exec() != QMessageBox.StandardButton.Open:
             return None
         start = str(setup.parent)
-        filt = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro);;"
+        filt = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.brd);;"
                 + (f"{design.name} ({design.name})" if design else "All files (*)"))
         picked, _ = QFileDialog.getOpenFileName(self, f"Find the Design for {setup.name}",
                                                 start, filt)

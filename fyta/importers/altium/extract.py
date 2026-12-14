@@ -2278,17 +2278,24 @@ def extract_project(prjpcb_path: str | Path,
     A KiCad ``.kicad_pcb`` / ``.kicad_pro`` path is read by
     :func:`fypa.kicad.extract.extract_kicad_project` instead (one board per
     project, so ``pcbdoc_selector`` is ignored; the read is fast enough that
-    it is not cached).
+    it is not cached). FYTA: an Allegro ``.brd`` likewise goes to
+    :func:`fyta.importers.allegro.extract.extract_allegro_project`.
 
     A ``.PcbDoc`` path is an Altium board imported without its project
     (:func:`fypa.design_source.is_board_only_path`): only the board is read
     (``pcbdoc_selector`` is ignored) and the schematic fields are empty.
     """
+    from fyta.importers.allegro import is_allegro_path
     from fyta.importers.design_source import is_board_only_path
     from fyta.importers.kicad import is_kicad_path
     if is_kicad_path(prjpcb_path):
         from fyta.importers.kicad.extract import extract_kicad_project
         return extract_kicad_project(prjpcb_path)
+    if is_allegro_path(prjpcb_path):
+        # FYTA: an Allegro board (fyta.importers.allegro). One board, no
+        # schematic; fast enough not to cache, as KiCad.
+        from fyta.importers.allegro.extract import extract_allegro_project
+        return extract_allegro_project(prjpcb_path)
     prjpcb_path = Path(prjpcb_path)
     board_only = is_board_only_path(prjpcb_path)
     if not prjpcb_path.exists():

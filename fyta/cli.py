@@ -24,7 +24,8 @@ missing design or bad arguments exit with 2.
 GUI and command line share one compute core (:mod:`fyta.analysis`), so their
 numbers cannot differ.
 
-DESIGN is an Altium .PrjPcb / .PcbDoc or a KiCad .kicad_pcb / .kicad_pro.
+DESIGN is an Altium .PrjPcb / .PcbDoc, a KiCad .kicad_pcb / .kicad_pro or an
+Allegro .brd.
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ from fyta.project_file import ProjectFile, load_beside
 from fyta.settings import MESH_QUALITIES, SPREAD_REGIONS, SPREAD_SIDES
 from fyta.thermal import materials as mt
 
-_DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, or KiCad .kicad_pcb / .kicad_pro"
+_DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, KiCad .kicad_pcb / .kicad_pro, or Allegro .brd"
 
 
 def _fmt(v: float | None, spec: str = ".1f", none: str = "-") -> str:

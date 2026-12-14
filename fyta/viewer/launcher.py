@@ -43,9 +43,10 @@ from fyta.viewer.recent_panel import RecentPanel
 
 # As the main window's (fyta.viewer.window.DESIGN_FILTER; not imported, to
 # keep the launcher light).
-DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.fyta *.heta);;"
+DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.brd *.fyta *.heta);;"
                  "Altium project or board (*.PrjPcb *.PcbDoc);;"
                  "KiCad board or project (*.kicad_pcb *.kicad_pro);;"
+                 "Allegro board (*.brd);;"
                  "FYTA project, Gerber design or sandbox board (*.fyta *.heta)")
 
 
@@ -206,10 +207,10 @@ class LauncherWindow(TitledWindow):
         cards.addStretch(1)
         cards.addWidget(self._mode_card(
             "Design", "modes/mark_board.svg", "modes/hero_board.svg",
-            "Analyse an Altium or KiCad design: board temperatures, hotspots and each "
-            "part's junction margin, in still or moving air.",
-            [("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc or a KiCad .kicad_pcb / "
-              ".kicad_pro", lambda _b: self.pick_design(clean=False)),
+            "Analyse an Altium, KiCad or Allegro design: board temperatures, hotspots "
+            "and each part's junction margin, in still or moving air.",
+            [("Open Design…", "Ctrl+O: an Altium .PrjPcb / .PcbDoc, a KiCad .kicad_pcb / "
+              ".kicad_pro or an Allegro .brd", lambda _b: self.pick_design(clean=False)),
              ("Open (Clean)…", "Ctrl+Shift+L: read the design again, without the caches "
               "or the saved setup (kept as a .bak)",
               lambda _b: self.pick_design(clean=True))],

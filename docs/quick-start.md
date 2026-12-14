@@ -1,0 +1,178 @@
+# FYTA quick-start tutorial
+
+## What FYTA does
+
+FYTA predicts how hot a board runs once it has settled, from its layout and the
+heat each part gives off. It answers one question: with this power, in this
+air, how hot does each part get, and is that under its limit?
+
+A first run takes four steps: open the design, enter the heat, set the air
+around the board, run. Try them first on an example board (**File > Open
+Example**) before your own design.
+
+## Step 1: Open your design
+
+1. Choose **File > Open Design…** (Ctrl+O) and pick the board file: Altium
+   `.PrjPcb` or `.PcbDoc`, KiCad `.kicad_pcb` or `.kicad_pro`, or Allegro `.brd`.
+2. With only Gerber files, use **File > Open Gerber Design…** instead, then
+   **File > Import Pick-and-Place…** so FYTA knows where the parts are.
+3. With no layout yet, **File > New Sandbox Board…** makes a plain board of the
+   size and layer count you give; draw the hot parts on it in editor mode (press
+   **E**, then **P**).
+
+FYTA saves your setup at once in a `.fyta` file beside the design. It never
+changes the design itself.
+
+![FYTA launcher](images/quick-start/launcher.png)\
+*The launcher: open a design, try an example board, or start a sandbox board.*
+
+## Step 2: Enter the heat each part gives off
+
+On the **Parts** tab, type each warm part's power in watts in its Power column.
+`500mW` works too. Parts that stay cool are left at zero. The total for the
+board shows at the top right of the tab.
+
+![Parts tab](images/quick-start/parts.png)\
+*The Parts tab: one row per part, with its power, package, θ values and Tj max.
+The board total is at the top right.*
+
+Enter the heat the part **loses**, not the power it **passes on**. For example:
+
+| Part | Power it passes on | Heat it gives off (the figure to enter) |
+| --- | --- | --- |
+| MOSFET switching a 24 V, 20 A motor | 480 W | I² × Rds(on) plus switching loss: often 0.5 – 5 W |
+| Motor driver IC | Supply voltage × motor current | Its data sheet's power dissipation |
+| 5 V linear regulator from 12 V at 0.5 A | 6 W in | (12 − 5) × 0.5 = 3.5 W |
+| Current-sense resistor, 5 mΩ at 20 A | | I² × R = 2 W |
+
+There are two other ways to enter power:
+
+- **Supply rails.** Untick *Simple*, then select the part to list its rails
+  below the table, each with a voltage and current. FYTA adds them up as heat.
+  Tick *Output* on a rail the part feeds, such as a regulator's output or a
+  motor, and FYTA takes that power off.
+- **Spread power**, under the Parts tab's buttons, puts the combined power of
+  many small parts evenly over the board, on top of the parts entered one by
+  one.
+
+### Package thermal values
+
+The power sets how hot the board gets. The package values set how much hotter
+the chip inside is than the board under it, so FYTA can give each part's
+junction temperature.
+
+Pick each hot part's **package** from the library, or type its own values from
+the data sheet's thermal table:
+
+| Value | What it is | Where FYTA uses it |
+| --- | --- | --- |
+| θJB | Junction to board, through the pins | Heat from the chip into the board |
+| θJC (top) | Junction to the top of the case | Heat out of the case top to the air or a heatsink |
+| θJC (bottom) | Junction to the exposed pad or tab | Replaces θJB when the part has an exposed pad or tab |
+| Tj max | Highest allowed junction temperature | The part's limit, for *Budget used* |
+
+- FYTA works out the board and the air itself, so it takes θJB rather than the
+  data sheet's θJA.
+- A power MOSFET's data sheet usually gives θJC to its drain tab: enter that as
+  θJC (bottom).
+- Where FYTA has matched the package from the footprint name, confirm it or
+  type the part's own values.
+
+## Step 3: Describe how the board is cooled
+
+FYTA starts with a flat board in still 25 °C air, cooled by its own surfaces.
+Set what really cools your board:
+
+| What cools it | Where to set it |
+| --- | --- |
+| Room or cabinet temperature, board flat or upright | Conditions tab, *Surroundings* |
+| A fan or moving air | Conditions tab, *Convection*: air speed, or the fan's curve |
+| A box around the board | Conditions tab, *Enclosure* |
+| A heatsink on a part | Parts tab: select the part, press **Heatsink…** |
+| Board or parts bolted to a metal chassis or cold plate | Conditions tab, *Contacts* |
+
+Add every heatsink, chassis contact and airflow your product has, so the model
+matches it. On a motor controller the power parts often sit on a heatsink or
+against the case.
+
+![Conditions tab, Surroundings page](images/quick-start/conditions-surroundings.png)\
+*Conditions tab, Surroundings page: ambient temperature, board orientation and
+radiation. The list on the left shows how each page is set.*
+
+![Conditions tab, Convection page](images/quick-start/conditions-convection.png)\
+*Conditions tab, Convection page: still air, an air speed, or a fan's curve.*
+
+### Choosing the air model
+
+FYTA can work out how the air cools the board in two ways. Start with
+**Correlations (fast)** while you set the board up and try changes, then run
+**Solved air (CFD)** to check the figures you keep.
+
+| Air model | How it works | Run time |
+| --- | --- | --- |
+| Correlations (fast) | Textbook formulas for the cooling of each face, part and heatsink | Seconds |
+| Solved air (CFD) | Solves the air's flow and temperature round the board, its parts and the heatsinks' fins on a 3D grid | Minutes: it uses every processor core, and an NVIDIA graphics card when there is one |
+
+Choose it on the Conditions tab's **Air model** page, or click the air icon
+beside **Run**. The results caption names the model that produced them.
+
+![Conditions tab, Air model page](images/quick-start/conditions-air-model.png)\
+*Conditions tab, Air model page: Correlations (fast) or Solved air (CFD). The
+grid settings below apply to solved air.*
+
+## Step 4: Run and read the results
+
+1. Open the **Checklist** tab first. Fix every *High* item, and the *Medium*
+   ones that apply to you; each has a **Fix on** button that takes you there.
+2. Press **Run** (F5). A window shows the progress; a correlations run takes
+   seconds, solved air takes minutes.
+3. The **Board** tab colours the board by temperature. A flame marks the
+   hottest point; hover any spot or part to read its temperature.
+4. The **Temperatures** tab lists every part, worst first. *Budget used* over
+   100 % means the part is over its limit; 85 % and over is a warning.
+5. Under *Where the heat goes*, check that the total power matches what you
+   expect the whole board to lose.
+
+![Checklist tab](images/quick-start/checklist.png)\
+*The Checklist tab: what is still set to a default, by priority, with a button
+to the tab where it is set.*
+
+![Board tab after a run](images/quick-start/board-result.png)\
+*The Board tab after a run, coloured by temperature, with the flame on the
+hottest point.*
+
+![Temperatures tab](images/quick-start/temperatures.png)\
+*The Temperatures tab: each part's junction temperature and budget, each
+layer's hottest point, and where the heat goes.*
+
+To try a change, such as more copper, thermal vias or a faster fan, use the
+**Scenarios** tab. It compares each part against your design without changing
+the design.
+
+## Confirming the setup
+
+A few quick checks confirm the model matches the product before you rely on a
+result.
+
+The board's colours show the board itself. A part's junction temperature shows
+when you hover the part, and on the **Temperatures** tab. The board temperature
+follows the power and the cooling; the junction adds the part's package values
+on top.
+
+| Check | What to confirm | Where |
+| --- | --- | --- |
+| Total power | It matches what the whole board loses. A 500 W motor drive at 95 % efficiency loses about 25 W in all. | Parts tab, top right |
+| Each hot part's power | It is the part's own loss, from its data sheet | Parts tab, Power column |
+| Units | Values in milliwatts carry their unit, as `350mW` | Parts tab, Power column |
+| Parts entered by supply rails | Rails the part feeds are ticked *Output* | Parts tab, Supply rails |
+| Spread power | It covers only the small parts not entered one by one | Parts tab, Spread power |
+| Package values | θJB and θJC come from the thermal table, and the package is confirmed | Parts tab |
+| Cooling | Heatsinks, chassis contacts and airflow match the product | Parts tab, Conditions tab |
+
+A quick estimate gives the board's overall level. A bare board in still air
+warms on average by about **400 × total watts ÷ board area in cm²** (°C, both
+faces cooling). A 10 × 20 cm board (200 cm²) losing 10 W comes to about 20 °C
+over ambient; the hot parts run above that average.
+
+For help with a setup, choose **File > Save Package…** and send the zip to
+support. It holds the design and every setting.
