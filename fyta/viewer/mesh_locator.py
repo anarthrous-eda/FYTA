@@ -48,15 +48,24 @@ class MeshLocator(_FastTriSampler):
         tris = np.asarray(tris, dtype=np.intp).reshape(-1, 3)
         super().__init__(SimpleNamespace(x=xy[:, 0], y=xy[:, 1], triangles=tris),
                          np.zeros(len(xy)))
+        # The inherited scalar sampler always sees zero here. Share a
+        # single zero instead of retaining three values per triangle.
+        self._va = self._vb = self._vc = np.broadcast_to(0.0, (len(tris),))
         self._tris = tris
         ok = self._inv_det != 0.0
         self._wide = np.zeros(0, dtype=np.intp)
         self._reach = -1.0              # nothing to find
         if ok.any():
-            corners = xy[tris[ok]]
-            centre = corners.mean(axis=1)
-            reach = np.full(len(tris), -1.0)
-            reach[ok] = np.linalg.norm(corners - centre[:, None, :], axis=2).max(axis=1)
+            # The tree already holds the centroid in triangle order.
+            # Only the furthest corner needs a square root.
+            cx, cy = self._tree.data.T
+            reach = np.zeros(len(tris))
+            for indices in tris.T:
+                dx = xy[indices, 0] - cx
+                dy = xy[indices, 1] - cy
+                np.maximum(reach, dx * dx + dy * dy, out=reach)
+            np.sqrt(reach, out=reach)
+            reach[~ok] = -1.0
             cap = self._WIDE * float(np.median(reach[ok]))
             self._wide = np.flatnonzero(reach > cap)
             self._reach = float(reach[ok & (reach <= cap)].max())

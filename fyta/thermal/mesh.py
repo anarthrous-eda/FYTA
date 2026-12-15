@@ -112,6 +112,9 @@ class ThermalMesh:
     layer_ids: list[int]
     points: np.ndarray
     info: dict = field(default_factory=dict)
+    #: Hashes of the raw copper and of the remaining mesher inputs.
+    _build_key: tuple[bytes, bytes] | None = field(
+        default=None, init=False, repr=False, compare=False)
 
     @property
     def n_nodes(self) -> int:
@@ -126,6 +129,29 @@ class ThermalMesh:
     #: ``(finish, abandon)`` while the copper shares are still being worked
     #: out (``build_mesh(defer_shares=True)``); None once they are in.
     _pending: Any = field(default=None, repr=False, compare=False)
+
+    def sparse_weights(self, budget: int = 2 * 1024**2) -> dict:
+        """Small entries worth keeping with a saved mesh. Each is keyed
+        by the full region or hole geometry. Budget the arrays and some
+        allowance for their records, and leave out all matrix caches."""
+        kept = {}
+        for key, value in self._cache.copy().items():
+            if not isinstance(key, tuple) or not key:
+                continue
+            if key[0] in ("share", "footprint"):
+                size = 256 + sum(a.nbytes for a in value)
+            elif key[0] == "discs":
+                size = 256 * (1 + len(value))
+                if size <= budget:
+                    size += sum(i.nbytes + w.nbytes for i, w in value if i is not None)
+            else:
+                continue
+            if size <= budget:
+                kept[key] = value
+                budget -= size
+                if key[0] in ("share", "footprint"):
+                    kept["share_kept"] = kept.get("share_kept", 0) + len(value[0])
+        return kept
 
     def finish(self) -> None:
         """Wait for the copper shares still being worked out and put them
@@ -146,9 +172,8 @@ class ThermalMesh:
     def tri_area(self) -> np.ndarray:
         a = self._cache.get("area")
         if a is None:
-            p = self.xy[self.tris]
-            a = 0.5 * ((p[:, 1, 0] - p[:, 0, 0]) * (p[:, 2, 1] - p[:, 0, 1])
-                       - (p[:, 2, 0] - p[:, 0, 0]) * (p[:, 1, 1] - p[:, 0, 1]))
+            p, q, r = _corners(self.xy, self.tris)
+            a = 0.5 * _determinant(q - p, r - p)
             a.flags.writeable = False
             self._cache["area"] = a
         return a
@@ -157,7 +182,9 @@ class ThermalMesh:
     def centroids(self) -> np.ndarray:
         c = self._cache.get("centroids")
         if c is None:
-            c = self.xy[self.tris].mean(axis=1)
+            p, q, r = _corners(self.xy, self.tris)
+            c = ((p + q + r) / 3.0 if p.dtype == np.float64
+                 else np.stack((p, q, r), axis=1).mean(axis=1))
             c.flags.writeable = False
             self._cache["centroids"] = c
         return c
@@ -166,8 +193,7 @@ class ThermalMesh:
         """``(lo, hi)``: each triangle's bounding box corners, (M, 2) each."""
         b = self._cache.get("bounds")
         if b is None:
-            corners = self.xy[self.tris]
-            b = (corners.min(axis=1), corners.max(axis=1))
+            b = _triangle_bounds(self.xy, self.tris)
             for a in b:
                 a.flags.writeable = False
             self._cache["bounds"] = b
@@ -191,6 +217,8 @@ class ThermalMesh:
     def node_area(self, tri_weight: np.ndarray | None = None) -> np.ndarray:
         """Lumped area of each node (mm^2): a third of each touching
         triangle's area, optionally weighted per triangle (0..1)."""
+        if tri_weight is None and "node_area" in self._cache:
+            return self._cache["node_area"].copy()
         a = self.tri_area / 3.0
         tris = self.tris
         if tri_weight is not None:
@@ -203,34 +231,71 @@ class ThermalMesh:
             else:
                 a = a * tri_weight
         # bincount, not np.add.at: the same sums, several times faster.
-        return np.bincount(tris.ravel(), weights=np.repeat(a, 3),
-                           minlength=self.n_nodes).astype(np.float64)
+        areas = np.bincount(tris.ravel(), weights=np.repeat(a, 3),
+                            minlength=self.n_nodes).astype(np.float64, copy=False)
+        if tri_weight is None:
+            # The unweighted areas are fixed by the mesh. Callers may still
+            # modify their own array as they attach a surface or add heat.
+            self._cache["node_area"] = areas.copy()
+        return areas
 
     def tri_share(self, geom: BaseGeometry | None) -> np.ndarray:
         """The share (0..1) of each triangle that lies in *geom*, exactly
         (:func:`coverage`): whether or not the mesh follows its edges."""
         out = np.zeros(self.n_tris)
+        indices, shares = self._sparse_shares(geom)
+        out[indices] = shares
+        return out
+
+    def _sparse_shares(self, geom, *, dissolve=None, workers=8):
+        """Triangle numbers in mesh order and their non-zero area shares.
+        A pad region may need its overlap removed. Key the ordered raw
+        geometry first so reopening a mesh can skip this union too."""
         if geom is None or geom.is_empty:
-            return out
-        # Kept on the mesh by the geometry's content (its nonzero shares
-        # only): the next run on the same mesh (:func:`fyta.thermal.build.
-        # _reused_mesh`) asks for the same bodies, pads and contacts.
-        import hashlib
-        key = ("share", hashlib.blake2b(shapely.to_wkb(geom, include_srid=False),
-                                        digest_size=20).digest())
+            return np.empty(0, dtype=np.intp), np.empty(0)
+        key = ("share", geometry_key(geom), dissolve is not None)
         hit = self._cache.get(key)
         if hit is not None:
-            out[hit[0]] = hit[1]
-            return out
+            return hit
+        if dissolve is not None:
+            geom = dissolve(geom)
+            if geom is None:
+                return np.empty(0, dtype=np.intp), np.empty(0)
         cand = self.tris_near(geom.bounds)
         if len(cand):
-            out[cand] = coverage(self.tri_polygons()[cand], self.tri_area[cand], geom)
-        nz = np.nonzero(out)[0]
-        kept = self._cache.get("share_kept", 0) + len(nz)
+            lo, hi = self.tri_bounds()
+            values = _mesh_coverage(self.xy, self.tris[cand], self.tri_area[cand],
+                                    lo[cand], hi[cand], geom, workers)
+            nz = values != 0
+            hit = cand[nz], values[nz]
+        else:
+            hit = cand, np.empty(0)
+        self._keep_region(key, hit)
+        return hit
+
+    def _keep_region(self, key, arrays) -> None:
+        kept = self._cache.get("share_kept", 0) + len(arrays[0])
         if kept <= _SHARE_KEPT_MAX:
-            self._cache[key] = (nz, out[nz])
+            self._cache[key] = arrays
             self._cache["share_kept"] = kept
-        return out
+
+    def footprint_nodes(self, body: BaseGeometry, pads: BaseGeometry) -> np.ndarray:
+        """Nodes under a part or its pads, with the 1 µm edge allowance
+        used to report heat routes. Keep them by both outlines so editing
+        power does not rebuild a many-leaded part's buffered footprint."""
+        key = ("footprint", geometry_key(body), geometry_key(pads))
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit[0].copy()
+        foot = body.union(pads) if not pads.is_empty else body
+        foot = foot.buffer(1e-3)
+        x0, y0, x1, y1 = foot.bounds
+        x, y = self.xy.T
+        nearby = np.nonzero((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))[0]
+        inside = shapely.contains_xy(foot, x[nearby], y[nearby])
+        nodes = nearby[inside]
+        self._keep_region(key, (nodes.copy(),))
+        return nodes
 
     def tris_in(self, geom: BaseGeometry | None) -> np.ndarray:
         """Boolean mask of the triangles whose centroid lies in *geom*."""
@@ -243,14 +308,27 @@ class ThermalMesh:
         return out
 
 
+def _corners(xy: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    p, q, r = (np.take(xy, i, axis=0) for i in tris.T)
+    return p, q, r
+
+
+def _determinant(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return u[:, 0] * v[:, 1] - v[:, 0] * u[:, 1]
+
+
+def _triangle_bounds(xy: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    # Elementwise operations over the mesh avoid two short reductions
+    # per triangle (hundreds of thousands on a refined board).
+    p, q, r = _corners(xy, tris)
+    return np.minimum(np.minimum(p, q), r), np.maximum(np.maximum(p, q), r)
+
+
 def _segments(lines: BaseGeometry) -> np.ndarray:
     """(K, 2, 2) segment endpoints of a (multi)linestring."""
-    out = []
-    for part in shapely.get_parts(lines):
-        c = shapely.get_coordinates(part)
-        if len(c) >= 2:
-            out.append(np.stack([c[:-1], c[1:]], axis=1))
-    return np.concatenate(out) if out else np.zeros((0, 2, 2))
+    c, part = shapely.get_coordinates(shapely.get_parts(lines), return_index=True)
+    start = np.nonzero(part[1:] == part[:-1])[0]
+    return np.stack((c[start], c[start + 1]), axis=1)
 
 
 def _clean(geom: BaseGeometry, outline: BaseGeometry, simplify_mm: float) -> BaseGeometry:
@@ -288,7 +366,10 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                refine_area_mm2: float | None = None,
                mode: str = MODE_AUTO, area_scale: float = 1.0,
                timing: Callable[[str], None] | None = None,
-               defer_shares: bool = False) -> ThermalMesh:
+               defer_shares: bool = False,
+               on_triangles: Callable[[ThermalMesh], None] | None = None,
+               verify_copper: Callable[[], None] | None = None,
+               waiting: Callable[[], bool] | None = None) -> ThermalMesh:
     """Mesh *outline* conforming to each layer's copper, or by coverage on a
     dense board (see module doc). *keep*: edges a coverage mesh follows too.
     *refine*: where the triangles are no larger than *refine_area_mm2*
@@ -299,7 +380,11 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     mesh comes back as soon as it is triangulated, its copper shares still
     being worked out (on the worker processes, or on threads): the caller
     goes on with what needs only the triangles and calls
-    :meth:`ThermalMesh.finish` before anything reads the shares."""
+    :meth:`ThermalMesh.finish` before anything reads the shares.
+    *on_triangles* can start work on the nodes and triangles before the
+    per-layer copper is known, for both kinds of mesh. *verify_copper*
+    checks provisional input before passing the edges to Triangle.
+    *waiting* says whether the original union is still outstanding."""
     clock = _Clock(timing)
     if outline is None or outline.is_empty or outline.area <= 0:
         raise ValueError("the board outline is empty")
@@ -326,66 +411,83 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
         mode == MODE_AUTO and n_vertices <= MAX_CONFORMING_VERTICES)
     if mode == MODE_AUTO and not conform:
         why = (f"{n_vertices} copper edge vertices, over {MAX_CONFORMING_VERTICES}")
-    xy = tris = extra_idx = None
+    xy = tris = extra_idx = spare = None
+    coverage_area = (max_area_mm2 if max_area_mm2 is not None
+                     else default_max_area(outline, DENSE_TARGET_TRIANGLES) * area_scale)
+
+    def coverage_graph():
+        boundaries = [shapely.boundary(outline)]
+        for part in keep or []:
+            g = _clean(part, outline, simplify_mm)
+            if not g.is_empty:
+                boundaries.append(shapely.boundary(g))
+        return _graph(outline, boundaries, pts, coverage_area, min_angle_deg,
+                      refine, refine_area_mm2)
+
     if conform:
         area = (max_area_mm2 if max_area_mm2 is not None
                 else default_max_area(outline) * area_scale)
         edges = [shapely.boundary(outline)] + [shapely.boundary(c) for c in copper
                                                if not c.is_empty]
-        xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg, clock,
-                                           refine, refine_area_mm2)
+        graph = _graph(outline, edges, pts, area, min_angle_deg, refine, refine_area_mm2)
+        # The coverage graph depends only on the original board and the
+        # part outlines. Prepare its edges during the wait for a large
+        # copper union. The actual triangle count still decides the mesh.
+        if (mode == MODE_AUTO and n_vertices >= MAX_CONFORMING_VERTICES // 2
+                and verify_copper is not None and waiting is not None and waiting()):
+            try:
+                spare = coverage_graph()
+            except Exception as e:  # noqa: BLE001 - retry only if needed
+                log.debug("No spare coverage graph (%s).", e)
+        xy, tris, extra_idx = _triangulate(graph, clock, verify_copper)
+        del graph
+        verify_copper = None
         if mode == MODE_AUTO and len(tris) > MAX_CONFORMING_TRIANGLES:
             why = (f"a conforming mesh came out at {len(tris)} triangles, over "
                    f"{MAX_CONFORMING_TRIANGLES}")
             log.info("Thermal mesh: %s; meshing by copper coverage instead.", why)
+            xy = tris = extra_idx = None  # Release these before meshing again.
             conform = False
     pool = None
-    if not conform:
-        area = (max_area_mm2 if max_area_mm2 is not None
-                else default_max_area(outline, DENSE_TARGET_TRIANGLES) * area_scale)
-        # A large job's copper shares go to worker processes, started now so
-        # they are ready by the time the mesh is.
-        n_est = outline.area / max(area, 1e-12)
-        pool = _share_pool(sum(1 for g in copper if not g.is_empty), n_est)
-        edges = [shapely.boundary(outline)]
-        try:
-            for g in keep or []:
-                g = _clean(g, outline, simplify_mm)
-                if not g.is_empty:
-                    edges.append(shapely.boundary(g))
-            xy, tris, extra_idx = _triangulate(outline, edges, pts, area, min_angle_deg,
-                                               clock, refine, refine_area_mm2)
-        except BaseException:
-            if pool is not None:
-                pool.shutdown(wait=False, cancel_futures=True)
-            raise
-    assert xy is not None and tris is not None and extra_idx is not None
-    mesh = ThermalMesh(xy=xy, tris=tris, copper=np.zeros((len(copper), len(tris))),
-                       layer_ids=list(layer_ids), points=extra_idx)
-    min_edge = _min_edge(xy, tris)
-    mesh.info = {"nodes": len(xy), "triangles": len(tris), "max_area_mm2": area,
-                 "simplify_mm": simplify_mm, "min_edge_mm": min_edge,
-                 "mode": MODE_CONFORMING if conform else MODE_COVERAGE,
-                 "copper_vertices": n_vertices, "why": why}
+    try:
+        if not conform:
+            area = coverage_area
+            # A large job's copper shares go to worker processes, started
+            # now so they are ready by the time the mesh is.
+            n_est = outline.area / max(area, 1e-12)
+            pool = _share_pool(sum(1 for g in copper if not g.is_empty), n_est)
+            xy, tris, extra_idx = _triangulate(spare or coverage_graph(), clock, verify_copper)
+        assert xy is not None and tris is not None and extra_idx is not None
+        mesh = ThermalMesh(xy=xy, tris=tris, copper=np.zeros((len(copper), len(tris))),
+                           layer_ids=list(layer_ids), points=extra_idx)
+        min_edge = _finish_triangles(mesh, pts, conform)
+        xy, tris = mesh.xy, mesh.tris
+        mesh.info = {"nodes": len(xy), "triangles": len(tris), "max_area_mm2": area,
+                     "simplify_mm": simplify_mm, "min_edge_mm": min_edge,
+                     "mode": MODE_CONFORMING if conform else MODE_COVERAGE,
+                     "copper_vertices": n_vertices, "why": why}
+        log.info("Thermal mesh (%s): %d nodes, %d triangles (max area %.3g mm^2, "
+                 "smallest edge %.3g mm)", mesh.info["mode"], len(xy), len(tris), area, min_edge)
+        drop_handed_pool()                # a conforming mesh had no use for it
+        _CLEANED.clear()
+        if on_triangles is not None:
+            on_triangles(mesh)
+    except BaseException:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        raise
 
     def fractions() -> None:
-        mesh.info["copper_fraction"] = [float((mesh.copper[i] * mesh.tri_area).sum()
-                                              / max(mesh.tri_area.sum(), 1e-30))
+        total = max(mesh.tri_area.sum(), 1e-30)
+        mesh.info["copper_fraction"] = [float((mesh.copper[i] * mesh.tri_area).sum() / total)
                                         for i in range(len(copper))]
 
-    log.info("Thermal mesh (%s): %d nodes, %d triangles (max area %.3g mm^2, "
-             "smallest edge %.3g mm)", mesh.info["mode"], len(xy), len(tris), area, min_edge)
-    drop_handed_pool()                # a conforming mesh had no use for it
-    _CLEANED.clear()
     if conform:
         c = mesh.centroids
-        for li, g in enumerate(copper):
-            if not g.is_empty:
-                mesh.copper[li] = shapely.contains_xy(g, c[:, 0], c[:, 1]).astype(np.float64)
+        _conforming_shares(mesh.copper, c, copper)
         clock.lap("copper share of each triangle")
         fractions()
         return mesh
-    corners = xy[tris]
     a = mesh.tri_area
     state = {"abandoned": False}
 
@@ -394,8 +496,10 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
         shares = (_shares_in_processes(pool, xy, tris, a, copper, lambda: state["abandoned"])
                   if pool is not None else None)
         if shares is None and not state["abandoned"]:
+            lo, hi = mesh.tri_bounds()
+            workers = max(1, (os.cpu_count() or 1) // max(1, len(copper)))
             shares = each_layer(lambda g: None if g.is_empty else
-                                coverage(shapely.polygons(corners), a, g), copper)
+                                _mesh_coverage(xy, tris, a, lo, hi, g, workers), copper)
         return shares, time.perf_counter() - t0
 
     def put(shares: list) -> None:
@@ -440,6 +544,25 @@ def each_layer(fn: Callable, items: list) -> list:
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(len(items), os.cpu_count() or 1)) as ex:
         return list(ex.map(fn, items))
+
+
+def _conforming_shares(out: np.ndarray, centres: np.ndarray, copper: list) -> None:
+    """Test the centroid of each triangle on each layer. On a large board
+    with few layers split a layer too, one independent geometry per job."""
+    rows = [i for i, g in enumerate(copper) if not g.is_empty]
+    chunks = max(1, min(len(centres) // 60_000, (os.cpu_count() or 1) // max(len(rows), 1)))
+    cuts = np.linspace(0, len(centres), chunks + 1, dtype=np.int64)
+    jobs = []
+    for li in rows:
+        blob = shapely.to_wkb(copper[li])
+        jobs.extend((li, blob, s, e) for s, e in zip(cuts[:-1], cuts[1:], strict=True))
+
+    def fill(job):
+        li, blob, start, end = job
+        x, y = centres[start:end].T
+        out[li, start:end] = shapely.contains_xy(shapely.from_wkb(blob), x, y)
+
+    each_layer(fill, jobs)
 
 
 #: A coverage mesh's copper shares go to worker processes when there are
@@ -507,10 +630,20 @@ def drop_handed_pool() -> None:
         _HANDED_POOL.pop().shutdown(wait=False, cancel_futures=True)
 
 
-def outline_key(outline: BaseGeometry) -> bytes:
+def geometry_key(geom: BaseGeometry | None) -> bytes:
+    """Ordered coordinates, structure and precision. A saved mesh must
+    still be recognisable in another process."""
     import hashlib
-    return hashlib.blake2b(shapely.to_wkb(outline, include_srid=False),
-                           digest_size=20).digest()
+    if geom is None:
+        return b"none"
+    h = hashlib.blake2b(shapely.to_wkb(geom, include_srid=True), digest_size=20)
+    h.update(np.float64(shapely.get_precision(geom)).tobytes())
+    return h.digest()
+
+
+def outline_key(outline: BaseGeometry) -> bytes:
+    """Outline used to check copper cleaned by a worker."""
+    return geometry_key(outline)
 
 
 #: Copper cleaned ahead (in worker processes, :func:`fyta.thermal.build.
@@ -566,7 +699,8 @@ def _share_task(xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
                 wkb: bytes) -> np.ndarray:
     """One layer's copper share of each triangle, in a worker process: the
     same :func:`coverage` on the same values as the threads' (bit for bit)."""
-    return coverage(shapely.polygons(xy[tris]), tri_area, shapely.from_wkb(wkb))
+    lo, hi = _triangle_bounds(xy, tris)
+    return _mesh_coverage(xy, tris, tri_area, lo, hi, shapely.from_wkb(wkb), workers=1)
 
 
 def _shares_in_processes(pool, xy: np.ndarray, tris: np.ndarray, tri_area: np.ndarray,
@@ -640,15 +774,64 @@ def _seeds(zone: BaseGeometry, outline: BaseGeometry, noded: BaseGeometry,
     return np.round(p / GRID_MM) * GRID_MM
 
 
-def _triangulate(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarray,
-                 max_area_mm2: float, min_angle_deg: float, clock: _Clock,
-                 refine: BaseGeometry | None = None, refine_area_mm2: float | None = None
-                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Node *edges* into a planar straight-line graph with *pts* as extra
-    vertices (and seeds over *refine*) and mesh it: ``(xy, tris counter-
-    clockwise, node of each point or -1)``."""
-    import triangle
+def _nearby(points: np.ndarray, queries: np.ndarray, radius: float,
+            *, indices: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Distances to the nearest points within *radius* (infinity outside),
+    and the point numbers when *indices* is set.
 
+    For a few vias, searching narrow x strips is cheaper than importing
+    scipy.spatial and building a KDTree. Leave large searches and exact
+    ties between candidate nodes to the tree, as before.
+    """
+    order = np.argsort(points[:, 0])
+    x = points[order, 0]
+    # A wider strip keeps the cut-off unambiguous even after rounding.
+    left = np.searchsorted(x, queries[:, 0] - 2 * radius)
+    right = np.searchsorted(x, queries[:, 0] + 2 * radius, side="right")
+    count = right - left
+    n_pairs = int(count.sum())
+    if n_pairs <= 500_000:
+        row = np.repeat(np.arange(len(queries)), count)
+        slot = np.arange(n_pairs) + np.repeat(right - np.cumsum(count), count)
+        col = order[slot]
+        dx, dy = (points[col] - queries[row]).T
+        d = np.sqrt(dx * dx + dy * dy)
+        best = np.full(len(queries), np.inf)
+        nearest = np.full(len(queries), -1, np.int64)
+        np.minimum.at(best, row, d)
+        best[best > radius] = np.inf
+        if not indices:
+            return best, nearest
+        hit = d == best[row]
+        rows = row[hit]
+        if not np.any(rows[1:] == rows[:-1]):
+            nearest[rows] = col[hit]
+            return best, nearest
+    from scipy.spatial import KDTree
+    best, nearest = KDTree(points).query(queries)
+    outside = best > radius
+    best[outside], nearest[outside] = np.inf, -1
+    return best, nearest
+
+
+def _unique_pairs(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distinct integer pairs in x then y order, and their inverse map.
+    Sorting two integer columns directly keeps the vertex order used
+    by Triangle without converting each pair to a structured record."""
+    order = np.lexsort((keys[:, 1], keys[:, 0]))
+    pairs = keys[order]
+    first = np.ones(len(pairs), dtype=bool)
+    first[1:] = ((pairs[1:, 0] != pairs[:-1, 0]) | (pairs[1:, 1] != pairs[:-1, 1]))
+    inverse = np.empty_like(order)
+    inverse[order] = np.cumsum(first) - 1
+    return pairs[first], inverse
+
+
+def _graph(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarray,
+           max_area_mm2: float, min_angle_deg: float,
+           refine: BaseGeometry | None, refine_area_mm2: float | None):
+    """Node *edges* into a planar straight-line graph with *pts* as extra
+    vertices and seeds over *refine*."""
     noded = shapely.union_all(edges, grid_size=GRID_MM)
     if len(pts):
         # A point on an edge must split it (else Triangle splits the edge with
@@ -658,11 +841,11 @@ def _triangulate(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarr
     seg = _segments(noded)
     seg = seg[np.hypot(*(seg[:, 1] - seg[:, 0]).T) > 0.5 * GRID_MM]
     key = np.round(seg.reshape(-1, 2) / GRID_MM).astype(np.int64)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    uniq, inv = _unique_pairs(key)
     verts = uniq.astype(np.float64) * GRID_MM
     segs = inv.reshape(-1, 2)
     segs = segs[segs[:, 0] != segs[:, 1]]
-    segs = np.unique(np.sort(segs, axis=1), axis=0)
+    segs, _ = _unique_pairs(np.sort(segs, axis=1))
 
     extra_idx = np.full(len(pts), -1, dtype=np.int64)
     if len(pts):
@@ -688,17 +871,14 @@ def _triangulate(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarr
     if (refine is not None and not refine.is_empty and refine_area_mm2
             and refine_area_mm2 < max_area_mm2):
         seeds = _seeds(refine, outline, noded, refine_area_mm2)
-        if len(pts):
+        if len(pts) and len(seeds):
             # Not on top of a requested point.
-            from scipy.spatial import KDTree
             h = math.sqrt(4.0 * refine_area_mm2 / math.sqrt(3.0))
-            d, _ = KDTree(pts).query(seeds) if len(seeds) else (np.zeros(0), None)
+            d, _ = _nearby(pts, seeds, 0.5 * h)
             seeds = seeds[d > 0.5 * h]
         if len(seeds):
             verts = np.vstack([verts, seeds])
             n_seeds = len(seeds)
-    clock.lap(f"edges noded ({len(segs)} segments, {n_seeds} refinement seeds)")
-
     holes = []
     for poly in shapely.get_parts(outline):
         for ring in poly.interiors:
@@ -708,33 +888,64 @@ def _triangulate(outline: BaseGeometry, edges: list[BaseGeometry], pts: np.ndarr
     if holes:
         tri_in["holes"] = np.asarray(holes)
     opts = f"pq{min_angle_deg:g}a{max_area_mm2:.6g}"
+    return tri_in, opts, extra_idx, n_seeds
+
+
+def _triangulate(graph, clock: _Clock, verify_copper: Callable[[], None] | None
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    import triangle
+
+    if verify_copper is not None:
+        verify_copper()
+    tri_in, opts, extra_idx, n_seeds = graph
+    clock.lap(f"edges noded ({len(tri_in['segments'])} segments, {n_seeds} refinement seeds)")
     out = triangle.triangulate(tri_in, opts)
     xy = np.asarray(out["vertices"], dtype=np.float64)
-    tris = np.asarray(out["triangles"], dtype=np.int64)
-    # Drop vertices no triangle uses (eaten with a hole).
-    used = np.zeros(len(xy), dtype=bool)
-    used[tris.ravel()] = True
-    remap = np.cumsum(used) - 1
-    xy = xy[used]
-    tris = remap[tris]
-    # Each requested point's node: the nearest one, which is the point itself
-    # (it was a vertex), also when Triangle split an edge at it.
-    if len(pts):
-        from scipy.spatial import KDTree
-        d, j = KDTree(xy).query(pts)
-        extra_idx = np.where((extra_idx >= 0) & (d < 10 * GRID_MM), j, -1).astype(np.int64)
-    # Counter-clockwise.
-    p = xy[tris]
-    det = ((p[:, 1, 0] - p[:, 0, 0]) * (p[:, 2, 1] - p[:, 0, 1])
-           - (p[:, 2, 0] - p[:, 0, 0]) * (p[:, 1, 1] - p[:, 0, 1]))
-    flip = det < 0
-    tris[flip] = tris[flip][:, [0, 2, 1]]
+    tris = out["triangles"]
     clock.lap(f"triangulated ({len(tris)} triangles)")
     return xy, tris, extra_idx
 
 
-#: The most triangle shares :meth:`ThermalMesh.tri_share` keeps on a mesh
-#: (about 12 bytes each).
+def _finish_triangles(mesh: ThermalMesh, pts: np.ndarray, conform: bool) -> float:
+    """Number and orient the chosen triangles and return the shortest edge.
+    Use the same three corners for orientation, area, length and (on
+    conforming meshes) the centroid used to classify the copper."""
+    xy, tris = mesh.xy, mesh.tris
+    # Drop vertices no triangle uses (eaten with a hole).
+    used = np.zeros(len(xy), dtype=bool)
+    used[tris.ravel()] = True
+    if used.all():
+        mesh.tris = np.asarray(tris, dtype=np.int64)
+    else:
+        mesh.xy = xy[used]
+        mesh.tris = (np.cumsum(used, dtype=np.int64) - 1)[tris]
+    # Each requested point's node: the nearest one, which is the point itself
+    # (it was a vertex), also when Triangle split an edge at it.
+    if len(pts):
+        d, j = _nearby(mesh.xy, pts, 10 * GRID_MM, indices=True)
+        mesh.points = np.where((mesh.points >= 0) & (d < 10 * GRID_MM), j, -1).astype(np.int64)
+    # Counter-clockwise.
+    p, q, r = _corners(mesh.xy, mesh.tris)
+    u, v = q - p, r - p
+    det = _determinant(u, v)
+    flip = det < 0
+    if flip.any():
+        mesh.tris[flip] = mesh.tris[flip][:, [0, 2, 1]]
+        q[flip], r[flip] = r[flip], q[flip]
+        det[flip] *= -1
+    det *= 0.5
+    det.flags.writeable = False
+    mesh._cache["area"] = det
+    if conform:
+        c = (p + q + r) / 3.0
+        c.flags.writeable = False
+        mesh._cache["centroids"] = c
+    if not len(tris):
+        return math.nan
+    return float(np.minimum.reduce([np.hypot(*edge.T).min() for edge in (u, v, r - q)]))
+
+
+#: The most triangle shares and footprint nodes kept on a mesh.
 _SHARE_KEPT_MAX = 5_000_000
 
 #: A coverage piece is split until it has at most this many vertices.
@@ -757,6 +968,108 @@ def _pieces(geom: BaseGeometry, box: tuple[float, float, float, float],
         _pieces(part, q, out, depth + 1)
 
 
+def _overlap_candidates(lo: np.ndarray, hi: np.ndarray, start: np.ndarray,
+                        end: np.ndarray) -> np.ndarray:
+    """Indices of boxes ``(lo, hi)`` that might meet any box ``(start, end)``.
+
+    Include contacts on an edge. For many boxes use a coarse grid to reject
+    only definite misses. Two overlapping boxes must cover at least one
+    common grid cell, regardless of the resolution. GEOS then tests the
+    actual polygons, so grid size has no effect on the answer.
+    """
+    if not len(start):
+        return np.empty(0, dtype=np.int64)
+    if len(lo) < 200:
+        return np.arange(len(lo))
+    if len(start) <= 8:
+        # A rectangular body, or a simple footprint.
+        near = np.zeros(len(lo), dtype=bool)
+        for (x0, y0), (x1, y1) in zip(start, end, strict=True):
+            near |= ((hi[:, 0] >= x0) & (lo[:, 0] <= x1)
+                     & (hi[:, 1] >= y0) & (lo[:, 1] <= y1))
+        return np.nonzero(near)[0]
+
+    n = min(1024, math.isqrt(len(lo)))
+    origin = lo.min(axis=0)
+    scale = (n - 1) / np.maximum(hi.max(axis=0) - origin, 1e-15)
+
+    def cell(xy):
+        return np.clip((xy - origin) * scale, 0, n - 1).astype(np.int32).T + 1
+
+    # Two-dimensional difference array. Four corner updates mark each
+    # box, including arbitrarily long segments.
+    grid = np.zeros((n + 2, n + 2), dtype=np.int32)
+    x0, y0 = cell(start)
+    x1, y1 = cell(end) + 1
+    np.add.at(grid, (x0, y0), 1)
+    np.add.at(grid, (x0, y1), -1)
+    np.add.at(grid, (x1, y0), -1)
+    np.add.at(grid, (x1, y1), 1)
+    np.cumsum(grid, axis=1, out=grid)
+    np.cumsum(grid, axis=0, out=grid)
+    # Summed-area table of occupied cells, bounded by n*n. Each triangle
+    # then takes just four reads, even when it spans many cells.
+    np.minimum(grid, 1, out=grid)
+    np.cumsum(grid, axis=1, out=grid)
+    np.cumsum(grid, axis=0, out=grid)
+    x0, y0 = cell(lo) - 1
+    x1, y1 = cell(hi)
+    count = grid[x1, y1] + grid[x0, y0] - grid[x0, y1] - grid[x1, y0]
+    return np.nonzero(count)[0]
+
+
+def _mesh_coverage(xy: np.ndarray, tris: np.ndarray, area: np.ndarray, lo: np.ndarray,
+                   hi: np.ndarray, geom: BaseGeometry, workers: int = 8) -> np.ndarray:
+    """As :func:`coverage`, creating polygons for boundary candidates only."""
+    geom = shapely.set_precision(geom, 0.0)
+    boundary = shapely.boundary(geom)
+    seg = _segments(boundary)
+    if not len(seg):
+        return coverage(shapely.polygons(xy[tris]), area, geom)
+    pick = _overlap_candidates(lo, hi, np.minimum(seg[:, 0], seg[:, 1]),
+                               np.maximum(seg[:, 0], seg[:, 1]))
+    out = np.empty(len(tris))
+    whole = np.ones(len(tris), dtype=bool)
+    if len(pick):
+        polys = shapely.polygons(xy[tris[pick]])
+        # With many short edges the same triangle can meet several.
+        # Ask the whole boundary once per triangle. A few long edges
+        # against many triangles still favour the triangle index.
+        if len(pick) <= 8 * len(seg):
+            shapely.prepare(boundary)
+            cut = np.flatnonzero(shapely.intersects(boundary, polys))
+        else:
+            cut = _cut(polys, seg)
+        if len(cut):
+            rows = pick[cut]
+            whole[rows] = False
+            out[rows] = _clipped(polys[cut], area[rows], geom, workers)
+    # The rest lie wholly inside or outside. Any vertex says which, so
+    # test only the distinct vertices still needed by those triangles.
+    first = tris[whole, 0]
+    if len(first) * 32 < len(xy):
+        # Small pad on a large board. Only sort the local vertices.
+        vertices, at = np.unique(first, return_inverse=True)
+        x, y = xy[vertices].T
+        out[whole] = shapely.contains_xy(geom, x, y)[at]
+    else:
+        # A mark per node gives the same sorted vertices without sorting.
+        marks = np.zeros(len(xy), bool)
+        marks[first] = True
+        vertices = np.flatnonzero(marks)
+        x, y = xy[vertices].T
+        marks[vertices] = shapely.contains_xy(geom, x, y)
+        out[whole] = marks[first]
+    return out
+
+
+def _cut(polys: np.ndarray, seg: np.ndarray) -> np.ndarray:
+    """Triangle indices meeting at least one boundary segment."""
+    tree = shapely.STRtree(polys)
+    hit = tree.query(shapely.linestrings(seg), predicate="intersects")[1]
+    return np.unique(hit)
+
+
 def coverage(polys: np.ndarray, tri_area: np.ndarray, geom: BaseGeometry) -> np.ndarray:
     """The share (0..1) of each triangle in *polys* that lies in *geom*,
     exactly: a triangle the boundary does not cross is wholly in or out (its
@@ -770,12 +1083,20 @@ def coverage(polys: np.ndarray, tri_area: np.ndarray, geom: BaseGeometry) -> np.
     seg = _segments(shapely.boundary(geom))
     if not len(seg):
         return out
-    tree = shapely.STRtree(polys)
-    hit = tree.query(shapely.linestrings(seg), predicate="intersects")[1]
-    cut = np.unique(hit)
-    if not len(cut):
-        return out
-    x0, y0, x1, y1 = shapely.total_bounds(polys[cut])
+    cut = _cut(polys, seg)
+    if len(cut):
+        out[cut] = _clipped(polys[cut], tri_area[cut], geom, workers=1)
+    return out
+
+
+#: Enough intersections per thread to cover its setup and geometry copies.
+_CLIP_BATCH = 250
+
+
+def _clipped(polys: np.ndarray, tri_area: np.ndarray, geom: BaseGeometry,
+             workers: int) -> np.ndarray:
+    """Shares of the triangles the boundary touches or crosses."""
+    x0, y0, x1, y1 = shapely.total_bounds(polys)
     pad = 1e-3
     pieces: list[tuple[BaseGeometry, BaseGeometry]] = []
     box = (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
@@ -790,26 +1111,45 @@ def coverage(polys: np.ndarray, tri_area: np.ndarray, geom: BaseGeometry) -> np.
     parts = shapely.get_parts(near)
     parts = parts[shapely.area(parts) > 0]
     n_coord = shapely.get_num_coordinates(parts)
-    for part in parts[n_coord <= _PIECE_VERTICES]:
-        pieces.append((shapely.envelope(part), part))
+    small = parts[n_coord <= _PIECE_VERTICES]
+    pieces.extend(zip(shapely.envelope(small), small, strict=True))
     for part in parts[n_coord > _PIECE_VERTICES]:
         _pieces(part, part.bounds, pieces)
     if not pieces:
-        out[cut] = 0.0
-        return out
+        return np.zeros(len(polys))
     boxes = np.array([b for b, _ in pieces])
     geoms = np.array([g for _, g in pieces])
-    ti, pi = shapely.STRtree(boxes).query(polys[cut], predicate="intersects")
-    inter = shapely.area(shapely.intersection(polys[cut][ti], geoms[pi]))
-    got = np.zeros(len(cut))
+    ti, pi = shapely.STRtree(boxes).query(polys, predicate="intersects")
+    if len(ti) >= 2 * _CLIP_BATCH:
+        # A mesh edge often lies on a pad edge. A mere touch along
+        # a bounding box has zero area. Preserve the remaining pair order.
+        x0, y0, x1, y1 = shapely.bounds(polys).T
+        a0, b0, a1, b1 = shapely.bounds(geoms).T
+        use = ((x0[ti] < a1[pi]) & (x1[ti] > a0[pi])
+               & (y0[ti] < b1[pi]) & (y1[ti] > b0[pi]))
+        ti, pi = ti[use], pi[use]
+    inter = _intersection_areas(polys, geoms, ti, pi, workers)
+    got = np.zeros(len(polys))
     np.add.at(got, ti, inter)
-    out[cut] = np.clip(got / np.maximum(tri_area[cut], 1e-30), 0.0, 1.0)
-    return out
+    return np.clip(got / np.maximum(tri_area, 1e-30), 0.0, 1.0)
 
 
-def _min_edge(xy: np.ndarray, tris: np.ndarray) -> float:
-    if not len(tris):
-        return math.nan
-    p = xy[tris]
-    e = np.concatenate([p[:, 1] - p[:, 0], p[:, 2] - p[:, 1], p[:, 0] - p[:, 2]])
-    return float(np.hypot(e[:, 0], e[:, 1]).min())
+def _intersection_areas(polys: np.ndarray, geoms: np.ndarray, ti: np.ndarray,
+                        pi: np.ndarray, workers: int) -> np.ndarray:
+    """Clip large batches in parallel. Keep each triangle on one thread
+    and give each thread its own copies of the pieces (GEOS caches on
+    them). Results are returned in query order for the area sum."""
+    workers = min(workers, os.cpu_count() or 1, 8, len(ti) // _CLIP_BATCH)
+    if workers < 2 or np.any(ti[1:] < ti[:-1]):
+        return shapely.area(shapely.intersection(polys[ti], geoms[pi]))
+    from concurrent.futures import ThreadPoolExecutor
+    wkbs = shapely.to_wkb(geoms)
+    cuts = np.searchsorted(ti, np.linspace(0, len(polys), workers + 1, dtype=np.int64))
+
+    def work(start, end):
+        ids, indices = np.unique(pi[start:end], return_inverse=True)
+        pieces = shapely.from_wkb(wkbs[ids])
+        return shapely.area(shapely.intersection(polys[ti[start:end]], pieces[indices]))
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return np.concatenate(list(pool.map(work, cuts[:-1], cuts[1:])))

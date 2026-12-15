@@ -142,7 +142,23 @@ class Report:
         report's units."""
         from fyta import display_units as du
         with du.using(*self.units):
-            return self._verdict()
+            severity, headline, why = self._verdict()
+            if self.solver.get("air_board_cells") == 0:
+                if severity == PASS:
+                    severity = WARN
+                headline = "Air grid missed the board - " + headline
+                why = "Refine the air grid and rerun before using these results. " + why
+            if self.solver.get("air_stopped") == "limit":
+                if severity == PASS:
+                    severity = WARN
+                headline = "Air iteration limit reached - " + headline
+                why = "The board temperatures had not settled. " + why
+            if self.solver.get("air_quality") == "draft":
+                if severity == PASS:
+                    severity = WARN
+                headline = "Draft air (reduced accuracy) - " + headline
+                why = "Check these results with Standard or Fine. " + why
+            return severity, headline, why
 
     def _verdict(self) -> tuple[str, str, str]:
         from fyta import display_units as du

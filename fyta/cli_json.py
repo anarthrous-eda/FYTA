@@ -58,6 +58,8 @@ def run_doc(board, analysis, gaps=None) -> dict:
     out = header("run", board)
     out.update(analysis.to_dict())
     out["verdict"] = verdict_of(analysis.counts)
+    if out["verdict"] == PASS and out.get("air_warnings"):
+        out["verdict"] = WARN
     if gaps is not None:
         from fyta.checklist import gaps_to_dict
         out["checklist"] = gaps_to_dict(gaps)

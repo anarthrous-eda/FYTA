@@ -44,7 +44,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.sparse as sp
-from numba import njit
+
+from fyta._jit import cpu_kernels
+
+njit, _ = cpu_kernels()
 
 WALL, INLET, OPENING, SYMMETRY = 0, 1, 2, 3
 KIND_NAMES = {WALL: "wall", INLET: "inlet", OPENING: "opening", SYMMETRY: "symmetry"}

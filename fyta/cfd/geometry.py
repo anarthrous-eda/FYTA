@@ -71,12 +71,9 @@ def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
         top = float(tri[:, 2].max()) if len(tri) else float(sp.z0_mm)
         lo, hi = float(sp.z0_mm), max(top, float(sp.z0_mm))
         z0, z1 = (-t - hi, -t - lo) if sp.bottom else (lo, hi)
-        tri3 = tri.reshape(-1, 3, 3)
-        if len(tri) >= 12 and not closed(tri3):
-            tri3 = capped(tri3)
-            tri = tri3.reshape(-1, 3)
-        if len(tri) >= 12 and closed(tri3):
-            v = tri.copy()
+        tri3 = _shell(tri.reshape(-1, 3, 3))
+        if tri3 is not None:
+            v = tri3.reshape(-1, 3).copy()
             if sp.bottom:
                 v[:, 2] = -t - v[:, 2]
             mn, mx = v.min(axis=0), v.max(axis=0)
@@ -90,18 +87,41 @@ def board_solids(outline, thickness_mm: float, bodies: Mapping | None = None,
     return out
 
 
+def _row_keys(coords):
+    """Group equal rows of integers by their bytes. Only equality matters."""
+    step = coords.dtype.itemsize * coords.shape[1]
+    return np.ascontiguousarray(coords).view(np.dtype((np.void, step))).ravel()
+
+
+def _odd_edges(tris):
+    key = np.round(tris.reshape(-1, 3) * 1e6).astype(np.int64)
+    _, first, vid = np.unique(_row_keys(key), return_index=True, return_inverse=True)
+    t = vid.reshape(-1, 3)
+    edges = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    _, inv, counts = np.unique(_row_keys(np.sort(edges, axis=1)), return_inverse=True,
+                               return_counts=True)
+    # Keep each odd edge in the original triangle order and direction.
+    return key[first], edges[(counts % 2 == 1)[inv]]
+
+
+def _shell(tris):
+    """Check the shell once. Only repeat the check if caps were added."""
+    if len(tris) < 4:
+        return None
+    vertices, edges = _odd_edges(tris)
+    if not len(edges):
+        return tris
+    repaired = _cap(tris, vertices, edges)
+    return repaired if repaired is not tris and closed(repaired) else None
+
+
 def closed(tris: np.ndarray) -> bool:
     """Whether the triangles (k, 3, 3) close round a volume: every edge
     (its two ends, to 1e-6 mm) shared by an even number of them (two; or a
     union of closed shells touching along an edge, as a fin standing on a
     sink's base, where the vertical-line count still holds)."""
-    key = np.round(np.asarray(tris, float).reshape(-1, 3) * 1e6).astype(np.int64)
-    _v, vid = np.unique(key, axis=0, return_inverse=True)
-    t = vid.reshape(-1, 3)
-    edges = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
-    edges.sort(axis=1)
-    _u, counts = np.unique(edges, axis=0, return_counts=True)
-    return bool(len(counts)) and bool(np.all(counts % 2 == 0))
+    t = np.asarray(tris, float)
+    return bool(len(t)) and not len(_odd_edges(t)[1])
 
 
 def capped(tris: np.ndarray) -> np.ndarray:
@@ -111,19 +131,11 @@ def capped(tris: np.ndarray) -> np.ndarray:
     open to the inside test. The fan sits on the base's top face, so a pin
     becomes a closed shell on it."""
     t = np.asarray(tris, float)
-    key = np.round(t.reshape(-1, 3) * 1e6).astype(np.int64)
-    verts, vid = np.unique(key, axis=0, return_inverse=True)
-    vid = vid.reshape(-1, 3)
+    return _cap(t, *_odd_edges(t))
+
+
+def _cap(t, verts, oe):
     pts = verts / 1e6
-    edges = np.concatenate([vid[:, [0, 1]], vid[:, [1, 2]], vid[:, [2, 0]]])
-    srt = np.sort(edges, axis=1)
-    u, inv, counts = np.unique(srt, axis=0, return_inverse=True, return_counts=True)
-    odd = counts % 2 == 1
-    if not odd.any():
-        return t
-    # the odd edges, oriented as their triangles had them
-    keep = odd[inv.ravel()]
-    oe = edges[keep]
     nxt: dict[int, list[int]] = {}
     for a, b in oe:
         nxt.setdefault(int(a), []).append(int(b))

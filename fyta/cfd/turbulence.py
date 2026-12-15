@@ -47,11 +47,10 @@ local model takes for turbulent ones (docs/meinders-cube-check.md,
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
-
-from fyta.cfd import linsolve as ls
 
 KAPPA = 0.417
 E_WALL = 8.6
@@ -71,6 +70,26 @@ class Lvel:
     cap_l_plus: float = 0.125
     pr_t: float = PR_T
 
+    def scales(self, case) -> tuple[np.ndarray, np.ndarray]:
+        return wall_scales(case)
+
+
+@dataclass(frozen=True)
+class FixedWalls(Lvel):
+    """Only for one coupled run. Grids, solids and wall masks stay fixed
+    across exchanges, even as wall temperatures and inlet velocities change.
+    A standalone solve still recomputes the distance on a mutable case.
+    """
+
+    _scales: dict = field(default_factory=dict, repr=False, compare=False, init=False)
+
+    def scales(self, case) -> tuple[np.ndarray, np.ndarray]:
+        key = id(case)
+        if key not in self._scales:
+            # Keep the case alive for as long as its id is used.
+            self._scales[key] = (case, wall_scales(case))
+        return self._scales[key][1]
+
 
 #: Bare LVEL, without the cap (for comparison).
 UNCAPPED = Lvel(cap=None)
@@ -87,7 +106,7 @@ def wall_scales(case) -> tuple[np.ndarray, np.ndarray]:
     """Each cell's distance to the nearest wall, L, and its local largest
     length, ``D = sqrt(|grad phi|^2 + 2 phi)`` (half the gap between two
     plates), both in m and 0 in solids (:func:`wall_distance`)."""
-    from fyta.cfd import fv3d
+    from fyta.cfd import fv3d, linsolve as ls
     nx, ny, nz = case.shape
     sides = []
     for s in case.sides:
@@ -127,11 +146,50 @@ def _xp(a):
     return np
 
 
+@cache
+def _spalding_kernel():
+    """Four Newton steps per launch. The global convergence test is still
+    made after every fourth step, exactly as on the processor."""
+    import cupy as cp
+    return cp.ElementwiseKernel(
+        "float64 re, float64 u0, float64 kappa, float64 e",
+        "float64 u, bool done",
+        """
+        u = u0;
+        double step = 0;
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            double ku = kappa * u;
+            double ex = exp(ku > 60.0 ? 60.0 : ku);
+            double d = ex - 1.0 - ku - ku * ku / 2.0;
+            double yp = u + (d - ku * ku * ku / 6.0) / e;
+            double dyp = 1.0 + kappa * d / e;
+            double df = yp + u * dyp;
+            step = (u * yp - re) / (df < 1e-30 ? 1e-30 : df);
+            u -= step;
+            if (u < 0.0) u = 0.0;
+        }
+        done = fabs(step) <= 1e-10 * (1.0 + u);
+        """, "fyta_spalding_four", options=("--fmad=false",))
+
+
+def _initial_u(re, kappa: float = KAPPA, e: float = E_WALL):
+    xp = _xp(re)
+    return xp.minimum(xp.sqrt(re), xp.log(xp.maximum(e * re, 1.0) + 1.0) / kappa + 1.0)
+
+
 def spalding_u_plus(re, kappa: float = KAPPA, e: float = E_WALL):
     """u+ with ``u+ y+(u+) = Re`` on Spalding's law (Newton)."""
     xp = _xp(re)
     re = xp.maximum(xp.asarray(re, dtype=float), 0.0)
-    u = xp.minimum(xp.sqrt(re), xp.log(xp.maximum(e * re, 1.0) + 1.0) / kappa + 1.0)
+    u = _initial_u(re, kappa, e)
+    if xp is not np:
+        advance = _spalding_kernel()
+        for _ in range(10):
+            u, done = advance(re, u, np.float64(kappa), np.float64(e))
+            if bool(xp.all(done)):
+                break
+        return u
     for i in range(40):
         ku = kappa * u
         ex = xp.exp(xp.minimum(ku, 60.0))
@@ -149,8 +207,12 @@ def spalding_u_plus(re, kappa: float = KAPPA, e: float = E_WALL):
 
 def lvel_ratio(re, kappa: float = KAPPA, e: float = E_WALL):
     """nu_t / nu at the local Reynolds number ``|U| L / nu``."""
-    xp = _xp(re)
-    ku = kappa * spalding_u_plus(re, kappa, e)
+    return _ratio_from_u(spalding_u_plus(re, kappa, e), kappa, e)
+
+
+def _ratio_from_u(u, kappa: float = KAPPA, e: float = E_WALL):
+    xp = _xp(u)
+    ku = kappa * u
     ex = xp.exp(xp.minimum(ku, 60.0))
     return xp.clip(kappa / e * (ex - 1 - ku - ku ** 2 / 2), 0.0, MAX_RATIO)
 

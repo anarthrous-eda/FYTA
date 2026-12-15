@@ -225,6 +225,9 @@ class _LoadWorker(QObject):
                     solve_cache.set_aside_runs(project_cache_dir(self.path))
             project = (ProjectFile.load(self.project_path) if self.project_path is not None
                        else load_beside(self.path))
+            if not self.clean:
+                from fyta.cfd import warmup
+                warmup.prepare_restore(project_cache_dir(self.path), project, self.project_path)
             board = load_board(self.path, read_cache=not self.clean, variant=project.variant)
             board.set_stackup_overrides(project.stackup_overrides)
             copper = load_or_build_copper(board, project_cache_dir(self.path),
@@ -260,11 +263,14 @@ class _SolveWorker(QObject):
     stopped = Signal()
 
     def __init__(self, board: Board, shapes, project: ProjectFile,
-                 version: Path | None = None, air_start=None) -> None:
+                 version: Path | None = None, air_start=None, *, compare_air: bool = False,
+                 board_start=None) -> None:
         super().__init__()
         self.board = board
         #: The last run's solved air, to start this one's from.
-        self.air_start = air_start
+        self.air_start = None if compare_air else air_start
+        self.board_start = None if compare_air or air_start is not None else board_start
+        self.compare_air = compare_air
         self.shapes = shapes
         # A copy: the user may go on editing while the solve runs.
         self.project = copy.deepcopy(project)
@@ -286,12 +292,15 @@ class _SolveWorker(QObject):
         except Exception:  # noqa: BLE001 - out of date at the next change
             self.setup = None
         try:
+            if self.compare_air:
+                from fyta.thermal.fem import release_kept
+                release_kept()
             a = an.run_analysis(self.board, self.shapes, self.project,
                                 progress=self.stage_changed.emit,
                                 detail=self.substage_changed.emit,
                                 stages=self.total_stages.emit,
                                 cancelled=lambda: self.cancel,
-                                air_start=self.air_start)
+                                air_start=self.air_start, board_start=self.board_start)
         except an.Cancelled:
             self.stopped.emit()
             return
@@ -299,19 +308,28 @@ class _SolveWorker(QObject):
             log.exception("The thermal solve failed")
             self.failed.emit(f"{type(e).__name__}: {e}")
             return
+        finally:
+            # The previous result need not live through compression.
+            self.air_start = self.board_start = None
         # Pickled before the window has the results (and may change them),
         # then compressed and written here, after it shows them.
         packed = None
         try:
-            if setup is not None:
+            if setup is not None and not self.cancel:
                 packed = solve_cache.pack(a, self.board, setup,
                                           project_cache_dir(self.board.path), self.version)
         except Exception as e:  # noqa: BLE001 - the next open just solves again
             log.warning("Couldn't save the solve for next time (%s).", e)
         # After pack (which leaves the mesh's cache out), with the dialog
         # still up, so the first hover doesn't build it on the UI thread.
-        self.substage_changed.emit("preparing the view")
-        prepare_view(a)
+        if not self.cancel:
+            self.substage_changed.emit("preparing the view")
+            prepare_view(a)
+        # Stop is still available during packing and view preparation.
+        # Once the answer is published, let its save finish.
+        if self.cancel:
+            self.stopped.emit()
+            return
         self.done.emit(a)
         if packed is not None:
             solve_cache.write(packed)
@@ -750,8 +768,7 @@ class FytaWindow(TitledWindow):
         self.air_model_group.setExclusive(True)
         self.air_model_acts: dict[str, QAction] = {}
         tips = {"correlations": "Textbook correlations for each face and part: seconds",
-                "solved": "The air round the board solved on a 3D grid over the air region, "
-                          "exchanged with the board model: minutes"}
+                "solved": "Solve the airflow and temperature on a 3D grid around the board"}
         for key in ("correlations", "solved"):
             act = QAction(f"Air: {AIR_MODEL_LABELS[key]}", self)
             act.setCheckable(True)
@@ -768,6 +785,12 @@ class FytaWindow(TitledWindow):
         self.air_settings_act.triggered.connect(lambda: self._go_to_tab("Conditions", "air"))
         self.air_settings_act.setEnabled(False)
         a.addAction(self.air_settings_act)
+        self.air_check_act = QAction("Compare solved-air levels", self)
+        self.air_check_act.setStatusTip(
+            "Save the tighter air quality, solve from rest and compare with the current temperatures")
+        self.air_check_act.triggered.connect(self._check_air_quality)
+        self.air_check_act.setVisible(False)
+        a.addAction(self.air_check_act)
         a.addSeparator()
         self.auto_act = QAction("&Auto Setup…", self)
         self.auto_act.setToolTip("Each part's supply rails and thermal values from the design "
@@ -814,6 +837,7 @@ class FytaWindow(TitledWindow):
         chip_menu.addActions(self.air_model_group.actions())
         chip_menu.addSeparator()
         chip_menu.addAction(self.air_settings_act)
+        chip_menu.addAction(self.air_check_act)
         self.air_chip = AirModelChip(chip_menu)
         self.air_chip.setEnabled(False)
         self.air_chip.setFixedHeight(self.run_btn.sizeHint().height())
@@ -941,6 +965,8 @@ class FytaWindow(TitledWindow):
         # The chip beside Run follows the Conditions tab's air model, with
         # results on screen or not.
         self.conditions_tab.air_model.currentIndexChanged.connect(
+            lambda _i: self._refresh_air_chip())
+        self.conditions_tab.air_quality.currentIndexChanged.connect(
             lambda _i: self._refresh_air_chip())
         self._tab_conditions = self.tabs.addTab(self.conditions_tab, "Conditions")
         self._tab_chassis = self.tabs.addTab(self.chassis.tab, "3D Model")
@@ -1791,11 +1817,21 @@ class FytaWindow(TitledWindow):
         if self.analysis is None:
             caption = ("RESULTS - NOT RUN YET", "dim")
         else:
-            method = self.analysis.air_model_label.upper()
-            if self._stale:
-                caption = (f"RESULTS ({method}) - OUT OF DATE", "warn")
+            quality = self.analysis.air_quality
+            # The strip spans two tabs. Give warnings room at small widths.
+            if not quality:
+                caption = (("RESULTS (CORRELATIONS) - OUT OF DATE", "warn") if self._stale
+                           else ("RESULTS (CORRELATIONS)", "ok"))
+            elif self._stale:
+                caption = (f"{quality.upper()} AIR · OUT OF DATE", "warn")
+            elif self.analysis.air_unresolved:
+                caption = (f"{quality.upper()} · NO PCB CELLS", "warn")
+            elif self.analysis.air_unsettled or not self.analysis.result.converged:
+                caption = (f"{quality.upper()} AIR · UNSETTLED", "warn")
+            elif quality == "draft":
+                caption = ("DRAFT · REDUCED ACCURACY", "warn")
             else:
-                caption = (f"RESULTS ({method})", "ok")
+                caption = (f"RESULTS ({quality.upper()} AIR)", "ok")
         strip.set_group_caption("results", *caption)
         strip.set_group_caption("views", "VIEWS", "accent", caption[1])
         strip.set_tab_pending(self._tab_temps, self.analysis is None)
@@ -1805,7 +1841,7 @@ class FytaWindow(TitledWindow):
             strip.set_tab_state(self._tab_temps, "stale", "Shows results from before a setup "
                                 "change (parts, stackup or conditions): run again.")
         else:
-            strip.set_tab_state(self._tab_temps, "")
+            strip.set_tab_state(self._tab_temps, "", "\n".join(self.analysis.air_warnings))
 
     def _mark_stale(self) -> None:
         """After a setup change: the results are out of date, unless the
@@ -2760,7 +2796,10 @@ class FytaWindow(TitledWindow):
                 overridden = solved_air_overridden(settings, self.project)
             except Exception:  # noqa: BLE001 - a mark, not a result
                 log.exception("Air model chip: the 3D model's state")
-        self.air_chip.set_model(model, overridden)
+        self.air_chip.set_model(model, overridden, settings.air_quality)
+        if loaded and idle and model == "solved" and not overridden:
+            from fyta.cfd import warmup
+            warmup.start(settings)
         self.air_chip.setEnabled(loaded and idle)
         # The menus' items carry the same icons, in the menu's own ink.
         # The current choice sits on an accent tile, its name in bold.
@@ -2779,6 +2818,26 @@ class FytaWindow(TitledWindow):
             act.setEnabled(loaded and idle)
         self._air_icon_ink = inks
         self.air_settings_act.setEnabled(loaded)
+        from fyta.cfd.check import NEXT_LEVEL
+        tighter = NEXT_LEVEL.get(settings.air_quality)
+        can_check = bool(tighter and loaded and model == "solved" and not overridden
+                         and self._results_up_to_date() and self.analysis is not None
+                         and self.analysis.air_quality == settings.air_quality)
+        self.air_check_act.setVisible(can_check)
+        self.air_check_act.setEnabled(can_check and idle)
+        if tighter:
+            self.air_check_act.setText(f"Switch to {tighter.title()} and compare")
+
+    def _check_air_quality(self) -> None:
+        """Advance one level using the same Conditions control as a manual change."""
+        from fyta.cfd.check import NEXT_LEVEL
+        if self.analysis is None or not self.air_check_act.isEnabled():
+            return
+        level = NEXT_LEVEL.get(self.analysis.air_quality or "")
+        combo = self.conditions_tab.air_quality
+        if level and combo.findData(level) >= 0:
+            combo.setCurrentIndex(combo.findData(level))
+            self.run(compare_air=True)
 
     def set_air_model(self, model: str) -> None:
         """Choose the air model for the next run (the chip and the Analysis
@@ -2797,7 +2856,7 @@ class FytaWindow(TitledWindow):
             log.info("Run: Ctrl+click, solving again though nothing has changed")
         self.run()
 
-    def run(self) -> None:
+    def run(self, *, compare_air: bool = False) -> None:
         if self.board is None or self.project is None or self.copper is None:
             return
         if self._solve_thread is not None:
@@ -2811,7 +2870,8 @@ class FytaWindow(TitledWindow):
             return
         thread = QThread(self)
         worker = _SolveWorker(self.board, self.copper.shapes, self.project, self.project_path,
-                              air_start=getattr(self.analysis, "air", None))
+                              air_start=getattr(self.analysis, "air", None), compare_air=compare_air,
+                              board_start=self.analysis)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.done.connect(self._on_solved)
@@ -2837,7 +2897,10 @@ class FytaWindow(TitledWindow):
         # The air model this run will use (a 3D model makes solved air the
         # correlations), so a minutes-long solve says why.
         model = "correlations" if self.air_chip.overridden else self.air_chip.model
-        dlg = self._progress_dialog(f"Solving - {AIR_MODEL_LABELS.get(model, model)}",
+        label = AIR_MODEL_LABELS.get(model, model)
+        if model == "solved":
+            label += f" · {self.conditions_tab.air_quality.currentText()}"
+        dlg = self._progress_dialog(f"Solving - {label}",
                                     f"Starting the thermal solve of {name}…",
                                     self.stop, button="Stop")
         from fyta.viewer.logo import stop_icon
@@ -2946,18 +3009,41 @@ class FytaWindow(TitledWindow):
         c = a.counts
         fell_back = (" (solved air was set; the 3D model makes it the correlations)"
                      if a.air_fell_back else "")
-        return (f"{a.air_model_label}{fell_back}: solved in {_duration(a.elapsed_s)}. "
+        device = getattr(a.air, "device", None)
+        where = f" on {device.upper()}" if device else ""
+        limit = "Air iteration limit reached before temperatures settled. " if a.air_unsettled else ""
+        if a.air_unresolved:
+            limit += "Air grid missed the board. Refine the smallest cell and rerun. "
+        if span := getattr(a.air, "settling", None):
+            from fyta.cfd.quality import settling_note
+            limit += settling_note(span) + " "
+        return (f"{a.air_result_label}{where}{fell_back}: solved in {_duration(a.elapsed_s)}. "
+                f"{limit}"
                 f"Hottest {du.fmt(a.result.t_max_c, du.TEMP)}; "
                 f"{c[an.FAIL]} over limit, {c[an.WARN]} over 85 %, "
                 f"{c[an.UNCHECKED]} unchecked.")
 
     def _on_solved(self, a: an.Analysis) -> None:
         self._close_solve_dialog()
-        self._show_analysis(a, self._run_summary(a),
-                            setup=getattr(self._solver, "setup", None))
-        if not a.result.converged:
+        comparison = ""
+        note = self._run_summary(a)
+        if self.analysis is not None and getattr(self._solver, "compare_air", False):
+            from fyta.cfd.check import describe
+            comparison = describe(self.analysis, a)
+            log.info("Solved-air comparison. %s", comparison)
+            note += "\n" + comparison
+        self._show_analysis(a, note, setup=getattr(self._solver, "setup", None))
+        if a.air_unresolved:
+            from fyta.cfd.quality import MISSING_BOARD
+            self.notify(MISSING_BOARD, 20000)
+        elif not a.result.converged:
             self.notify("The convection / radiation iteration did not converge: the results "
                         "are approximate (see Messages).", 15000)
+        elif a.air_unsettled:
+            self.notify("The air reached its iteration limit before board temperatures settled. "
+                        "Allow more iterations under Conditions → Air model.", 15000)
+        elif comparison:
+            self.notify(comparison, 20000)
 
     def _restore_solve(self, restored: solve_cache.Restored) -> None:
         """Show the solve a run before saved for this design and variant
@@ -3563,7 +3649,12 @@ class FytaWindow(TitledWindow):
         a = self.view.analysis
         if a is not None and title:
             # The air model that made the colours, so a screenshot keeps it.
-            title = f"{title} ({'solved air' if a.air_model == 'solved' else 'correlations'})"
+            model = "solved air" if a.air_model == "solved" else "correlations"
+            if a.air_quality == "draft":
+                model = "Draft air, reduced accuracy"
+            elif a.air_quality == "fine":
+                model = "Fine air"
+            title = f"{title} ({model})"
         self.scale.setLabelUnit(title, unit)
         shown = self.view.analysis is not None and mode != MODE_COPPER
         self.scale.setVisible(shown)
@@ -3710,6 +3801,11 @@ class FytaWindow(TitledWindow):
     def closeEvent(self, ev) -> None:  # noqa: N802 (Qt override)
         editor = getattr(self, "editor", None)
         if editor is not None and not editor.confirm_leave():
+            ev.ignore()
+            return
+        self.scenarios_tab.stop()
+        if not self.scenarios_tab.wait(5.0):
+            # A worker still owns the base mesh and may be using MKL.
             ev.ignore()
             return
         if self.spacemouse is not None:

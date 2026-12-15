@@ -850,13 +850,42 @@ its copper and vias: the air solve gives each node of the board's faces, each bo
 heatsink its convection and the temperature of the air beside it, the board model gives the
 surfaces' temperatures back, until they agree. Each node of the board's faces also radiates
 to what it sees through the grid (the parts beside it, the box's walls, the room through an
-open side). It uses every core of the processor, and an NVIDIA graphics card when there is one (FYTA installs the card's library itself the first time it starts on such a computer; the progress line names the card, or the processor, and should the card fail partway the run carries on on the processor), and takes minutes, not seconds; the
-<i>Smallest cell</i> (at the solids' faces) sets most of that: halving it can make eight
+open side).</p>
+<p>For correlations, <i>Solve on</i> defaults to <i>Processor</i>.
+Try <i>Graphics card</i> for large boards. Both use the same convergence
+tests. The card can take longer for small models. FYTA uses the processor
+for unsupported models and if the card cannot complete a solve. The Run
+tooltip shows which device finished. Solved air has its own device choice.</p>
+<p><b>Solve quality</b> controls solved air separately from the board mesh.
+Use <i>Standard</i> for normal runs. <i>Draft (reduced accuracy)</i> shortens the
+air iteration and simplifies intermediate board solves. The screening target
+is a change of at most 3% of each part's temperature rise above ambient on
+Standard. The change can be larger. Check temperatures and margins in Standard
+before using them. <i>Fine</i> tightens the stopping tests
+and reduces both target cell sizes by 20%. A large difference between Standard
+and Fine can indicate sensitivity to the grid or to wandering flow.
+With a current result, open <i>Analysis &gt; Air</i> and choose
+<i>Switch to Standard and compare</i> or <i>Switch to Fine and compare</i>.
+This saves the new setting and runs from rest. The Run tooltip and Messages
+give the largest change in the reported temperatures and the largest
+percentage of a rise above ambient in the tighter run. When both runs have
+the same board nodes, FYTA also checks the change at every node on each
+layer. If the air grid missed the board, reduce
+<i>Smallest cell</i> or try Fine. Fine refines through the thickness where
+the two board faces would merge. Check that the warning clears.
+If a run reaches its iteration limit before settling, increase the limit and
+check the result again.</p>
+<p><b>Solve on</b> selects the device. <i>Automatic</i> uses a supported NVIDIA
+card when available. The progress log identifies the card or processor.
+If the card fails partway through, the processor takes over.
+Run time depends strongly on the <i>Smallest cell</i> (at the solids' faces).
+Halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of
 the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A run stops once the board's temperatures have settled (averaged over the
-last few exchanges, as a hot board's plume wanders), and a run after the first starts from
-the last run's air, so a rerun after a change settles sooner. The air under a part that sits
+last few exchanges, as a hot board's plume wanders). A rerun can start from the
+last run's air if the quality and kind of flow match. Changing quality starts the
+air from rest. The air under a part that sits
 within 1 mm of the board is left to the board model (the gap's own link, or the part's
 θJB), at every grid. Forced air comes in through the side the flow comes from (its speed, or its
 volume over that side's area; a fan finds its own operating point against the pressure the
