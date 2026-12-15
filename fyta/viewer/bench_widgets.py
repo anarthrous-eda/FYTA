@@ -6,17 +6,12 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
-    QDialog,
-    QDialogButtonBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QProgressBar,
     QPushButton,
-    QRadioButton,
     QSizePolicy,
     QStyledItemDelegate,
     QTableWidget,
@@ -29,7 +24,7 @@ from PySide6.QtWidgets import (
 from fyta import display_units as du
 from fyta.viewer.fypa_copies.theme import current_theme
 from fyta.viewer.live_theme import themed_style
-from fyta.viewer.bench_style import BOARD_ICONS, icon
+from fyta.viewer.bench_style import icon
 
 STATUS = {
     "pass": ("Within limit", "ok"),
@@ -119,66 +114,6 @@ class ShareBar(QStyledItemDelegate):
         painter.restore()
 
 
-class BoardIconDialog(QDialog):
-    """Compare both states of each option before switching the toolbar."""
-
-    def __init__(self, parent, selected, choose):
-        super().__init__(parent)
-        self.setWindowTitle("Board style icons")
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        grid = QGridLayout(self)
-        grid.setContentsMargins(20, 16, 20, 16)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(7)
-        centre = Qt.AlignmentFlag.AlignCenter
-        grid.addWidget(QLabel("<b>Icon pair</b>"), 0, 0)
-        grid.setColumnMinimumWidth(0, 150)
-        grid.setColumnMinimumWidth(3, 12)
-        for col, title in ((1, "Layers"), (4, "Realistic")):
-            grid.addWidget(QLabel(f"<b>{title}</b>"), 0, col, 1, 2, centre)
-            for n, size in enumerate((16, 22)):
-                grid.addWidget(QLabel(f"{size} px"), 1, col + n, centre)
-        self.group = QButtonGroup(self)
-        self.previews = []
-        for row, (key, (label, flat, real)) in enumerate(BOARD_ICONS.items(), 2):
-            option = QRadioButton(label)
-            option.setChecked(key == selected)
-            self.group.addButton(option)
-            option.clicked.connect(lambda checked=False, k=key: choose(k))
-            grid.addWidget(option, row, 0)
-            for col, glyph, state, tone in (
-                (1, flat, "Layers", "fg_muted"),
-                (4, real, "Realistic", "accent"),
-            ):
-                for n, size in enumerate((16, 22)):
-                    btn = QToolButton()
-                    btn.setAccessibleName(f"{label}, {state}, {size} px")
-                    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                    btn.setFixedSize(41, 37)
-                    btn.setIconSize(QSize(size, size))
-                    btn.clicked.connect(option.click)
-                    grid.addWidget(btn, row, col + n, centre)
-                    self.previews.append((btn, glyph, tone))
-        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close.rejected.connect(self.close)
-        grid.setRowMinimumHeight(len(BOARD_ICONS) + 2, 2)
-        grid.addWidget(close, len(BOARD_ICONS) + 3, 0, 1, 6)
-        self.apply_theme()
-
-    def apply_theme(self):
-        t = current_theme()
-        self.setStyleSheet(f"""
-            QToolButton {{
-                background:{t["bg_alt"]}; border:1px solid {t["border"]}; border-radius:7px;
-            }}
-            QToolButton:hover {{ background:{t["bg_hover_strong"]}; }}
-            QToolButton:focus {{ border-color:{t["accent"]}; }}
-            QToolButton:pressed {{ background:{t["bg_hover"]}; }}
-        """)
-        for button, glyph, tone in self.previews:
-            button.setIcon(icon(glyph, t[tone]))
-
-
 class Pin(QWidget):
     """A transparent marker above the live gradient, leaving range editing intact."""
 
@@ -191,7 +126,6 @@ class Pin(QWidget):
         self.value = None
         self.pinned = False
         self.dragging = False
-        self.tracking = True
         self.bar.setToolTip(
             self.bar.toolTip() + "\nShift+drag to pin a value. Right-click to release."
         )
@@ -203,13 +137,8 @@ class Pin(QWidget):
         self.value = None
         self.update()
 
-    def set_tracking(self, on):
-        self.tracking = on
-        if not on and not self.pinned:
-            self.clear()
-
     def follow(self, _x, _y, inside):
-        if not self.tracking or self.pinned or not self.bar.isVisible():
+        if self.pinned or not self.bar.isVisible():
             return
         point = getattr(self.win.view, "_last_pick", None)
         self.value = self.win.view.value_at(*point) if inside and point else None

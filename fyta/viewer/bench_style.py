@@ -49,15 +49,6 @@ PATHS = {
     "down": "M5 8.5 12 15.5 19 8.5",
     "right": "M8.5 5 15.5 12 8.5 19",
     "up": "M5 15.5 12 8.5 19 15.5",
-    "edge_contacts": "M4 3.5h16a2 2 0 0 1 2 2V16h-3v4.5H5V16H2V5.5a2 2 0 0 1 2-2z M8.5 20v-4M12 20v-4M15.5 20v-4M6 8h.2 M10.5 8h4l3 3",
-    "copper_tracks": "M2 5h6l6 6h3 M2 12h4l6 6h5 M17 11a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0 M17 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0",
-    "exposed_pads": "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2z M6.75 8v2 M12 8v2 M17.25 8v2 M6.75 14v2 M12 14v2 M17.25 14v2",
-    "open_tracks": "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2z M2 9h6l6 6h8M14 4v4l4 4M10 20v-3l-4-4H2",
-    "mask_pads": "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2z M6 8h1 M6 16h1 M12 8.5h5.5v7H12z",
-    "loose_layers": "M2 12l7-7h13l-7 7zM2 16h13l7-7 M2 20h13l7-7",
-    "pressed_board": "M2 15 9 5H22l-7 10z M2 15v4h13l7-10V5M15 15v4M10 10h1.25M15 10h.1",
-    "layer_section": "M2 5h20 M2 12h20 M2 19h20M6 5v14 M18 5v14",
-    "finished_section": "M2 14h20v4H2zM5 14V7h8v7M17 14v-4h3v4",
     "offset_layers": "M2 9h14v12H2z M5 6h14v12 M8 3h14v12",
     "plated_board": "M10 4H4a2 2 0 0 0-2 2v12q0 2 2 2h14q2 0 2-2v-4 M6 9h.1 M6 15h1 M11 15h1 M17 2l1.7 3.3L22 7l-3.3 1.7L17 12l-1.7-3.3L12 7l3.3-1.7z",
     "lens": "M4 6h16v12H4z M7 9h10v6H7z M4 6l3 3m13-3-3 3M4 18l3-3m13 3-3-3",
@@ -79,16 +70,9 @@ MODE_ICONS = {
 }
 
 
-# Both states use the same stroke and theme colours as the other canvas controls.
-BOARD_ICONS = {
-    "Contacts": ("Stack and contacts", "stack", "edge_contacts"),
-    "Tracks": ("Tracks and pads", "copper_tracks", "exposed_pads"),
-    "Mask": ("Solder mask", "open_tracks", "mask_pads"),
-    "Laminate": ("Lamination", "loose_layers", "pressed_board"),
-    "Section": ("Side profile", "layer_section", "finished_section"),
-    "Finish": ("Surface finish", "offset_layers", "plated_board"),
-}
-DEFAULT_BOARD_ICONS = "Finish"
+# The board style button: the layers, then the realistic board. Both states
+# use the same stroke and theme colours as the other canvas controls.
+BOARD_STYLE_ICONS = ("offset_layers", "plated_board")
 
 
 @lru_cache(maxsize=96)
@@ -118,8 +102,8 @@ def swatch(colour):
     return pix
 
 
-def sheet(t, compact):
-    pad = 2 if compact else 4
+def sheet(t):
+    pad = 4
     return f"""
         QPushButton {{
             background: {t["bg_hover"]}; color: {t["fg"]}; border: 1px solid {t["border"]};
@@ -201,10 +185,10 @@ def sheet(t, compact):
     """
 
 
-def style_tabs(win, compact):
+def style_tabs(win):
     strip = win._tab_strip
     t = theme.current_theme()
-    pad = 2 if compact else 6
+    pad = 6
     for i, glyph in enumerate(TABS):
         btn = strip.tab_button(i)
         if not btn:
