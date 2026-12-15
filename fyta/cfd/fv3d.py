@@ -42,10 +42,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-from numba import njit, prange
 
-from fyta.cfd import linsolve as ls
+from fyta._jit import cpu_kernels
 from fyta.cfd.fv2d import INLET, OPENING, SYMMETRY, WALL, Fluid
+
+njit, prange = cpu_kernels()
 
 __all__ = ["INLET", "NESTED", "OPENING", "SYMMETRY", "WALL", "Case3D", "Fluid", "Result3D",
            "Side3D", "solve"]
@@ -696,12 +697,74 @@ def air_properties(T, fluid):
     return tb, mu, k
 
 
+@njit(parallel=True, cache=True, error_model="numpy")
+def _update_properties(T, solid, solid_k, t_ref, mu_ref, k_ref, tb, mu, k):
+    """Sutherland's laws as in air_properties, in one pass over the CPU grid."""
+    tr = t_ref + KELVIN_C
+    for i in prange(T.shape[0]):
+        for j in range(T.shape[1]):
+            for z in range(T.shape[2]):
+                t = T[i, j, z]
+                ta = t + KELVIN_C
+                tb[i, j, z] = t_ref + (t - t_ref) * tr / ta
+                if solid[i, j, z]:
+                    mu[i, j, z] = mu_ref
+                    k[i, j, z] = solid_k[i, j, z]
+                else:
+                    s = (ta / tr) ** 1.5
+                    mu[i, j, z] = mu_ref * s * (tr + SUTHERLAND_MU_K) / (ta + SUTHERLAND_MU_K)
+                    k[i, j, z] = k_ref * s * (tr + SUTHERLAND_K_K) / (ta + SUTHERLAND_K_K)
+
+
+@njit(parallel=True, cache=True)
+def _correct_velocity(axis, pc, d, v, fixed, values):
+    """One pressure correction per staggered face. Outside pressure is zero."""
+    nx, ny, nz = pc.shape
+    for ii in prange(v.shape[0]):
+        i = np.int64(ii)
+        for j in range(v.shape[1]):
+            for k in range(v.shape[2]):
+                if fixed[i, j, k]:
+                    v[i, j, k] = values[i, j, k]
+                    continue
+                if axis == 0:
+                    lo = pc[i - 1, j, k] if i else 0.0
+                    hi = pc[i, j, k] if i < nx else 0.0
+                elif axis == 1:
+                    lo = pc[i, j - 1, k] if j else 0.0
+                    hi = pc[i, j, k] if j < ny else 0.0
+                else:
+                    lo = pc[i, j, k - 1] if k else 0.0
+                    hi = pc[i, j, k] if k < nz else 0.0
+                v[i, j, k] += d[i, j, k] * (lo - hi)
+
+
+def _reference_scales(cs: Case3D, u_ref, dt_ref):
+    """Rescale the stopping tests whenever the board temperatures change."""
+    fl = cs.fluid
+    L = max(g[-1] - g[0] for g in (cs.xf, cs.yf, cs.zf))
+    if dt_ref is None:
+        ts = [s.t[(s.kind == WALL) & s.t_fixed] for s in cs.sides]
+        ts.append(cs.tfix[~np.isnan(cs.tfix)])
+        tv = np.concatenate([np.ravel(t) for t in ts] + [np.array([fl.t_ref])])
+        dt_ref = float(np.ptp(tv))
+        if not dt_ref > 1e-9:
+            dt_ref = 1.0
+    if u_ref is None:
+        gmag = math.sqrt(sum(g * g for g in fl.g)) if len(fl.g) else 0.0
+        u_nat = math.sqrt(max(gmag * fl.beta * dt_ref * L, 0.0))
+        u_in = max([float(np.abs(s.vn).max()) for s in cs.sides] + [0.0])
+        u_ref = max(u_nat, u_in, 1e-6)
+    m_ref = fl.rho * u_ref * L * L
+    return u_ref, dt_ref, m_ref
+
+
 def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: float = 0.7,
           alpha_p: float = 1.0, alpha_t: float = 1.0, blend: float = 1.0,
           u_ref: float | None = None, dt_ref: float | None = None,
           init: Result3D | None = None, inner_rtol: float = 0.4, p_rtol: float = 0.1,
           turbulence: str = "laminar", precision: str = "double", device: str = "cpu",
-          lvel=None, variable_properties: bool = False,
+          lvel=None, variable_properties: bool = False, _card=None, draft_pressure: bool = False,
           on_iter: Callable[[int, float, float, float], None] | None = None,
           should_stop: Callable[[], bool] | None = None) -> Result3D:
     """Iterate SIMPLEC to a steady state (as :func:`fyta.cfd.fv2d.solve`):
@@ -735,16 +798,43 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
                                   dt_ref=dt_ref, init=init, inner_rtol=inner_rtol,
                                   p_rtol=p_rtol, precision=precision, on_iter=on_iter,
                                   should_stop=should_stop, turbulence=turbulence, lvel=lvel,
-                                  variable_properties=variable_properties)
+                                  variable_properties=variable_properties, session=_card,
+                                  draft_pressure=draft_pressure)
+
+    from fyta.cfd import linsolve as ls
+    # Pressure and energy use the same grid in turn. Rebuild every coefficient
+    # but keep the matrices and scratch vectors for the life of this solve.
+    mg = None
+    pressure_mg = None
+    short, middle, _ = sorted(cs.shape)
+    thin = draft_pressure and nx * ny * nz > ls.COARSEST and middle >= 6 * short
+
+    def multigrid(A):
+        nonlocal mg
+        if mg is None:
+            mg = ls.Multigrid.build(A)
+        else:
+            mg.refresh(A)
+        return mg
 
     def solve_asym(A, b, x, mg_too: bool, maxiter: int):
         # BiCGStab, Jacobi (momentum) or multigrid (energy) preconditioned
-        ls.bicgstab(A, b, x, ls.Multigrid.build(A) if mg_too else None, rtol=inner_rtol,
+        ls.bicgstab(A, b, x, multigrid(A) if mg_too else None, rtol=inner_rtol,
                     maxiter=maxiter)
         return x
 
     def solve_sym(A, b, x):
-        ls.pcg(A, b, x, ls.Multigrid.build(A), rtol=p_rtol, maxiter=100)
+        nonlocal pressure_mg
+        if thin:
+            if pressure_mg is None:
+                pressure_mg = ls.Multigrid.build(A, cutoff=128, nu1=1, nu2=1,
+                                                coarse_sweeps=8, skip_fixed=True)
+            else:
+                pressure_mg.refresh(A)
+            plan = pressure_mg
+        else:
+            plan = multigrid(A)
+        ls.pcg(A, b, x, plan, rtol=p_rtol, maxiter=100)
         return x
     solid = np.ascontiguousarray(cs.solid)
     fixes = [_fixed_faces(cs, a) for a in range(3)]
@@ -765,18 +855,7 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     any_open = any(((s.kind == OPENING) | (s.kind == NESTED)).any() for s in cs.sides)
     fluid_cells = np.flatnonzero(~solid.ravel())
     pin = -1 if any_open or not len(fluid_cells) else int(fluid_cells[0])
-    L = max(g[-1] - g[0] for g in grids)
-    if dt_ref is None:
-        ts = [s.t[(s.kind == WALL) & s.t_fixed] for s in cs.sides]
-        ts.append(cs.tfix[free == 0])
-        tv = np.concatenate([np.ravel(t) for t in ts] + [np.array([fl.t_ref])])
-        dt_ref = float(np.ptp(tv)) if np.ptp(tv) > 1e-9 else 1.0
-    if u_ref is None:
-        gmag = math.sqrt(sum(g * g for g in fl.g)) if len(fl.g) else 0.0
-        u_nat = math.sqrt(max(gmag * fl.beta * dt_ref * L, 0.0))
-        u_in = max([float(np.abs(s.vn).max()) for s in cs.sides] + [0.0])
-        u_ref = max(u_nat, u_in, 1e-6)
-    m_ref = fl.rho * u_ref * L * L
+    u_ref, dt_ref, m_ref = _reference_scales(cs, u_ref, dt_ref)
     rhocp = fl.rho * fl.cp
     g = tuple(fl.g) + (0.0,) * (3 - len(fl.g))
     bk, bt, bf = _pack_sides(cs.sides)
@@ -802,14 +881,15 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
     opts = None
     use_lvel = turbulence == "lvel"
     mut = None
-    mue = np.full(cs.shape, fl.mu)
-    mu_fixed = mue.copy()
+    mu_base = mue = np.full(cs.shape, fl.mu)
+    k_base = np.empty(cs.shape) if variable_properties else cs.k
+    t_buoy = np.empty(cs.shape) if variable_properties else T
     keff = cs.k
     wall_l = wall_d = None
     if use_lvel:
         from fyta.cfd import turbulence as turb
         opts = lvel if lvel is not None else turb.Lvel()
-        wall_l, wall_d = turb.wall_scales(cs)
+        wall_l, wall_d = opts.scales(cs)
         mut = init.mu_t.copy() if init is not None and init.mu_t is not None \
             else np.zeros(cs.shape)
     history: list[tuple[float, float, float]] = []
@@ -823,6 +903,19 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
         stage[name] += now - clock[0]
         clock[0] = now
 
+    # The equations run sequentially. The largest staggered velocity grid
+    # also has room for either cell-centred system. Each assembly writes all
+    # seven coefficients and its RHS, including fixed and empty rows.
+    capacity = max(v.size for v in vel)
+    matrix = np.empty(7 * capacity, dtype=mt)
+    rhs = np.empty(capacity, dtype=mt)
+    guess = np.empty(capacity, dtype=mt)
+    coeff = np.empty(capacity, dtype=mt)
+    ds = [np.empty_like(v) for v in vel]
+    new_vel = [np.empty_like(v) for v in vel]
+    Ap = matrix[:7 * T.size].reshape(7, nx, ny, nz)
+    bp = rhs[:T.size].reshape(cs.shape)
+    cell_guess = guess[:T.size].reshape(cs.shape)
     converged = False
     it = 0
     for it in range(1, max_iter + 1):
@@ -832,75 +925,64 @@ def solve(case: Case3D, *, max_iter: int = 3000, tol: float = 1e-5, alpha_u: flo
             new_mut = turb.eddy_viscosity(cs, wall_l, vel[0], vel[1], vel[2], D=wall_d,
                                           opts=opts)
             mut = mut + 0.5 * (new_mut - mut)
-        t_buoy = T
         if variable_properties:
-            t_buoy, mu_t_, k_t_ = air_properties(T, fl)
-            mu_base = np.where(cs.solid, fl.mu, mu_t_)
-            k_base = np.where(cs.solid, cs.k, k_t_)
+            _update_properties(T, solid, cs.k, fl.t_ref, fl.mu, fl.k, t_buoy, mu_base, k_base)
         else:
-            mu_base, k_base = mu_fixed, cs.k
+            t_buoy = T
         if mut is not None and opts is not None:
             mue = mu_base + mut
             keff = np.where(cs.solid, cs.k, k_base + fl.cp * mut / opts.pr_t)
         elif variable_properties:
             mue, keff = mu_base, k_base
-        ds = []
         dvel = 0.0
-        new_vel = []
         for a, perm in enumerate(_PERMS):
             pg, ps, pfix, pval, kW, kE, pW, pE, kS, kN, kB, kT, tS, tN, tB, tT, gb = \
                 perm_static[a]
-            others = [vel[perm[1]], vel[perm[2]]]
-            pu = _permuted(vel[a], perm)
-            pv = _permuted(others[0], perm)
-            pw = _permuted(others[1], perm)
-            pp = _permuted(p, perm)
-            pT = _permuted(t_buoy, perm)
-            pmue = _permuted(mue, perm)
+            # Only the stencil and the Krylov vectors need contiguous storage.
+            pu = vel[a].transpose(perm)
+            pv = vel[perm[1]].transpose(perm)
+            pw = vel[perm[2]].transpose(perm)
+            pp = p.transpose(perm)
+            pT = t_buoy.transpose(perm)
+            pmue = mue.transpose(perm)
             shape = pu.shape
-            A = np.empty((7, *shape), dtype=mt)
-            b = np.empty(shape, dtype=mt)
-            d = np.empty(shape, dtype=mt)
+            A = matrix[:7 * pu.size].reshape(7, *shape)
+            b = rhs[:pu.size].reshape(shape)
+            d = coeff[:pu.size].reshape(shape)
             lap("permute")
             _momentum(pg[0], pg[1], pg[2], ps, pfix, pval, pu, pv, pw, pp, pT, kW, kE, pW, pE,
                       kS, kN, kB, kT, tS, tN, tB, tT, fl.rho, fl.mu, pmue, gb, fl.t_ref, alpha_u, blend, A, b, d)
             lap("momentum assembly")
-            x = solve_asym(A, b, pu.astype(mt), False, 100)
+            x = guess[:pu.size].reshape(shape)
+            np.copyto(x, pu)
+            solve_asym(A, b, x, False, 100)
             lap("momentum solve")
             inv = _inverse(perm)
-            xn = _permuted(x, inv).astype(np.float64)
+            xn = new_vel[a]
+            np.copyto(xn, x.transpose(inv))
             dvel = max(dvel, float(np.abs(xn - vel[a]).max()) / u_ref)
-            new_vel.append(xn)
-            ds.append(_permuted(d, inv).astype(np.float64))
-        vel = new_vel
+            np.copyto(ds[a], d.transpose(inv))
+        vel, new_vel = new_vel, vel
         # pressure correction
-        Ap = np.empty((7, nx, ny, nz), dtype=mt)
-        bp = np.empty((nx, ny, nz), dtype=mt)
         imb = _pressure(cs.xf, cs.yf, cs.zf, solid, ds[0], ds[1], ds[2], vel[0], vel[1],
                         vel[2], fl.rho, pin, Ap, bp)
         lap("pressure assembly")
-        pc = solve_sym(Ap, bp, np.zeros((nx, ny, nz), dtype=mt)).astype(np.float64)
+        cell_guess.fill(0)
+        pc = solve_sym(Ap, bp, cell_guess).astype(np.float64, copy=False)
         lap("pressure solve")
         pc[solid] = 0.0
         for a in range(3):
-            lo = [(0, 0)] * 3
-            lo[a] = (1, 0)
-            hi = [(0, 0)] * 3
-            hi[a] = (0, 1)
-            pw_ = np.pad(pc, lo)          # p' on the low side of each face (0 outside)
-            pe_ = np.pad(pc, hi)
-            vel[a] += ds[a] * (pw_ - pe_)
-            vel[a][fixes[a][0]] = fixes[a][1][fixes[a][0]]
+            _correct_velocity(a, pc, ds[a], vel[a], fixes[a][0], fixes[a][1])
         p += alpha_p * pc
         lap("correct")
         # energy
-        At = np.empty((7, nx, ny, nz), dtype=mt)
-        bt_ = np.empty((nx, ny, nz), dtype=mt)
+        At, bt_ = Ap, bp
         _energy(cs.xf, cs.yf, cs.zf, keff, cs.q, cs.tfix, cs.zone, vel[0], vel[1], vel[2], T,
                 rhocp,
                 bk, bt, bf, blend, At, bt_)
         lap("energy assembly")
-        tn = solve_asym(At, bt_, T.astype(mt), True, 200).astype(np.float64)
+        np.copyto(cell_guess, T)
+        tn = solve_asym(At, bt_, cell_guess, True, 200).astype(np.float64, copy=False)
         lap("energy solve")
         tn = T + alpha_t * (tn - T)
         dtemp = float(np.abs(tn - T).max()) / dt_ref

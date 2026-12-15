@@ -88,6 +88,12 @@ class _Worker(QObject):
             res = run_scenario(self.board, self.shapes, self.project, self.scenario,
                                base=self.base, progress=self.progress.emit,
                                cancelled=lambda: self.cancel)
+            if self.cancel:
+                raise an.Cancelled()
+            # Here, before the first hover over the shown scenario.
+            prepare_view(res.analysis, res.base)
+            if self.cancel:
+                raise an.Cancelled()
         except an.Cancelled:
             self.stopped.emit()
             return
@@ -95,8 +101,6 @@ class _Worker(QObject):
             log.exception("Scenario failed")
             self.failed.emit(f"{type(e).__name__}: {e}")
             return
-        # Here, not on the first hover over the shown scenario.
-        prepare_view(res.analysis, res.base)
         self.done.emit(res)
 
 
@@ -495,6 +499,7 @@ class ScenariosTab(QWidget):
 
     def set_design(self) -> None:
         """Fill from the window's design and project (after a load)."""
+        self.stop()
         w = self.main
         self.scenarios = [Scenario.from_dict(d) for d in (w.project.what_ifs
                                                           if w.project else ())]
@@ -851,7 +856,8 @@ class ScenariosTab(QWidget):
         return self._thread is None
 
     def _on_progress(self, msg: str) -> None:
-        self.status.setText(msg)
+        if self._worker is not None and not self._worker.cancel:
+            self.status.setText(msg)
 
     def _on_failed(self, msg: str) -> None:
         self.status.setText(f"Scenario failed: {msg}")
@@ -869,7 +875,12 @@ class ScenariosTab(QWidget):
         self._on_pick(self.list.currentRow())
 
     def _on_done(self, res: ScenarioResult) -> None:
-        # The scenario object was copied for the worker: match it by id.
+        # The worker solves a copy. Stop, a setup change or deleting the
+        # scenario can overtake a result queued for the window.
+        if (self._worker is None or self._worker.cancel or self._worker.board is not self.main.board
+                or res.scenario not in self.scenarios):
+            self._on_stopped()
+            return
         self.results[res.scenario.id] = res
         self.status.setText("Done.")
         self.computed.emit()
@@ -884,6 +895,7 @@ class ScenariosTab(QWidget):
 
     def clear_results(self) -> None:
         """The design's setup changed: every comparison is out of date."""
+        self.stop()
         had = bool(self.results)
         self.results.clear()
         self._show_result(None)

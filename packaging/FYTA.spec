@@ -14,6 +14,7 @@
 import glob
 import os
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 
 from PyInstaller.utils.hooks import (
     collect_data_files,
@@ -23,6 +24,17 @@ from PyInstaller.utils.hooks import (
 )
 
 _REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
+
+# The optional board library is imported by name only when a solve needs it.
+_board_imports = ['fyta.thermal._board_setup'] if any(
+    os.path.isfile(os.path.join(_REPO_ROOT, 'fyta', 'thermal', '_board_setup' + ext))
+    for ext in EXTENSION_SUFFIXES
+) else []
+_board_sources = [
+    (path, 'fyta/thermal')
+    for pattern in ('_board_setup.cpp', '_board_*.h')
+    for path in glob.glob(os.path.join(_REPO_ROOT, 'fyta', 'thermal', pattern))
+] if _board_imports else []
 
 # altium_monkey loads ~16 submodules via importlib.import_module at package
 # import time (_mark_declared_public_surfaces) plus more in its lazy __getattr__.
@@ -138,7 +150,7 @@ a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYTA.py')],
     pathex=[_REPO_ROOT],
     binaries=_mkl_binaries + _cascadio_binaries + _cupy_binaries,
-    datas=_assets + _cascadio_datas + _cupy_datas,
+    datas=_assets + _cascadio_datas + _cupy_datas + _board_sources,
     hiddenimports=[
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.
@@ -182,7 +194,7 @@ a = Analysis(
         'fyta.importers.kicad.extract',
         'fyta.importers.kicad.sexpr',
         'fyta.importers.design_source',
-    ] + _altium_monkey_submodules + _cupy_imports,
+    ] + _altium_monkey_submodules + _cupy_imports + _board_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -210,10 +222,13 @@ a = Analysis(
     ],
     noarchive=False,
     optimize=0,
-    # Solved air (fyta.cfd): Numba compiles these modules' loops from their
-    # source at run time, so their .py files must ship beside the bytecode.
-    # (Not yet checked in a frozen build.)
-    module_collection_mode={'fyta.cfd': 'pyz+py'},
+    # Numba needs the original files to cache its air and board kernels.
+    module_collection_mode={
+        'fyta.cfd': 'pyz+py',
+        'fyta.thermal._exchange': 'pyz+py',
+        'fyta.thermal._aggregation': 'pyz+py',
+        'fyta.thermal.gpu_board': 'pyz+py',
+    },
 )
 
 pyz = PYZ(a.pure)

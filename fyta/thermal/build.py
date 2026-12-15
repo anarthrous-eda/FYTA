@@ -52,18 +52,20 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
 import time
 from typing import Any
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
 
 from fyta.bodies import BodyShape
-from fyta.importers.altium.extract import STACK_PLY_COPPER, STACK_PLY_SOLDERMASK
+from fyta.importers.altium.extract import STACK_PLY_COPPER, STACK_PLY_SOLDERMASK, RawPad
 from fyta.parts import ResolvedPart
 from fyta.placed import is_placed
 from fyta.settings import (
@@ -94,7 +96,7 @@ from fyta.thermal.fem import (
     ThermalModel,
     start_structure,
 )
-from fyta.thermal.mesh import MODE_COVERAGE, build_mesh, each_layer, quality_area
+from fyta.thermal.mesh import MODE_COVERAGE, ThermalMesh, build_mesh, each_layer, quality_area
 
 log = logging.getLogger(__name__)
 
@@ -254,6 +256,11 @@ def layer_copper(shapes: Mapping[tuple[int, str], BaseGeometry],
     change), so the last call's is kept and handed back for the same
     objects; they are kept alive with it, so their ids stay theirs."""
     by, key = _copper_by_layer(shapes, layer_ids)
+    return _merge_layers(by, key, layer_ids)
+
+
+def _merge_layers(by: dict[int, list[BaseGeometry]], key: tuple,
+                  layer_ids: list[int]) -> list[BaseGeometry]:
     if REUSE_MESH:
         with _REUSE_LOCK:
             last = _REUSE.get("copper")
@@ -267,6 +274,107 @@ def layer_copper(shapes: Mapping[tuple[int, str], BaseGeometry],
         with _REUSE_LOCK:
             _REUSE["copper"] = (key, list(out), [by[lid] for lid in layer_ids])
     return out
+
+
+#: Below this size the extra union rarely saves time.
+TRIAL_LAYER_VERTICES = 4_096
+
+
+def _trial_layers(by, key):
+    """Only try to overlap meshing with a large, uncached layer union.
+    Make independent copies in grid units before GEOS reads the originals."""
+    if _PREFETCH or (os.cpu_count() or 1) < 4:
+        return None
+    with _REUSE_LOCK:
+        last = _REUSE.get("copper")
+    if REUSE_MESH and last is not None and last[0] == key:
+        return None
+    if not any(shapely.get_num_coordinates(g).sum() >= TRIAL_LAYER_VERTICES for g in by.values()):
+        return None
+    scale = 1.0 / COPPER_GRID_MM
+    layers = []
+    for group in by.values():
+        p = np.array(group, dtype=object)
+        if len(p):
+            types = (shapely.GeometryType.POLYGON, shapely.GeometryType.MULTIPOLYGON)
+            if (np.any(shapely.get_precision(p)) or np.any(shapely.get_coordinate_dimension(p) != 2)
+                    or not np.all(np.isin(shapely.get_type_id(p), types))
+                    or not np.all(shapely.is_valid(p))):
+                return None
+            xy = shapely.get_coordinates(p) * scale
+            grid = np.rint(xy)
+            # Skip off-grid inputs and coordinates too large for exact
+            # products of their differences in double precision.
+            if not np.all(np.abs(grid - xy) <= 1e-6) or np.any(np.abs(grid) > 2**25):
+                return None
+            p = shapely.set_coordinates(p, grid)
+        layers.append(p)
+    return layers
+
+
+def _trial_union(parts):
+    if not len(parts):
+        return shapely.Polygon()
+    g = shapely.union_all(parts)
+    xy = shapely.get_coordinates(g)
+    if not np.array_equal(xy, np.rint(xy)):
+        return None
+    g = shapely.set_coordinates(g, xy / (1.0 / COPPER_GRID_MM))
+    return g if g.is_valid else None
+
+
+def _mesh_with_copper(by, key, layer_ids, make_mesh, *, pads=()):
+    """Overlap the fixed-precision union with meshing. A floating-point
+    union in integer grid units can give the same vertices much sooner.
+    Check the full ordered geometry before triangulating any edges."""
+    try:
+        layers = _trial_layers(by, key)
+    except (ValueError, shapely.errors.GEOSException):
+        layers = None
+    if layers is None:
+        return make_mesh(_merge_layers(by, key, layer_ids))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            original = pool.submit(_merge_layers, by, key, layer_ids)
+        except RuntimeError:
+            return make_mesh(_merge_layers(by, key, layer_ids))
+        # The mesher and the union can take longer than the pad unions
+        # needed just afterwards. Warm their existing bounded cache from
+        # independent copies. The ordinary lookup still handles any miss.
+        if 4 <= len(pads) <= 64:
+            try:
+                budget = 512 * 1024
+                for region in pads:
+                    blob = _pad_region_key(region)
+                    if blob is not None and len(blob) <= budget:
+                        pool.submit(_union_areas_wkb, blob)
+                        budget -= len(blob)
+            except (ValueError, RuntimeError, shapely.errors.GEOSException):
+                pass
+        confirmed = False
+
+        def confirm(wait):
+            nonlocal confirmed
+            if not wait and not original.done():
+                return False
+            for a, b in zip(trial, original.result(), strict=True):
+                if (shapely.get_precision(a) != shapely.get_precision(b)
+                        or shapely.to_wkb(a, include_srid=True)
+                        != shapely.to_wkb(b, include_srid=True)):
+                    raise ValueError("copper vertices or order changed")
+            confirmed = True
+            return True
+
+        try:
+            trial = each_layer(_trial_union, layers)
+            if not original.done() and all(g is not None for g in trial):
+                return make_mesh(trial, confirm)
+        except Exception as e:
+            if confirmed:
+                raise
+            log.debug("Meshing with the original copper (%s).", e)
+        return make_mesh(original.result())
 
 
 #: The grid the nets' copper is unioned on (mm).
@@ -283,7 +391,8 @@ def _copper_by_layer(shapes: Mapping[tuple[int, str], BaseGeometry], layer_ids: 
     for (l_, _n), g in shapes.items():
         if l_ in by and g is not None and not g.is_empty:
             by[l_].append(g)
-    return by, (tuple(layer_ids), tuple(tuple(map(id, by[lid])) for lid in layer_ids))
+    ids = tuple(tuple(map(id, by[lid])) for lid in layer_ids)
+    return by, (COPPER_GRID_MM, tuple(layer_ids), ids)
 
 
 def prefetch_copper(board, shapes: Mapping[tuple[int, str], BaseGeometry],
@@ -304,6 +413,7 @@ def prefetch_copper(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     by, key = _copper_by_layer(shapes, layer_ids)
     with _REUSE_LOCK:
         last = _REUSE.get("copper")
+        previous = _REUSE.get("mesh")
     if REUSE_MESH and last is not None and last[0] == key:
         return
     lists = [by[lid] for lid in layer_ids]
@@ -312,6 +422,11 @@ def prefetch_copper(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         return
     workers = tm._share_workers(len(layer_ids))
     if workers <= 1:
+        return
+    # The first edit after opening a saved result can often use that
+    # mesh. Avoid starting workers on its copper. A changed outline or
+    # setup can still make the build do the union when it checks the rest.
+    if REUSE_MESH and previous is not None and previous[0][0] == _copper_token(by, key):
         return
     try:
         outline = tm.mesh_outline(board_outline(board))
@@ -371,49 +486,83 @@ def drop_prefetch() -> None:
     tm._CLEANED.clear()
 
 
-def _geom_token(g: BaseGeometry | None, known: set[int]) -> bytes:
-    """What a geometry contributes to the mesh's key: its id when it is one
-    of the kept copper unions (*known*, kept alive), else its content."""
+def _copper_token(by: dict[int, list[BaseGeometry]], identity: tuple) -> bytes:
+    """Ordered inputs to the layer unions. Matching these means a saved
+    mesh can be checked before repeating the unions themselves."""
     import hashlib
-    if g is None:
-        return b"none"
-    if id(g) in known:
-        return b"id%d" % id(g)
-    return hashlib.blake2b(shapely.to_wkb(g, include_srid=False), digest_size=20).digest()
+
+    if REUSE_MESH:
+        with _REUSE_LOCK:
+            last = _REUSE.get("input")
+        if last is not None and last[0] == identity:
+            return last[1]
+    h = hashlib.blake2b(digest_size=20)
+    for group in by.values():
+        h.update(len(group).to_bytes(8, "little"))
+        # Bound the temporary serialised data on boards with many nets.
+        for i in range(0, len(group), 256):
+            batch = np.asarray(group[i:i + 256], dtype=object)
+            h.update(shapely.get_precision(batch).tobytes())
+            for polygon in shapely.to_wkb(batch, include_srid=True):
+                h.update(polygon)
+    token = h.digest()
+    if REUSE_MESH:
+        with _REUSE_LOCK:
+            _REUSE["input"] = (identity, token, by)    # keep the ids alive
+    return token
 
 
-def _mesh_key(outline, copper, layer_ids, points, settings: ThermalSettings, keep, refine,
-              refine_area, area_scale: float = 1.0) -> bytes:
+def _mesh_key(outline, copper_token, filled, layer_ids, points, settings: ThermalSettings,
+              keep, refine, refine_area, area_scale: float = 1.0) -> tuple[bytes, bytes]:
     """Everything :func:`fyta.thermal.mesh.build_mesh` makes the mesh from,
-    as one digest: the outline, each layer's copper, the barrels' points,
+    as two digests: the outline, each layer's copper, the barrels' points,
     the edges and zone it follows, the settings and the mesher's limits."""
     import hashlib
 
+    import scipy
+    import triangle
     from fyta.thermal import mesh as tm
-    with _REUSE_LOCK:
-        last = _REUSE.get("copper")
-    known = {id(g) for g in last[1]} if last is not None else set()
     h = hashlib.blake2b(digest_size=20)
-    h.update(repr((list(layer_ids), settings.mesh_max_area_mm2, settings.mesh_simplify_mm,
-                   settings.mesh_mode, refine_area,
+    h.update(repr((triangle.__version__, np.__version__, shapely.__version__, shapely.geos_version,
+                   scipy.__version__, COPPER_GRID_MM, sorted(filled),
+                   list(layer_ids), settings.mesh_max_area_mm2, settings.mesh_simplify_mm,
+                   settings.mesh_mode, settings.mesh_quality, refine_area,
                    1.0 if settings.mesh_max_area_mm2 else area_scale, tm.GRID_MM,
                    tm.MIN_ANGLE_DEG,
                    tm.DEFAULT_TARGET_TRIANGLES, tm.MAX_CONFORMING_VERTICES,
                    tm.MAX_CONFORMING_TRIANGLES, tm.DENSE_TARGET_TRIANGLES,
                    tm._PIECE_VERTICES)).encode())
-    for g in [outline, *copper, refine, *keep]:
-        h.update(_geom_token(g, known))
+    for g in [outline, refine, *keep]:
+        h.update(tm.geometry_key(g))
     h.update(b"keep%d" % len(keep))
     h.update(np.ascontiguousarray(np.asarray(points, dtype=np.float64)).tobytes())
-    return h.digest()
+    return copper_token, h.digest()
 
 
-def _reused_mesh(key: bytes):
+def remember_mesh(mesh: ThermalMesh, *, restored: bool = False) -> None:
+    """Offer a finished mesh for the next build. Its full key must match
+    before the mesh can be used, even when the board itself is unchanged."""
+    weights = None
+    if restored:
+        # Keep saved weights aside until the next build checks the mesh.
+        weights, mesh._cache = mesh._cache, {}
+    if REUSE_MESH and mesh._build_key is not None:
+        with _REUSE_LOCK:
+            _REUSE["mesh"] = (mesh._build_key, mesh, weights)
+
+
+def _reused_mesh(key: tuple[bytes, bytes]) -> ThermalMesh | None:
     if not REUSE_MESH:
         return None
     with _REUSE_LOCK:
         last = _REUSE.get("mesh")
-    return last[1] if last is not None and last[0] == key else None
+        if last is None or last[0] != key:
+            return None
+        _, mesh, weights = last
+        if weights:
+            mesh._cache.update(weights)
+            _REUSE["mesh"] = (key, mesh, None)
+        return mesh
 
 
 def ply_material(ply, settings: ThermalSettings, ply_materials: Mapping[str, str]
@@ -548,17 +697,7 @@ def area_weights(mesh, region: BaseGeometry) -> tuple[np.ndarray, np.ndarray] | 
     triangle takes the share of the region it overlaps, a third to each
     corner. Exact whether or not the mesh follows the region's edges;
     None when the region misses the mesh."""
-    if region.is_empty or not len(mesh.tris_near(region.bounds)):
-        return None
-    dissolved = _dissolved(region)
-    if dissolved is None:
-        return None
-    # Each triangle's exact share of it (:meth:`ThermalMesh.tri_share`): only
-    # the triangles its edge crosses are intersected, each with the small
-    # piece of it around them; the rest are wholly in or out. Intersecting
-    # every nearby triangle with the whole region took up to 0.9 s for one
-    # large body outline.
-    return share_weights(mesh, mesh.tri_share(dissolved))
+    return _node_weights(mesh, *mesh._sparse_shares(region, dissolve=_dissolved))
 
 
 def _dissolved(region: BaseGeometry) -> BaseGeometry | None:
@@ -567,6 +706,28 @@ def _dissolved(region: BaseGeometry) -> BaseGeometry | None:
     polygons); None when it has no area."""
     if region.is_empty:
         return None
+    blob = _pad_region_key(region)
+    if blob is not None:
+        return shapely.from_wkb(_union_areas_wkb(blob))
+    return _union_areas(region)
+
+
+def _pad_region_key(region: BaseGeometry) -> bytes | None:
+    if (region.geom_type == "MultiPolygon"
+            and 40 <= shapely.get_num_coordinates(region) <= 8192
+            and shapely.get_precision(region) == 0.0 and region.is_valid):
+        # Even disjoint pads can change order in a union. Reuse the
+        # original union, including the order in which areas are summed.
+        return shapely.to_wkb(region, include_srid=True)
+    return None
+
+
+@lru_cache(maxsize=64)
+def _union_areas_wkb(wkb: bytes) -> bytes | None:
+    return shapely.to_wkb(_union_areas(shapely.from_wkb(wkb)), include_srid=True)
+
+
+def _union_areas(region: BaseGeometry) -> BaseGeometry | None:
     pieces = shapely.get_parts(shapely.union_all(shapely.make_valid(region)))
     pieces = pieces[shapely.area(pieces) > 0]
     return shapely.union_all(pieces) if len(pieces) else None
@@ -577,13 +738,102 @@ def share_weights(mesh, covered: np.ndarray) -> tuple[np.ndarray, np.ndarray] | 
     triangle's share of it (*covered*, :meth:`ThermalMesh.tri_share`): a
     triangle's part of the region, a third to each corner. None for none."""
     tri = np.nonzero(covered > 0)[0]
+    return _node_weights(mesh, tri, covered[tri])
+
+
+def _node_weights(mesh, tri, covered) -> tuple[np.ndarray, np.ndarray] | None:
     if not len(tri):
         return None
-    share = covered[tri] * mesh.tri_area[tri]
-    w = np.bincount(mesh.tris[tri].ravel(), weights=np.repeat(share / 3.0, 3),
-                    minlength=mesh.n_nodes)
-    nz = np.nonzero(w)[0]
-    return nz, w[nz] / w[nz].sum()
+    share = covered * mesh.tri_area[tri]
+    nz, amounts = _covered_nodes(mesh, tri, share / 3.0)
+    return nz, amounts / amounts.sum()
+
+
+def _covered_nodes(mesh, tri, area, *, shade=False):
+    """Sum each triangle's contribution to its three nodes in mesh order.
+    Compact the node numbers of a small region to avoid clearing and
+    scanning one whole board per part. Only the bin numbers change."""
+    nodes = mesh.tris[tri].ravel()
+    ids = None
+    if len(nodes) * 8 < mesh.n_nodes:
+        ids, nodes = np.unique(nodes, return_inverse=True)
+    totals = np.bincount(nodes, weights=np.repeat(area, 3))
+    include = np.flatnonzero(totals > 0 if shade else totals)
+    return (include if ids is None else ids[include].astype(np.intp, copy=False)), totals[include]
+
+
+def _placement_weights(mesh, discs, parts, bodies, geo, settings, check):
+    """Calculate independent body and pad areas alongside the drilled holes.
+    The main thread adds them to the usual cache in placement order."""
+    budget = min(8, os.cpu_count() or 1)
+    if budget < 4:
+        return disc_weights(mesh, discs)
+    regions = []
+    if settings.part_bodies and bodies:
+        for p in parts:
+            b = bodies.get(p.designator)
+            if b is not None and p.fitted and not p.excluded:
+                regions.append(b.outline)
+    for p in parts:
+        if p.dissipates and p.designator in geo and p.heat_margin_mm is None:
+            _, pads, _, ep = geo[p.designator]
+            use_ep = settings.exposed_pad_path and p.two_resistor and p.theta_jc_bot is not None
+            regions.append(ep if use_ep and ep is not None else pads)
+    if len(regions) < 4:
+        return disc_weights(mesh, discs)
+
+    import copy
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fyta.thermal.mesh import geometry_key
+    workers = min(budget, len(regions))
+    bounds, areas = mesh.tri_bounds(), mesh.tri_area
+    jobs = deque()
+
+    def calculate(blob):
+        # GEOS can update its own caches. Give each thread a separate
+        # geometry and cache. Only mesh arrays are shared for reading.
+        geom = shapely.from_wkb(blob)
+        local = copy.copy(mesh)
+        local._cache = {"bounds": bounds, "area": areas}
+        key = ("share", geometry_key(geom), True)
+        return key, local._sparse_shares(geom, dissolve=_dissolved, workers=budget // workers)
+
+    def collect():
+        check()
+        job = jobs.popleft()
+        try:
+            key, result = job.result()
+        except Exception as e:  # noqa: BLE001 - repeat in the ordinary placement below
+            log.debug("Part area left for placement (%s).", e)
+            return
+        if key not in mesh._cache:
+            mesh._keep_region(key, result)
+
+    try:
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fyta-parts")
+    except RuntimeError:
+        return disc_weights(mesh, discs)
+    try:
+        for region in regions:
+            if len(jobs) == 2 * workers:
+                collect()
+            check()
+            try:
+                # WKB keeps coordinate order and SRID, but loses grid precision.
+                if region is None or region.is_empty or shapely.get_precision(region):
+                    continue
+                jobs.append(pool.submit(calculate, shapely.to_wkb(region, include_srid=True)))
+            except Exception as e:  # noqa: BLE001 - continue with the ordinary placement
+                log.debug("No further part areas in advance (%s).", e)
+                break
+        out = disc_weights(mesh, discs)
+        while jobs:
+            collect()
+        return out
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def disc_weights(mesh, discs: list[tuple[float, float, float]]
@@ -611,11 +861,18 @@ def _disc_weights(mesh, d: np.ndarray, out: list) -> list:
     if not len(ok):
         return out
     circles = shapely.buffer(shapely.points(d[ok, :2]), d[ok, 2], quad_segs=8)
-    polys = mesh.tri_polygons()
-    di, ti = shapely.STRtree(polys).query(circles, predicate="intersects")
+    # A diagonal has the same bounding box as the full triangle and is
+    # cheaper to index. Keeping all boxes in their original order gives
+    # the same STRtree traversal and the same order for the area sums.
+    lo, hi = mesh.tri_bounds()
+    diagonals = shapely.linestrings(np.stack((lo, hi), axis=1))
+    di, ti = shapely.STRtree(diagonals).query(circles)
     if not len(di):
         return out
-    share = shapely.area(shapely.intersection(circles[di], polys[ti]))
+    polys = shapely.polygons(mesh.xy[mesh.tris[ti]])
+    hit = shapely.intersects(circles[di], polys)
+    di, ti = di[hit], ti[hit]
+    share = shapely.area(shapely.intersection(circles[di], polys[hit]))
     keep = share > 0
     di, ti, share = di[keep], ti[keep], share[keep]
     import scipy.sparse as sp
@@ -641,6 +898,27 @@ def pads_by_component(board) -> dict[int, list]:
     return out
 
 
+def _pads_outline(pads: tuple, mount_lid: int):
+    from fyta.geometry.altium_geometry import _pad_polygon
+    shapes = []
+    for p in pads:
+        g = _pad_polygon(p, mount_lid)
+        if g is not None and not g.is_empty:
+            shapes.append(g)
+    return (shapely.union_all(shapes) if shapes else shapely.Polygon(),
+            exposed_pad(shapes))
+
+
+@lru_cache(maxsize=64)
+def _part_wkb(pads: tuple, mount_lid: int, body_mm, cx, cy, angle):
+    """The body lookup and the build need the same geometry. Key on
+    the immutable pads, layer, body size, position and rotation. WKB
+    gives each thread its own geometry, including GEOS's lazy caches."""
+    region, ep = _pads_outline(pads, mount_lid)
+    body = _body_outline(region, body_mm, cx, cy, angle)
+    return shapely.to_wkb(region), shapely.to_wkb(body), shapely.to_wkb(ep)
+
+
 def part_shapes(board, comp_index: int, mount_lid: int,
                 body_mm: tuple[float, float] | None,
                 pads_of: Mapping[int, list] | None = None
@@ -653,46 +931,51 @@ def part_shapes(board, comp_index: int, mount_lid: int,
     is often pin 1 or a connector's corner, not the body's centre. Without a
     package size, the pads' minimum rotated rectangle. *pads_of*
     (:func:`pads_by_component`) saves reading every pad of the design."""
-    from shapely import affinity
-
-    from fyta.geometry.altium_geometry import _pad_polygon
-
-    pads = []
-    for p in (pads_of.get(comp_index, ()) if pads_of is not None else board.extract.pads):
-        if p.component_index != comp_index:
-            continue
-        if p.layer_id not in (mount_lid, MULTI_LAYER_ID) and not p.is_through_hole:
-            continue
-        g = _pad_polygon(p, mount_lid)
-        if g is not None and not g.is_empty:
-            pads.append(g)
+    raw = pads_of.get(comp_index, ()) if pads_of is not None else board.extract.pads
+    pads = tuple(p for p in raw if p.component_index == comp_index
+                 and (p.layer_id in (mount_lid, MULTI_LAYER_ID) or p.is_through_hole))
     comp = board.extract.pcb_components[comp_index]
     if not pads and is_placed(comp.parameters):
         return _placed_shapes(board, comp_index, mount_lid)
-    pad_geom = shapely.union_all(pads) if pads else shapely.Polygon()
     cx, cy = comp.center.x, comp.center.y
+    if 1 <= len(pads) <= 1024 and all(isinstance(p, RawPad) for p in pads):
+        size = None if body_mm is None else tuple(body_mm)
+        blob, cover, thermal = _part_wkb(pads, mount_lid, size, cx, cy, comp.rotation_deg)
+        pad_geom, body = shapely.from_wkb(blob), shapely.from_wkb(cover)
+        ep = shapely.from_wkb(thermal)
+    else:
+        pad_geom, ep = _pads_outline(pads, mount_lid)
+        body = _body_outline(pad_geom, body_mm, cx, cy, comp.rotation_deg)
+    if pad_geom.is_empty and is_placed(comp.parameters):
+        return _placed_shapes(board, comp_index, mount_lid)
+    return pad_geom, body, ep
+
+
+def _body_outline(pad_geom, body_mm, cx, cy, angle):
+    from shapely import affinity
+
     bx, by = cx, cy
     pad_box = None
     if not pad_geom.is_empty:
-        local = affinity.rotate(pad_geom, -comp.rotation_deg, origin=(cx, cy))
+        local = affinity.rotate(pad_geom, -angle, origin=(cx, cy))
         x0, y0, x1, y1 = local.bounds
         # The pads' extent in the part's own frame, square to the part (a
         # minimum rotated rectangle of a round pad turns to any angle).
-        pad_box = affinity.rotate(shapely.box(x0, y0, x1, y1), comp.rotation_deg,
+        pad_box = affinity.rotate(shapely.box(x0, y0, x1, y1), angle,
                                   origin=(cx, cy))
         mid = affinity.rotate(shapely.Point(0.5 * (x0 + x1), 0.5 * (y0 + y1)),
-                              comp.rotation_deg, origin=(cx, cy))
+                              angle, origin=(cx, cy))
         bx, by = mid.x, mid.y
     if body_mm is not None:
         lx, ly = body_mm
         body = shapely.box(-lx / 2, -ly / 2, lx / 2, ly / 2)
-        body = affinity.rotate(body, comp.rotation_deg, origin=(0, 0))
+        body = affinity.rotate(body, angle, origin=(0, 0))
         body = affinity.translate(body, bx, by)
     elif pad_box is not None:
         body = pad_box
     else:
         body = shapely.Point(cx, cy).buffer(0.5)
-    return pad_geom, body, exposed_pad(pads)
+    return body
 
 
 def _placed_shapes(board, comp_index: int, mount_lid: int
@@ -774,7 +1057,11 @@ def _body_sides(body: BaseGeometry) -> list[tuple[np.ndarray, np.ndarray, np.nda
 def board_reference_points(body: BaseGeometry) -> list[tuple[float, float]]:
     """The middle of each longest side of *body*, :data:`BOARD_REF_OFFSET_MM`
     outside it: where the board is read when no lead is there."""
-    return [(float(m[0]), float(m[1])) for p, q, n, long_ in _body_sides(body) if long_
+    return _side_points(_body_sides(body))
+
+
+def _side_points(sides) -> list[tuple[float, float]]:
+    return [(float(m[0]), float(m[1])) for p, q, n, long_ in sides if long_
             for m in [0.5 * (p + q) + n * BOARD_REF_OFFSET_MM]]
 
 
@@ -790,18 +1077,17 @@ def board_reference(mesh, body: BaseGeometry, pads: BaseGeometry | None = None,
     lead: the exposed pad the junction is joined to. None when it all
     misses the board."""
     sides = _body_sides(body)
-    polys = []
-    if pads is not None and not pads.is_empty:
-        for g in getattr(pads, "geoms", [pads]):
-            if g.geom_type != "Polygon" or g.is_empty:
-                continue
-            if skip is not None and g.intersection(skip).area > 0.5 * g.area:
-                continue
-            polys.append(g)
+    # Keep pad order. The first of two leads at the same distance wins.
+    polys = shapely.get_parts(pads)
+    keep = (shapely.get_type_id(polys) == shapely.GeometryType.POLYGON)
+    candidates = polys[keep & ~shapely.is_empty(polys)]
+    if skip is not None and len(candidates):
+        covered = shapely.area(shapely.intersection(candidates, skip))
+        candidates = candidates[~(covered > 0.5 * shapely.area(candidates))]
     for want_long in (True, False):
         found = []
         for p, q, n, long_ in sides:
-            if long_ != want_long or not polys:
+            if long_ != want_long or not len(candidates):
                 continue
             mid = 0.5 * (p + q)
             half = 0.5 * BOARD_REF_MID_SHARE * (q - p)
@@ -809,15 +1095,15 @@ def board_reference(mesh, body: BaseGeometry, pads: BaseGeometry | None = None,
             strip = shapely.Polygon([a - n * BOARD_REF_INSIDE_MM, b - n * BOARD_REF_INSIDE_MM,
                                      b + n * BOARD_REF_OUTSIDE_MM,
                                      a + n * BOARD_REF_OUTSIDE_MM])
-            near = [g for g in polys if g.intersects(strip)]
-            if near:
+            near = candidates[shapely.intersects(candidates, strip)]
+            if len(near):
                 at = shapely.Point(*(mid + n * BOARD_REF_OFFSET_MM))
-                found.append(min(near, key=lambda g: g.distance(at)))
+                found.append(near[np.argmin(shapely.distance(near, at))])
         if found:
             w = area_weights(mesh, shapely.union_all(found))
             if w is not None:
                 return w[0], w[1], BOARD_REF_PAD
-    pts = board_reference_points(body)
+    pts = _side_points(sides)
     if not pts:
         return None
     discs = shapely.union_all([shapely.Point(x, y).buffer(BOARD_REF_RADIUS_MM, quad_segs=8)
@@ -826,8 +1112,29 @@ def board_reference(mesh, body: BaseGeometry, pads: BaseGeometry | None = None,
     return None if w is None else (w[0], w[1], BOARD_REF_BOARD)
 
 
+def _cached_reference(mesh, body, pads, skip):
+    """Keep the foot of the chosen leads with their mesh for repeat solves."""
+    from fyta.thermal.mesh import geometry_key
+    key = ("reference", geometry_key(body), geometry_key(pads), geometry_key(skip))
+    hit = mesh._cache.get(key)
+    if hit is not None:
+        return hit[0].copy(), hit[1].copy(), hit[2]
+    hit = board_reference(mesh, body, pads, skip)
+    if hit is not None:
+        mesh._keep_region(key, (hit[0].copy(), hit[1].copy(), hit[2]))
+    return hit
+
+
 def nearest_node(mesh, x: float, y: float) -> int:
-    return int(np.argmin(np.hypot(mesh.xy[:, 0] - x, mesh.xy[:, 1] - y)))
+    xs, ys = mesh.xy.T
+    if len(xs) >= 1024:
+        # Any sample gives an upper bound on the distance. Use a wider
+        # strip to include ties even after rounding. Keep mesh order.
+        reach = 2 * np.min(np.hypot(xs[::128] - x, ys[::128] - y))
+        near = np.flatnonzero((xs >= x - reach) & (xs <= x + reach))
+        if len(near):
+            return int(near[np.argmin(np.hypot(xs[near] - x, ys[near] - y))])
+    return int(np.argmin(np.hypot(xs - x, ys - y)))
 
 
 def flow_coordinates(outline: BaseGeometry, xy: np.ndarray, angle_deg: float
@@ -885,12 +1192,18 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
                   emissivity=emissivity, source=b.source)
     info.bodies[b.designator] = b.source
     c = b.outline.centroid
-    pb.air_node = nearest_node(mesh, c.x, c.y)
+    centre = (c.x, c.y)
+    nodes = mesh._cache.setdefault("air_nodes", {})
+    if centre in nodes:
+        pb.air_node = nodes[centre]
+    else:
+        pb.air_node = nearest_node(mesh, *centre)
+        if len(nodes) < 1024:
+            nodes[centre] = pb.air_node
     # Each triangle's share of the body (exact on any mesh), once: for the
     # air it gives its heat to and for the board it shades.
-    region = _dissolved(b.outline)
-    covered = mesh.tri_share(region) if region is not None else np.zeros(mesh.n_tris)
-    spread = share_weights(mesh, covered)
+    tri, covered = mesh._sparse_shares(b.outline, dissolve=_dissolved)
+    spread = _node_weights(mesh, tri, covered)
     if spread is not None:
         pb.air_nodes, pb.air_weights = spread
     if not b.height_known:
@@ -899,18 +1212,13 @@ def _part_body(b: BodyShape, li: int, mesh, emissivity: float, open_share: np.nd
         pb.bottom_area_mm2 = b.bottom_area_mm2
         info.bodies_open.append(b.designator)
         return pb
-    if not covered.any():
+    if not len(tri):
         return pb
-    np.minimum(open_share, 1.0 - covered, out=open_share)
+    open_share[tri] = np.minimum(open_share[tri], 1.0 - covered)
     # The shaded area of each node: a third of each covered triangle's
     # covered area (as mesh.node_area(covered), over the covered ones only).
-    tri = np.nonzero(covered > 0)[0]
-    shade = np.bincount(mesh.tris[tri].ravel(),
-                        weights=np.repeat(mesh.tri_area[tri] / 3.0 * covered[tri], 3),
-                        minlength=mesh.n_nodes)
-    nodes = np.nonzero(shade > 0)[0]
-    pb.shade_nodes = nodes
-    pb.shade_area_mm2 = shade[nodes]
+    pb.shade_nodes, pb.shade_area_mm2 = _covered_nodes(
+        mesh, tri, mesh.tri_area[tri] / 3.0 * covered, shade=True)
     if two_resistor:
         # theta_JB (JESD51-8) is measured with all the junction's heat to the
         # board, including what crosses from the moulding into the board
@@ -1106,12 +1414,12 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     layer_ids = [lay.layer_id for lay in layers]
     n_l = len(layers)
     outline = board_outline(board)
-    copper = layer_copper(shapes, layer_ids)
+    by, identity = _copper_by_layer(shapes, layer_ids)
+    filled = edits.filled_layer_ids if edits is not None else set()
     barrels = br.board_barrels(board, layer_ids, settings)
     if edits is not None:
         for li, lid in enumerate(layer_ids):
             if lid in edits.filled_layer_ids:
-                copper[li] = outline
                 info.notes.append(f"{layers[li].name}: solid copper over the whole board "
                                   "(scenario).")
         for x, y, drill, *rest in edits.vias:
@@ -1126,6 +1434,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     # only, so the heat still goes in where it does.
     comp_index = {c.designator: i for i, c in enumerate(board.extract.pcb_components)}
     active = [p for p in parts if p.dissipates]
+    pads_of = pads_by_component(board) if len(active) > 1 else None
     geo: dict[str, tuple[int, BaseGeometry, BaseGeometry, BaseGeometry | None]] = {}
     keep: list[BaseGeometry] = []
     for rp in active:
@@ -1133,7 +1442,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         if ci is None:
             continue
         li = _mount_index(rp.side, n_l)
-        pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm)
+        pad_geom, body, ep = part_shapes(board, ci, layer_ids[li], rp.body_mm, pads_of)
         geo[rp.designator] = (li, pad_geom, body, ep)
         keep += [g for g in (pad_geom, body) if g is not None and not g.is_empty]
         if rp.heat_margin_mm is not None:
@@ -1154,22 +1463,51 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     say(f"Meshing the board ({n_l} layers, {len(barrels)} barrels)…")
     t_mesh = time.perf_counter()
     points = [(b.x_mm, b.y_mm) for b in barrels]
-    key = _mesh_key(outline, copper, layer_ids, points, settings, keep, near, near_area,
-                    size_scale)
+    key = _mesh_key(outline, _copper_token(by, identity), filled, layer_ids, points,
+                    settings, keep, near, near_area, size_scale)
     mesh = _reused_mesh(key)
     if mesh is not None:
         say_detail("mesh: the last run's, reused (nothing it is made from has changed)")
+        start_structure(mesh, n_l, stack.inner_sheets)
     else:
-        mesh = build_mesh(outline, copper, layer_ids, points,
-                          max_area_mm2=settings.mesh_max_area_mm2 or None,
-                          simplify_mm=settings.mesh_simplify_mm, keep=keep,
-                          refine=near, refine_area_mm2=near_area,
-                          mode=settings.mesh_mode, area_scale=size_scale,
-                          timing=mesh_lap, defer_shares=True)
+        def make_mesh(layers, confirm=None):
+            copper = [outline if lid in filled else g
+                      for lid, g in zip(layer_ids, layers, strict=True)]
+            pending = []
+
+            def release(wait=True):
+                # Keep trial progress away from the window. A cancellation
+                # from a real callback must propagate without retrying.
+                nonlocal confirm
+                if confirm is not None and confirm(wait):
+                    confirm = None
+                    for msg in pending:
+                        mesh_lap(msg)
+
+            def timing(msg):
+                if confirm is None:
+                    mesh_lap(msg)
+                else:
+                    pending.append(msg)
+                    release(False)
+
+            def waiting():
+                release(False)
+                return confirm is not None
+
+            return build_mesh(outline, copper, layer_ids, points,
+                              max_area_mm2=settings.mesh_max_area_mm2 or None,
+                              simplify_mm=settings.mesh_simplify_mm, keep=keep,
+                              refine=near, refine_area_mm2=near_area,
+                              mode=settings.mesh_mode, area_scale=size_scale,
+                              timing=timing, defer_shares=True,
+                              verify_copper=release if confirm is not None else None,
+                              waiting=waiting if confirm is not None else None,
+                              on_triangles=lambda m: start_structure(m, n_l, stack.inner_sheets))
+
+        mesh = _mesh_with_copper(by, identity, layer_ids, make_mesh,
+                                 pads=[entry[1] for entry in geo.values()])
         made.append(mesh)
-    # The board's own conduction pattern needs the triangles and the stack
-    # only: found on a thread while the parts are placed.
-    start_structure(mesh, n_l, stack.inner_sheets)
     mi = mesh.info
     say_detail(f"Mesh ({mi['mode']}): {mi['nodes']} nodes, {mi['triangles']} triangles, "
                f"{n_l * mi['nodes']} board unknowns, in {time.perf_counter() - t_mesh:.1f} s")
@@ -1183,7 +1521,9 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             + (f" ({mi['why']})." if mi["why"] else "."))
     stop_point()
     say("Placing the parts, heatsinks and air on the mesh…")
-    hole_spread = disc_weights(mesh, [(b.x_mm, b.y_mm, 0.5 * b.hole_mm) for b in barrels])
+    discs = [(b.x_mm, b.y_mm, 0.5 * b.hole_mm) for b in barrels]
+    hole_spread = (_placement_weights(mesh, discs, parts, bodies, geo, settings, stop_point)
+                   if made else disc_weights(mesh, discs))
     info.barrels = [b for i, b in enumerate(barrels) if mesh.points[i] >= 0]
     on_mesh = [i for i in range(len(barrels)) if mesh.points[i] >= 0]
     model_barrels = [Barrel(node=int(mesh.points[i]), top=barrels[i].top,
@@ -1252,25 +1592,20 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         if spread is None:
             # Nothing on the mesh at all: the node nearest the part's centre.
             c = board.extract.pcb_components[ci].center
-            node = int(np.argmin(np.hypot(mesh.xy[:, 0] - c.x, mesh.xy[:, 1] - c.y)))
+            node = nearest_node(mesh, c.x, c.y)
             spread = (np.array([node]), np.array([1.0]))
             info.notes.append(f"{rp.designator}: neither pads nor body on the mesh; its heat "
                               "goes in at its centre.")
         nodes, weights = spread
-        foot = body.union(pad_geom) if not pad_geom.is_empty else body
-        inside = shapely.contains_xy(foot.buffer(1e-3), mesh.xy[:, 0], mesh.xy[:, 1])
         pt = PartThermal(designator=rp.designator, power_w=float(rp.power_w or 0.0),
                          layer=li, nodes=nodes, weights=weights,
-                         case_emissivity=em_case, footprint_nodes=np.nonzero(inside)[0])
+                         case_emissivity=em_case)
         if rp.two_resistor:
             pt.theta_jc, pt.theta_jb = rp.theta_jc, rp.theta_jb
             if use_ep:
                 pt.theta_jb = rp.theta_jc_bot
                 pt.board_path = BOARD_PATH_EP
                 info.parts_exposed_pad.append(rp.designator)
-            ref = board_reference(mesh, body, pad_geom, ep if use_ep else None)
-            if ref is not None:
-                pt.ref_nodes, pt.ref_weights, pt.ref_on = ref
             pt.case_area_mm2 = float(body.area)
             if rp.designator not in model_bodies:
                 covered = mesh.tri_share(body)
@@ -1400,20 +1735,45 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     if info.contacts_missing:
         info.notes.append("Chassis contacts with no region on the board, left out: "
                           + ", ".join(info.contacts_missing) + ".")
-    say_detail(f"Model ready: {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
-        f"source(s), {len(model_barrels)} barrels"
-        + (f", {settings.spread_power_w:.3g} W spread" if info.spread_w else "")
-        + (f", {len(sinks)} heatsink(s)" if sinks else "")
-        + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
-        + ".")
+    if solve_next and settings.air_model == "solved" and settings.air_device != "cpu":
+        from fyta.cfd.coupling import preparing_board_card
+        solve_next = not preparing_board_card(model, settings, board, outline)
+    elif (solve_next and settings.air_model == "correlations" and settings.board_device == "gpu"
+          and not settings.chassis and not settings.enclosure):
+        from fyta.cfd.warmup import preparing_correlation_card
+        solve_next = not preparing_correlation_card(model)
     if solve_next:
         model.prepare()
-    if made:
-        mesh.finish()                   # the copper shares, worked out meanwhile
-        made.clear()
-        if REUSE_MESH:
-            with _REUSE_LOCK:
-                _REUSE["mesh"] = (key, mesh)
+    try:
+        # The footprint and the board reference are read only for the
+        # heat routes and the reported temperatures. Find them while
+        # the solver reorders the matrix, which uses neither.
+        for pt in model_parts:
+            stop_point()
+            _, pads, body, ep = geo[pt.designator]
+            pt.footprint_nodes = mesh.footprint_nodes(body, pads)
+            if pt.two_resistor:
+                skip = ep if pt.board_path == BOARD_PATH_EP else None
+                ref = _cached_reference(mesh, body, pads, skip)
+                if ref is not None:
+                    pt.ref_nodes, pt.ref_weights, pt.ref_on = ref
+        say_detail(f"Model ready with {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
+            f"load(s), {len(model_barrels)} barrels"
+            + (f", {settings.spread_power_w:.3g} W spread" if info.spread_w else "")
+            + (f", {len(sinks)} heatsink(s)" if sinks else "")
+            + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
+            + ".")
+        if made:
+            mesh.finish()                   # the copper shares, worked out meanwhile
+            made.clear()
+            mesh._build_key = key
+            remember_mesh(mesh)
+    except BaseException:
+        ahead = mesh._cache.get("ahead")
+        if ahead is not None and ahead.model is model:
+            mesh._cache.pop("ahead", None)
+            ahead.drop()
+        raise
     return model, info
 
 
