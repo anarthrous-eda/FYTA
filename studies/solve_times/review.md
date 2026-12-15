@@ -104,6 +104,47 @@ tests. It is Windows-only and built by hand, and no automated test exercises
 it. Its own write-up (`docs/perf-fem.md`) estimates 0.3 – 0.5 s saved per
 run. That is lost in the noise here.
 
+### Validation against measured boards
+
+I re-ran the published validation cases on both versions:
+- **SEMI PQFP:** Eveloy's single part, 0.5 mm, calibrated θJB, at 0, 1, 2
+  and 4 m/s.
+- **Populated board:** Eveloy's fifteen parts, all powered, 0.5 mm.
+- **Vented module:** Beckermann, 1 mm, at four powers.
+- **Meinders cube:** 400 air iterations of the Re_H 4440 laminar case.
+
+Both versions ran on the graphics card, since `auto` picks it in both.
+
+| Case | Original | New | Change |
+|---|---|---|---|
+| Meinders cube, face coefficients | | | bit-identical |
+| Populated board, 15 junctions | mean error 4.5 K, worst +7.8 K | the same | 0.000 K |
+| SEMI, still air | Tj 76.707 °C (−6.1 % of rise) | 76.712 | +0.004 K |
+| SEMI, 1 m/s | 60.834 (−12.9 %) | 60.867 (−12.8 %) | +0.033 K |
+| SEMI, 2 m/s | 52.420 (−15.3 %) | 52.226 (−15.7 %) | **−0.194 K** |
+| SEMI, 4 m/s | 43.887 (−13.8 %) | 44.229 (−12.7 %) | **+0.342 K** |
+| Vented, 0.33 / 0.03 W per resistor | mean rise 55.173 / 12.702 K | the same | 0.000 K |
+| Vented, 0.18 W | 37.799 K | 37.866 K | +0.067 K |
+| Vented, 0.09 W | 25.103 K, converged after 118 exchanges | 25.127 K, stopped at the 3,000-iteration limit | +0.023 K |
+
+- **Rounded figures:** every one is unchanged except the SEMI range. The
+  forced-air junction error moves from "−6 to −15 %" to "−6 to −16 %".
+- **Forced wakes:** the forced SEMI runs at 0.5 mm shift by up to 0.34 K,
+  about 1 % of the rise. This is far more than the 0.00002 K seen on the
+  example boards at their saved settings, but still well inside the
+  measured error. These are the wakes that never fully settle. The
+  answer depends on where the run stops, and the new graphics card path
+  stops at a slightly different point.
+- **Vented 0.09 W:** the case now ends at the iteration limit instead of
+  converging, with almost the same answer.
+- **Speed:**
+  - SEMI: 45 s → 9 – 20 s per run.
+  - Vented: 147 – 198 s → 11 – 14 s per run.
+- **To do:** if this is merged, regenerate the validation figures with the
+  new code. `docs/validation-report.md` and the website table quote
+  "−3.9 to −6.5 K (6 – 15 %)". The new code gives "−3.9 to −6.6 K
+  (6 – 16 %)".
+
 ## Tests and checks
 
 | Check | Result |
