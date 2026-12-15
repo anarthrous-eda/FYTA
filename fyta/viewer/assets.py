@@ -33,6 +33,33 @@ _AUMID: str = "cutreedesigns.fyta.viewer"
 _HICONS: dict[tuple[str, int], int] = {}
 
 
+def native_windows() -> bool:
+    """Whether Qt draws real Win32 windows. The offscreen and minimal
+    platforms (tests, CI) number their windows 1, 2, 3...: such an id
+    must never reach a Win32 or COM call."""
+    if sys.platform != "win32":
+        return False
+    from PySide6.QtGui import QGuiApplication
+    return QGuiApplication.platformName() == "windows"
+
+
+def native_hwnd(widget) -> int | None:
+    """*widget*'s Win32 window handle, without making one: None off the
+    Windows platform, before Qt has created the native window, or once
+    Windows no longer knows it."""
+    if not native_windows():
+        return None
+    hwnd = int(widget.internalWinId())
+    if not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    is_window = ctypes.WinDLL("user32").IsWindow
+    is_window.argtypes = (wintypes.HWND,)
+    is_window.restype = wintypes.BOOL
+    return hwnd if is_window(hwnd) else None
+
+
 def svg_pixmap(name: str, width: int) -> QPixmap | None:
     """``assets/<name>`` (an SVG) rendered *width* px wide, aspect kept and
     sharp on high-DPI screens; ``None`` when the file or Qt's SVG module is
@@ -84,9 +111,9 @@ def apply_window_icon(window) -> None:
     icon = load_app_icon()
     if icon is not None:
         window.setWindowIcon(icon)
-    _apply_native(window)
-    if sys.platform != "win32":
+    if not native_windows():
         return
+    _apply_native(window)
     from PySide6.QtCore import QTimer
     for ms in (0, 300, 1500):
         # The window as context: a timer for a closed window is dropped.
@@ -171,7 +198,8 @@ def _force_native_window_icon(window) -> None:
     Must be called AFTER ``window.show()`` so ``winId()`` returns a
     valid HWND.
     """
-    if sys.platform != "win32" or not _ICON_PATH_ICO.is_file():
+    hwnd = native_hwnd(window)
+    if hwnd is None or not _ICON_PATH_ICO.is_file():
         return
     debug = bool(os.environ.get("FYSA_ICON_DEBUG"))
     try:
@@ -202,7 +230,6 @@ def _force_native_window_icon(window) -> None:
             big_size = int(os.environ.get("FYSA_ICON_BIG", "256"))
         except ValueError:
             big_size = 256
-        hwnd = int(window.winId())
         # ICON_SMALL is the title bar's icon: loaded at the size Windows
         # draws it (SM_CXSMICON at the window's DPI, 20 px at 125 %), so it
         # uses the .ico frame drawn for that size (bolder, its letters on the
@@ -273,7 +300,8 @@ def _set_window_aumid(window) -> None:
 
     Must run AFTER ``window.show()`` - needs a valid HWND.
     """
-    if sys.platform != "win32":
+    hwnd = native_hwnd(window)
+    if hwnd is None:
         return
     try:
         import ctypes
@@ -325,7 +353,6 @@ def _set_window_aumid(window) -> None:
         SHGetPropertyStoreForWindow.restype = ctypes.HRESULT
 
         store_ptr = c_void_p()
-        hwnd = int(window.winId())
         hr = SHGetPropertyStoreForWindow(
             hwnd, ctypes.cast(IID_IPropertyStore, c_void_p), byref(store_ptr),
         )
@@ -335,27 +362,29 @@ def _set_window_aumid(window) -> None:
         #   0: QueryInterface  1: AddRef  2: Release
         #   3: GetCount  4: GetAt  5: GetValue
         #   6: SetValue(REFPROPERTYKEY, REFPROPVARIANT)  7: Commit
+        vtable = ctypes.cast(
+            store_ptr.value, POINTER(POINTER(c_void_p)),  # ty: ignore[invalid-argument-type]
+        )[0]
+        Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, c_void_p)(vtable[2])
         try:
-            vtable = ctypes.cast(
-                store_ptr.value, POINTER(POINTER(c_void_p)),  # ty: ignore[invalid-argument-type]
-            )[0]
             SetValue = ctypes.WINFUNCTYPE(
                 ctypes.HRESULT, c_void_p,
                 POINTER(PROPERTYKEY), POINTER(PROPVARIANT),
             )(vtable[6])
             Commit = ctypes.WINFUNCTYPE(ctypes.HRESULT, c_void_p)(vtable[7])
-            Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, c_void_p)(vtable[2])
             pv = PROPVARIANT()
             pv.vt = VT_LPWSTR
             pv.pwszVal = _AUMID
             SetValue(store_ptr, byref(pkey), byref(pv))
             Commit(store_ptr)
-            Release(store_ptr)
         except Exception as e:
             sys.stderr.write(
                 f"[fyta] per-window AUMID setup failed ({e}); "
                 "ignoring.\n"
             )
+        finally:
+            # The store is ours to release whether or not SetValue worked.
+            Release(store_ptr)
     except Exception as e:
         sys.stderr.write(
             f"[fyta] SHGetPropertyStoreForWindow lookup failed "

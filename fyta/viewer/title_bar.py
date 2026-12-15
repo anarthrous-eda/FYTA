@@ -16,6 +16,8 @@ from PySide6.QtWidgets import QLabel, QMenuBar, QSizePolicy
 from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
 
+from fyta.viewer.assets import native_hwnd, native_windows
+
 
 _HEIGHT = 32
 #: The app icon's tile colour (assets/icon.svg), the title bar's in both themes.
@@ -167,6 +169,15 @@ class TitledWindow(FramelessMainWindow):
     def menuBar(self) -> QMenuBar:  # noqa: N802 (Qt override)
         return self._title_bar.menu_bar
 
+    def updateFrameless(self) -> None:  # noqa: N802 (library override)
+        """The library's frame, shadow and animation styles need a real
+        window: the offscreen platform (tests, CI) has only made-up ids."""
+        if native_windows():
+            super().updateFrameless()
+        else:
+            self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
+            self.winId()    # Qt's window object, which the library expects; no Win32 call
+
     def nativeEvent(self, eventType, message):  # noqa: N802, N803 (Qt override)
         if sys.platform == "win32":
             result = _client_area(int(message))
@@ -197,14 +208,14 @@ class TitledWindow(FramelessMainWindow):
         window is built and its load started before then: until Qt's first
         paint, most of a second, Windows would show the bare window white."""
         super().setVisible(visible)
-        if visible and sys.platform == "win32" and self.internalWinId():
+        hwnd = native_hwnd(self) if visible else None
+        if hwnd is not None:
             import ctypes
             from ctypes import wintypes
             user32 = ctypes.windll.user32
             user32.GetDC.argtypes = (wintypes.HWND,)
             user32.GetDC.restype = wintypes.HDC
             user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
-            hwnd = int(self.winId())
             hdc = user32.GetDC(hwnd)
             if hdc:
                 _clear_client(hwnd, hdc)
@@ -227,9 +238,9 @@ class TitledWindow(FramelessMainWindow):
         return super().event(e)
 
     def _restore_frame(self) -> None:
-        if not self.internalWinId():
+        hwnd = native_hwnd(self)
+        if hwnd is None:
             return
-        hwnd = self.winId()
         self.windowEffect.addWindowAnimation(hwnd)
         self.windowEffect.addShadowEffect(hwnd)
         self._paint_frame()
@@ -239,8 +250,11 @@ class TitledWindow(FramelessMainWindow):
         that frame shows wherever Qt has not painted yet: the strip a fast
         resize uncovers. Windows draws it white; give it the theme's window
         colour so the strip blends in."""
+        hwnd = native_hwnd(self)
+        if hwnd is None:
+            return
         bg = self.palette().color(QPalette.ColorRole.Window)
-        _set_frame_colour(int(self.winId()), bg, dark=bg.lightness() < 128)
+        _set_frame_colour(hwnd, bg, dark=bg.lightness() < 128)
 
 
 _WM_NCCALCSIZE = 0x0083
