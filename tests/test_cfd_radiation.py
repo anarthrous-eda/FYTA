@@ -49,6 +49,52 @@ def test_open_and_walled_sides():
     assert 50.0 < seen < 60.0
 
 
+def test_failed_card_view_preserves_cpu_hits(monkeypatch):
+    from fyta.cfd import gpu_radiation
+
+    board = Solid("board", (0., 0., -1.6), (100., 100., 0.), "board")
+    g = mesh.build((-20, -20, -20), (120, 120, 20), [board], fine_mm=2, max_mm=10)
+    starts = np.array([[50., 50., 1e-6], [98., 66., 3.]])
+    ref = radiation.trace(g, starts, False)
+    failures = []
+
+    def unavailable(*args):
+        failures.append(True)
+        args[-1].fill(-1)
+        raise MemoryError
+
+    monkeypatch.setattr(gpu_radiation, "cast", unavailable)
+    actual = radiation.trace(g, starts, False, on_card=True)
+    assert failures == [True]
+    np.testing.assert_array_equal(actual.hits, ref.hits)
+    assert not radiation.trace(g, starts[:0], False, on_card=True).hits.size
+    assert failures == [True]
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_gpu_ray_hits_match_each_side_tie_and_solid(up):
+    from fyta.cfd import gpu, gpu_radiation
+
+    if not gpu.available():
+        pytest.skip("no CUDA card / CuPy")
+    solids = [Solid("board", (2, 2, -1), (17, 23, 0), "board"),
+              Solid("A", (3, 5, 0), (7, 8, 4), "body"),
+              Solid("B", (8, 9, -4), (12, 17, -1), "body")]
+    g = mesh.build((-3, -1, -8), (19, 28, 9), solids, fine_mm=0.9, max_mm=2.6)
+    lo, hi = np.array([-9., -6., -16.]), np.array([20., 30., 18.])
+    starts = np.random.default_rng(70).uniform([0., 0., -4.], [17., 25., 6.], (401, 3))
+    starts[0] = g.xf[5], g.yf[4], g.zf[5]
+    starts[1] = g.xf[0], g.yf[-1], g.zf[-1]
+    directions = np.vstack((radiation.hemisphere_directions(95, 1.0 if up else -1.0),
+                            np.eye(3), -np.eye(3), [1., 1., 1.], [-1., -1., -1.]))
+    expected = np.empty((len(starts), len(directions)), np.int32)
+    radiation._cast(g.xf, g.yf, g.zf, g.owner, starts, directions, lo, hi, expected)
+    actual = np.empty_like(expected)
+    gpu_radiation.cast(g, starts, directions, lo, hi, actual)
+    np.testing.assert_array_equal(actual, expected)
+    assert np.any(actual >= 0) and set(range(-6, 0)) <= set(actual[actual < 0])
+
+
 def test_the_board_model_takes_each_nodes_surroundings():
     from tests.test_fem_closed_form import _sheet_model, _uniform_heat
     plate = shapely.box(0, 0, 40, 40)

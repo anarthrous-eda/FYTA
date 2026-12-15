@@ -35,11 +35,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
+from itertools import product
 
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 
 from fyta.cfd import fv3d
+from fyta.cfd._interpolation import axis_terms
 from fyta.cfd.mesh import Nested
 
 #: Iterations of each grid per turn.
@@ -54,6 +56,31 @@ NEST_RELAX = 0.5
 
 def _centres(f: np.ndarray) -> np.ndarray:
     return 0.5 * (f[1:] + f[:-1])
+
+
+class _Plane:
+    """Trilinear interpolation from a fixed grid onto one fine boundary.
+
+    Keep the eight corners in x, y, z product order, including zero weights,
+    so both extrapolation and roundoff match RegularGridInterpolator.
+    """
+
+    def __init__(self, axes: list[np.ndarray], targets: list[np.ndarray], normal: int):
+        shape = tuple(map(len, axes))
+        pairs = [axis_terms(axis, pts, extrapolate=True)
+                 for axis, pts in zip(axes, targets, strict=True)]
+        self.terms: list[tuple[np.ndarray, np.ndarray]] = []
+        for (ix, wx), (iy, wy), (iz, wz) in product(*pairs):
+            index = np.ravel_multi_index(np.ix_(ix, iy, iz), shape)
+            x, y, z = np.ix_(wx, wy, wz)
+            self.terms.append((index.squeeze(normal), (x * y * z).squeeze(normal)))
+
+    def __call__(self, values: np.ndarray) -> np.ndarray:
+        flat = values.ravel()
+        out = np.zeros_like(self.terms[0][1])
+        for index, weight in self.terms:
+            out += flat[index] * weight
+        return out
 
 
 def _block_mean(arr: np.ndarray, weights: list[np.ndarray], starts: list[np.ndarray | None]
@@ -148,21 +175,32 @@ class Nest:
 
     # --- coarse to fine ---------------------------------------------------------
 
-    def boundary(self, res: fv3d.Result3D) -> None:
-        """The fine grid's nested sides take the coarse answer *res*."""
+    @cached_property
+    def _planes(self) -> dict[tuple[int, int | None], _Plane]:
+        """The grids do not move between turns. Pressure and temperature
+        sample the same centres, velocities their staggered faces."""
         o, c = self.outer, self.inner
         fo = (o.xf, o.yf, o.zf)
         fc = (c.xf, c.yf, c.zf)
         co = [_centres(f) for f in fo]
         cc = [_centres(f) for f in fc]
+        planes = {}
+        for f, nested in enumerate(self.grids.nested):
+            if not nested:
+                continue
+            n = f // 2
+            for stag in (None, 0, 1, 2):
+                axes = [fo[a] if a == stag else co[a] for a in range(3)]
+                targets = [fc[a] if a == stag else cc[a] for a in range(3)]
+                targets[n] = fc[n][-1:] if f % 2 else fc[n][:1]
+                planes[f, stag] = _Plane(axes, targets, n)
+        return planes
 
-        def field(arr: np.ndarray, stag: int | None):
-            pts = [fo[a] if a == stag else co[a] for a in range(3)]
-            return RegularGridInterpolator(pts, arr, bounds_error=False, fill_value=None)
-
-        f_vel = [field(res.u, 0), field(res.v, 1), field(res.w, 2)]
-        f_t = field(res.T, None)
-        f_p = field(res.p, None)
+    def boundary(self, res: fv3d.Result3D) -> None:
+        """The fine grid's nested sides take the coarse answer *res*."""
+        c = self.inner
+        fc = (c.xf, c.yf, c.zf)
+        vel = (res.u, res.v, res.w)
         if c.ufix is None:
             c.ufix = [np.full((len(fc[0]) - 1 + (a == 0), len(fc[1]) - 1 + (a == 1),
                                len(fc[2]) - 1 + (a == 2)), np.nan) for a in range(3)]
@@ -171,18 +209,7 @@ class Nest:
                 continue
             side = c.sides[f]
             n, hi = f // 2, f % 2 == 1
-            x_n = fc[n][-1] if hi else fc[n][0]
-            o1, o2 = (a for a in range(3) if a != n)
-
-            def at(axes_pts: list[np.ndarray], n=n, x_n=x_n) -> np.ndarray:
-                full = list(axes_pts)
-                full.insert(n, np.array([x_n]))
-                g = np.meshgrid(*full, indexing="ij")
-                return np.stack([x.ravel() for x in g], axis=1)
-
-            shape = (len(cc[o1]), len(cc[o2]))
-            centre = at([cc[o1], cc[o2]])
-            un = f_vel[n](centre).reshape(shape)
+            un = self._planes[f, n](vel[n])
             side.kind[:] = fv3d.NESTED
             side.vn = _blend(side.vn, -un if hi else un, self.relax)      # into the box
             # in: the coarse grid's velocity; out: open (free)
@@ -190,14 +217,12 @@ class Nest:
             plane[n] = -1 if hi else 0
             given = np.where(side.vn > 0.0, -side.vn if hi else side.vn, np.nan)
             c.ufix[n][tuple(plane)] = given
-            side.t = _blend(side.t, f_t(centre).reshape(shape), self.relax)
-            side.p = _blend(side.p, f_p(centre).reshape(shape), self.relax)
-            for a in (o1, o2):
-                other = o2 if a == o1 else o1
-                pa = fc[a]
-                po = cc[other]
-                pts = [pa, po] if a < other else [po, pa]
-                vals = f_vel[a](at(pts)).reshape(len(pts[0]), len(pts[1]))
+            side.t = _blend(side.t, self._planes[f, None](res.T), self.relax)
+            side.p = _blend(side.p, self._planes[f, None](res.p), self.relax)
+            for a in range(3):
+                if a == n:
+                    continue
+                vals = self._planes[f, a](vel[a])
                 c.side_vt[(f, a)] = _blend(c.side_vt.get((f, a)), vals, self.relax)
 
     # --- the solve --------------------------------------------------------------
@@ -207,7 +232,7 @@ class Nest:
               turbulence: str = "laminar", turn_inner: int = TURN_INNER,
               turn_outer: int = TURN_OUTER, precision: str = "double", device: str = "cpu",
               should_stop: Callable[[], bool] | None = None,
-              variable_properties: bool = False
+              variable_properties: bool = False, lvel=None
               ) -> tuple[fv3d.Result3D, fv3d.Result3D]:
         """``(fine, coarse)`` answers after *max_iter* fine iterations (or
         both converged), solving the two by turns from *init_in* /
@@ -222,7 +247,8 @@ class Nest:
                 self.restrict(res_in)
             res_out = fv3d.solve(self.outer, max_iter=turn_outer, tol=tol, init=res_out,
                                  alpha_u=alpha_u, turbulence=turbulence, should_stop=should_stop,
-                                 precision=precision, variable_properties=variable_properties)
+                                 precision=precision, variable_properties=variable_properties,
+                                 lvel=lvel)
             if not np.isfinite(res_out.T).all():
                 return res_out if res_in is None else res_in, res_out
             self.boundary(res_out)
@@ -230,7 +256,7 @@ class Nest:
             res_in = fv3d.solve(self.inner, max_iter=n, tol=tol, init=res_in, alpha_u=alpha_u,
                                 turbulence=turbulence, should_stop=should_stop,
                                 precision=precision, device=device,
-                                variable_properties=variable_properties)
+                                variable_properties=variable_properties, lvel=lvel)
             done += res_in.iterations
             history += res_in.history
             if not np.isfinite(res_in.T).all():

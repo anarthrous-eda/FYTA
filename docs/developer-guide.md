@@ -20,6 +20,47 @@ not by users of the tool. Pull it in once:
 uv sync --group build --extra spacemouse --extra gpu
 ```
 
+### Optional native board calculations
+
+The normal Python installation includes the portable solver. Windows x64
+builds can also use a C++17 library for sparse assembly, the GPU board
+preconditioner, repeated products, boundary terms and radiation. It uses
+the existing Python and NumPy installation and the Windows thread pool.
+Host residuals still sum each row in order, with double precision. The
+compiled path uses NumPy's power when forming the radiation tangent.
+
+Close running copies of FYTA before replacing a loaded library. From the
+project root in an x64 Native Tools Command Prompt for Visual Studio, run
+
+```powershell
+.venv\Scripts\python.exe tools\build_board_setup.py
+```
+
+Alternatively run in PowerShell with a path to Zig. The benchmark build
+used Zig 0.14.1.
+
+```powershell
+.venv\Scripts\python.exe tools\build_board_setup.py --compiler C:\tools\zig\zig.exe
+.venv\Scripts\python.exe -m pytest tests/test_native_board.py tests/test_board_upper.py tests/test_native_product.py tests/test_native_radiation.py tests/test_native_fields.py tests/test_native_cache.py
+```
+
+The helper compiles in a temporary folder, tests the result in a new
+process and puts the matching `.pyd` in `fyta/thermal`. Keep the build
+flags in the helper. Fusing a multiply and an addition can change the
+last bits of a temperature and affect later air exchanges. Build again
+after a change of interpreter, NumPy ABI, C++ source or header.
+
+The loader checks the compiled source signature once per process. A
+missing, incompatible or stale library leaves the portable path active.
+The solve cache includes the library and its sources. The PyInstaller
+spec collects the matching Python extension and its source files when
+the extension is present. Build it before packaging a native release.
+Neither the installer nor an ordinary run downloads or invokes a compiler
+for these board operations.
+
+See [solve performance](solve-performance.md) for timings and the
+[study commands](../studies/solve_times/README.md) for comparisons.
+
 ### Building
 
 From the project root, double-click **`packaging\build_dist.bat`** (or run

@@ -26,12 +26,17 @@ grid sees solids by their cells (staircased).
 """
 from __future__ import annotations
 
+import logging
 import math
+from dataclasses import dataclass
 
 import numpy as np
-from numba import njit, prange
 
+from fyta._jit import cpu_kernels
+from fyta.thermal._native import board_setup, worker_count
 from fyta.thermal.convection import KELVIN
+
+njit, prange = cpu_kernels()
 
 #: Rays per patch (a fixed, stratified set, the same for every patch).
 N_RAYS = 96
@@ -85,24 +90,21 @@ def _region_side(x, y, z, dx, dy, dz, rlo, rhi):
 
 
 @njit(parallel=True, cache=True)
-def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, rlo, rhi, out):
-    """For each start point, the mean T^4 (K^4) its rays see. *t_cell*: the
-    held temperature (K) of each solid cell; *side_t*: the six sides' (K),
-    an open side the room's surroundings'; *rlo*, *rhi*: the region's box,
-    the sides a ray leaving the grid goes on to."""
+def _cast(xf, yf, zf, owner, starts, dirs, rlo, rhi, hits):
+    """Trace each ray once. A hit is a flat solid cell index or -(side + 1)."""
     nx, ny, nz = owner.shape
     for p in prange(starts.shape[0]):
-        acc = 0.0
+        i0 = _cell_of(xf, starts[p, 0])
+        j0 = _cell_of(yf, starts[p, 1])
+        k0 = _cell_of(zf, starts[p, 2])
         for r in range(dirs.shape[0]):
             x, y, z = starts[p, 0], starts[p, 1], starts[p, 2]
             dx, dy, dz = dirs[r, 0], dirs[r, 1], dirs[r, 2]
-            i = _cell_of(xf, x)
-            j = _cell_of(yf, y)
-            k = _cell_of(zf, z)
+            i, j, k = i0, j0, k0
             sx = 1 if dx > 0 else -1
             sy = 1 if dy > 0 else -1
             sz = 1 if dz > 0 else -1
-            seen = -1.0
+            hit = -6
             for _step in range(nx + ny + nz + 3):
                 # the distance to the next face along each axis
                 bx = xf[i + 1] if sx > 0 else xf[i]
@@ -115,27 +117,113 @@ def _cast(xf, yf, zf, owner, t_cell, starts, dirs, side_t, rlo, rhi, out):
                     x, y, z = bx, y + dy * tx, z + dz * tx
                     i += sx
                     if i < 0 or i >= nx:
-                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
+                        hit = -1 - _region_side(x, y, z, dx, dy, dz, rlo, rhi)
                         break
                 elif ty <= tz:
                     x, y, z = x + dx * ty, by, z + dz * ty
                     j += sy
                     if j < 0 or j >= ny:
-                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
+                        hit = -1 - _region_side(x, y, z, dx, dy, dz, rlo, rhi)
                         break
                 else:
                     x, y, z = x + dx * tz, y + dy * tz, bz
                     k += sz
                     if k < 0 or k >= nz:
-                        seen = side_t[_region_side(x, y, z, dx, dy, dz, rlo, rhi)]
+                        hit = -1 - _region_side(x, y, z, dx, dy, dz, rlo, rhi)
                         break
                 if owner[i, j, k] >= 0:
-                    seen = t_cell[i, j, k]
+                    hit = (i * ny + j) * nz + k
                     break
+            hits[p, r] = hit
+
+
+@njit(parallel=True, cache=True)
+def _mean_fourth(hits, t_cell_c, side_t, out):
+    for p in prange(hits.shape[0]):
+        acc = 0.0
+        for r in range(hits.shape[1]):
+            hit = hits[p, r]
+            if hit < 0:
+                seen = side_t[-1 - hit]
+            else:
+                t = t_cell_c[hit]
+                seen = t + KELVIN if math.isfinite(t) else 0.0
             if seen < 0.0:
                 seen = side_t[5]
             acc += seen ** 4
-        out[p] = acc / dirs.shape[0]
+        out[p] = acc / hits.shape[1]
+
+
+@dataclass
+class View:
+    """Ray destinations on one fixed grid. Only temperatures change on
+    each exchange. Keep the original ray order for the fourth-power sum."""
+
+    hits: np.ndarray
+    shape: tuple[int, ...]
+
+    def surroundings(self, t_cell_c: np.ndarray, side_c: list[float]) -> np.ndarray:
+        if t_cell_c.shape != self.shape or len(side_c) != 6:
+            raise ValueError("Expected one temperature per cell and one per region side")
+        field, sides = t_cell_c.ravel(), np.asarray(side_c, float) + KELVIN
+        out = None
+        native = getattr(board_setup(), "mean_fourth", None)
+        if native is not None and self.hits.dtype == np.int32 and field.dtype == np.float64:
+            try:
+                out = native(self.hits, field, sides, KELVIN, min(8, worker_count()))
+            except ValueError:
+                pass  # Unsupported layout or size. Keep the usual Numba path.
+        if out is None:
+            out = np.empty(len(self.hits))
+            _mean_fourth(self.hits, field, sides, out)
+        return out ** 0.25 - KELVIN
+
+
+def clear_face(owner: np.ndarray, cells: np.ndarray, up: bool,
+               side_c: list[float]) -> np.ndarray | None:
+    """An unobstructed board face looking only at fixed, equal sides.
+    Check the entire half-space, including solids off to one side.
+    The caller excludes stacks and sides whose temperatures can change."""
+    if (not len(cells) or len(side_c) != 6 or not math.isfinite(side_c[0])
+            or any(t != side_c[0] for t in side_c)):
+        return None
+    z = cells[:, 2]
+    visible = owner[:, :, z.min() + 1:] if up else owner[:, :, :z.max()]
+    if not visible.size or visible.max() >= 0:
+        return None
+    # Preserve the repeated addition and the vector fourth root. Even
+    # returning the common temperature directly can change the last bits.
+    t = float(side_c[0]) + KELVIN
+    square = t * t
+    fourth = square * square
+    total = 0.0
+    for _ in range(N_RAYS):
+        total += fourth
+    return np.full(len(cells), total / N_RAYS) ** 0.25 - KELVIN
+
+
+def trace(grid, starts_mm: np.ndarray, up: bool, n_rays: int = N_RAYS,
+          region: tuple | None = None, *, on_card: bool = False) -> View:
+    """The cells and walls seen from *starts_mm*. A ray leaving a nested
+    grid goes on to the side of the containing *region*."""
+    if region is None:
+        rlo = np.array([grid.xf[0], grid.yf[0], grid.zf[0]], float)
+        rhi = np.array([grid.xf[-1], grid.yf[-1], grid.zf[-1]], float)
+    else:
+        rlo, rhi = (np.asarray(v, float) for v in region)
+    dirs = hemisphere_directions(n_rays, 1.0 if up else -1.0)
+    dtype = np.int32 if grid.owner.size <= np.iinfo(np.int32).max else np.int64
+    hits = np.empty((len(starts_mm), n_rays), dtype=dtype)
+    if on_card and hits.size and dtype == np.int32:
+        try:
+            from fyta.cfd import gpu_radiation
+            gpu_radiation.cast(grid, np.asarray(starts_mm, float), dirs, rlo, rhi, hits)
+            return View(hits, grid.owner.shape)
+        except Exception:
+            logging.getLogger(__name__).debug("Tracing the radiation view on the CPU", exc_info=True)
+    _cast(np.asarray(grid.xf, float), np.asarray(grid.yf, float), np.asarray(grid.zf, float),
+          grid.owner, np.asarray(starts_mm, float), dirs, rlo, rhi, hits)
+    return View(hits, grid.owner.shape)
 
 
 def surroundings(grid, t_cell_c: np.ndarray, starts_mm: np.ndarray, up: bool,
@@ -146,15 +234,4 @@ def surroundings(grid, t_cell_c: np.ndarray, starts_mm: np.ndarray, up: bool,
     (west east south north bottom top, an open side's the room's).
     *region*: ``(lo, hi)`` (mm) of the region round a nested *grid*, whose
     sides the rays leaving the grid go on to; None: the grid's own."""
-    if region is None:
-        rlo = np.array([grid.xf[0], grid.yf[0], grid.zf[0]], float)
-        rhi = np.array([grid.xf[-1], grid.yf[-1], grid.zf[-1]], float)
-    else:
-        rlo, rhi = (np.asarray(v, float) for v in region)
-    dirs = hemisphere_directions(n_rays, 1.0 if up else -1.0)
-    out = np.empty(len(starts_mm))
-    t_k = np.where(np.isfinite(t_cell_c), t_cell_c + KELVIN, 0.0)
-    _cast(np.asarray(grid.xf, float), np.asarray(grid.yf, float), np.asarray(grid.zf, float),
-          grid.owner, t_k, np.asarray(starts_mm, float), dirs,
-          np.asarray(side_c, float) + KELVIN, rlo, rhi, out)
-    return out ** 0.25 - KELVIN
+    return trace(grid, starts_mm, up, n_rays, region).surroundings(t_cell_c, side_c)

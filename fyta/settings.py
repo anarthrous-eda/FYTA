@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field, fields
 from collections.abc import Mapping
 from typing import Any
 
+from fyta.cfd.quality import AIR_QUALITIES, quality_for
 from fyta.thermal import materials as mt
 
 ORIENTATIONS = ("horizontal", "vertical")
@@ -141,6 +142,8 @@ class ThermalSettings:
     #: The air model: "correlations" (the published formulas, fast) or
     #: "solved" (the air round the board solved, fyta.cfd.coupling).
     air_model: str = "correlations"
+    #: Accuracy of the air solve only. Board triangle size is a separate choice.
+    air_quality: str = "standard"
     #: Solved air's grid: its smallest cell (at the solids' faces) and its
     #: largest (mm).
     air_fine_mm: float = 2.0
@@ -162,6 +165,9 @@ class ThermalSettings:
     #: solves run: "auto" (an NVIDIA card when there is one), "gpu" or "cpu".
     air_precision: str = "single"
     air_device: str = "auto"
+    #: Optional sparse board solve for the correlations. Solved air has
+    #: its own device selection and uses its own sensitivity checks.
+    board_device: str = "cpu"
     #: Radiation surroundings at the air's temperature, or their own.
     surround_same: bool = True
     surround_c: float = 25.0
@@ -328,12 +334,16 @@ class ThermalSettings:
             out.air_region = {}
         if out.air_model not in AIR_MODELS:
             out.air_model = "correlations"
+        if out.air_quality not in AIR_QUALITIES:
+            out.air_quality = "standard"
         if out.air_turbulence not in ("laminar", "lvel"):
             out.air_turbulence = "laminar"
         if out.air_precision not in ("single", "double"):
             out.air_precision = "single"
         if out.air_device not in ("auto", "gpu", "cpu"):
             out.air_device = "auto"
+        if out.board_device not in ("cpu", "gpu"):
+            out.board_device = "cpu"
         if not 50 <= out.air_max_iterations <= 100000:
             out.air_max_iterations = 3000
         if not 0.05 <= out.air_fine_mm <= 50:
@@ -606,9 +616,12 @@ class ThermalSettings:
                        "room by natural convection and radiation; the board sees the box's "
                        "air and radiates to its walls.")
         if self.air_model == "solved":
+            quality = quality_for(self)
+            fine, coarse = quality.grid(self.air_fine_mm, self.air_max_mm)
+            out.append(f"Solved air quality: {quality.describe(self.tolerance_k)}")
             out.append(f"Solved air: the air round the board solved on a Cartesian grid over "
-                       f"the air region (cells {du.fmt_g(self.air_fine_mm, du.LENGTH)} at the "
-                       f"solids to {du.fmt_g(self.air_max_mm, du.LENGTH_BIG)}), "
+                       f"the air region (cells {du.fmt_g(fine, du.LENGTH)} at the "
+                       f"solids to {du.fmt_g(coarse, du.LENGTH_BIG)}), "
                        + ("turbulent by LVEL (an algebraic model, capped as the electronics "
                           "tools cap it; a channel's heat transfer about 16 % high, air over "
                           "parts about 25 % high), " if self.air_turbulence == "lvel"
@@ -616,8 +629,7 @@ class ThermalSettings:
                        + ("the air's viscosity, conductivity and lift at its own temperature "
                           if self.air_variable_properties
                           else "constant properties (Boussinesq), ")
-                       + "exchanged with the board model "
-                       "until no surface moves by more than 0.05 K. It carries the board "
+                       + "exchanged with the board model. It carries the board "
                        "faces', the part bodies' and the heatsinks' convection (a generated or "
                        "STEP heatsink conducts through its base and fins, joined to its part "
                        "through the interface; a rated one keeps its rating, at one "

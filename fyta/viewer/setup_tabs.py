@@ -49,6 +49,7 @@ from fyta.parts import (
     parse_quantity,
     sinks_power,
 )
+from fyta.cfd.quality import AIR_QUALITIES, DRAFT_GUIDANCE
 from fyta.settings import (
     FILL_AUTO,
     FILL_MODE_LABELS,
@@ -1435,10 +1436,12 @@ class ConditionsTab(PagedTab):
             s.valueChanged.connect(self._on_change)
             return s
 
-        def combo(items: list[tuple[str, str]], tip: str) -> QComboBox:
+        def combo(items: list[tuple[str, str]], tip: str, *, default: str | None = None) -> QComboBox:
             c = QComboBox()
             for label, data in items:
                 c.addItem(label, data)
+            if default is not None:
+                c.setCurrentIndex(c.findData(default))
             c.setToolTip(tip)
             c.currentIndexChanged.connect(self._on_change)
             return c
@@ -1573,8 +1576,28 @@ class ConditionsTab(PagedTab):
                                "Correlations: textbook formulas for each face and part (seconds). "
                                "Solved air: the air round the board solved on a 3D grid over "
                                "the air region (Surroundings), still or forced, with radiation "
-                               "by view factor, exchanged with the board model (minutes)")
+                               "by view factor, exchanged with the board model")
         f.addRow("Air", self.air_model)
+        self.air_quality = combo(
+            [(q.label, q.name) for q in AIR_QUALITIES.values()],
+            "Draft takes fewer air iterations and simplifies intermediate board solves. "
+            f"{DRAFT_GUIDANCE} "
+            "Fine uses 20% smaller air cells and tighter convergence tests. "
+            "Board mesh quality is set separately under Mesh.", default="standard")
+        f.addRow("Solve quality", self.air_quality)
+        self.air_device = combo(
+            [("Automatic", "auto"), ("Graphics card", "gpu"), ("Processor", "cpu")],
+            "Automatic uses an NVIDIA graphics card with CuPy when available. "
+            "If the card cannot solve the air, FYTA uses the processor.")
+        self.board_device = combo(
+            [("Processor", "cpu"), ("Graphics card", "gpu")],
+            "Correlations use the processor by default. The graphics card can speed up "
+            "large boards but can take longer on smaller ones. FYTA uses the processor "
+            "if the board or card is unsuitable. Both use the same temperature tolerance.")
+        devices = QHBoxLayout()
+        devices.addWidget(self.air_device)
+        devices.addWidget(self.board_device)
+        f.addRow("Solve on", devices)
         self.air_fine = spin(0.1, 20, 0.25, 2, du.LENGTH, "Solved air: the grid's smallest "
                              "cells, at the board's and the parts' faces. Halving it makes "
                              "up to eight times the cells")
@@ -1582,6 +1605,9 @@ class ConditionsTab(PagedTab):
                             "cells, far from the board")
         f.addRow("Smallest cell", self.air_fine)
         f.addRow("Largest cell", self.air_max)
+        self.air_sizes = QLabel()
+        self.air_sizes.setWordWrap(True)
+        f.addRow(self.air_sizes)
         self.air_turb = combo([("Laminar", "laminar"), ("LVEL (turbulent)", "lvel")],
                               "Solved air: laminar suits still air and air over parts and "
                               "boards (within 4 % on a measured heated cube). LVEL, the "
@@ -1599,6 +1625,14 @@ class ConditionsTab(PagedTab):
                                  "used either way: it is faster there")
         self.air_nest.toggled.connect(self._on_change)
         f.addRow(self.air_nest)
+        self.air_precision = combo(
+            [("Single", "single"), ("Double", "double")],
+            "The precision used to solve the air equations. The temperatures, pressures "
+            "and velocities remain in double precision at both settings.")
+        f.addRow("Matrix precision", self.air_precision)
+        self.air_limit = spin(50, 100000, 250, 0, "", "Maximum total air iterations. "
+                              "A result that reaches this limit may still be changing.")
+        f.addRow("Air iteration limit", self.air_limit)
         lay.addStretch(1)
 
         lay = self.add_page("convection", "Convection")
@@ -1900,11 +1934,19 @@ class ConditionsTab(PagedTab):
         modes = {"natural": "natural", "forced": "forced", "fixed": "fixed h"}
         meshes = {"auto": "automatic", "conforming": "copper edges", "coverage": "copper share"}
         n = self.contacts.rowCount()
+        air = "correlations"
+        if self.air_model.currentData() == "solved":
+            quality = AIR_QUALITIES[self.air_quality.currentData()]
+            cell = self.air_fine.value() * quality.grid_scale
+            air = f"solved, {du.fmt(cell, du.LENGTH, '.2g')}"
+            if quality.name != "standard":
+                air += f", {quality.name}"
+        elif self.board_device.currentData() == "gpu":
+            air += ", GPU requested"
         status = {
             "surroundings": du.fmt(self.ambient.value(), du.TEMP, ".3g"),
             "radiation": ", ".join(radiation),
-            "air": (f"solved, {du.fmt(self.air_fine.value(), du.LENGTH, '.2g')}"
-                    if self.air_model.currentData() == "solved" else "correlations"),
+            "air": air,
             "convection": modes.get(str(self.h_mode.currentData()), ""),
             "enclosure": "in a box" if self.enclosure.isChecked() else "none",
             "contacts": str(n) if n else "none",
@@ -1969,6 +2011,11 @@ class ConditionsTab(PagedTab):
         self._fill_contacts(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
         self.air_model.setCurrentIndex(max(self.air_model.findData(s.air_model), 0))
+        self.air_quality.setCurrentIndex(self.air_quality.findData(s.air_quality))
+        self.air_device.setCurrentIndex(self.air_device.findData(s.air_device))
+        self.board_device.setCurrentIndex(self.board_device.findData(s.board_device))
+        self.air_precision.setCurrentIndex(self.air_precision.findData(s.air_precision))
+        self.air_limit.setValue(s.air_max_iterations)
         self.air_fine.setValue(s.air_fine_mm)
         self.air_max.setValue(s.air_max_mm)
         self.air_turb.setCurrentIndex(max(self.air_turb.findData(s.air_turbulence), 0))
@@ -2002,10 +2049,24 @@ class ConditionsTab(PagedTab):
     def _enable(self) -> None:
         self._show_status()
         solved = self.air_model.currentData() == "solved"
+        self.air_quality.setEnabled(solved)
+        self.air_device.setVisible(solved)
+        self.air_device.setEnabled(solved)
+        self.board_device.setVisible(not solved)
+        self.board_device.setEnabled(not solved)
+        self.air_precision.setEnabled(solved)
+        self.air_limit.setEnabled(solved)
+        quality = AIR_QUALITIES[self.air_quality.currentData()]
+        fine = self.air_fine.value()
+        fine, coarse = quality.grid(fine, max(fine, self.air_max.value()))
+        self.air_sizes.setText(
+            f"{quality.label} targets {du.fmt_g(fine, du.LENGTH)} near solids "
+            f"and up to {du.fmt_g(coarse, du.LENGTH_BIG)} farther away.")
+        self.air_sizes.setVisible(solved)
         self.air_fine.setEnabled(solved)
         self.air_max.setEnabled(solved)
         self.air_turb.setEnabled(solved)
-        self.air_nest.setEnabled(solved)
+        self.air_nest.setEnabled(solved and self.air_device.currentData() != "gpu")
         mode = self.h_mode.currentData()
         forced = mode == "forced"
         volume = self.air_input.currentData() in ("volume", "fan")
@@ -2113,6 +2174,11 @@ class ConditionsTab(PagedTab):
         s.box_standoff_mm = self.box_standoff.value()
         s.orientation = str(self.orientation.currentData())
         s.air_model = str(self.air_model.currentData() or "correlations")
+        s.air_quality = str(self.air_quality.currentData() or "standard")
+        s.air_device = str(self.air_device.currentData() or "auto")
+        s.board_device = str(self.board_device.currentData() or "cpu")
+        s.air_precision = str(self.air_precision.currentData() or "single")
+        s.air_max_iterations = int(self.air_limit.value())
         s.air_fine_mm = self.air_fine.value()
         s.air_max_mm = max(self.air_max.value(), s.air_fine_mm)
         s.air_turbulence = str(self.air_turb.currentData() or "laminar")

@@ -21,6 +21,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from fyta.cfd.quality import DRAFT_WARNING, quality_for
 from fyta.parts import FROM_GUESS, FROM_LIBRARY, ResolvedPart, resolve_parts
 from fyta.settings import SPREAD_KEYS, ThermalSettings
 
@@ -51,6 +52,7 @@ CONDITIONS_PAGES = {
     "box-too-small": "enclosure",
     "box-tight": "enclosure",
     "mesh-draft": "mesh",
+    "air-draft": "air",
     "air-grid-coarse": "air",
 }
 TAB_CHASSIS = "3D Model"
@@ -211,6 +213,12 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            "Choose the fill on the Conditions tab (Materials and vias), or "
                            "name it in the design's via fill material."))
     out.extend(_air_grid_gaps(settings, hot))
+    if (settings.air_model == "solved" and settings.air_quality == "draft"
+            and not solved_air_overridden(settings, project)):
+        out.append(Gap("air-draft", MEDIUM, "Solved air is set to Draft",
+                       DRAFT_WARNING,
+                       (BOARD, JUNCTIONS), TAB_CONDITIONS,
+                       "Check the result with Standard or Fine under Air model."))
     if settings.mesh_quality == "draft":
         out.append(Gap("mesh-draft", LOW, "The mesh is at Draft quality",
                        "Its triangles are larger over the board and near the hot parts, so "
@@ -314,13 +322,14 @@ def _air_grid_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[G
     sizes = [max(p.body_mm) for p in hot if p.body_mm is not None]
     length = max(sizes) if sizes else 10.0
     want = air_cell_for_flow(float(settings.air_speed_m_s), length)
-    if settings.air_fine_mm <= want * 1.25:
+    fine, _ = quality_for(settings).grid(settings.air_fine_mm, settings.air_max_mm)
+    if fine <= want * 1.25:
         return []
     return [Gap("air-grid-coarse", MEDIUM, "The air grid is coarse for the moving air",
                 f"At {settings.air_speed_m_s:g} m/s the air's boundary layer over a "
                 f"{length:g} mm part is about "
                 f"{want / AIR_CELL_LAYER_SHARE:.1f} mm thick, and the grid's smallest cells "
-                f"are {settings.air_fine_mm:g} mm: they cannot follow it, so the solved "
+                f"are {fine:g} mm: they cannot follow it, so the solved "
                 "air carries too little heat off the parts and the answer changes with the "
                 "grid (on a measured board, 9 K between 2 and 0.5 mm at 4 m/s).",
                 (BOARD, JUNCTIONS), TAB_CONDITIONS,

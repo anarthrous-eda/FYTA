@@ -77,6 +77,9 @@ FACE_UP = "up"          # a horizontal board's top face
 FACE_DOWN = "down"      # a horizontal board's bottom face
 FACE_VERTICAL = "vertical"
 
+#: Rayleigh number where a hot, upward-facing plate changes equations.
+_UPWARD_TRANSITION = 1e7
+
 KELVIN = 273.15
 #: Assumption: the smallest leading-edge distance a local coefficient is
 #: taken at (mm), so the node on the leading edge gets a finite value.
@@ -121,6 +124,23 @@ def churchill_chu_nu(ra: float, pr: float) -> float:
             / (1.0 + (0.492 / pr) ** (9.0 / 16.0)) ** (8.0 / 27.0)) ** 2
 
 
+def continuous_natural_h(face: str, t_ambient_c: float, length_m: float,
+                         p_ratio: float = 1.0) -> bool:
+    """Can the hot plate safely use a slope to estimate its next rise?
+
+    The upward correlation jumps when it changes equation. For a hot
+    plate, ΔT / T_film is below two and the air's nu and alpha in Table
+    A.4 increase with temperature. Using their ambient values therefore
+    bounds Ra for every positive rise at this pressure."""
+    if face != FACE_UP:
+        return True
+    ambient_k = t_ambient_c + KELVIN
+    if ambient_k < 1e-3:
+        return False
+    a = air_at(ambient_k, p_ratio)
+    return 2 * G_STANDARD * length_m ** 3 < _UPWARD_TRANSITION * a.nu * a.alpha
+
+
 def natural_h(face: str, t_surface_c: float, t_ambient_c: float,
               length_m: float, p_ratio: float = 1.0) -> FaceCoefficient:
     """Natural-convection coefficient of one face.
@@ -141,7 +161,7 @@ def natural_h(face: str, t_surface_c: float, t_ambient_c: float,
         nu = churchill_chu_nu(ra, a.pr)
         name, extrap = "Churchill-Chu vertical plate (Incropera eq. 9.26)", False
     elif face == FACE_UP:
-        if ra < 1e7:
+        if ra < _UPWARD_TRANSITION:
             nu, name = 0.54 * ra ** 0.25, "hot face up, 0.54 Ra^1/4 (Incropera eq. 9.30)"
             extrap = ra < 1e4
         else:

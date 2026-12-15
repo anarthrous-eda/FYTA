@@ -37,9 +37,12 @@ the fan's curve.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -47,6 +50,15 @@ import numpy as np
 from fyta.cfd import fv3d, mesh
 from fyta.cfd.fv2d import Fluid
 from fyta.cfd.geometry import board_solids
+from fyta.cfd.quality import (
+    AIR_QUALITIES,
+    DRAFT_GUIDANCE,
+    MISSING_BOARD,
+    STANDARD,
+    SettlingRange,
+    quality_for,
+    settling_note,
+)
 from fyta.cfd.region import (
     INSULATED,
     NEXT_BOARD,
@@ -65,17 +77,17 @@ K_HELD = 1.0e4
 #: The coupling stops when no surface moves by more than this (K) between
 #: two exchanges and the air has converged; else after this many air
 #: iterations in all.
-COUPLE_TOL_K = 0.05
+COUPLE_TOL_K = STANDARD.couple_tol_k
 AIR_ITER_MAX = 3000
 #: Air iterations between two exchanges: the air and the board converge
 #: together, neither waiting for the other. How many exchanges a run needs
 #: is set by the coupling (the relaxation), hardly by the air's iterations
 #: between them: 25 settled in the exchanges 50 did, for half the air work.
-EXCHANGE_EVERY = 25
+EXCHANGE_EVERY = STANDARD.every
 #: Each exchanged value moves this share of the way to its new value (damps
 #: the coupling's swing): 0.7 settled the fixture board in 22 exchanges
 #: where 0.5 took 26, to the same answer.
-EXCHANGE_RELAX = 0.7
+EXCHANGE_RELAX = STANDARD.relax
 #: The board has settled (:func:`settled`) when, over two windows of this
 #: many exchanges, the mean of each watched temperature moved less than
 #: SETTLE_SHARE of its rise over the room, or SETTLE_FLOOR_K if more. A hot
@@ -83,12 +95,12 @@ EXCHANGE_RELAX = 0.7
 #: change; their means settle. On the fixture board at 0.5 mm this stops in
 #: half the 3000 iterations, within 0.8 K of where 3000 got to.
 SETTLE_WINDOW = 5
-SETTLE_SHARE = 0.005
-SETTLE_FLOOR_K = 0.2
+SETTLE_SHARE = STANDARD.settle_share
+SETTLE_FLOOR_K = STANDARD.settle_floor_k
 #: ... and each window at least this many air iterations (so shorter
 #: exchanges don't make the test looser in the air's own time: a fine
 #: grid's board creeps slowly).
-SETTLE_ITERS = 250
+SETTLE_ITERS = STANDARD.settle_iters
 G = 9.80665
 
 
@@ -122,6 +134,17 @@ class AirSolution:
     nested: mesh.Nested | None = None
     outer_case: fv3d.Case3D | None = None
     outer_result: fv3d.Result3D | None = None
+    quality: str = "standard"
+    #: Device that finished the solve. Old cached results did not record it.
+    device: str | None = None
+    #: Interpolation maps for a rerun, keyed by both the source and the target.
+    _weights: _Weights | None = field(default=None, repr=False, compare=False)
+    #: Zero means the cell centres missed the board. Unknown on older runs.
+    board_cells: int | None = None
+    #: Precision and identity of a live board preconditioner. No handle is saved.
+    _factor_token: tuple[str, object] | None = field(default=None, repr=False, compare=False)
+    #: When two means agree a wake can still move from one part to the next.
+    settling: SettlingRange | None = None
 
     @property
     def t_air_c(self) -> np.ndarray:
@@ -139,10 +162,15 @@ class AirSolution:
         how = (f"{self.n_cells:,} cells: a fine grid of {g.n_cells:,} round the board in a "
                f"coarse one over the region" if nested is not None
                else f"{g.n_cells:,} cells ({g.n_air:,} air)")
-        return (f"Solved air: {how}, {self.exchanges} "
+        where = f" on {self.device.upper()}" if self.device else ""
+        warning = " " + MISSING_BOARD if self.board_cells == 0 else ""
+        if self.quality == "draft":
+            warning += " " + DRAFT_GUIDANCE
+        recent = " " + settling_note(self.settling) if self.settling else ""
+        return (f"Solved air, {AIR_QUALITIES[self.quality].label}{where} with {how}, {self.exchanges} "
                 f"exchanges with the board model ({self.air_iterations} air iterations, "
-                f"{self.seconds:.0f} s, {_STOPPED.get(self.stopped, self.stopped)}); the air "
-                f"{float(air.min()):.1f} - {float(air.max()):.1f} C.")
+                f"{self.seconds:.0f} s, {_STOPPED.get(self.stopped, self.stopped)}). Air "
+                f"{float(air.min()):.1f} - {float(air.max()):.1f} C.{warning}{recent}")
 
     def slice_cells(self, z_mm: float) -> list[tuple[np.ndarray, np.ndarray, np.ndarray,
                                                      np.ndarray]]:
@@ -213,6 +241,23 @@ def watched(result) -> np.ndarray:
     return np.asarray(vals)
 
 
+def _settling_range(result, track: list[np.ndarray], window: int) -> SettlingRange | None:
+    """Summarise the same readings as watched(), preserving their order."""
+    if len(track) < 2 * window:
+        return None
+    labels = ["the board peak", *(f"{d} junction" for d in sorted(result.parts)),
+              *(f"heatsink {d}" for d in sorted(result.sinks))]
+    if any(len(t) != len(labels) for t in track[-2 * window:]):
+        return None
+    recent = np.asarray(track[-window:])
+    i = int(np.argmax(np.ptp(recent, axis=0)))
+    values = recent[:, i]
+    low, high = float(values.min()), float(values.max())
+    before = np.asarray(track[-2 * window:-window])[:, i]
+    return SettlingRange(at=labels[i], window=window, minimum_c=low, maximum_c=high,
+                         range_k=high - low, mean_change_k=float(abs(values.mean() - before.mean())))
+
+
 def settled(track: list[np.ndarray], ambient_c: float, window: int = SETTLE_WINDOW,
             share: float = SETTLE_SHARE, floor_k: float = SETTLE_FLOOR_K) -> bool:
     """Whether the watched temperatures (:func:`watched`, one row per
@@ -258,7 +303,8 @@ def air_device(settings) -> str:
     want = str(getattr(settings, "air_device", "auto"))
     if want == "cpu":
         return "cpu"
-    from fyta.cfd import gpu
+    from fyta.cfd import gpu, warmup
+    warmup.wait_for_gpu(settings)
     return "gpu" if gpu.available() else "cpu"
 
 
@@ -269,7 +315,20 @@ def flow_key(region: AirRegion, settings) -> tuple:
     direction is a worse start than none."""
     inlet, outlet = forced_faces(region, settings)
     g = tuple(round(float(c), 6) for c in gravity(settings.orientation))
-    return (g, inlet, outlet, str(getattr(settings, "air_turbulence", "laminar")))
+    flow = (g, inlet, outlet, str(getattr(settings, "air_turbulence", "laminar")))
+    # Keep old Standard runs usable. A preview must not seed a higher
+    # accuracy result, even if the two modes happen to share a grid.
+    quality = quality_for(settings)
+    return flow if quality == STANDARD else (*flow, quality.name)
+
+
+def _live_factor(prev: AirSolution, flow: tuple, precision: str, device: str) -> object | None:
+    """Repeat a sensitive Standard calculation with its own preconditioner."""
+    token = getattr(prev, "_factor_token", None)
+    if (token is None or token[0] != precision or prev.device != device or prev.flow != flow
+            or prev.quality != STANDARD.name):
+        return None
+    return token[1]
 
 
 def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
@@ -299,25 +358,50 @@ def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
     if same:
         return fv3d.Result3D(case, old.u.copy(), old.v.copy(), old.w.copy(), old.p.copy(),
                              old.T + shift, 0, False, 0.0, [], mu_t=None)
-    from scipy.interpolate import RegularGridInterpolator
+    from fyta.cfd._interpolation import axis_terms, resample
     of = (pc.xf, pc.yf, pc.zf)
     nf = (case.xf, case.yf, case.zf)
-
-    def centres(f):
-        return 0.5 * (f[1:] + f[:-1])
+    faces = [axis_terms(a, b, extrapolate=False) for a, b in zip(of, nf, strict=True)]
+    centres = [axis_terms(a, b, extrapolate=False)
+               for a, b in zip(pc.centres(), case.centres(), strict=True)]
 
     def onto(arr: np.ndarray, stag: int | None) -> np.ndarray:
-        src = [of[a] if a == stag else centres(of[a]) for a in range(3)]
-        dst = [nf[a] if a == stag else centres(nf[a]) for a in range(3)]
-        dst = [np.clip(d, s[0], s[-1]) for d, s in zip(dst, src, strict=True)]
-        f = RegularGridInterpolator(src, arr, method="linear", bounds_error=False,
-                                    fill_value=None)
-        pts = np.stack(np.meshgrid(*dst, indexing="ij"), axis=-1)
-        return f(pts.reshape(-1, 3)).reshape(pts.shape[:3])
+        if arr.shape != tuple(n + (a == stag) for a, n in enumerate(pc.shape)):
+            raise ValueError("Air field does not match its grid")
+        axes = [faces[a] if a == stag else centres[a] for a in range(3)]
+        return resample(arr, axes)
 
     return fv3d.Result3D(case, onto(old.u, 0), onto(old.v, 1), onto(old.w, 2),
                          onto(old.p, None), onto(old.T, None) + shift, 0, False, 0.0, [],
                          mu_t=None)
+
+
+@dataclass
+class _Weights:
+    """The small interpolation maps, never a Delaunay triangulation."""
+    key: bytes
+    top: NodeWeights
+    bottom: NodeWeights
+    image: NodeWeights | None
+
+
+def _map_key(*arrays: np.ndarray) -> bytes:
+    # Values must be at precisely the same nodes, in precisely the same
+    # order. A change of board, part position or grid can change any one.
+    key = hashlib.sha256()
+    for a in arrays:
+        key.update(str((a.shape, a.dtype.str)).encode())
+        key.update(np.ascontiguousarray(a).view(np.uint8))
+    return key.digest()
+
+
+def _triangulate_nodes(xy):
+    """Both faces (and the next board in a stack) have the same nodes."""
+    from scipy.spatial import Delaunay
+    tri = Delaunay(xy)
+    # SciPy builds these lazily. Do it alongside the initial board solve.
+    _ = tri.transform
+    return tri
 
 
 class NodeWeights:
@@ -325,24 +409,37 @@ class NodeWeights:
     point's triangle of the nodes' triangulation and its weights there
     (linear, as scipy's LinearNDInterpolator), the nearest node outside the
     hull. Applying it is a weighted sum, so a run's exchanges (the same
-    nodes, the same points, new values each time) do not triangulate again."""
+    nodes, the same points, new values each time) do not triangulate again.
 
-    def __init__(self, xy: np.ndarray, px: np.ndarray, py: np.ndarray) -> None:
-        from scipy.spatial import Delaunay, KDTree
+    Draft can use the existing finite elements. The diagonals of the
+    elements need not match those chosen by the ordinary triangulation.
+    A hole can also put a sample outside the board mesh."""
+
+    def __init__(self, xy: np.ndarray, px: np.ndarray, py: np.ndarray, *, tri=None,
+                 elements: np.ndarray | None = None) -> None:
+        from scipy.spatial import KDTree
         pts = np.column_stack([np.asarray(px, float), np.asarray(py, float)])
         n = len(pts)
         self.idx = np.zeros((n, 3), np.int64)
         self.w = np.zeros((n, 3))
         if not n:
             return
-        tri = Delaunay(xy)
-        s = tri.find_simplex(pts)
-        inside = s >= 0
-        if inside.any():
-            t = tri.transform[s[inside]]
-            b = np.einsum("nij,nj->ni", t[:, :2], pts[inside] - t[:, 2])
-            self.idx[inside] = tri.simplices[s[inside]]
-            self.w[inside] = np.column_stack([b, 1.0 - b.sum(axis=1)])
+        if elements is not None:
+            assert tri is not None
+            s, bary = tri.locate_many(px, py)
+            inside = s >= 0
+            self.idx[inside] = elements[s[inside]]
+            self.w[inside] = bary[inside]
+        else:
+            if tri is None:
+                tri = _triangulate_nodes(xy)
+            s = tri.find_simplex(pts)
+            inside = s >= 0
+            if inside.any():
+                t = tri.transform[s[inside]]
+                b = np.einsum("nij,nj->ni", t[:, :2], pts[inside] - t[:, 2])
+                self.idx[inside] = tri.simplices[s[inside]]
+                self.w[inside] = np.column_stack([b, 1.0 - b.sum(axis=1)])
         if (~inside).any():
             _d, near = KDTree(xy).query(pts[~inside])
             self.idx[~inside] = np.asarray(near, np.int64)[:, None]
@@ -371,6 +468,70 @@ class _Patches:
     def __post_init__(self) -> None:
         if len(self.k_fixed) != len(self.k):
             self.k_fixed = self.k.copy()
+
+
+class _FaceColumns:
+    """Sum patches and relax the boundary once per column of air.
+
+    All the nodes in a column get the same values unless the caller
+    supplied its own starting boundary. In that case relax per node.
+    """
+
+    def __init__(self, face, nodes, shape, patches, mask):
+        self.face = face
+        self.nodes = nodes
+        self.by_node = face.solved_h is not None or face.solved_air_rise is not None
+        self.h = self.rise = None
+        self.at = np.flatnonzero(mask)
+        cells = patches.solid[self.at]
+        self.columns = cells[:, 0] * shape[1] + cells[:, 1]
+        self.count = shape[0] * shape[1]
+        self.area = self._sum(patches.area[self.at])
+
+    def _sum(self, values):
+        total = np.zeros(self.count)
+        np.add.at(total, self.columns, values)
+        return total
+
+    def update(self, conductance, temperature, ambient, blend):
+        k = conductance[self.at]
+        kk = self._sum(k)
+        ka = self._sum(k * temperature[self.at])
+        h = np.where(self.area > 0, kk / np.maximum(self.area, 1e-30), 0.0)
+        air = np.where(kk > 0, ka / np.maximum(kk, 1e-30), ambient)
+        self.apply(h, air - ambient, blend)
+
+    def apply(self, h, rise, blend):
+        face, nodes = self.face, self.nodes
+        if self.by_node:
+            face.solved_h = blend(face.solved_h, h[nodes])
+            face.solved_air_rise = blend(face.solved_air_rise, rise[nodes])
+        else:
+            self.h = blend(self.h, h)
+            self.rise = blend(self.rise, rise)
+            face.solved_h = self.h[nodes]
+            face.solved_air_rise = self.rise[nodes]
+
+
+def _sink_cells(grid: mesh.Grid3D, case: fv3d.Case3D, owner: int,
+                conductivity: float, bottom: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Set the sink's conductivity and find its contact cells and volumes in mm³."""
+    mask = grid.owner == owner
+    case.k[mask] = conductivity
+    # The neighbour towards the part must be another solid. The outer
+    # plane cannot touch anything beyond the edge of the grid.
+    if bottom:
+        mask[:, :, -1] = False
+        base, other = mask[:, :, :-1], grid.owner[:, :, 1:]
+    else:
+        mask[:, :, 0] = False
+        base, other = mask[:, :, 1:], grid.owner[:, :, :-1]
+    base &= other >= 0
+    base &= other != owner
+    contact = np.flatnonzero(mask)
+    i, j, k = np.unravel_index(contact, grid.shape)
+    volume = np.einsum("i,i,i->i", np.diff(grid.xf)[i], np.diff(grid.yf)[j], np.diff(grid.zf)[k])
+    return contact, volume
 
 
 def _patches(case: fv3d.Case3D) -> _Patches:
@@ -544,6 +705,58 @@ def _room_coefficients(model, result, ambient_c: float) -> None:
                                               "(area mean)", False)
 
 
+def _exchange_change(new, old, kernels=None) -> float:
+    """Largest board, body or sink change between two air exchanges."""
+    # The compiled board reduction avoids two full temperature arrays.
+    # Check the shape first as its inner loop assumes equal lengths.
+    if kernels is not None and new.t_nodes.shape == old.t_nodes.shape:
+        change = kernels.maximum(new.t_nodes.ravel(), old.t_nodes.ravel())
+    else:
+        change = float(np.max(np.abs(new.t_nodes - old.t_nodes)))
+    for d, v in new.bodies_c.items():
+        change = max(change, abs(v - old.bodies_c.get(d, v)))
+    for d, sr in new.sinks.items():
+        if d in old.sinks:
+            change = max(change, abs(sr.t_c - old.sinks[d].t_c))
+    return change
+
+
+def _stable_boundary(model, forced: bool, stack: bool) -> bool:
+    """Where changing the board's preconditioner is safe enough to try.
+
+    Rounding the first exchange differently can move an unsteady wake or
+    plume. Keep the original iteration sequence in forced flows, in open
+    multi-source flows, and for more complex board boundaries.
+    """
+    if (forced or model.top.stream is not None or model.bottom.stream is not None
+            or model.extras or model.fixed or model.contacts or model.sinks
+            or any(f.sun_w_m2 > 0 or f.body_sun_w_m2 > 0 for f in (model.top, model.bottom))
+            or (model.node_heat_w is not None and np.any(model.node_heat_w))):
+        return False
+    return stack or sum(p.power_w > 0 for p in model.parts) == 1
+
+
+def _board_card_wanted(model, settings, stable: bool) -> bool:
+    """Keep the direct solver where tiny changes can move a plume or wake."""
+    if ((not stable and not quality_for(settings).approximate)
+            or getattr(settings, "air_device", "auto") == "cpu" or model.fixed or model.extras
+            or model.top.stream is not None or model.bottom.stream is not None):
+        return False
+    from fyta.thermal.gpu_board import MIN_ROWS
+    return model.n_unknowns >= MIN_ROWS
+
+
+def preparing_board_card(model, settings, board, outline) -> bool:
+    """Skip speculative CPU reordering only when the card has been detected."""
+    from fyta.cfd import gpu
+    if gpu._cp is None:
+        return False
+    region = region_for(settings, envelope_of(board, outline))
+    inlet, _ = forced_faces(region, settings)
+    stable = _stable_boundary(model, inlet is not None, region.face("above") == NEXT_BOARD)
+    return _board_card_wanted(model, settings, stable)
+
+
 def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c: float,
                   sinks: Mapping | None = None, sink_models: Mapping | None = None,
                   t_surround_c: float | None = None, wall_c: float | None = None,
@@ -558,26 +771,99 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     air round it solved (module doc). *bodies*: designator -> the parts'
     :class:`fyta.bodies.BodyShape` (the solids the air flows round).
     *start*: the last run's air, to start from (:func:`start_from`)."""
+    with ExitStack() as cleanup:
+        return _solve_coupled(
+            model, settings, board, outline, bodies, ambient_c=ambient_c, sinks=sinks,
+            sink_models=sink_models, t_surround_c=t_surround_c, wall_c=wall_c,
+            tol_k=tol_k, couple_tol_k=couple_tol_k, air_iter_max=air_iter_max, every=every,
+            relax=relax, fine_mm=fine_mm, max_mm=max_mm, start=start, on_step=on_step,
+            detail=detail, check=check, cleanup=cleanup)
+
+
+def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks, sink_models,
+                   t_surround_c, wall_c, tol_k, couple_tol_k, air_iter_max, every, relax,
+                   fine_mm, max_mm, start, on_step, detail, check, cleanup: ExitStack):
     t0 = time.perf_counter()
     say = detail or (lambda _s: None)
-    result = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
+    quality = quality_for(settings)
+    say(f"Solved air quality: {quality.describe(tol_k)}")
+    if quality != STANDARD:
+        every, relax = quality.every, quality.relax
+        couple_tol_k = quality.couple_tol_k
+        tol_k *= quality.board_tol_scale
     env = envelope_of(board, outline)
     region = region_for(settings, env)
+    inlet, _outlet = forced_faces(region, settings)
+    # A stack's top boundary is the back of the next board at every exchange.
+    stack = region.face("above") == NEXT_BOARD
+    stable = _stable_boundary(model, inlet is not None, stack)
+    refactor = None if stable or quality.approximate else False
+    workspace = model.exchange_workspace(refactor=refactor)
+    # The air needs temperatures and heatsink power. Complete the surface
+    # heat routes and hidden sheets only for the board returned below.
+    workspace.defer_reports = True
+    use_card = _board_card_wanted(model, settings, stable)
+    precision = str(getattr(settings, "air_precision", "double"))
+    flow = flow_key(region, settings)
+    strict = not stable and quality == STANDARD
+    # Only the preconditioner may use floats. Keep the tighter checks,
+    # stacks and interacting wakes on the full double precision path.
+    mixed = stable and not stack and precision == "single" and quality.board_tol_scale >= 1
+    xy = model.mesh.xy
+    fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
+    coarse = max_mm if max_mm is not None else float(getattr(settings, "air_max_mm", 8.0))
+    fine, coarse = quality.grid(fine, coarse)
+    # A completely independent check can still use the interpolation
+    # geometry. The hint decides whether to triangulate in parallel. Only
+    # the hash of the actual coordinates below permits a cache hit.
+    elements = model.mesh.tris if quality.mesh_transfer else None
+
+    def node_triangles():
+        if elements is None:
+            return _triangulate_nodes(xy)
+        from fyta.viewer.mesh_locator import MeshLocator
+        return MeshLocator(xy, elements)
+
+    hint = (fine, coarse, quality.resolve_board, stack, getattr(settings, "air_nest", True),
+            quality.mesh_transfer)
+    cache = model.mesh._cache
+    weights = getattr(start, "_weights", None)
+    if weights is None and (saved := cache.get("air_weights")) is not None and saved[0] == hint:
+        weights = saved[1]
+    result = triangulation = None
+    if start is None or not stable:
+        # Import the card runtime and triangulate alongside the initial
+        # board solve. A stable warm start supplies its own first boundary.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fyta-air") as pool:
+            card_choice = pool.submit(air_device, settings)
+            future = pool.submit(node_triangles) if weights is None else None
+            if use_card:
+                from fyta.thermal.gpu_board import BoardSolver
+                workspace.board_gpu = BoardSolver(card_choice, mixed=mixed)
+                cleanup.callback(workspace.board_gpu.disable)
+            if strict and start is not None and getattr(start, "_factor_token", None) is not None:
+                workspace.start_factor_token = _live_factor(start, flow, precision, card_choice.result())
+            result = model.solve(ambient_c, workspace=workspace, tol_k=tol_k,
+                                 t_surround_c=t_surround_c)
+            device = card_choice.result()
+            if future is not None:
+                triangulation = future.result()
+                del future
+    else:
+        device = air_device(settings)
+        if use_card and device == "gpu":
+            from fyta.thermal.gpu_board import BoardSolver
+            workspace.board_gpu = BoardSolver(mixed=mixed)
+            cleanup.callback(workspace.board_gpu.disable)
     lo, hi = region.bounds(env)
     t = env.thickness
     solids = board_solids(outline, t, bodies, sinks)
     walls = tuple(region.face(s) in (WALL, INSULATED, NEXT_BOARD) for s in
                   ("left", "right", "front", "back", "above", "below"))
-    # A stack of boards (the face above is the next board): one grid, its
-    # face over the board held at the board's own back face each exchange.
-    stack = region.face("above") == NEXT_BOARD
-    fine = fine_mm if fine_mm is not None else float(getattr(settings, "air_fine_mm", 2.0))
-    coarse = max_mm if max_mm is not None else float(getattr(settings, "air_max_mm", 8.0))
     # Nested grids save cells; on a graphics card cells are cheap and the
     # turns between the grids (the coarse one on the processor) cost more
     # than they save: one grid there (1 mm on the fixture board: 85 s
     # against 123 s nested).
-    device = air_device(settings)
     if device == "gpu":
         from fyta.cfd import gpu
         card = gpu.device_name()
@@ -586,9 +872,20 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         where = "Solving on the processor"
     say(where)
     log.info(where)
-    nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
+    nested = (mesh.build_nested(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls,
+                                resolve_board=quality.resolve_board)
               if bool(getattr(settings, "air_nest", True)) and device == "cpu" and not stack
               else None)
+    flow_quality = quality.for_flow(nested=nested is not None, forced=inlet is not None,
+                                    stack=stack)
+    if flow_quality != quality:
+        quality = flow_quality
+        every, relax, couple_tol_k = quality.every, quality.relax, quality.couple_tol_k
+        if stack:
+            say(f"Stacked boards. Checking changes to {couple_tol_k:g} K.")
+        else:
+            say(f"Forced flow on nested grids. Up to {every} air iterations per board exchange.")
+    window = max(quality.min_window, -(-quality.settle_iters // every))
     if nested is not None:
         grid = nested.inner
         o = nested.outer
@@ -596,7 +893,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             f"{grid.n_cells:,} cells round the board, in a coarse grid of {o.shape[0]} x "
             f"{o.shape[1]} x {o.shape[2]} over the region; {nested.n_cells:,} cells in all")
     else:
-        grid = mesh.build(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls)
+        grid = mesh.build(lo, hi, solids, fine_mm=fine, max_mm=coarse, walls=walls,
+                          resolve_board=quality.resolve_board)
         say(f"Air grid: {grid.shape[0]} x {grid.shape[1]} x {grid.shape[2]} = "
             f"{grid.n_cells:,} cells, {grid.n_air:,} of them air")
     case = build_air_case(grid, region, settings, ambient_c=ambient_c, wall_c=wall_c)
@@ -610,7 +908,7 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     # node): their cells conduct at the sink's own k, the heat coming in
     # through the base cells that sit on the part.
     from fyta.heatsinks import KIND_RATED
-    conducting: dict[int, tuple[str, np.ndarray, float]] = {}
+    conducting: dict[int, tuple[np.ndarray, np.ndarray, float]] = {}
     for k_s, n in enumerate(s.name for s in grid.solids):
         if not n.startswith("sink:"):
             continue
@@ -618,21 +916,11 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         hs = (sink_models or {}).get(des)
         if hs is None or hs.kind == KIND_RATED:
             continue
-        m = grid.owner == k_s
-        case.k[m] = hs.k()
-        below = np.zeros_like(m)
         sp = (sinks or {}).get(des)
-        down = -1 if sp is None or not sp.bottom else 1
-        nb = np.roll(grid.owner, -down, axis=2)        # the cell the base sits on
-        if down == -1:
-            nb[:, :, 0] = -1
-        else:
-            nb[:, :, -1] = -1
-        below = m & (nb >= 0) & (nb != k_s)
-        vol = np.einsum("i,j,k->ijk", np.diff(grid.xf), np.diff(grid.yf), np.diff(grid.zf))
-        v_contact = float(vol[below].sum()) * 1e-9          # m^3
+        contact, volumes = _sink_cells(grid, case, k_s, hs.k(), sp is not None and sp.bottom)
+        v_contact = float(volumes.sum()) * 1e-9          # m^3
         if v_contact > 0:
-            conducting[k_s] = (des, below, v_contact)
+            conducting[k_s] = (contact, volumes, v_contact)
     patches = _patches(case)
     xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in (grid.xf, grid.yf, grid.zf))
     names = [s.name for s in grid.solids]
@@ -640,13 +928,15 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     board_k = names.index("board") if "board" in names else -1
     # The board's cells: their face (top half -> top face) and plan position.
     board_cells = np.argwhere(owner == board_k) if board_k >= 0 else np.zeros((0, 3), int)
+    if not len(board_cells):
+        log.warning(MISSING_BOARD)
+        say(MISSING_BOARD)
     on_top = zc[board_cells[:, 2]] > -0.5 * t
     body_of = {k: n.split(":", 1)[1] for k, n in enumerate(names) if n.startswith("body:")}
     sink_of = {k: n.split(":", 1)[1] for k, n in enumerate(names) if n.startswith("sink:")}
     fem_bodies = {b.designator: b for b in model.bodies}
     fem_sinks = {s.designator: s for s in model.sinks}
     n_layers = model.n_layers
-    xy = model.mesh.xy
     # Each board-model node's column in the grid.
     ci = np.clip(np.searchsorted(grid.xf, xy[:, 0]) - 1, 0, grid.shape[0] - 1)
     cj = np.clip(np.searchsorted(grid.yf, xy[:, 1]) - 1, 0, grid.shape[1] - 1)
@@ -655,6 +945,37 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     pb = owner[tuple(patches.solid.T)] == board_k
     top_p = pb & (patches.axis == 2) & patches.up
     bot_p = pb & (patches.axis == 2) & ~patches.up
+    node_columns = ci * grid.shape[1] + cj
+    top = _FaceColumns(model.top, node_columns, grid.shape, patches, top_p)
+    bottom = _FaceColumns(model.bottom, node_columns, grid.shape, patches, bot_p)
+    # The board columns and the next board's footprint are fixed, including
+    # when a warm start gives its air back before the first exchange.
+    px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
+    img_fp = np.zeros(grid.shape[:2], bool)
+    img_cols = np.zeros((0, 2), np.int64)
+    if stack:
+        img_fp = (owner == board_k).any(axis=2) if board_k >= 0 else img_fp
+        img_cols = np.argwhere(img_fp)
+    ix, iy = xc[img_cols[:, 0]], yc[img_cols[:, 1]]
+    # Connectivity matters when reusing a saved finite-element map.
+    # Retain the previous hash for Standard, including on older projects.
+    mesh_key = () if elements is None else (elements,)
+    key = _map_key(xy, px, py, on_top, ix, iy, np.asarray(stack), *mesh_key)
+    if weights is None or weights.key != key:
+        if triangulation is None and len(board_cells):
+            triangulation = node_triangles()
+
+        def samples(x, y):
+            return NodeWeights(xy, x, y, tri=triangulation, elements=elements)
+
+        weights = _Weights(key, samples(px[on_top], py[on_top]), samples(px[~on_top], py[~on_top]),
+                           samples(ix, iy) if stack else None)
+    top_weights, bottom_weights, img_weights = weights.top, weights.bottom, weights.image
+    # At most one map per live mesh. No air state or Delaunay object is
+    # retained, and a saved result already holds its own copy of the map.
+    if len(px) + len(ix) <= 100_000:
+        cache["air_weights"] = (hint, weights)
+    triangulation = None
     # Radiation by view factor (fyta.cfd.radiation): from each board patch,
     # what it sees; the sides as walls (their temperature) or open (the
     # room's surroundings).
@@ -666,17 +987,39 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
     insulated_sides = [f for f, sd in enumerate(_FV_ORDER)
                        if region.face(sd) == INSULATED or (region.face(sd) == NEXT_BOARD
                                                            and sd != "above")]
-    rad_starts = {}
-    for name, sel, up in (("top", top_p, True), ("bottom", bot_p, False)):
-        sc = patches.solid[sel]
-        z = (grid.zf[sc[:, 2] + 1] + 1e-6) if up else (grid.zf[sc[:, 2]] - 1e-6)
-        rad_starts[name] = (sc, np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z]), up)
+    face_views = []
+    fixed_faces = []
+    body_views = []
+
+    def node_surroundings(face, sc, seen):
+        col = np.full(grid.shape[:2], np.nan)
+        col[sc[:, 0], sc[:, 1]] = seen
+        fallback = t_open if face.t_surround_c is None else float(face.t_surround_c)
+        return np.where(np.isfinite(col), col, fallback).ravel()[node_columns]
+
+    if rad:
+        from fyta.cfd import radiation
+        for face, sel, up in ((model.top, top_p, True), (model.bottom, bot_p, False)):
+            sc = patches.solid[sel]
+            if len(sc):
+                if not stack and not insulated_sides:
+                    clear = radiation.clear_face(owner, sc, up, side_c)
+                    if clear is not None:
+                        fixed_faces.append((face, node_surroundings(face, sc, clear)))
+                        continue
+                z = (grid.zf[sc[:, 2] + 1] + 1e-6) if up else (grid.zf[sc[:, 2]] - 1e-6)
+                pts = np.column_stack([xc[sc[:, 0]], yc[sc[:, 1]], z])
+                view = radiation.trace(grid, pts, up, region=(lo, hi), on_card=device == "gpu")
+                face_views.append((face, sc, view))
     # Each part body's look-out for radiation: the middle of its top (or of
     # its underside, for a body under the board), what it sees through the
     # grid from there standing for what the whole body sees.
     body_starts: list[tuple[str, np.ndarray, bool]] = []
+    body_cells = {k: np.flatnonzero(owner == k) for k in body_of}
     for k, des in body_of.items():
-        cells = np.argwhere(owner == k)
+        if not rad:
+            break
+        cells = np.column_stack(np.unravel_index(body_cells[k], owner.shape))
         if not len(cells):
             continue
         cx = float(np.mean(xc[cells[:, 0]]))
@@ -686,7 +1029,15 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         up = z_top > 0.0
         body_starts.append((des, np.array([cx, cy, (z_top + 1e-6) if up else (z_bot - 1e-6)]),
                             up))
-    flow = flow_key(region, settings)
+    if rad:
+        for up in (True, False):
+            group = [(des, pt) for des, pt, u in body_starts if u == up]
+            if group:
+                pts = np.array([pt for _d, pt in group])
+                view = radiation.trace(grid, pts, up, region=(lo, hi), on_card=device == "gpu")
+                body_views.append((group, view))
+    so = owner[tuple(patches.solid.T)]
+    part_patches = {k: np.flatnonzero(so == k) for k in (*body_of, *sink_of)}
     air_res = start_from(start, case, flow, ambient_c)
     air_out = (start_from(start, nest.outer, flow, ambient_c, outer=True)
                if nest is not None and air_res is not None else None)
@@ -705,15 +1056,25 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         return old + relax * (np.asarray(new) - np.asarray(old))
 
     air_iter_max = int(getattr(settings, "air_max_iterations", air_iter_max) or air_iter_max)
-    max_exchanges = max(1, air_iter_max // max(every, 1))
-    inlet, _outlet = forced_faces(region, settings)
+    # Most presets retain the original exchange cap. Fine on a stack
+    # reuses the steps left over when a stretch of air converged early.
+    max_exchanges = (air_iter_max if quality.count_air_steps
+                     else max(1, air_iter_max // max(every, 1)))
     fan = (inlet is not None and getattr(settings, "air_input", "") == "fan"
            and len(getattr(settings, "fan_curve", [])) >= 2)
     fan_q = float(settings.flow_m3_h or 0.0) if fan else 0.0
+    card_session = None
+    if device == "gpu" and not fan:
+        from fyta.cfd.gpu_fv3d import CoupledSession
+        card_session = CoupledSession(cancel_raises=True, pin_snapshots=max_exchanges > 2)
     alpha_u = 0.7
     turbulence = str(getattr(settings, "air_turbulence", "laminar"))
-    precision = str(getattr(settings, "air_precision", "double"))
+    lvel = None
+    if turbulence == "lvel":
+        from fyta.cfd.turbulence import FixedWalls
+        lvel = FixedWalls()
     varprop = bool(getattr(settings, "air_variable_properties", True))
+
     def give_back(air_res) -> None:
         """Steps 3 and 4: what the air solve says to the board model."""
         # 3. Each patch's conductance and air temperature (the conductance
@@ -724,23 +1085,10 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             k_ratio = fv3d.air_properties(t_air, case.fluid)[2] / case.fluid.k
             patches.k = patches.k_fixed * k_ratio
         # 4. To the board model: per column, then per node.
-        nn = model.mesh.n_nodes
-        for face, sel in ((model.top, top_p), (model.bottom, bot_p)):
-            if stack and face is model.bottom:
-                continue                  # (the next board's face gives it, below)
-            kk = np.zeros(grid.shape[:2])
-            ka = np.zeros(grid.shape[:2])
-            aa = np.zeros(grid.shape[:2])
-            s = patches.solid[sel]
-            np.add.at(kk, (s[:, 0], s[:, 1]), patches.k[sel])
-            np.add.at(ka, (s[:, 0], s[:, 1]), patches.k[sel] * t_air[sel])
-            np.add.at(aa, (s[:, 0], s[:, 1]), patches.area[sel])
-            h_col = np.where(aa > 0, kk / np.maximum(aa, 1e-30), 0.0)
-            a_col = np.where(kk > 0, ka / np.maximum(kk, 1e-30), ambient_c)
-            face.solved_h = blend(face.solved_h, h_col[ci, cj])
-            face.solved_air_rise = blend(face.solved_air_rise, a_col[ci, cj] - ambient_c)
-            assert len(face.solved_h) == nn
-        if stack:
+        top.update(patches.k, t_air, ambient_c, blend)
+        if not stack:
+            bottom.update(patches.k, t_air, ambient_c, blend)
+        else:
             # The next board's face over this one gives the air what this
             # board's back face gives the channel behind it: that heat is
             # this board's back face's (its conductance to the air beside
@@ -750,49 +1098,30 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             t_img_air = air_res.T[:, :, kz]
             k_img = (fv3d.air_properties(t_img_air, case.fluid)[2] if varprop
                      else np.full(t_img_air.shape, float(case.fluid.k)))
-            h_img = k_img[ci, cj] / (0.5 * dz_m)
-            model.bottom.solved_h = blend(model.bottom.solved_h,
-                                          np.where(img_fp[ci, cj], h_img, 0.0))
-
-            model.bottom.solved_air_rise = blend(model.bottom.solved_air_rise,
-                                                 t_img_air[ci, cj] - ambient_c)
+            h_img = np.where(img_fp, k_img / (0.5 * dz_m), 0.0)
+            bottom.apply(h_img.ravel(), (t_img_air - ambient_c).ravel(), blend)
         if rad:
-            from fyta.cfd import radiation
-            # what each solid cell is at: held, or (a conducting sink) solved
-            t_cells = np.where(owner >= 0, air_res.T, np.nan)
-            for name, face in (("top", model.top), ("bottom", model.bottom)):
-                sc, starts, up = rad_starts[name]
-                if not len(sc):
-                    continue
-                seen = radiation.surroundings(grid, t_cells, starts, up, side_c,
-                                              region=(lo, hi))
-                col = np.full(grid.shape[:2], np.nan)
-                col[sc[:, 0], sc[:, 1]] = seen
-                per_node = col[ci, cj]
-                fallback = t_open if face.t_surround_c is None else float(face.t_surround_c)
-                face.solved_t_sur = np.where(np.isfinite(per_node), per_node, fallback)
-            for up in (True, False):
-                group = [(des, pt) for des, pt, u in body_starts if u == up]
-                if not group:
-                    continue
-                seen_b = radiation.surroundings(grid, t_cells, np.array([pt for _d, pt in group]),
-                                                up, side_c, region=(lo, hi))
+            for face, fixed in fixed_faces:
+                face.solved_t_sur = fixed
+            for face, sc, view in face_views:
+                seen = view.surroundings(air_res.T, side_c)
+                face.solved_t_sur = node_surroundings(face, sc, seen)
+            for group, view in body_views:
+                seen_b = view.surroundings(air_res.T, side_c)
                 for (des, _pt), tsur in zip(group, seen_b, strict=True):
                     b = fem_bodies.get(des)
                     if b is not None and np.isfinite(tsur):
                         b.solved_t_sur = float(tsur)
-        so = owner[tuple(patches.solid.T)]
         for k, des in body_of.items():
             b = fem_bodies.get(des)
             if b is None:
                 continue
-            sel = so == k
+            sel = part_patches[k]
             g_sum = float(patches.k[sel].sum())
             rise = (float((patches.k[sel] * t_air[sel]).sum()) / g_sum - ambient_c
                     if g_sum > 0 else 0.0)
             b.solved_g = float(blend(b.solved_g, g_sum))
             b.solved_air_rise = float(blend(b.solved_air_rise, rise))
-        vol_mm3 = np.einsum("i,j,k->ijk", np.diff(grid.xf), np.diff(grid.yf), np.diff(grid.zf))
         for k, des in sink_of.items():
             sn = fem_sinks.get(des)
             if sn is None:
@@ -800,16 +1129,15 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             if k in conducting:
                 # The base's temperature over the part, from the grid; its
                 # conductance to the room's air: the heat over that rise.
-                _d, contact, _v = conducting[k]
-                wv = vol_mm3[contact]
-                t_base = float((air_res.T[contact] * wv).sum() / wv.sum())
-                q_in = float((case.q[contact] * wv * 1e-9).sum())
+                contact, wv, _v = conducting[k]
+                t_base = float((air_res.T.flat[contact] * wv).sum() / wv.sum())
+                q_in = float((case.q.flat[contact] * wv * 1e-9).sum())
                 if t_base - ambient_c > 0.05 and q_in > 0:
                     sn.solved_g = float(blend(sn.solved_g, q_in / (t_base - ambient_c)))
                     sn.solved_air_rise = 0.0
                     sn.solved_conducting = True
                 continue
-            sel = so == k
+            sel = part_patches[k]
             g_sum = float(patches.k[sel].sum())
             rise = (float((patches.k[sel] * t_air[sel]).sum()) / g_sum - ambient_c
                     if g_sum > 0 else 0.0)
@@ -828,23 +1156,27 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             if k in conducting and sn is not None and g_last is not None:
                 sn.solved_g, sn.solved_air_rise, sn.solved_conducting = g_last, 0.0, True
         give_back(air_res)
-        result = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c)
+    if warm or result is None:
+        result = model.solve(ambient_c, workspace=workspace, tol_k=tol_k, t_surround_c=t_surround_c)
 
-    # Where each board cell reads the board model's faces: found once (the
-    # nodes and the cells are the same every exchange).
-    px, py = xc[board_cells[:, 0]], yc[board_cells[:, 1]]
-    top_weights = NodeWeights(xy, px[on_top], py[on_top])
-    # A stack: the next board's face over this one, column by column (the
-    # board's own footprint; beyond it, no board: insulated).
-    img_fp = np.zeros(grid.shape[:2], bool)
-    img_cols = np.zeros((0, 2), np.int64)
-    img_weights = None
-    if stack:
-        img_fp = (owner == board_k).any(axis=2) if board_k >= 0 else img_fp
-        img_cols = np.argwhere(img_fp)
-        img_weights = NodeWeights(xy, xc[img_cols[:, 0]], yc[img_cols[:, 1]])
-    bottom_weights = NodeWeights(xy, px[~on_top], py[~on_top])
+    predictor = None
+    if quality.accelerate_stack and stack and stable and not warm:
+        from fyta.cfd.preview import StackPreview
+        predictor = StackPreview(fine=quality.check_stack)
+        if quality.check_stack:
+            # Measure the change between actual wall updates. Damping the
+            # returned air temperatures obscures the rate of warming.
+            relax = 1.0
+        say(f"{quality.label}: estimating intermediate wall temperatures between stacked boards")
     for exchanges in range(1, max_exchanges + 1):
+        remaining = air_iter_max - air_its
+        if remaining <= 0:
+            break
+        if card_session is not None and exchanges == max_exchanges:
+            # The last possible answer needs ordinary host arrays anyway.
+            card_session.pin_snapshots = False
+        allowance, board_tol = quality.exchange(every, remaining, tol_k,
+                                                history[-1] if history else None)
         # 2. The solids held at the board model's temperatures.
         tfix = np.full(grid.shape, np.nan)
         if len(board_cells):
@@ -854,12 +1186,11 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
             tfix[tuple(board_cells.T)] = vals
         for k, des in body_of.items():
             tb = result.bodies_c.get(des)
-            m = owner == k
             if tb is None:
                 # No body node (a part the board model does not give one):
                 # the board's temperature under it, as the solids' default.
-                tb = float(np.nanmean(tfix[owner == board_k])) if board_k >= 0 else ambient_c
-            tfix[m] = tb
+                tb = float(np.nanmean(tfix[owner == board_k])) if len(board_cells) else ambient_c
+            tfix.ravel()[body_cells[k]] = tb
         q = np.zeros(grid.shape)
         for k, des in sink_of.items():
             sr = result.sinks.get(des)
@@ -870,8 +1201,8 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                     q_conv = sn.solved_g * (sr.t_c - ambient_c)
                 else:
                     q_conv = 0.85 * (sr.heat_w if sr is not None else 0.0)
-                _d, contact, v_c = conducting[k]
-                q[contact] = max(q_conv, 0.0) / v_c
+                contact, _wv, v_c = conducting[k]
+                q.flat[contact] = max(q_conv, 0.0) / v_c
                 continue
             tfix[owner == k] = sr.t_c if sr is not None else ambient_c
         case.tfix = tfix
@@ -894,14 +1225,15 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 model.bottom.solved_t_sur = np.asarray(result.t_nodes[0], float).copy()
         stop = (lambda: (check(), False)[1]) if check else None
 
-        def run_air(init_in, init_out, alpha, stop=stop):
+        def run_air(init_in, init_out, alpha, stop=stop, allowance=allowance):
             nonlocal device
             if nest is None:
                 try:
-                    return fv3d.solve(case, max_iter=every, tol=1e-5, init=init_in,
+                    return fv3d.solve(case, max_iter=allowance, tol=quality.air_tol, init=init_in,
                                       alpha_u=alpha, should_stop=stop, turbulence=turbulence,
                                       precision=precision, device=device,
-                                      variable_properties=varprop), None
+                                      variable_properties=varprop, lvel=lvel,
+                                      _card=card_session, draft_pressure=quality.thin_pressure), None
                 except Exception as exc:
                     from fyta.analysis import Cancelled
                     if device != "gpu" or isinstance(exc, Cancelled):
@@ -911,17 +1243,26 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                     log.warning("Solved air: the graphics card failed (%s: %s); "
                                 "carrying on on the processor", type(exc).__name__, exc)
                     say("The graphics card failed; carrying on on the processor")
+                    if card_session is not None:
+                        card_session.clear()
+                    if workspace.board_gpu is not None:
+                        workspace.board_gpu.disable()
                     device = "cpu"
                     return run_air(init_in, init_out, alpha, stop)
-            return nest.solve(every, init_in, init_out, tol=1e-5, alpha_u=alpha,
+            return nest.solve(allowance, init_in, init_out, tol=quality.air_tol, alpha_u=alpha,
                               turbulence=turbulence, should_stop=stop, precision=precision,
-                              device=device, variable_properties=varprop)
+                              device=device, variable_properties=varprop, lvel=lvel)
 
         def bad(r_in, r_out) -> bool:
             return not (np.isfinite(r_in.T).all()
                         and (r_out is None or np.isfinite(r_out.T).all()))
 
+        left = min(max_exchanges - exchanges, (remaining - allowance) // max(1, every))
+        ready = predictor is None or predictor.apply(case, exchanges, left)
         new_air, new_out = run_air(air_res, air_out, alpha_u)
+        if bad(new_air, new_out) and predictor is not None and predictor.restore(case):
+            say("Retrying with measured board temperatures")
+            new_air, new_out = run_air(air_res, air_out, alpha_u)
         if bad(new_air, new_out) and warm and air_its == 0:
             # The last run's air was a bad start: from rest instead.
             say("The last run's air did not suit this one; starting the air from rest")
@@ -951,18 +1292,27 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
                 fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
         air_its += air_res.iterations
         give_back(air_res)
-        # 5. The board model again.
-        # from the last exchange's answer: the coefficients moved a little
-        new = model.solve(ambient_c, tol_k=tol_k, t_surround_c=t_surround_c,
-                          start=getattr(model, "last_rise", None))
-        change = float(np.max(np.abs(new.t_nodes - result.t_nodes)))
-        if new.bodies_c:
-            change = max(change, max(abs(v - result.bodies_c.get(d, v))
-                                     for d, v in new.bodies_c.items()))
-        for d, sr in new.sinks.items():
-            old = result.sinks.get(d)
-            if old is not None:
-                change = max(change, abs(sr.t_c - old.t_c))
+        # 5. Start from the last exchange. Draft takes one nonlinear pass
+        # while the board is still moving. Before accepting a stop, finish
+        # the board solve and recheck with its actual temperatures.
+        last = exchanges == max_exchanges or air_its >= air_iter_max
+        preview = quality.single_board_pass and not last
+        if last:
+            board_tol = tol_k
+        while True:
+            new = model.solve(ambient_c, workspace=workspace, tol_k=board_tol,
+                              t_surround_c=t_surround_c,
+                              start=getattr(model, "last_rise", None),
+                              **({"max_iter": 1, "preview": True} if preview else {}))
+            change = _exchange_change(new, result, workspace.kernels)
+            converged = ready and change < couple_tol_k and air_res.converged
+            temperatures = watched(new)
+            steady = ready and settled([*track, temperatures], ambient_c, window=window,
+                                       share=quality.settle_share, floor_k=quality.settle_floor_k)
+            if not (converged or steady) or (board_tol == tol_k and (not preview or new.converged)):
+                break
+            preview = False
+            board_tol = tol_k
         result = new
         history.append(change)
         say(f"exchange {exchanges}: largest change {change:.3g} K ({air_res.iterations} air "
@@ -974,26 +1324,38 @@ def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c
         # Converged: the board stopped moving and the air converged in this
         # stretch (it stopped before its iterations ran out). Settled: the
         # board's temperatures, averaged over the exchanges, stopped moving.
-        if change < couple_tol_k and air_res.converged:
+        if converged:
             stopped = "converged"
             break
-        track.append(watched(result))
-        if settled(track, ambient_c, window=max(SETTLE_WINDOW, -(-SETTLE_ITERS // every))):
+        # Only the last two windows enter any stopping or reporting test.
+        # Bound storage and copying on long checks of slowly warming stacks.
+        track.append(temperatures)
+        if len(track) > 2 * window:
+            del track[:-2 * window]
+        if steady:
             stopped = "settled"
             say(f"The board settled after {air_its} air iterations")
             break
     assert air_res is not None
+    if card_session is not None:
+        card_session.finish(air_res)
     # The views read each face's local air from the result (as a warming
     # stream's): the solved air beside each node, where it touches air.
     for name, face in (("top", model.top), ("bottom", model.bottom)):
         if face.solved_air_rise is not None:
             result.air_c[name] = ambient_c + np.asarray(face.solved_air_rise, dtype=np.float64)
+    workspace.finish_report(result)
     _room_coefficients(model, result, ambient_c)
     sink_g = {des: float(fem_sinks[des].solved_g) for k, des in sink_of.items()
               if k in conducting and des in fem_sinks and fem_sinks[des].solved_g is not None}
     sol = AirSolution(grid, region, case, air_res, exchanges, history, air_its,
                       time.perf_counter() - t0, flow, sink_g, stopped, nested,
-                      nest.outer if nest is not None else None, air_out)
+                      nest.outer if nest is not None else None, air_out, quality.name, device,
+                      weights, board_cells=len(board_cells))
+    if strict and stopped != "limit":
+        sol._factor_token = (precision, workspace.factor_token)
+    if stopped == "settled":
+        sol.settling = _settling_range(result, track, window)
     if stopped == "limit":
         log.warning("The solved air had not settled after %d air iterations (last change "
                     "%.3g K).", air_its, history[-1] if history else float("nan"))

@@ -40,8 +40,9 @@ from typing import Any
 
 from fyta import analysis as an
 from fyta import display_units as du
+from fyta.parts import resolve_parts
 from fyta.settings import ThermalSettings
-from fyta.thermal.build import ModelEdits
+from fyta.thermal.build import ModelEdits, remember_mesh
 
 log = logging.getLogger(__name__)
 
@@ -402,6 +403,12 @@ class ScenarioResult:
         dk = du.unit(du.DTEMP)
         out = (f"Hottest point {du.number(self.base_t_max, du.TEMP)} → "
                f"{du.fmt(self.t_max, du.TEMP)} ({du.number(d, du.DTEMP, '+.1f')} {dk}).")
+        if "draft" in (self.base.air_quality, self.analysis.air_quality):
+            out = "Draft solved air (reduced accuracy). " + out
+        if self.base.air_unsettled or self.analysis.air_unsettled:
+            out = "Air iteration limit reached. " + out
+        if self.base.air_unresolved or self.analysis.air_unresolved:
+            out = "Air grid missed the board. Refine the grid and rerun. " + out
         worst = max(self.rows, key=lambda r: r.t_c, default=None)
         if worst is not None:
             out += (f" Hottest part {worst.designator}: {du.number(worst.base_t_c, du.TEMP)} → "
@@ -435,6 +442,8 @@ class ScenarioResult:
         return {"scenario": self.scenario.to_dict(), "changes": self.scenario.changes(),
                 "summary": self.summary(), "base_t_max_c": self.base_t_max,
                 "t_max_c": self.t_max, "base_counts": self.base.counts,
+                "base_air_quality": self.base.air_quality, "air_quality": self.analysis.air_quality,
+                "air_warnings": self.analysis.air_warnings, "base_air_warnings": self.base.air_warnings,
                 "counts": self.analysis.counts,
                 "via_effect_k_per_via": self.via_effect(),
                 "parts": [r.to_dict() for r in self.rows],
@@ -459,6 +468,22 @@ def compare(scenario: Scenario, base: an.Analysis, analysis: an.Analysis
     return ScenarioResult(scenario, base, analysis, rows)
 
 
+def _scenario_start(board, project, scenario: Scenario, base: an.Analysis) -> an.Analysis | None:
+    """Only offer a current base for a simple change of room or power.
+    The solver still checks the mesh, retained matrix, loads and boundaries."""
+    if (project is None or base.air is not None or not base.result.converged
+            or base.model._k is None or base.settings.air_model != "correlations"
+            or base.settings.mesh_quality != "standard" or base.settings.tolerance_k != 1e-3
+            or (not scenario.conditions and not scenario.parts and scenario.power_scale == 1.0)
+            or scenario.stackup or scenario.ply_materials or scenario.filled_layers
+            or scenario.via_arrays or scenario.conditions.keys() - {"ambient_c"}
+            or any(d.keys() - {"power_w"} for d in scenario.parts.values())
+            or base.settings != ThermalSettings.from_dict(project.thermal_settings)
+            or base.parts != resolve_parts(board, project.parts)):
+        return None
+    return base
+
+
 def run_scenario(board, shapes, project, scenario: Scenario, *,
                  base: an.Analysis | None = None,
                  progress: Callable[[str], None] | None = None,
@@ -475,10 +500,17 @@ def run_scenario(board, shapes, project, scenario: Scenario, *,
     settings = scenario_settings(project.thermal_settings if project else None, scenario)
     setups = scenario_part_setups(project.parts if project else None, scenario)
     mats = {**(project.ply_materials if project else {}), **scenario.ply_materials}
+    start = _scenario_start(board, project, scenario, base)
+    if start is not None:
+        if cancelled is not None and cancelled():
+            raise an.Cancelled()
+        # A preceding scenario may have meshed extra vias or copper. The
+        # builder checks every input before accepting the design's mesh.
+        remember_mesh(start.model.mesh)
     a = an.run_analysis(sboard, shapes, project, settings=settings, part_setups=setups,
                         ply_materials=mats, edits=scenario_edits(sboard, scenario),
                         power_scale=scenario.power_scale, progress=progress,
-                        cancelled=cancelled)
+                        cancelled=cancelled, board_start=start)
     res = compare(scenario, base, a)
     log.info("Scenario %s: %s", scenario.name, res.summary())
     return res
