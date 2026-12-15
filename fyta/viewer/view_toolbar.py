@@ -11,15 +11,13 @@ from fyta.viewer import prefs
 from fyta.viewer.fypa_copies import theme
 from fyta.viewer.bench_overlay import Annotations, Backdrop
 from fyta.viewer.bench_style import (
-    BOARD_ICONS,
-    DEFAULT_BOARD_ICONS,
+    BOARD_STYLE_ICONS,
     MODE_ICONS,
     icon,
     sheet,
     style_tabs,
 )
 from fyta.viewer.bench_widgets import (
-    BoardIconDialog,
     ModeButton,
     Pin,
     ResultStrip,
@@ -53,30 +51,26 @@ class StateButton(QToolButton):
 
 
 class ViewToolbar(QFrame):
-    """Switch between a floating row and a docked toolbar without losing view state."""
+    """Canvas controls floating over the board view, clear of the editor and legend."""
 
     def __init__(self, win):
         super().__init__(win.view)
         self.win = win
-        self.setObjectName("benchBar")
+        self.setObjectName("benchFloating")
         self._key = None
         self._part = None
         self._scheduled = False
-        win.view.layout().insertWidget(0, self)
         win.view.layout().setSpacing(4)
         win.board_page.layout().setContentsMargins(9, 4, 7, 5)
 
         win._sidebar_widget.layout().setContentsMargins(1, 2, 3, 4)
         bar = self.row = QHBoxLayout(self)
-        bar.setContentsMargins(5, 4, 5, 4)
+        bar.setContentsMargins(0, 0, 0, 0)
         self.backdrop = Backdrop(win.view.viewer)
-        self.icon_dialog = None
-        self.pair = prefs._load_choice("bench/boardIcons", (DEFAULT_BOARD_ICONS, *BOARD_ICONS))
         self.mode = ModeButton()
         menu = QMenu(self.mode)
         menu.aboutToShow.connect(self.mode_menu)
         self.mode.setMenu(menu)
-        bar.addWidget(self.mode)
         self.more = tool("More", "More canvas controls")
         self.more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -88,7 +82,7 @@ class ViewToolbar(QFrame):
         bar.addWidget(self.tools, 1)
         bar = self.tool_row = QHBoxLayout(self.tools)
         bar.setContentsMargins(0, 0, 0, 0)
-        self.set_control_spacing(3)
+        self.set_control_spacing(4)
 
         def button(labels, images):
             btn = StateButton(labels, images)
@@ -97,6 +91,7 @@ class ViewToolbar(QFrame):
 
         self.view3d_btn = button(("2D", "3D"), ("square", "cube"))
         self.iso = tool("Isotherms", "Show isotherms")
+        self.style_btn = button(("Layers", "Realistic"), BOARD_STYLE_ICONS)
         self.tags = tool("Callouts", "Label up to twelve visible heat loads")
         for toggle in (self.iso, self.tags):
             toggle.setCheckable(True)
@@ -105,8 +100,6 @@ class ViewToolbar(QFrame):
         self.overlay = Annotations(win.view, self.iso, self.tags)
         bar.addStretch()
 
-        self.style_btn = button(("Layers", "Realistic"), BOARD_ICONS[self.pair][1:])
-        self.docked_style_index = bar.indexOf(self.style_btn)
         self.relief_btn = button(
             ("Relief off", "Layer relief", "Full relief"),
             ("relief_flat", "relief_layers", "relief_shared"),
@@ -121,10 +114,6 @@ class ViewToolbar(QFrame):
         for table in (win.temps_tab.parts, win.temps_tab.routes):
             table.setItemDelegateForColumn(2, ShareBar(table, budget=table is win.temps_tab.parts))
         win.view.layout().addWidget(self.results)
-        self.options = win.menuBar().addMenu("&Bench")
-        self.floating = self.options.addAction("Float canvas controls")
-        self.floating.setCheckable(True)
-        self.floating.toggled.connect(self.place_controls)
         self.labels = QCheckBox("Show toolbar captions")
         self.labels.setChecked(prefs.load_toolbar_captions())
         self.labels.setToolTip("Show names beside the canvas icons when there is enough room.")
@@ -132,19 +121,8 @@ class ViewToolbar(QFrame):
         win.appearance_form.insertRow(row + 1, "Canvas", self.labels)
         self.labels.toggled.connect(prefs.save_toolbar_captions)
         self.labels.toggled.connect(self.update_bar)
-        self.large = self.option("Large toolbar icons", "large", True)
-        self.compact = self.option("Compact spacing", "compact", False)
-        self.summary = self.option("Part summary", "summary", True)
-        self.tracking = self.option("Track cursor on colour scale", "tracking", True)
-        self.pin.set_tracking(self.tracking.isChecked())
         self.iso.toggled.connect(self.update_bar)
         self.tags.toggled.connect(self.update_bar)
-        self.large.toggled.connect(self.update_bar)
-        self.compact.toggled.connect(self.apply_theme)
-        self.summary.toggled.connect(self.refresh)
-        self.tracking.toggled.connect(self.pin.set_tracking)
-        self.options.addAction("Board style icons…", self.choose_icons)
-        self.options.addAction("Release scale pin", self.pin.clear)
 
         # Click: drive the action / list. The buttons' states follow them
         # back (sync), so a click never leaves a button out of step.
@@ -178,8 +156,7 @@ class ViewToolbar(QFrame):
 
         win.loaded.connect(self.refresh)
         win.solved.connect(self.refresh)
-        self.floating.setChecked(prefs._load_bool("bench/floating", True))
-        self.floating.toggled.connect(lambda on: prefs._save("bench/floating", on))
+        self.place_controls()
         self.sync()
         self.restyle()
 
@@ -240,29 +217,6 @@ class ViewToolbar(QFrame):
         self.update_bar()
 
 
-    def option(self, label, key, default):
-        action = self.options.addAction(label)
-        action.setCheckable(True)
-        path = f"bench/{key}"
-        action.setChecked(prefs._load_bool(path, default))
-        action.toggled.connect(lambda on: prefs._save(path, on))
-        return action
-
-    def choose_icons(self):
-        if self.icon_dialog is None:
-            self.icon_dialog = BoardIconDialog(self.win, self.pair, self.set_icons)
-            self.icon_dialog.finished.connect(lambda _: setattr(self, "icon_dialog", None))
-        self.icon_dialog.show()
-        self.icon_dialog.raise_()
-        self.icon_dialog.activateWindow()
-
-    def set_icons(self, pair):
-        self.pair = pair
-        prefs._save("bench/boardIcons", pair)
-        self.style_btn.images = BOARD_ICONS[pair][1:]
-        self.style_btn.apply_theme()
-
-
     def fit_board(self):
         v = self.win.view.viewer
         if self.win.view.three_d:
@@ -303,35 +257,16 @@ class ViewToolbar(QFrame):
         self.tool_row.setSpacing(gap)
         self.row.setSpacing(3 * gap)
 
-    def place_controls(self, floating):
+    def place_controls(self):
+        """Float the mode selector and the controls over the board view."""
         view = self.win.view
-        bar = self.row
-        self.setObjectName("benchFloating" if floating else "benchBar")
-        self.set_control_spacing(4 if floating else 3)
-        self.mode.setProperty("floating", floating)
-        self.overlay.floating = floating
+        self.mode.setProperty("floating", True)
+        self.overlay.floating = True
         self.overlay.refresh()
-        # Board style occupies the isotherm position in Copper.
-        index = 1 if floating else self.docked_style_index
-        self.tool_row.insertWidget(index, self.style_btn)
         for widget in (view.viewer, self.win.editor.panel, self.win.editor.handle):
-            if floating:
-                widget.installEventFilter(self)
-            else:
-                widget.removeEventFilter(self)
-        if floating:
-            view.layout().removeWidget(self)
-            bar.removeWidget(self.mode)
-            self.mode.setParent(view.viewer)
-            self.setParent(view.viewer)
-            bar.setContentsMargins(0, 0, 0, 0)
-        else:
-            self.setParent(view)
-            bar.insertWidget(0, self.mode)
-            view.layout().insertWidget(0, self)
-            bar.setContentsMargins(5, 4, 5, 4)
-            self.tools.show()
-            self.more.hide()
+            widget.installEventFilter(self)
+        self.mode.setParent(view.viewer)
+        self.setParent(view.viewer)
         self.mode.show()
         self.show()
         self.update_bar()
@@ -348,15 +283,10 @@ class ViewToolbar(QFrame):
             self.defer()
         return False
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not self.floating.isChecked():
-            self.update_bar()
-
     def update_bar(self):
         t = theme.current_theme()
         w = self.win
-        size = 22 if self.large.isChecked() else 16
+        size = 22
         for button in (self.mode, self.more, *self.tools.findChildren(QToolButton, "benchAction")):
             if button.iconSize().width() != size:
                 button.setIconSize(QSize(size, size))
@@ -371,24 +301,21 @@ class ViewToolbar(QFrame):
                 button.setIcon(icon(glyph, t["accent"]))
             else:
                 button.setIcon(icon(glyph + "_off", t["fg_muted"]))
-        floating = self.floating.isChecked()
         viewer = w.view.viewer
         width = viewer.width() - int(viewer._legend_right_inset)
-        available = width if floating else self.width()
-        show = self.labels.isChecked() and available >= (890 if w.view.three_d else 690)
+        show = self.labels.isChecked() and width >= (890 if w.view.three_d else 690)
         text = Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         image = Qt.ToolButtonStyle.ToolButtonIconOnly
         self.iso.setToolButtonStyle(text if show else image)
         self.tags.setToolButtonStyle(text if show else image)
         self.fit.setToolButtonStyle(text if show else image)
-        self.mode.setToolButtonStyle(text if floating or available >= 490 else image)
+        self.mode.setToolButtonStyle(text)
 
         self.view3d_btn.setToolButtonStyle(image)
         for button in (self.style_btn, self.relief_btn, self.bodies_btn, self.ortho_btn):
             button.setToolButtonStyle(text if show else image)
-        self.style_btn.setMinimumWidth(self.iso.sizeHint().width() if floating and show else 0)
-        if floating:
-            self.centre_controls(width)
+        self.style_btn.setMinimumWidth(self.iso.sizeHint().width() if show else 0)
+        self.centre_controls(width)
 
     def centre_controls(self, width):
         """Keep the editor at the left and the clickable legend at the right clear."""
@@ -444,11 +371,10 @@ class ViewToolbar(QFrame):
     def restyle(self):
         w = self.win
         t = theme.current_theme()
-        compact = self.compact.isChecked()
         from fyta.viewer import kpi
 
         kpi.STATUS_COLOUR.update({kpi.PASS: t["ok"], kpi.WARN: t["warn"], kpi.FAIL: t["err"]})
-        w.setStyleSheet(sheet(t, compact))
+        w.setStyleSheet(sheet(t))
         self.mode.menu().setStyleSheet(f"QMenu::item:disabled {{ color: {t['fg_dim']}; }}")
         w.run_btn.setStyleSheet(f"""
             QPushButton {{background:{t["accent_btn"]};color:#ffffff; padding:5px;
@@ -456,10 +382,10 @@ class ViewToolbar(QFrame):
             QPushButton:hover {{background:{t["accent_btn_hov"]};}}
             QPushButton:disabled {{background:{t["bg_header"]};color:{t["fg_dim"]};}}
         """)
-        w._sidebar_widget.layout().setSpacing(3 if compact else 6)
-        style_tabs(w, compact)
+        w._sidebar_widget.layout().setSpacing(6)
+        style_tabs(w)
         for title in (w.layers_section, w.features_section, w.surroundings_section, w.models_section):
-            title.setMinimumHeight(18 if compact else 23)
+            title.setMinimumHeight(23)
 
         for panel in (w.layers_panel, w.features_panel, w.surroundings_panel):
             panel.list.setStyleSheet(f"""
@@ -508,8 +434,6 @@ class ViewToolbar(QFrame):
         self.layer_values()
         self.results.refresh()
         self._part = w.view.highlight
-        if not self.summary.isChecked():
-            self.results.hide()
         if w.analysis is not None:
             w._tab_strip.tab_button(w._tab_temps).setIcon(
                 icon("temp", theme.current_theme()["accent"])

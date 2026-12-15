@@ -308,12 +308,10 @@ When space is tight, the ellipsis opens the remaining controls.</p>
 <p>In Temperature or Change from design, <b>Isotherms</b> draws ten equally spaced levels
 on the active solid layer. The same lines follow its surface in 3D, including relief.
 Turn off Copper only to see them. In 2D, <b>Callouts</b> labels up to twelve heat loads.</p>
-<p>Open the <b>Bench</b> menu to change icon size, compact spacing, board style icons or
-the part summary. Clear <i>Float canvas controls</i> for a full-width toolbar. To show
-button names, tick <i>Show toolbar captions</i> in <b>Settings &gt; Appearance</b>.</p>
-<p>The white line on the colour scale follows the cursor. Turn it off under
-<b>Bench &gt; Track cursor on colour scale</b>. Hold <kbd>Shift</kbd> and drag on the
-scale to pin a reading. Right-click to release it.</p>
+<p>To show button names, tick <i>Show toolbar captions</i> in
+<b>Settings &gt; Appearance</b>.</p>
+<p>The white line on the colour scale follows the cursor. Hold <kbd>Shift</kbd> and drag
+on the scale to pin a reading. Right-click to release it.</p>
 <p>Click the <b>Parts</b> bar below the board to open or close the table of heat loads.
 After a run it includes temperatures, margins and the share of each thermal budget used.
 Click a row to highlight the part. Double-click to frame it in 2D.</p>

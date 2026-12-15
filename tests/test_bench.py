@@ -50,9 +50,10 @@ def test_sidebar_and_toolbar(window):
     w = window
     b = w.view_toolbar
     assert w.mode_combo.isHidden() and b.mode.isVisible()
-    assert b.large.isChecked() and b.summary.isChecked()
-    assert b.floating.isChecked() and b.parentWidget() is w.view.viewer
-    assert not b.labels.isChecked() and not b.compact.isChecked()
+    assert b.parentWidget() is w.view.viewer and b.results.isVisible()
+    assert b.fit.iconSize().width() == 22 and not b.labels.isChecked()
+    menus = [action.text().replace("&", "") for action in w.menuBar().actions()]
+    assert "Bench" not in menus
     for title in (w.layers_section, w.features_section, w.surroundings_section, w.models_section):
         for _ in range(2):
             QTest.qWait(20)
@@ -65,50 +66,29 @@ def test_sidebar_and_toolbar(window):
 
 
 def test_board_style_icons(window):
-    from fyta.viewer.bench_style import BOARD_ICONS, DEFAULT_BOARD_ICONS, icon
+    from fyta.viewer.bench_style import BOARD_STYLE_ICONS, icon
 
     w = window
-    b = w.view_toolbar
-    style = b.style_btn
-    assert b.pair == DEFAULT_BOARD_ICONS == "Finish"
-    b.choose_icons()
-    dialog = b.icon_dialog
-    assert dialog.group.checkedButton().text() == "Surface finish"
-    assert len(dialog.group.buttons()) == len(BOARD_ICONS)
-    assert len(dialog.previews) == 4 * len(BOARD_ICONS)
+    style = w.view_toolbar.style_btn
     previous = w.mode_combo.currentIndex(), w.realistic_act.isChecked()
     try:
         w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
         QTest.qWait(50)
         assert style.isVisible()
-        for index, (key, (_, layers, realistic)) in enumerate(BOARD_ICONS.items()):
-            dialog.group.buttons()[index].click()
-            assert b.pair == key
-            assert prefs._settings().value("bench/boardIcons") == key
-            for size in (16, 22):
-                b.large.setChecked(size == 22)
-                shapes = []
-                for on, glyph in ((False, layers), (True, realistic)):
-                    w.realistic_act.setChecked(on)
-                    QTest.qWait(15)
-                    assert style.accessibleName() == ("Realistic" if on else "Layers")
-                    expected = icon(
-                        glyph, theme.current_theme()["accent" if on else "fg_muted"]
-                    )
-                    assert style.iconSize().width() == size
-                    assert style.icon().cacheKey() == expected.cacheKey()
-                    pix = style.icon().pixmap(size).toImage()
-                    shapes.append(pix.convertToFormat(QImage.Format.Format_Alpha8))
-                assert shapes[0] != shapes[1]
-        dialog.previews[0][0].click()
-        assert b.pair == "Contacts"
-        dialog.previews[-1][0].click()
-        assert b.pair == DEFAULT_BOARD_ICONS
+        shapes = []
+        for on, glyph in zip((False, True), BOARD_STYLE_ICONS, strict=True):
+            w.realistic_act.setChecked(on)
+            QTest.qWait(15)
+            assert style.accessibleName() == ("Realistic" if on else "Layers")
+            expected = icon(glyph, theme.current_theme()["accent" if on else "fg_muted"])
+            assert style.iconSize().width() == 22
+            assert style.icon().cacheKey() == expected.cacheKey()
+            pix = style.icon().pixmap(22).toImage()
+            shapes.append(pix.convertToFormat(QImage.Format.Format_Alpha8))
+        assert shapes[0] != shapes[1]
     finally:
-        dialog.close()
         w.realistic_act.setChecked(previous[1])
         w.mode_combo.setCurrentIndex(previous[0])
-        b.large.setChecked(True)
 
 
 def test_theme_and_colour_scheme(window):
@@ -148,7 +128,7 @@ def test_toolbar_captions_in_appearance(window):
     w.settings_tab.show_page("appearance")
     QTest.qWait(40)
     assert b.labels.isVisible() and not b.labels.isChecked()
-    assert not any("caption" in action.text().lower() for action in b.options.actions())
+    assert not any("caption" in action.text().lower() for action in w.menuBar().actions())
     assert not any(
         "caption" in button.toolTip().lower()
         for button in b.findChildren(QToolButton, "benchAction")
@@ -171,17 +151,14 @@ def test_view_switch_is_icon_only(window):
     w = window
     b = w.view_toolbar
     switch = b.view3d_btn
-    for floating in (False, True):
-        b.floating.setChecked(floating)
-        for captions in (True, False):
-            b.labels.setChecked(captions)
-            for name in ("3D", "2D"):
-                switch.click()
-                QTest.qWait(30)
-                assert switch.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
-                assert switch.accessibleName() == name
-                assert switch.toolTip() and not switch.icon().isNull()
-    b.floating.setChecked(True)
+    for captions in (True, False):
+        b.labels.setChecked(captions)
+        for name in ("3D", "2D"):
+            switch.click()
+            QTest.qWait(30)
+            assert switch.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+            assert switch.accessibleName() == name
+            assert switch.toolTip() and not switch.icon().isNull()
 
 
 def test_part_bar_before_and_after_solve(window):
@@ -225,10 +202,6 @@ def test_cursor_and_manual_pin(window):
     x, y = w.analysis.layer_rows[0].hotspot_xy
     w.view.viewer.mouseHoveredAt.emit(x, y, True)
     assert b.pin.value is not None
-    b.tracking.trigger()
-    w.view.viewer.mouseHoveredAt.emit(x, y, True)
-    assert b.pin.value is None
-    assert not prefs._load_bool("bench/tracking", True)
     QTest.mouseClick(
         bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, bar.rect().center()
     )
@@ -383,28 +356,16 @@ def test_floating_controls(window):
 
     def check_gaps(gap):
         assert switch.isVisible() and b.iso.isVisible()
-        if b.floating.isChecked():
-            edit = w.editor.toggle_btn.geometry()
-            assert b.mode.parentWidget() is viewer
-            assert b.mode.x() - edit.right() - 1 == 12
-            assert b.mode.y() == edit.y()
-            assert b.mode.geometry().right() < b.x()
-        else:
-            assert b.mode.parentWidget() is b
-            left = switch.mapTo(b, QPoint()).x()
-            assert left - b.mode.geometry().right() - 1 == 3 * gap
+        edit = w.editor.toggle_btn.geometry()
+        assert b.mode.parentWidget() is viewer
+        assert b.mode.x() - edit.right() - 1 == 12
+        assert b.mode.y() == edit.y()
+        assert b.mode.geometry().right() < b.x()
         assert b.iso.x() - switch.geometry().right() - 1 == gap
 
     w.resize(1600, 900)
-    b.floating.setChecked(False)
     QTest.qWait(50)
-    docked = viewer.height()
-    check_gaps(3)
-    assert not prefs._load_bool("bench/floating", True)
-    b.floating.trigger()
-    assert prefs._load_bool("bench/floating", False)
-    QTest.qWait(50)
-    assert b.parentWidget() is viewer and viewer.height() > docked
+    assert b.parentWidget() is viewer
     assert b.mode.isVisible() and not b.more.isVisible()
     for three_d in (True, False):
         w.view3d_act.setChecked(three_d)
@@ -427,11 +388,6 @@ def test_floating_controls(window):
         b.centre_controls(280)
         assert b.more.isVisible() and not b.mode.geometry().intersects(b.geometry())
         b.update_bar()
-    b.floating.trigger()
-    QTest.qWait(50)
-    assert w.view.layout().indexOf(b) == 0 and viewer.height() == docked
-    check_gaps(3)
-    b.floating.setChecked(True)
     w.resize(old_size)
 
 
