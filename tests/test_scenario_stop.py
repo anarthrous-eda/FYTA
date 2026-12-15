@@ -16,6 +16,10 @@ from fyta.project_file import ProjectFile
 from fyta.thermal import build, fem
 from tests.conftest import KICAD_INTERNAL_TEST_DESIGN
 
+#: How long a step may take before the test calls it a hang. Generous:
+#: a shared CI runner can stall for seconds where a desktop takes 0.1 s.
+WAIT_S = 30.0
+
 
 @pytest.fixture(scope="module")
 def design(tmp_path_factory):
@@ -70,7 +74,7 @@ def test_a_change_during_view_preparation(design, monkeypatch, change):
     def prepare(result, base):
         assert base is w.analysis and result.model.mesh is base.model.mesh
         ready.set()
-        assert release.wait(5.0)
+        assert release.wait(WAIT_S)
 
     monkeypatch.setattr(tab_ui, "prepare_view", prepare)
     tab = tab_ui.ScenariosTab(w, lambda _: None)
@@ -80,7 +84,7 @@ def test_a_change_during_view_preparation(design, monkeypatch, change):
     assert sc is not None
     try:
         tab.run()
-        assert ready.wait(5.0)
+        assert ready.wait(WAIT_S)
         if change == "stop":
             tab.stop()
         elif change == "setup":
@@ -98,7 +102,7 @@ def test_a_change_during_view_preparation(design, monkeypatch, change):
             tab.new_scenario("Another")
     finally:
         release.set()
-        assert tab.wait(5.0)
+        assert tab.wait(WAIT_S)
         tab.close()
     if change == "select":
         assert sc.id in tab.results and completed == [True]
@@ -133,7 +137,7 @@ def test_closing_stops_the_scenario_before_releasing_the_solver(design, monkeypa
     def solve(*args, cancelled, **kwargs):
         import time
         entered.set()
-        end = time.monotonic() + 3.0
+        end = time.monotonic() + WAIT_S
         while not cancelled() and time.monotonic() < end:
             time.sleep(0.005)
         if cancelled():
@@ -148,10 +152,10 @@ def test_closing_stops_the_scenario_before_releasing_the_solver(design, monkeypa
     monkeypatch.setattr(fem, "release_kept", lambda: order.append("released"))
     try:
         tab.run()
-        assert entered.wait(5.0)
+        assert entered.wait(WAIT_S)
         assert window.close()
         assert tab._thread is None and order == ["stopped", "released"]
     finally:
         tab.stop()
-        assert tab.wait(5.0)
+        assert tab.wait(WAIT_S)
         window.close()
