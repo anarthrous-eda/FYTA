@@ -818,8 +818,8 @@ def _polygon_net_of(poly) -> int | None:
     missing ``NET`` field as ``int(record.get('NET', 0))``, so a net-less
     polygon is indistinguishable from one genuinely on net index 0. Inheriting
     that would silently attach pour copper to whichever net happens to sit at
-    index 0 - 27 of Corvette's 134 polygons carry no ``NET`` field at all, and
-    were landing on ``PWR_I2C.SDA``. The raw record is consulted so "absent"
+    index 0 - on real boards many polygons carry no ``NET`` field at all, and
+    were landing on an unrelated signal net. The raw record is consulted so "absent"
     stays absent; a polygon built programmatically has no raw record, and there
     ``poly.net`` is all we have.
     """

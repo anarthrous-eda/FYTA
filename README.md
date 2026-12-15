@@ -304,7 +304,7 @@ temperatures and margins at Standard before using them for a decision.
 tighter stopping tests. It takes more time and memory. All three keep the
 board mesh, radiation and turbulence choices separate.
 
-After a Draft run, open **Analysis → Air → Switch to Standard and compare**.
+After a Draft run, open **Analysis → Switch to Standard and compare** (also on the air model chip's menu).
 After Standard the same menu offers Fine. FYTA saves the tighter setting,
 starts the air from rest, and shows where the largest changes occurred.
 To check without changing the project use `run --check-air` below.

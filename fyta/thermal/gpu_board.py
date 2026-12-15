@@ -38,19 +38,21 @@ _PINNED_ANSWER_LIMIT = 32 * 2**20
 # Sparse rows normally have only a handful of neighbours. A large footprint
 # can also couple a single body to thousands of nodes. Give such a row a
 # whole block instead of holding a warp up behind one thread.
-_ROW_SOURCE = r"""
+_ROW_SOURCE = f"#define THREADS {_THREADS}\n" + r"""
 #ifdef SINGLE_ROWS
 using Entry = float;
 #else
 using Entry = double;
 #endif
+// THREADS comes from _THREADS: every block launch uses that many threads.
+static_assert(THREADS % 32 == 0 && THREADS >= 32 && THREADS <= 1024, "THREADS");
 template<class Number>
 __device__ Number block_sum(Number v) {
-    __shared__ Number warp[8];
+    __shared__ Number warp[THREADS / 32];
     for (int s = 16; s; s >>= 1) v += __shfl_down_sync(0xffffffff, v, s);
     if (!(threadIdx.x & 31)) warp[threadIdx.x >> 5] = v;
     __syncthreads();
-    v = threadIdx.x < 8 ? warp[threadIdx.x] : 0.;
+    v = threadIdx.x < THREADS / 32 ? warp[threadIdx.x] : 0.;
     for (int s = 16; s; s >>= 1) v += __shfl_down_sync(0xffffffff, v, s);
     return v;
 }
@@ -541,7 +543,8 @@ class BoardSolver:
         try:
             return self._solve(a, b, x0, merged, mv, kernels, rtol, forcing)
         except Exception:
-            log.debug("Using the CPU for the board for the rest of this run", exc_info=True)
+            log.warning("The board solve failed on the graphics card; using the processor "
+                        "for the board for the rest of this run", exc_info=True)
         # Leave the exception handler first. Its traceback can own arrays.
         self.disable()
         return None

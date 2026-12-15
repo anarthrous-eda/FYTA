@@ -3,10 +3,9 @@
 Profiled 15 December 2026 on main `8265ec8`: ten designs, each solved with the
 correlations, with solved air on the processor and with solved air on the
 graphics card (30 runs). This note says where each run's time goes, level by
-level, and splits the speed-up work into packages that agents can take on
-separately. The interactive version (flame graph and tree per run) is the
-companion page [FYTA solve profile](https://claude.ai/artifact/GKY5ZzqfMddX2ZwgpynDMd);
-a copy is in the baseline folder (`page/`).
+level, and splits the speed-up work into separate packages. An interactive
+version (flame graph and tree per run) is kept with the baseline runs
+(`page/`), outside the repository.
 
 ## What the profile says
 
@@ -368,12 +367,12 @@ on the processor: too many PCG iterations (*Work package 5*).
   level is 47 % of the processor run; the card gains little (8.8 to 7.4 s)
   because there is too little work to fill it.
 
-## Work packages for agents
+## Work packages
 
 ### Rules every package follows
 
-**Where.** On a branch in its own worktree (a sibling folder under
-`C:\CTD\Anarthrous`), never on `main`. Packages that touch different files
+**Where.** On a branch in its own worktree (a sibling folder of the
+repository), never on `main`. Packages that touch different files
 can run at the same time:
 
 | Package | Owns | Can start |
@@ -388,8 +387,8 @@ can run at the same time:
 | WP8 | imports, many modules lightly | any time; merge last |
 | WP9 | `fyta/settings.py`, the Conditions tab, the CLI | after WP2 and WP4 |
 
-**Measuring.** The baseline is in
-`C:\CTD\Anarthrous\FYTA-profiles\2026-12-15-baseline` (outside git): each
+**Measuring.** The baseline runs are kept outside the
+repository: each
 run's JSON (call tree, stage times, every part's temperatures, each layer's
 hottest point), its node temperatures (`.npz`) and pyinstrument's own HTML
 tree. The two tools are `tools/profile_solve.py` (one run) and
@@ -404,7 +403,7 @@ tree. The two tools are `tools/profile_solve.py` (one run) and
    own times are profiled, and the profiler adds 10 – 20 %.
 3. After the change, the same runs into an `after` folder. Then run
    `tools/profile_report.py after --compare before` for the speed, and
-   `tools/profile_report.py after --compare C:\CTD\Anarthrous\FYTA-profiles\2026-12-15-baseline`
+   `tools/profile_report.py after --compare BASELINE`
    for the answer. Each line gives the speed-up and the largest change in
    any part's junction, case or board temperature or any layer's hottest
    point, in K and as a share of its rise over ambient.
@@ -460,7 +459,7 @@ profile of what now leads. One-line commit messages.
 `smooth(A, b, x, 60, …)` twice, and `smooth` calls `_rbgs_colour` (a
 `parallel=True` kernel) once per colour per sweep: 240 launches per V-cycle
 on at most 512 cells (`COARSEST`). Measured with
-`FYTA-profiles\2026-12-15-baseline\bench_coarse.py`, float32:
+`bench_coarse.py` (kept with the baseline runs), float32:
 
 | Level | Sweeps | Parallel launches | One serial call | Faster | Same answer |
 |---|---|---|---|---|---|
@@ -738,7 +737,7 @@ design.
   `--text [LABEL …] [--depth N] [--min-pct P]` prints the readable trees.
   `--compare BASE` compares the answers and times with BASE, label by label.
   `--json OUT` writes everything for the interactive page.
-* `C:\CTD\Anarthrous\FYTA-profiles\2026-12-15-baseline\` holds the 30 runs,
+* The baseline folder (outside the repository) holds the 30 runs,
   the two runs without the profiler (`noprof_*`), `run_matrix.sh` (every
   command), `matrix.log` and `bench_coarse.py`.
 

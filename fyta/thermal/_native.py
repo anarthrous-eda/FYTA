@@ -41,10 +41,23 @@ def source_id(folder: Path) -> str:
 
 @cache
 def board_setup():
+    """The compiled board library, or None to use the portable path.
+    Says once which it is, so a missing or stale build is not silent."""
+    import logging
+
+    log = logging.getLogger(__name__)
     try:
         module = import_module("fyta.thermal._board_setup")
-        if getattr(module, "source_id", None) == source_id(Path(__file__).parent):
-            return module
-    except (ImportError, OSError):
-        pass
-    return None
+    except ModuleNotFoundError:
+        log.info("Native board library not built; using the portable path")
+        return None
+    except (ImportError, OSError) as exc:
+        log.warning("Native board library could not be loaded (%s); using the portable path",
+                    exc)
+        return None
+    if getattr(module, "source_id", None) != source_id(Path(__file__).parent):
+        log.warning("Native board library is older than its sources; using the portable "
+                    "path until it is rebuilt (tools/build_board_setup.py)")
+        return None
+    log.info("Native board library in use")
+    return module
