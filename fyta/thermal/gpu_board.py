@@ -542,10 +542,13 @@ class BoardSolver:
             return None
         try:
             return self._solve(a, b, x0, merged, mv, kernels, rtol, forcing)
-        except Exception:
-            log.warning("The board solve failed on the graphics card; using the processor "
-                        "for the board for the rest of this run", exc_info=True)
-        # Leave the exception handler first. Its traceback can own arrays.
+        except Exception as exc:
+            log.debug("Board solve on the graphics card failed", exc_info=True)
+            reason = f"{type(exc).__name__}: {exc}"
+        # Leave the exception handler first. Its traceback can own arrays,
+        # so the warning carries only the message, not the exception.
+        log.warning("The board solve failed on the graphics card (%s); using the processor "
+                    "for the board for the rest of this run", reason)
         self.disable()
         return None
 
