@@ -131,7 +131,7 @@ see how sensitive your result is to the numerical settings. A large
 difference deserves investigation. The board mesh has its own quality
 setting.
 
-With a current Draft result, use **Analysis → Air → Switch to Standard
+With a current Draft result, use **Analysis → Switch to Standard
 and compare**. From Standard, choose **Switch to Fine and compare**.
 This saves the new level and runs from rest. The Run tooltip and
 Messages show the largest change in kelvin and the largest share of a

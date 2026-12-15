@@ -17,12 +17,14 @@ Check the actual device in the results.
 **Draft (reduced accuracy)** is for screening changes. It cuts the work
 per exchange and can stop at a larger temperature change. It also uses
 the board triangles for interpolation and a shorter pressure calculation
-on suitable grids. An apparently small change in the hottest reading
+on suitable grids. Exchanges are not damped, the settling window is three
+exchanges of 12 air iterations, and a stack may use predicted wall
+temperatures between board solves. An apparently small change in the hottest reading
 can hide larger changes at other positions. Repeat promising designs
 on Standard and check the temperature margin at each part.
 
 The Draft screening target is a change no larger than 3% of the
-Standard rise at each part reading. Use **Analysis → Air → Switch to
+Standard rise at each part reading. Use **Analysis → Switch to
 Standard and compare** or `run --air-quality draft --check-air`.
 For example, a 40 K rise on Standard gives a target of 1.2 K. A cooler
 part with a 5 K rise has a target of just 0.15 K. The check includes
