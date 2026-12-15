@@ -3,7 +3,8 @@
 # coloured by budget), vias and plated holes come from the thermal model's barrels
 # (fyta.thermal.barrels) instead, the board outline is the board view's own, and a
 # row has one eye, which follows the Physical layers (FYSA's two: selected signals /
-# everywhere). AGPL-3.0-or-later; see NOTICE.
+# everywhere). Realistic draws keep pad footprints and group drills by row, side
+# and tenting. AGPL-3.0-or-later; see NOTICE.
 """Board features (the Board Features control): pads, silkscreen, solder mask,
 designators, vias, plated and non-plated holes, board outline, copper outline.
 
@@ -155,9 +156,25 @@ class BoardFeatures:
     #: FYTA: the solder mask's openings on each side (TOP / BOTTOM), one
     #: geometry each (empty when the side has none).
     mask_openings: dict[str, BaseGeometry] = field(default_factory=dict)
-    #: FYTA: the drilled holes seen on each side, ``(open, tented)``: those
-    #: bare there and those the mask covers.
-    holes: dict[str, tuple[FeatureMesh, FeatureMesh]] = field(default_factory=dict)
+    #: The surface finish can extend beyond pads, e.g. over a track or a via.
+    pad_shapes: dict[str, list[BaseGeometry]] = field(default_factory=dict)
+    via_counts: dict[str, int] = field(default_factory=dict)
+    #: (face, row, via kind or "", tented) keeps the drill controls independent.
+    drills: dict[tuple[str, str, str, bool], FeatureMesh] = field(default_factory=dict)
+
+    @property
+    def holes(self) -> dict[str, tuple[FeatureMesh, FeatureMesh]]:
+        """All open and tented drills on each face, irrespective of row."""
+        def group(side: str, tented: bool) -> FeatureMesh:
+            meshes = [mesh for (face, _, _, covered), mesh in self.drills.items()
+                      if face == side and covered == tented]
+            if not meshes:
+                return FeatureMesh("holes", side)
+            return FeatureMesh("holes", side, np.concatenate([m.tris for m in meshes]),
+                               np.concatenate([m.edges for m in meshes]),
+                               sum(m.n_items for m in meshes))
+
+        return {side: (group(side, False), group(side, True)) for side in (TOP, BOTTOM)}
 
     def has(self, key: str) -> bool:
         """Whether the board has anything for the row *key* (of the rows built here)."""
@@ -322,7 +339,7 @@ def build_features(board: Board) -> BoardFeatures:
     for side, g in openings.items():
         meshes[("soldermask", side)] = _mesh_from(
             "soldermask", side, [q for q in shapely.get_parts(g) if not q.is_empty])
-    holes = _holes(x, top_id, bottom_id)
+    drills, via_counts = _holes(x, top_id, bottom_id, cu)
 
     # Non-plated holes: unplated pad drills and the free mounting holes.
     npth: list[BaseGeometry] = []
@@ -348,7 +365,8 @@ def build_features(board: Board) -> BoardFeatures:
             side = TOP if t.layer_id == TOP_OVERLAY_LAYER_ID else BOTTOM
             texts.append(TextRecord("silkscreen", side, t.text, t.center.x, t.center.y,
                                     t.height_mm, t.rotation_deg, t.is_mirrored))
-    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings, holes=holes)
+    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings,
+                         pad_shapes=pads, drills=drills, via_counts=via_counts)
 
 
 def _layer_areas(x, layer_id: int) -> list[BaseGeometry]:
@@ -420,19 +438,23 @@ def mask_openings(board: Board) -> dict[str, BaseGeometry]:
     return out
 
 
-def _holes(x, top_id: int, bottom_id: int) -> dict[str, tuple[FeatureMesh, FeatureMesh]]:
-    """FYTA: the drilled holes each side shows, ``(open, tented)``: vias
-    reaching the side, plated and non-plated pad holes and the free
-    mounting holes; a via or pad the mask covers there is tented."""
-    found: dict[str, tuple[list[BaseGeometry], list[BaseGeometry]]] = {
-        TOP: ([], []), BOTTOM: ([], [])}
+def _holes(x, top_id: int, bottom_id: int, layers: list[int]
+           ) -> tuple[dict[tuple[str, str, str, bool], FeatureMesh], dict[str, int]]:
+    """Only surface-reaching drills are visible on the manufactured board."""
+    from fyta.viewer.fypa_copies.via_kinds import classify_via, via_layer_span
+
+    found: dict[tuple[str, str, str, bool], list[BaseGeometry]] = {}
+    counts: dict[str, int] = {}
     for side, outer, attr in ((TOP, top_id, "mask_open_top"),
                               (BOTTOM, bottom_id, "mask_open_bottom")):
-        bare, tented = found[side]
         for v in x.vias:
             if v.hole_diameter_mm > 0 and outer in (v.layer_start, v.layer_end):
-                (bare if getattr(v, attr, False) else tented).append(
-                    _circle(v.center.x, v.center.y, v.hole_diameter_mm))
+                span = via_layer_span(v.layer_start, v.layer_end, layers)
+                kind = classify_via(v.layer_start, v.layer_end, span, layers, v.hole_diameter_mm)
+                if side == TOP or top_id not in (v.layer_start, v.layer_end):
+                    counts[kind] = counts.get(kind, 0) + 1
+                key = (side, "vias", kind, not getattr(v, attr, False))
+                found.setdefault(key, []).append(_circle(v.center.x, v.center.y, v.hole_diameter_mm))
         for p in x.pads:
             if p.hole_mm > 0:
                 hole = _circle(p.center.x, p.center.y, p.hole_mm)
@@ -444,11 +466,13 @@ def _holes(x, top_id: int, bottom_id: int) -> dict[str, tuple[FeatureMesh, Featu
                         [(p.center.x - half * math.cos(a), p.center.y - half * math.sin(a)),
                          (p.center.x + half * math.cos(a), p.center.y + half * math.sin(a))]
                     ).buffer(p.hole_mm / 2, quad_segs=6)
-                (bare if (not p.is_plated or getattr(p, attr, True)) else tented).append(hole)
+                row = "pths" if p.is_plated else "npth"
+                covered = bool(p.is_plated and not getattr(p, attr, True))
+                found.setdefault((side, row, "", covered), []).append(hole)
         for h in getattr(x, "npth_holes", ()) or ():
-            bare.append(_circle(h.center.x, h.center.y, h.diameter_mm))
-    return {side: (_mesh_from("holes", side, b), _mesh_from("holes", side, t))
-            for side, (b, t) in found.items()}
+            found.setdefault((side, "npth", "", False), []).append(
+                _circle(h.center.x, h.center.y, h.diameter_mm))
+    return {key: _mesh_from(key[1], key[0], g) for key, g in found.items()}, counts
 
 
 # --- cache (as the copper cache; building a large board's features takes seconds) --

@@ -15,9 +15,8 @@ and (the air region) wire / solid, as the Board Features rows.
   direction there, its length and colour its speed (the Air speed scale
   under the colour scale). The plane is level at a height over the top face
   (the plan view shows that one), upright along x or along y at an
-  offset from the board's middle, or 3D: the whole region filled. A second
-  line sets the arrows' spacing along x, y and z (5 mm each by default; the
-  axes the plane spans).
+  offset from the board's middle, or 3D, filling the region. The sliders button opens the
+  spacing controls for the axes the plane spans (5 mm each by default).
 """
 from __future__ import annotations
 
@@ -68,8 +67,8 @@ DEFAULT_SHOWN = {AIR_REGION: True, GRAVITY: True, AIR_SLICE: False, AIR_VELOCITY
 DEFAULT_SLICE_MM = 5.0
 #: The velocity arrows' planes (fyta.viewer.air_region_view.ARROW_PLANES),
 #: as the row's choice names them.
-ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright, along x"),
-                     ("along_y", "Upright, along y"), ("volume", "3D"))
+ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright X"),
+                     ("along_y", "Upright Y"), ("volume", "3D"))
 #: The arrows' spacing along x, y and z by default (mm).
 DEFAULT_ARROW_SPACING = (5.0, 5.0, 5.0)
 
@@ -236,9 +235,14 @@ class SurroundingsPanel(QWidget):
         if key == AIR_VELOCITY:
             colour.hide()                      # coloured by speed
             self._velocity_controls(h, sub)
-            outer.addLayout(self._spacing_controls(sub))
         h.addStretch(1)
-        if key != AIR_VELOCITY:                # (lines: no transparency)
+        if key == AIR_VELOCITY:
+            from fyta.viewer.bench_widgets import SpacingButton
+            fields = self._spacing_fields(sub)
+            self.spacing_button = SpacingButton(fields, self.spacing_boxes)
+            self.velocity_plane.currentIndexChanged.connect(self.spacing_button.refresh)
+            h.addWidget(self.spacing_button)
+        else:                                  # (lines: no transparency)
             tr = TransparencyButton(step=int(sub.get("alpha_step", 0) or 0))
             tr.toggled_transparency.connect(lambda s: self._set(key, "alpha_step", int(s)))
             h.addWidget(tr)
@@ -289,29 +293,19 @@ class SurroundingsPanel(QWidget):
         show_at()
         pick.currentIndexChanged.connect(on_pick)
         at.valueChanged.connect(on_at)
+        pick.setFixedWidth(90)
+        at.setFixedWidth(82)
         self.velocity_plane, self.velocity_at = pick, at
         h.addWidget(pick)
         h.addWidget(at)
 
-    def _spacing_controls(self, sub: dict) -> QVBoxLayout:
-        """The arrows' spacing along x, y and z, under a small "Spacing"
-        heading: the boxes of the axes the plane spans show."""
+    def _spacing_fields(self, sub: dict) -> QHBoxLayout:
+        """Each layout uses the same unit conversion, plane selection and saved values."""
         from fyta import display_units as du
         from fyta.viewer.unit_widgets import CompactUnitSpinBox, UnitSpinBox
-        col = QVBoxLayout()
-        col.setContentsMargins(12, 0, 2, 2)
-        col.setSpacing(1)
-        lab = QLabel("Spacing")
-        f = lab.font()
-        if f.pointSizeF() > 0:
-            f.setPointSizeF(f.pointSizeF() - 1)
-            lab.setFont(f)
-        themed_style(lab, lambda t: f"QLabel {{ color: {t['fg_muted']}; }}")
-        col.addWidget(lab)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
-        col.addLayout(row)
         self.spacing_boxes: list[tuple[QLabel, UnitSpinBox]] = []
         for a, name in enumerate("XYZ"):
             tag = QLabel(name)
@@ -339,7 +333,7 @@ class SurroundingsPanel(QWidget):
             self.spacing_boxes.append((tag, box))
         row.addStretch(1)
         self._show_spacing(sub)
-        return col
+        return row
 
     def _show_spacing(self, sub: dict) -> None:
         from fyta.viewer.air_region_view import arrow_axes

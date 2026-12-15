@@ -61,7 +61,7 @@ from fyta import display_units as du
 from fyta.parts import POWER_SINKS, PartSetup, parse_quantity, part_number_of
 from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
-from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.fypa_copies.theme import _T, current_colour_scheme, palette_for
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
 from fyta.viewer.spread_widgets import SpreadFields
@@ -1198,7 +1198,9 @@ class PartEditor(QObject):
         # The form's values as last shown for the selection: edits not yet
         # applied are what differs from them.
         self._baseline: dict[str, object] | None = None
-        def qss(t: dict[str, str]) -> str:
+        def qss(_theme: dict[str, str]) -> str:
+            # These controls have white icons and sit on the always-dark board canvas.
+            t = palette_for("dark", current_colour_scheme())
             return _BTN_QSS % {"border": t["border"], "bg": t["bg"], "hover": t["border"],
                                "accent": "#9cc3ff"}
         self.toggle_btn = QToolButton(v)

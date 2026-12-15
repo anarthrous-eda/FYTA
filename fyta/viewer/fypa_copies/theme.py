@@ -1,7 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/theme.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/theme.py at commit a2c931c.
-# Changes are limited to import paths, so the file can be diffed against FYPA.
+# FYTA uses its own settings store and adds a colour scheme independent of brightness.
 # AGPL-3.0-or-later; see NOTICE.
 """Dark / light theme presets, the app palette and stylesheet."""
 from __future__ import annotations
@@ -10,14 +10,15 @@ import logging
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
 
-from fyta.viewer.prefs import _THEME_QS_APP, _THEME_QS_KEY, _THEME_QS_ORG
+from fyta.viewer import prefs
+from fyta.viewer.colour_schemes import BLUE_DARK, BLUE_LIGHT
 
 
 # --- Theme (dark / light) --------------------------------------------------
 #
 # The viewer defaults to dark so it looks the same on every machine,
 # regardless of the OS-level Qt palette. The Appearance group in the
-# Settings tab lets the user toggle to a light palette; the choice is
+# Settings tab offers independent brightness and colour choices, both
 # persisted via QSettings and re-applied on the next launch.
 #
 # Every styled widget pulls its colours from ``current_theme()`` via the
@@ -149,7 +150,13 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
 
 
 
-_current_theme_mode: str = "dark"
+_SCHEMES = {
+    "original": _THEME_PRESETS,
+    "blue": {"dark": _THEME_PRESETS["dark"] | BLUE_DARK,
+             "light": _THEME_PRESETS["light"] | BLUE_LIGHT},
+}
+_current_theme_mode = "dark"
+_current_colour_scheme = "original"
 
 
 
@@ -166,7 +173,7 @@ _os_color_scheme = None
 
 def current_theme() -> dict[str, str]:
     """Return the active theme's colour-token dict."""
-    return _THEME_PRESETS.get(_current_theme_mode, _THEME_PRESETS["dark"])
+    return palette_for(_current_theme_mode, _current_colour_scheme)
 
 
 
@@ -185,34 +192,20 @@ def current_theme_mode() -> str:
 
 
 def load_saved_theme_mode() -> str:
-    """Read the persisted theme choice (defaults to ``"dark"``)."""
-    try:
-        from PySide6.QtCore import QSettings
-        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
-        mode = qs.value(_THEME_QS_KEY, "dark")
-        if isinstance(mode, str) and mode in _THEME_PRESETS:
-            return mode
-    except Exception as e:
-        logging.getLogger(__name__).debug(
-            "Could not read saved theme preference (%s); using default.", e,
-        )
-    return "dark"
+    return prefs.load_theme_mode()
 
 
+def current_colour_scheme() -> str:
+    return _current_colour_scheme
 
 
-def save_theme_mode(mode: str) -> None:
-    """Persist the chosen theme so the next launch picks it up."""
-    try:
-        from PySide6.QtCore import QSettings
-        qs = QSettings(_THEME_QS_ORG, _THEME_QS_APP)
-        qs.setValue(_THEME_QS_KEY, mode)
-    except Exception as e:
-        logging.getLogger(__name__).debug(
-            "Could not persist theme preference (%s); ignoring.", e,
-        )
+def current_palette_key() -> str:
+    """Icons can change colour without a change of brightness."""
+    return f"{_current_theme_mode}/{_current_colour_scheme}"
 
 
+def palette_for(mode: str, scheme: str) -> dict[str, str]:
+    return _SCHEMES[scheme][mode]
 
 
 def _build_app_palette(mode: str):
@@ -220,7 +213,7 @@ def _build_app_palette(mode: str):
     (menubar, scrollbars, file dialogs, dropdowns) that read from the
     application palette rather than our QSS."""
     from PySide6.QtGui import QPalette, QColor
-    t = _THEME_PRESETS[mode]
+    t = palette_for(mode, _current_colour_scheme)
     pal = QPalette()
     pal.setColor(QPalette.Window,          QColor(t["bg"]))
     pal.setColor(QPalette.WindowText,      QColor(t["fg"]))
@@ -251,7 +244,7 @@ def _build_app_stylesheet(mode: str) -> str:
     widgets that aren't covered by an inline stylesheet - menubar,
     scrollbars, file dialogs, the central widget background - so they
     follow the active theme."""
-    t = _THEME_PRESETS[mode]
+    t = palette_for(mode, _current_colour_scheme)
     return (
         f"QMainWindow, QDialog, QWidget#qt_central_widget "
         f"{{ background-color: {t['bg']}; color: {t['fg']}; }}"
@@ -317,26 +310,29 @@ def _build_app_stylesheet(mode: str) -> str:
 
 
 
-def apply_app_theme(app, mode: str | None = None) -> None:
+def apply_app_theme(app, mode: str | None = None, *, scheme: str | None = None) -> None:
     """Apply ``mode`` (or the currently-active theme) to ``app``.
 
     Sets the global QApplication style to Fusion (so the QPalette has
     consistent effect across platforms), installs the matching palette
     and our base stylesheet. Inline-styled widgets pick up the theme
     when their owning window is rebuilt."""
-    global _current_theme_mode, _os_color_scheme
+    global _current_theme_mode, _current_colour_scheme, _os_color_scheme
+    if scheme is None:
+        scheme = prefs.load_colour_scheme()
+    if scheme in _SCHEMES:
+        _current_colour_scheme = scheme
     if mode is not None and mode in _THEME_PRESETS:
         _current_theme_mode = mode
-    try:
-        app.setStyle("Fusion")
-    except Exception as e:
-        logging.getLogger(__name__).debug(
-            "Could not set the Fusion style (%s); keeping the platform default.", e,
-        )
-    # Capture the OS scheme ONCE, before the setColorScheme override below makes
-    # styleHints().colorScheme() report our forced value. Used by
-    # :func:`_file_dialog_options` to decide native vs. Qt-own file dialogs.
     if _os_color_scheme is None:
+        # Reinstalling Fusion would rebuild every widget on each palette change.
+        try:
+            app.setStyle("Fusion")
+        except Exception as e:
+            logging.getLogger(__name__).debug(
+                "Could not set the Fusion style (%s). Keeping the platform default.", e,
+            )
+        # Capture the OS scheme before setColorScheme overrides it for this app.
         try:
             _os_color_scheme = app.styleHints().colorScheme()
         except Exception:
@@ -350,9 +346,9 @@ def apply_app_theme(app, mode: str | None = None) -> None:
     # dark. Forcing the scheme keeps the app looking the same on every machine,
     # matching the explicit palette. Guarded: setColorScheme is Qt 6.8+.
     try:
-        scheme = (Qt.ColorScheme.Light if _current_theme_mode == "light"
-                  else Qt.ColorScheme.Dark)
-        app.styleHints().setColorScheme(scheme)
+        brightness = (Qt.ColorScheme.Light if _current_theme_mode == "light"
+                      else Qt.ColorScheme.Dark)
+        app.styleHints().setColorScheme(brightness)
     except (AttributeError, TypeError) as e:
         logging.getLogger(__name__).debug(
             "Could not set the application colour scheme (%s); native title "

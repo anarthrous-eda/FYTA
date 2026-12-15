@@ -2,7 +2,8 @@
 # at commit 8a00653, adapted for FYTA: one eye per row (FYSA's two: selected signals /
 # everywhere), which follows the Physical layers, there is no Components row, the Vias row has a sub-row for the vias a
 # scenario adds, rows the board has nothing for are left out, and the panel hands the
-# board view a style per row (styles()) instead of canvas draws. AGPL-3.0-or-later;
+# board view a style per row (styles()) instead of canvas draws. Realistic and
+# layer views remember their own rows and colours. AGPL-3.0-or-later;
 # see NOTICE.
 """The sidebar's Board Features control, as FYPA's (fypa/viewer/panels/
 overlays.py) by way of FYSA: a row per board feature with an eye (shown
@@ -54,6 +55,7 @@ from fyta.viewer.fypa_copies.widgets import (
     _transparency_alpha,
 )
 from fyta.viewer.layers_panel import _row_item, style_list
+from fyta.viewer.realistic import RealisticLook
 
 #: The project's viewer-settings key for this panel's state.
 FEATURES_KEY = "board_features"
@@ -104,19 +106,49 @@ class FeaturesPanel(QWidget):
 
     def reset_state(self) -> None:
         """Every row as a design opens with no saved state."""
+        self.look: RealisticLook | None = None
+        self._other: dict | None = None
+        self._reset_rows()
+
+    def _reset_rows(self) -> None:
         self.st = {}
         for key, _label, sides in FEATURE_ROWS:
-            entry: dict = {"split": False, BOTH: _default_row(key)}
+            row = _default_row(key)
+            if self.look is not None:
+                if key in ("pads", "silkscreen", "soldermask", "npth"):
+                    row["vis"] = ON
+                elif key == "copper_outline":
+                    row["vis"] = None
+            entry: dict = {"split": False, BOTH: row}
             if sides:
-                entry[TOP] = _default_row(key)
-                entry[BOTTOM] = _default_row(key)
+                entry[TOP] = dict(row)
+                entry[BOTTOM] = dict(row)
             if key == "vias":
                 entry["kinds"] = {}
                 entry["kinds_open"] = False
             self.st[key] = entry
-        self.colours = dict(DEFAULT_COLOURS)
-        self.bottom_colours = dict(DEFAULT_BOTTOM_COLOURS)
+        # Store only overrides in Realistic so Appearance can still change the materials.
+        self.colours = dict(DEFAULT_COLOURS) if self.look is None else {}
+        self.bottom_colours = dict(DEFAULT_BOTTOM_COLOURS) if self.look is None else {}
         self.kind_colours = {}
+
+    def set_look(self, look: RealisticLook | None) -> bool:
+        """Select the rows for the picture currently on screen, including after a solve."""
+        if self.look == look:
+            return False
+        switching = self.look is None or look is None
+        self.look = look
+        if switching:
+            other, self._other = self._other, self._panel_state()
+            self._reset_rows()
+            if other is None and look is not None:
+                # Keep any printed references the user had already turned on.
+                import copy
+                self.st["designators"] = copy.deepcopy(self._other["rows"]["designators"])
+            self._restore(other)
+        else:
+            self.rebuild()
+        return True
 
     def set_board(self, features: BoardFeatures | None, *, has_outline: bool,
                   has_copper: bool = False) -> None:
@@ -139,6 +171,15 @@ class FeaturesPanel(QWidget):
     # --- persistence -------------------------------------------------------------
 
     def state(self) -> dict:
+        """Keep the layer rows in their original place for older project readers."""
+        current = self._panel_state()
+        normal, real = (current, self._other) if self.look is None else (self._other, current)
+        result = dict(normal or {})
+        if real is not None:
+            result["realistic"] = real
+        return result
+
+    def _panel_state(self) -> dict:
         return {"rows": self.st,
                 "colours": {k: list(v) for k, v in self.colours.items()},
                 "bottom_colours": {k: list(v) for k, v in self.bottom_colours.items()},
@@ -147,6 +188,10 @@ class FeaturesPanel(QWidget):
     def set_state(self, d: dict | None) -> None:
         """Restore :meth:`state` (what the project saved); unknown keys and
         bad values are ignored."""
+        self._other = (d or {}).get("realistic")
+        self._restore(d)
+
+    def _restore(self, d: dict | None) -> None:
         if not d:
             self.rebuild()
             return
@@ -186,6 +231,9 @@ class FeaturesPanel(QWidget):
 
     def via_kinds(self) -> dict[str, int]:
         """The board's via kinds with their counts, in FYPA's order."""
+        if self.look is not None and self.features is not None:
+            return {k: self.features.via_counts[k] for k in BOARD_VIA_KINDS
+                    if self.features.via_counts.get(k)}
         return {k: self.kind_counts[k] for k in BOARD_VIA_KINDS if self.kind_counts.get(k)}
 
     def _sub_kinds(self) -> list[str]:
@@ -197,9 +245,13 @@ class FeaturesPanel(QWidget):
     def row_shown(self, key: str) -> bool:
         """Whether the board has anything for the row *key*."""
         if key == "vias":
-            return bool(self.kind_counts or self.added_count)
+            return bool(self.via_kinds() or self.added_count)
         if key == "pths":
+            if self.look is not None and self.features is not None:
+                return any(k[1] == key for k in self.features.drills)
             return self.pth_count > 0
+        if key == "soldermask" and self.look is not None:
+            return self.has_outline
         if key == "board_outline":
             return self.has_outline
         if key == "copper_outline":
@@ -351,7 +403,7 @@ class FeaturesPanel(QWidget):
     def _kind_colour(self, kind: str) -> tuple[float, float, float]:
         if kind in self.kind_colours:
             return self.kind_colours[kind]
-        return DEFAULT_ADDED_COLOUR if kind == ADDED else self.colours["vias"]
+        return DEFAULT_ADDED_COLOUR if kind == ADDED else self._swatch("vias", BOTH)
 
     def _set(self, sub: dict, k: str, v) -> None:
         sub[k] = v
@@ -374,6 +426,12 @@ class FeaturesPanel(QWidget):
         self.changed.emit()
 
     def _swatch(self, key: str, variant: str) -> tuple[float, float, float]:
+        if self.look is not None:
+            if variant == BOTTOM and self.st[key]["split"] and key in self.bottom_colours:
+                return self.bottom_colours[key]
+            if key in self.colours:
+                return self.colours[key]
+            return self.look.feature_colour(key, DEFAULT_COLOURS[key])
         if variant == BOTTOM:
             return self.bottom_colours.get(key, self.colours[key])
         return self.colours[key]
@@ -424,6 +482,6 @@ class FeaturesPanel(QWidget):
                         rgb=self._kind_colour(kind), alpha=alpha)
                 continue
             out[(key, "")] = FeatureStyle(
-                vis=sub["vis"] if shown else None, rgb=self.colours[key], alpha=alpha,
+                vis=sub["vis"] if shown else None, rgb=self._swatch(key, BOTH), alpha=alpha,
                 solid=key in NO_FILL_ROWS or bool(sub.get("solid", True)))
         return out

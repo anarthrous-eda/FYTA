@@ -430,6 +430,29 @@ may carry a `face` so a face's silkscreen text shows only while that face is
 toward the camera. The lit pass is self-contained, meant to go to FYPA's
 viewer as it is.
 
+**Bench controls.** `viewer/view_toolbar.py` shares actions and the mode list
+with the menu and keyboard shortcuts. It keeps the mode selector next to
+Edit and centres the other controls in the space left by the editor panel.
+The Parts bar uses the analysis currently shown, including a scenario.
+`viewer/bench_widgets.py` also provides the scale marker and arrow spacing
+popover. `viewer/bench_style.py` supplies the icons and widget styles.
+
+`viewer/bench_overlay.py` draws the background before the board. In Edit
+the grid is projected onto the board plane in either view. Isotherms use
+the same shader and field range in 2D and 3D, so they follow relief without
+building another mesh. The interactive board starts with Ember. Reports
+retain the FYTA thermal ramp.
+
+The Board Features panel keeps its layer rows in `viewer_settings.board_features`
+and its Realistic Board rows in the optional `realistic` entry alongside them.
+The panel selects the appropriate rows before each redraw, including when a
+solve switches the view to Temperature. Realistic swatches inherit Appearance
+colours until the user picks a project colour. Each face has separate buffers
+for pad finish, other exposed metal and drills grouped by row, kind and tenting.
+Changing visibility or transparency reuses those buffers. The mask blends the
+colours of the opaque substrate and copper, so fading it cannot reveal the far
+face in 3D. Wire features use the outline pass just above each face.
+
 **Heatsinks and the air.** A part's `PartSetup.heatsink` (a
 `heatsinks.Heatsink` dict) becomes a `fem.SinkNode` in `build._sinks`: one
 unknown after the bodies', joined to the part's case or body node (or the

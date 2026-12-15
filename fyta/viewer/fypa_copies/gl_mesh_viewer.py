@@ -16,7 +16,10 @@
 # box (set_scene_extra_box: the air region, which can reach well past the board).
 # FYTA adds a lit pass drawn first in every scene, for the realistic board
 # (fyta.viewer.lit_surface: set_surface_geometry, set_surface_draws), and an
-# overlay label may name the face of the board it is printed on ("face").
+# overlay label may name its printed face ("face") and use outline lettering ("wire").
+# The heatmap shader can trace isotherms on one layer, including its relief.
+# The host draws an editor grid in both projections and part callouts after the labels.
+# Overlay chips keep light text in both themes.
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -66,6 +69,7 @@ import ctypes
 import logging
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -124,12 +128,19 @@ uniform float u_relief;
 // same value. u_z_scale = 1 leaves layer positions untouched.
 uniform float u_z_pivot;
 uniform float u_z_scale;
+// Plane z before relief, layer minimum, inverse interval and contour count.
+uniform vec4 u_isotherms;
+out float v_iso;
 out float v_norm;
 out float v_alpha;
 out float v_neutral;
 void main() {
     float span = max(u_levels.y - u_levels.x, 1e-30);
     v_norm = clamp((a_value - u_levels.x) / span, 0.0, 1.0);
+    // The plane and its vertices share the same float z. Interpolate the
+    // unclipped field so moving a colour handle cannot move an isotherm.
+    v_iso = a_position.z == u_isotherms.x
+          ? (a_value - u_isotherms.y) * u_isotherms.z : 0.0;
     vec3 p = a_position;
     p.z = u_z_pivot + u_z_scale * (p.z - u_z_pivot) + u_relief * v_norm;
     gl_Position = u_mvp * vec4(p, 1.0);
@@ -146,9 +157,12 @@ void main() {
 # "Grey no current copper".
 _FRAGMENT_SHADER_SRC = """
 #version 330 core
+in float v_iso;
 in float v_norm;
 in float v_alpha;
 in float v_neutral;
+uniform vec4 u_isotherms;
+uniform float u_iso_width;
 uniform sampler1D u_cmap;
 // 0: every fragment (the normal scene pass). 1: opaque copper only (the
 // marker layer's occluder depth). 2: see-through copper only, premultiplied
@@ -161,6 +175,22 @@ void main() {
     if (u_alpha_pass == 2 && v_alpha >= 0.999) discard;
     vec4 c = texture(u_cmap, v_norm);
     vec3 rgb = mix(c.rgb, NO_CURRENT_GREY, clamp(v_neutral, 0.0, 1.0));
+    if (u_isotherms.w > 0.0) {
+        // Distance to the nearest interior level in screen pixels. Reduce
+        // contrast when several lines would fall on the same pixel edge-on.
+        float slope = length(vec2(dFdx(v_iso), dFdy(v_iso)));
+        float nearest = clamp(floor(v_iso + 0.5), 1.0, u_isotherms.w);
+        float dist = abs(v_iso - nearest) / max(slope, 1e-8);
+        float ink = clamp(0.5 * (u_iso_width + 1.0) - dist, 0.0, 1.0);
+        ink *= 1.0 - smoothstep(0.4, 1.0, slope * u_iso_width);
+        // White disappears near the pale centre of a diverging map. Use
+        // dark ink there and over other bright fills (ITU-R BT.601 luma).
+        float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+        if (slope > 0.0) {
+            vec3 stroke = luma > 0.72 ? vec3(0.10, 0.15, 0.22) : vec3(1.0);
+            rgb = mix(rgb, stroke, ink * (luma > 0.72 ? 0.32 : 106.0 / 255.0));
+        }
+    }
     frag_color = vec4(rgb, c.a * v_alpha);
     if (u_alpha_pass == 2) frag_color.rgb *= frag_color.a;
 }
@@ -1002,6 +1032,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cmap_tex: QOpenGLTexture | None = None
         self._u_mvp_loc: int = -1
         self._u_levels_loc: int = -1
+        self._u_isotherms_loc = -1
+        self._u_iso_width_loc = -1
+        self._isotherms = (0.0, 0.0, 0.0, 0.0)
         self._u_cmap_loc: int = -1
         # Line / outline rendering (GL_LINES, flat per-vertex colour).
         self._line_program: QOpenGLShaderProgram | None = None
@@ -1188,6 +1221,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._ss_blit_program: QOpenGLShaderProgram | None = None
         self._ss_blit_u_tex_loc: int = -1
         self._ss_blit_vao: QOpenGLVertexArrayObject | None = None
+        self.draw_backdrop: Callable[[], None] | None = None
+        self.draw_callouts: Callable[[QPainter], None] | None = None
         self._ss_ms_fbo: QOpenGLFramebufferObject | None = None
         self._ss_resolve_fbo: QOpenGLFramebufferObject | None = None
         self._ss_fbo_size: tuple[int, int] = (0, 0)
@@ -2080,6 +2115,18 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = arr
         self.update()
 
+    def set_isotherms(self, plane_z: float = 0.0, limits: tuple[float, float] | None = None,
+                      *, count: int = 10) -> None:
+        """Trace equally spaced interior levels on one mesh plane. None clears them."""
+        state = (0.0, 0.0, 0.0, 0.0)
+        if limits is not None and count > 0:
+            lo, hi = limits
+            if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+                state = (float(plane_z), lo, (count + 1) / (hi - lo), float(count))
+        if state != self._isotherms:
+            self._isotherms = state
+            self.update()
+
     def set_levels(self, vmin: float, vmax: float) -> None:
         """Set the colormap window. Cheap - just changes a uniform."""
         if vmax <= vmin:
@@ -2148,6 +2195,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_values = None
         self._data_bounds = None
         self._data_z_max = 0.0
+        self.set_isotherms()
         self.update()
 
     def set_show_mesh_edges(self, enabled: bool) -> None:
@@ -3762,6 +3810,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._program = prog
         self._u_mvp_loc = prog.uniformLocation("u_mvp")
         self._u_levels_loc = prog.uniformLocation("u_levels")
+        self._u_isotherms_loc = prog.uniformLocation("u_isotherms")
+        self._u_iso_width_loc = prog.uniformLocation("u_iso_width")
         self._u_cmap_loc = prog.uniformLocation("u_cmap")
         self._u_relief_loc = prog.uniformLocation("u_relief")
         self._u_z_pivot_loc = prog.uniformLocation("u_z_pivot")
@@ -4658,6 +4708,11 @@ class GLMeshViewer(OffscreenGLWidget):
         else:
             GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        if self.draw_backdrop is not None and not self._opaque_depth_only:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            self.draw_backdrop()
+            if not in_2d:
+                GL.glEnable(GL.GL_DEPTH_TEST)
         self._flush_pending_uploads()
         # FYTA: the lit pass (the realistic board) first: in 3D its solid
         # writes depth for everything after; in 2D it is the background.
@@ -4667,7 +4722,7 @@ class GLMeshViewer(OffscreenGLWidget):
                 GL.glEnable(GL.GL_DEPTH_TEST)
         # Editor grid straight onto the cleared background, so every
         # copper / feature pass below paints over it.
-        if (in_2d and self._editor_mode
+        if (in_2d and self._editor_mode and self.draw_backdrop is None
                 and self._line_program is not None):
             self._draw_editor_grid()
         # Stubs first - flat-grey copper polygons drawn underneath the
@@ -5023,6 +5078,10 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._u_z_scale_loc >= 0:
             GL.glUniform1f(self._u_z_scale_loc,
                            float(self._relief_layer_scale()))
+        GL.glUniform4f(self._u_isotherms_loc, *self._isotherms)
+        if self._isotherms[3]:
+            scale = self._SS_FACTOR if self._ss_ms_fbo is not None and not cover else 1
+            GL.glUniform1f(self._u_iso_width_loc, 0.95 * scale * self.devicePixelRatio())
         # Colormap on texture unit 0.
         GL.glActiveTexture(GL.GL_TEXTURE0)
         self._cmap_tex.bind()
@@ -5495,6 +5554,8 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_pending_links(painter)
         self._draw_series_links(painter)
         self._draw_overlay_labels(painter, on_top=False)
+        if self.draw_callouts is not None:
+            self.draw_callouts(painter)
         if self._marker_program is not None:
             # Native GL between the painter passes keeps the stacking the
             # QPainter glyphs had (above the labels / links drawn so far,
@@ -5540,6 +5601,29 @@ class GLMeshViewer(OffscreenGLWidget):
             )
         painter.end()
 
+    def editor_grid_step(self) -> float:
+        """Background pitch in mm, at the camera target in a 3D view."""
+        mpp = self._mm_per_pixel
+        if self._view_mode == "3d":
+            half_angle = math.radians(self._cam_fov_deg) * 0.5
+            mpp = 2.0 * self._cam_distance * math.tan(half_angle) / max(self.height(), 1)
+        # Match the white snap lines when placing or dragging a part.
+        if self._snap_pitch_mm is not None:
+            return grid_multiple(self._snap_pitch_mm, self._SNAP_LINE_MIN_PX * mpp)
+        # For the air region use a 1, 2, 5 multiple of the snap pitch.
+        # With snapping off, keep a coarser metric reference grid.
+        snap = self.editor_snap_mm
+        if snap is not None and snap > 0:
+            minimum = max(1.0, self._SNAP_LINE_MIN_PX * mpp / snap)
+        else:
+            snap = 1.0
+            minimum = 70.0 * max(float(mpp), 1e-9)
+        base = 10.0 ** math.floor(math.log10(minimum))
+        for multiple in (1.0, 2.0, 5.0):
+            if base * multiple >= minimum:
+                return snap * base * multiple
+        return snap * base * 10.0
+
     def _draw_editor_grid(self) -> None:
         """Faint world-mm grid for editor mode, drawn in GL right after the
         clear so the copper and every other pass paints over it (it is a
@@ -5554,21 +5638,7 @@ class GLMeshViewer(OffscreenGLWidget):
         line shader is opaque, so the faint colours are pre-blended with
         the editor background they are drawn onto."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        raw_mm = 70.0 * mpp
-        base = 10.0 ** math.floor(math.log10(raw_mm))
-        step_mm = base
-        for mult in (1.0, 2.0, 5.0, 10.0):
-            step_mm = base * mult
-            if step_mm / mpp >= 70.0:
-                break
-        snap_mm = self.editor_snap_mm
-        if snap_mm is not None and snap_mm > 0:
-            # FYTA: on the snap step, or the least 1-2-5 multiple of it that
-            # keeps the lines at least 12 px apart.
-            k = 1.0
-            while snap_mm * k / mpp < 12.0:
-                k *= 2.5 if str(k).startswith("2") else 2.0
-            step_mm = snap_mm * k
+        step_mm = self.editor_grid_step()
         x_min, x_max, y_min, y_max = self.view_range()
         major_every = 5
         bg = np.asarray(self._bg_editor, dtype=np.float32)
@@ -6236,7 +6306,16 @@ class GLMeshViewer(OffscreenGLWidget):
             else:
                 dx = 0.0
                 dy = 0.0
-            if rot != 0.0:
+            if lab.get("wire"):
+                path = QPainterPath()
+                path.addText(QPointF(dx, dy), font, text)
+                painter.save()
+                painter.translate(px, py)
+                painter.rotate(-rot)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawPath(path)
+                painter.restore()
+            elif rot != 0.0:
                 painter.save()
                 painter.translate(px, py)
                 painter.rotate(-rot)  # screen y is down; Altium rotates CCW
@@ -6468,7 +6547,7 @@ class GLMeshViewer(OffscreenGLWidget):
             # default near-black foreground.
             doc.setDefaultStyleSheet(
                 "body, p, table, td, span { color: #e6e6e6; }")
-            doc.setHtml(html)  # set after the style sheet so it applies
+            doc.setHtml(f'<span style="color:#e4edf9">{html}</span>')
             doc.adjustSize()
             if len(cache) > 8:
                 cache.clear()

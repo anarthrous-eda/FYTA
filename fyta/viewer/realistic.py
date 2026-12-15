@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from fyta.viewer.features import DEFAULT_COLOURS, ON, FeatureStyle
 from fyta.viewer.lit_surface import (
     SurfaceDraw,
     bevel_strips,
@@ -96,16 +97,31 @@ class RealisticLook:
     def light_mask(self) -> bool:
         return self.mask in ("white", "yellow")
 
-    def mask_rgb(self) -> np.ndarray:
+    def feature_colour(self, key: str, default: tuple[float, float, float]
+                       ) -> tuple[float, float, float]:
+        """The row's material colour before lighting, unless the project overrides it."""
+        if key == "soldermask":
+            rgb = _hex(_choice(MASK_COLOURS, self.mask))
+        elif key == "pads":
+            rgb = self.finish_rgb()
+        elif key in ("silkscreen", "designators"):
+            rgb = self.silk_rgb()
+        elif key in ("vias", "pths", "npth"):
+            rgb = _hex(HOLE)
+        else:
+            return default
+        return float(rgb[0]), float(rgb[1]), float(rgb[2])
+
+    def mask_rgb(self, colour: np.ndarray | None = None) -> np.ndarray:
         """The mask over bare laminate (VisualGerber darkens all but the
         light masks a little: the laminate under it is dark)."""
-        c = _hex(_choice(MASK_COLOURS, self.mask))
+        c = _hex(_choice(MASK_COLOURS, self.mask)) if colour is None else colour
         return c if self.light_mask else _mix(c, np.zeros(3), 0.25)
 
-    def relief_rgb(self) -> np.ndarray:
+    def relief_rgb(self, colour: np.ndarray | None = None) -> np.ndarray:
         """The mask over copper: lighter, a little warm (the copper shows
         through)."""
-        base = _hex(_choice(MASK_COLOURS, self.mask))
+        base = _hex(_choice(MASK_COLOURS, self.mask)) if colour is None else colour
         if self.light_mask:
             return _mix(base, _hex(COPPER_RAW), 0.12)
         # A little lighter (VisualGerber's 7 % toward white) and a trace of the
@@ -122,9 +138,9 @@ class RealisticLook:
     def silk_hex(self) -> str:
         return _choice(SILK_COLOURS, self.silk)
 
-    def tent_rgb(self) -> np.ndarray:
+    def tent_rgb(self, colour: np.ndarray | None = None) -> np.ndarray:
         """A tented hole: the mask sunk into it, in shadow."""
-        return self.mask_rgb() * 0.55
+        return self.mask_rgb(colour) * 0.55
 
 
 def look_from_dict(d) -> RealisticLook:
@@ -150,11 +166,12 @@ class RealisticBoard:
                  outer: dict[str, int]) -> None:
         self.verts: dict[str, np.ndarray] = {}
         self.verts["board"] = flat_vertices(board_tris)
+        self.drills: dict[str, dict[str, tuple[str, str, bool]]] = {TOP: {}, BOTTOM: {}}
         for side in (TOP, BOTTOM):
             lid = outer.get(side)
             copper = _layer_copper(shapes, lid)
-            self.verts[f"bevel:{side}"] = bevel_strips(copper) if copper is not None \
-                else np.zeros((0, 8), np.float32)
+            if copper is not None:
+                self.verts[f"bevel:{side}"] = bevel_strips(copper, inset=True)
             silk = features.meshes.get(("silkscreen", side)) if features else None
             self.verts[f"silk:{side}"] = flat_vertices(silk.tris if silk is not None
                                                        else np.zeros((0, 2)))
@@ -162,15 +179,22 @@ class RealisticBoard:
                         and getattr(features, "mask_openings", None) else None)
             bare, laminate = _bare_copper(copper, openings, outline)
             self.verts[f"open:{side}"] = flat_vertices(_tris(laminate))
-            self.verts[f"cu:{side}"] = flat_vertices(_tris(bare))
-            self.verts[f"cubevel:{side}"] = (bevel_strips(bare) if bare is not None
-                                             else np.zeros((0, 8), np.float32))
-            holes = (features.holes.get(side) if features is not None
-                     and getattr(features, "holes", None) else None)
-            self.verts[f"holes:{side}"] = flat_vertices(holes[0].tris if holes
-                                                        else np.zeros((0, 2)))
-            self.verts[f"tented:{side}"] = flat_vertices(holes[1].tris if holes
-                                                         else np.zeros((0, 2)))
+            pads = features.pad_shapes.get(side, []) if features else []
+            footprints, pad_metal, other = _split_finish(bare, pads, outline)
+            if footprints is not None:
+                self.verts[f"pads:{side}"] = flat_vertices(_tris(footprints))
+            for prefix, geom in (("cu", pad_metal), ("exposed", other)):
+                if geom is not None and not geom.is_empty:
+                    self.verts[f"{prefix}:{side}"] = flat_vertices(_tris(geom))
+                    self.verts[f"{prefix}bevel:{side}"] = bevel_strips(geom)
+            if features is None:
+                continue
+            for (face, key, kind, tented), mesh in features.drills.items():
+                if side == face:
+                    prefix = "tented" if tented else "holes"
+                    name = f"{prefix}:{side}:{key}:{kind}"
+                    self.drills[side][name] = (key, kind, tented)
+                    self.verts[name] = flat_vertices(mesh.tris)
         self.outline = outline
         self.walls: dict[float, np.ndarray] = {}
 
@@ -203,48 +227,86 @@ class RealisticBoard:
         return v is not None and len(v) > 0
 
     def draws(self, look: RealisticLook, sides: list[tuple[str, int | None, float]],
-              *, three_d: bool) -> list[SurfaceDraw]:
-        """The lit draws for the faces *sides*: ``(side, copper buffer key
-        (the stackup index) or None, z)`` each; and in 3D the board's solid
-        (its two faces and its edge)."""
-        mask = _rgba(look.mask_rgb())
-        relief = _rgba(look.relief_rgb())
-        finish = _rgba(look.finish_rgb())
+              *, three_d: bool,
+              styles: dict[tuple[str, str], FeatureStyle] | None = None) -> list[SurfaceDraw]:
+        """Compose each face independently. Only the solid and its walls write depth."""
         gloss, shine = _FINISH_SHINE.get(look.finish, (0.6, 0.9))
+        laminate = _hex(LAMINATE)
         out: list[SurfaceDraw] = []
-        for side, _k, z in sides:
-            nz = 1.0 if side == TOP else -1.0
-            out.append(SurfaceDraw(("rl", "board"), mask, z=z, nz=nz, gloss=0.7, spec=0.45,
-                                   base=three_d))
-        if three_d:
-            out.append(SurfaceDraw(("rl", "walls"), _rgba(_hex(LAMINATE)), gloss=0.15,
-                                   spec=0.15, base=True))
+        decals: list[SurfaceDraw] = []
+
+        def style(key, variant):
+            if styles is not None and (key, variant) in styles:
+                return styles[key, variant]
+            return FeatureStyle(ON, look.feature_colour(key, DEFAULT_COLOURS[key]))
+
         for side, k, z in sides:
             nz = 1.0 if side == TOP else -1.0
+            mask = style("soldermask", side)
+            coat = _opacity(mask)
+            ink = np.asarray(mask.rgb)
+            face = _mix(laminate, look.mask_rgb(ink), coat)
+            # Thin the coating over the laminate and traces together. The board
+            # itself stays opaque, so its far face never bleeds through in 3D.
+            trace = _mix(_hex(COPPER_RAW), look.relief_rgb(ink), coat)
+            surface = SurfaceDraw(("rl", "board"), _rgba(face), z=z, nz=nz,
+                                  gloss=0.15 + 0.55 * coat, spec=0.15 + 0.3 * coat, base=three_d)
+            out.append(surface)
+
+            def add(name, rgb, alpha=1.0, *, z=z, nz=nz, **material):
+                if alpha > 0 and self.has(name):
+                    decals.append(SurfaceDraw(("rl", name), _rgba(rgb, alpha),
+                                              z=z, nz=nz, **material))
+
             if k is not None:
-                out.append(SurfaceDraw(("copper", k), relief, z=z, nz=nz, gloss=0.7, spec=0.5))
-            if self.has(f"bevel:{side}"):
-                out.append(SurfaceDraw(("rl", f"bevel:{side}"), relief, z=z, nz=nz,
-                                       gloss=0.6, spec=0.6))
-            if self.has(f"silk:{side}"):
-                out.append(SurfaceDraw(("rl", f"silk:{side}"), _rgba(look.silk_rgb()), z=z,
-                                       nz=nz, gloss=0.1, spec=0.1))
-            if self.has(f"open:{side}"):
-                out.append(SurfaceDraw(("rl", f"open:{side}"), _rgba(_hex(LAMINATE)), z=z,
-                                       nz=nz, gloss=0.15, spec=0.15))
-            if self.has(f"cu:{side}"):
-                out.append(SurfaceDraw(("rl", f"cu:{side}"), finish, z=z, nz=nz, metal=True,
-                                       gloss=gloss, spec=shine))
-            if self.has(f"cubevel:{side}"):
-                out.append(SurfaceDraw(("rl", f"cubevel:{side}"), finish, z=z, nz=nz,
-                                       metal=True, gloss=gloss, spec=shine))
-            if self.has(f"tented:{side}"):
-                out.append(SurfaceDraw(("rl", f"tented:{side}"), _rgba(look.tent_rgb()),
-                                       z=z, nz=nz, gloss=0.4, spec=0.3))
-            if self.has(f"holes:{side}"):
-                out.append(SurfaceDraw(("rl", f"holes:{side}"), _rgba(_hex(HOLE)), z=z,
-                                       nz=nz, gloss=0.0, spec=0.0))
-        return out
+                decals.append(SurfaceDraw(("copper", k), _rgba(trace), z=z, nz=nz,
+                                          metal=not coat, gloss=0.7, spec=0.5))
+            add(f"bevel:{side}", trace, metal=not coat, gloss=0.6, spec=0.6)
+
+            silk = style("silkscreen", side)
+            add(f"silk:{side}", silk.rgb, _opacity(silk), gloss=0.1, spec=0.1)
+            add(f"open:{side}", laminate, coat, gloss=0.15, spec=0.15)
+            # The copper buffer and the openings both contain the pads. Cover their
+            # footprints when hidden, leaving tracks and non-pad openings alone.
+            pads = style("pads", side)
+            pad_alpha = _opacity(pads)
+            add(f"pads:{side}", face, 1 - pad_alpha, gloss=surface.gloss, spec=surface.spec)
+            # Apply a custom colour once across the entire footprint, even under mask.
+            fill = "cu" if np.array_equal(pads.rgb, look.finish_rgb()) else "pads"
+            for name in (fill, "cubevel"):
+                add(f"{name}:{side}", pads.rgb, pad_alpha, metal=True, gloss=gloss, spec=shine)
+            for name in ("exposed", "exposedbevel"):
+                add(f"{name}:{side}", look.finish_rgb(), metal=True, gloss=gloss, spec=shine)
+
+            for name, (key, kind, tented) in self.drills[side].items():
+                hole = style(key, kind)
+                rgb = np.asarray(hole.rgb)
+                if tented and np.array_equal(rgb, _hex(HOLE)):
+                    # A tented drill is a dimple unless explicitly recoloured.
+                    rgb = _mix(rgb, look.tent_rgb(ink), coat)
+                add(name, rgb, _opacity(hole), gloss=0.4 if tented else 0.0,
+                    spec=0.3 * coat if tented else 0.0)
+        if three_d:
+            out.append(SurfaceDraw(("rl", "walls"), _rgba(laminate), gloss=0.15,
+                                   spec=0.15, base=True))
+        return out + decals
+
+
+def _opacity(style: FeatureStyle) -> float:
+    return style.alpha if style.vis is not None and style.solid else 0.0
+
+
+def _split_finish(bare, pads, outline):
+    """Clip pad footprints to the board and separate their finish from other metal."""
+    import shapely
+    if not pads:
+        return None, None, bare
+    footprints = shapely.union_all(pads)
+    if outline is not None and not outline.is_empty:
+        footprints = shapely.intersection(footprints, outline)
+    if bare is None or bare.is_empty:
+        return footprints, None, None
+    return footprints, shapely.intersection(bare, footprints), shapely.difference(bare, footprints)
 
 
 def _layer_copper(shapes, layer_id):

@@ -1,257 +1,194 @@
-"""The view toolbar: a row of icon buttons pinned to the top centre of the
-board view, for the view switches used most.
-
-It holds no state of its own. Each button mirrors a window action (the
-View menu's 3D View, Realistic Board, Part Bodies in 3D and Orthographic 3D)
-or the sidebar's Relief list, so a button, the menu entry and the hotkey
-always agree. The buttons shown depend on the view: in 2D the 2D / 3D switch
-and the board's style (layers or realistic); in 3D also relief, part bodies
-and projection, which have no meaning in 2D.
-Relief is shown only once a solve has run: it raises the board by its
-heatmap, and before a run there is none.
-
-A button shows which of its modes is current, not an on or off: every icon
-is drawn in the one colour, each mode has its own icon, and a row of pips
-under it (one per mode) has the current one lit.
-"""
+"""Canvas controls and part readings for FYTA's board view."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QMenu, QToolButton
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QWidget
+from fyta import display_units as du
+from fyta.viewer import prefs
+from fyta.viewer.fypa_copies import theme
+from fyta.viewer.bench_overlay import Annotations, Backdrop
+from fyta.viewer.bench_style import (
+    BOARD_ICONS,
+    DEFAULT_BOARD_ICONS,
+    MODE_ICONS,
+    icon,
+    sheet,
+    style_tabs,
+)
+from fyta.viewer.bench_widgets import (
+    BoardIconDialog,
+    ModeButton,
+    Pin,
+    ResultStrip,
+    ShareBar,
+    tool,
+)
 
-#: Gap between the buttons, and from the view's top edge.
-_GAP = 4
-_TOP = 8
-
-#: A button's size, the icon's side, the gap to its pips, a pip's diameter
-#: and the gap between pips (px).
-_W, _H = 38, 42
-_ICON = 20
-_ICON_GAP = 5
-_PIP = 4
-_PIP_GAP = 3
-
-#: The colours, the same in both themes as the board view is dark in either:
-#: the icons, the scrim behind a button (at rest, and under the cursor), the
-#: current mode's pip and the other pips.
-_INK = QColor("#d8dee9")
-_SCRIM = QColor(24, 26, 31, 153)
-_SCRIM_HOVER = QColor(24, 26, 31, 225)
-_PIP_ON = QColor("#9cc3ff")
-_PIP_OFF = QColor(216, 222, 233, 77)
 
 _RELIEF_NAMES = ("off", "per layer", "ignoring layers")
 
-#: Draws one icon with *painter*, on a 40 unit square, in the colour given.
-#: The painter comes with the icon pen set and no brush.
-IconDraw = Callable[[QPainter, QColor], None]
+
+class StateButton(QToolButton):
+    """Display the current state of a view action, including all three relief modes."""
+
+    def __init__(self, labels, images):
+        super().__init__()
+        self.labels = labels
+        self.images = images
+        self.setObjectName("benchAction")
+        self.set_state(0)
+
+    def set_state(self, state):
+        self.state = state
+        self.setText(self.labels[state])
+        self.setAccessibleName(self.labels[state])
+        self.apply_theme()
+
+    def apply_theme(self):
+        colour = theme.current_theme()["accent" if self.state else "fg_muted"]
+        self.setIcon(icon(self.images[self.state], colour))
 
 
-def _peak(base: float, top: float) -> QPainterPath:
-    """A bell curve across the icon, from *base* up to *top* and back."""
-    path = QPainterPath(QPointF(4, base))
-    path.cubicTo(QPointF(12, base), QPointF(15, top), QPointF(20, top))
-    path.cubicTo(QPointF(25, top), QPointF(28, base), QPointF(36, base))
-    return path
+class ViewToolbar(QFrame):
+    """Switch between a floating row and a docked toolbar without losing view state."""
 
+    def __init__(self, win):
+        super().__init__(win.view)
+        self.win = win
+        self.setObjectName("benchBar")
+        self._key = None
+        self._part = None
+        self._scheduled = False
+        win.view.layout().insertWidget(0, self)
+        win.view.layout().setSpacing(4)
+        win.board_page.layout().setContentsMargins(9, 4, 7, 5)
 
-def _board(p: QPainter) -> None:
-    """A board seen at an angle, for a part body to stand on."""
-    p.drawPolygon(QPolygonF([QPointF(4, 29), QPointF(14, 22), QPointF(36, 22),
-                             QPointF(26, 29)]))
+        win._sidebar_widget.layout().setContentsMargins(1, 2, 3, 4)
+        bar = self.row = QHBoxLayout(self)
+        bar.setContentsMargins(5, 4, 5, 4)
+        self.backdrop = Backdrop(win.view.viewer)
+        self.icon_dialog = None
+        self.pair = prefs._load_choice("bench/boardIcons", (DEFAULT_BOARD_ICONS, *BOARD_ICONS))
+        self.mode = ModeButton()
+        menu = QMenu(self.mode)
+        menu.aboutToShow.connect(self.mode_menu)
+        self.mode.setMenu(menu)
+        bar.addWidget(self.mode)
+        self.more = tool("More", "More canvas controls")
+        self.more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more.setMenu(QMenu(self.more))
+        self.more.menu().aboutToShow.connect(self.controls_menu)
+        self.more.hide()
+        bar.addWidget(self.more)
+        self.tools = QFrame()
+        bar.addWidget(self.tools, 1)
+        bar = self.tool_row = QHBoxLayout(self.tools)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.set_control_spacing(3)
 
+        def button(labels, images):
+            btn = StateButton(labels, images)
+            bar.addWidget(btn)
+            return btn
 
-def _screen(p: QPainter) -> None:
-    """The screen that sight lines meet, on edge."""
-    p.drawRect(QRectF(26, 8, 8, 24))
+        self.view3d_btn = button(("2D", "3D"), ("square", "cube"))
+        self.iso = tool("Isotherms", "Show isotherms")
+        self.tags = tool("Callouts", "Label up to twelve visible heat loads")
+        for toggle in (self.iso, self.tags):
+            toggle.setCheckable(True)
+            toggle.setChecked(True)
+            bar.addWidget(toggle)
+        self.overlay = Annotations(win.view, self.iso, self.tags)
+        bar.addStretch()
 
+        self.style_btn = button(("Layers", "Realistic"), BOARD_ICONS[self.pair][1:])
+        self.docked_style_index = bar.indexOf(self.style_btn)
+        self.relief_btn = button(
+            ("Relief off", "Layer relief", "Full relief"),
+            ("relief_flat", "relief_layers", "relief_shared"),
+        )
+        self.bodies_btn = button(("Bodies off", "Bodies on"), ("chip_hidden", "chip"))
+        self.ortho_btn = button(("Perspective", "Orthographic"), ("focus_fan", "focus_parallel"))
+        self.fit = tool("Fit", "Fit the board in the viewport", self.fit_board)
+        bar.addWidget(self.fit)
 
-def draw_view2d(p: QPainter, _tint: QColor) -> None:
-    """A flat sheet: the 2D view."""
-    p.drawRect(QRectF(8, 9, 24, 22))
-
-
-def draw_view3d(p: QPainter, _tint: QColor) -> None:
-    """A wire cube: the 3D view."""
-    front = QRectF(7, 14, 19, 19)
-    p.drawRect(front)
-    back = front.translated(QPointF(8, -7))
-    p.drawLine(front.topLeft(), back.topLeft())
-    p.drawLine(front.topRight(), back.topRight())
-    p.drawLine(front.bottomRight(), back.bottomRight())
-    p.drawLine(back.topLeft(), back.topRight())
-    p.drawLine(back.topRight(), back.bottomRight())
-
-
-def draw_style_layers(p: QPainter, _tint: QColor) -> None:
-    """Three sheets offset from one another: the board's layers, each in its
-    own colour."""
-    for i in range(3):
-        o = 6 * i
-        p.drawPolygon(QPolygonF([QPointF(6 + o, 30 - o), QPointF(14 + o, 24 - o),
-                                 QPointF(28 + o, 24 - o), QPointF(20 + o, 30 - o)]))
-
-
-def draw_style_realistic(p: QPainter, tint: QColor) -> None:
-    """A board with a pad row and a trace: the board as made."""
-    p.drawRoundedRect(QRectF(5, 9, 30, 22), 3, 3)
-    p.setBrush(tint)
-    for x in (10, 16, 22, 28):
-        p.drawRect(QRectF(x - 1.6, 12, 3.2, 4.5))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPolyline(QPolygonF([QPointF(10, 17), QPointF(10, 23), QPointF(17, 27),
-                              QPointF(30, 27)]))
-
-
-def draw_relief_off(p: QPainter, _tint: QColor) -> None:
-    """Two flat layers: no relief."""
-    p.drawLine(QPointF(4, 14), QPointF(36, 14))
-    p.drawLine(QPointF(4, 30), QPointF(36, 30))
-
-
-def draw_relief_per_layer(p: QPainter, _tint: QColor) -> None:
-    """Two layers, each raised from its own plane."""
-    p.drawPath(_peak(18, 6))
-    p.drawPath(_peak(34, 22))
-
-
-def draw_relief_ignoring_layers(p: QPainter, _tint: QColor) -> None:
-    """One tall peak over a single base line: every layer raised from one base."""
-    p.drawPath(_peak(29, 6))
-    p.drawLine(QPointF(4, 34), QPointF(36, 34))
-
-
-def draw_bodies_hidden(p: QPainter, _tint: QColor) -> None:
-    """The board with a part's outline dashed: part bodies hidden."""
-    _board(p)
-    pen = QPen(p.pen())
-    pen.setDashPattern([0.8, 1.9])        # in pen widths
-    p.setPen(pen)
-    p.drawPolyline(QPolygonF([QPointF(13, 24), QPointF(13, 13), QPointF(23, 13),
-                              QPointF(23, 24)]))
-    p.drawPolyline(QPolygonF([QPointF(13, 13), QPointF(17, 9), QPointF(27, 9),
-                              QPointF(23, 13)]))
-    p.drawLine(QPointF(27, 9), QPointF(27, 21))
-
-
-def draw_bodies_shown(p: QPainter, tint: QColor) -> None:
-    """The board with a filled part standing on it: part bodies shown."""
-    _board(p)
-    p.setBrush(tint)
-    # The part: a box whose foot sits on the board.
-    p.drawPolygon(QPolygonF([QPointF(13, 25), QPointF(13, 13), QPointF(23, 13),
-                             QPointF(23, 25)]))
-    p.drawPolygon(QPolygonF([QPointF(13, 13), QPointF(17, 9), QPointF(27, 9),
-                             QPointF(23, 13)]))
-    p.drawPolygon(QPolygonF([QPointF(23, 13), QPointF(27, 9), QPointF(27, 21),
-                             QPointF(23, 25)]))
-
-
-def draw_perspective(p: QPainter, _tint: QColor) -> None:
-    """Sight lines from one eye point fanning out to a screen: perspective."""
-    _screen(p)
-    for y in (12, 20, 28):
-        p.drawLine(QPointF(5, 20), QPointF(22, y))
-
-
-def draw_orthographic(p: QPainter, _tint: QColor) -> None:
-    """Parallel sight lines meeting a screen: orthographic projection."""
-    _screen(p)
-    for y in (12, 20, 28):
-        p.drawLine(QPointF(5, y), QPointF(22, y))
-
-
-class ModeButton(QAbstractButton):
-    """A button for a control with a few modes, one icon per mode.
-
-    It draws the current mode's icon over a row of pips, one per mode, with
-    the current one lit. ``state`` is the current mode's index; a click does
-    not change it (the toolbar sets it from the window)."""
-
-    def __init__(self, parent: QWidget, icons: Sequence[IconDraw]) -> None:
-        super().__init__(parent)
-        self._icons = tuple(icons)
-        self.state = 0
-        self.setFixedSize(_W, _H)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)     # repaint on enter / leave
-
-    def set_state(self, state: int) -> None:
-        state = max(0, min(int(state), len(self._icons) - 1))
-        if state != self.state:
-            self.state = state
-            self.update()
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_SCRIM_HOVER if self.isDown() or self.underMouse() else _SCRIM)
-        p.drawRoundedRect(QRectF(self.rect()), 8, 8)
-
-        top = (_H - _ICON - _ICON_GAP - _PIP) / 2
-        p.save()
-        p.translate((_W - _ICON) / 2, top)
-        p.scale(_ICON / 40, _ICON / 40)
-        pen = QPen(_INK, 2.6)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        self._icons[self.state](p, _INK)
-        p.restore()
-
-        n = len(self._icons)
-        x = (_W - n * _PIP - (n - 1) * _PIP_GAP) / 2
-        y = top + _ICON + _ICON_GAP
-        p.setPen(Qt.PenStyle.NoPen)
-        for i in range(n):
-            p.setBrush(_PIP_ON if i == self.state else _PIP_OFF)
-            p.drawEllipse(QRectF(x + i * (_PIP + _PIP_GAP), y, _PIP, _PIP))
-        p.end()
-
-
-class ViewToolbar(QWidget):
-    """The icon row over the board view of *window* (a :class:`FytaWindow`)."""
-
-    def __init__(self, window) -> None:
-        super().__init__(window.view.viewer)
-        self.win = window
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(_GAP)
-
-        def button(*icons: IconDraw) -> ModeButton:
-            b = ModeButton(self, icons)
-            row.addWidget(b)
-            return b
-
-        # Each button's icons are in the order of its modes (its state).
-        self.view3d_btn = button(draw_view2d, draw_view3d)
-        self.style_btn = button(draw_style_layers, draw_style_realistic)
-        self.relief_btn = button(draw_relief_off, draw_relief_per_layer,
-                                 draw_relief_ignoring_layers)
-        self.bodies_btn = button(draw_bodies_hidden, draw_bodies_shown)
-        self.ortho_btn = button(draw_perspective, draw_orthographic)
+        self.pin = Pin(win)
+        self.results = ResultStrip(win)
+        for table in (win.temps_tab.parts, win.temps_tab.routes):
+            table.setItemDelegateForColumn(2, ShareBar(table, budget=table is win.temps_tab.parts))
+        win.view.layout().addWidget(self.results)
+        self.options = win.menuBar().addMenu("&Bench")
+        self.floating = self.options.addAction("Float canvas controls")
+        self.floating.setCheckable(True)
+        self.floating.toggled.connect(self.place_controls)
+        self.labels = QCheckBox("Show toolbar captions")
+        self.labels.setChecked(prefs.load_toolbar_captions())
+        self.labels.setToolTip("Show names beside the canvas icons when there is enough room.")
+        row, _ = win.appearance_form.getWidgetPosition(win.scheme_combo)
+        win.appearance_form.insertRow(row + 1, "Canvas", self.labels)
+        self.labels.toggled.connect(prefs.save_toolbar_captions)
+        self.labels.toggled.connect(self.update_bar)
+        self.large = self.option("Large toolbar icons", "large", True)
+        self.compact = self.option("Compact spacing", "compact", False)
+        self.summary = self.option("Part summary", "summary", True)
+        self.tracking = self.option("Track cursor on colour scale", "tracking", True)
+        self.pin.set_tracking(self.tracking.isChecked())
+        self.iso.toggled.connect(self.update_bar)
+        self.tags.toggled.connect(self.update_bar)
+        self.large.toggled.connect(self.update_bar)
+        self.compact.toggled.connect(self.apply_theme)
+        self.summary.toggled.connect(self.refresh)
+        self.tracking.toggled.connect(self.pin.set_tracking)
+        self.options.addAction("Board style icons…", self.choose_icons)
+        self.options.addAction("Release scale pin", self.pin.clear)
 
         # Click: drive the action / list. The buttons' states follow them
         # back (sync), so a click never leaves a button out of step.
-        self.view3d_btn.clicked.connect(lambda _on: window.view3d_act.toggle())
-        self.style_btn.clicked.connect(lambda _on: window.realistic_act.toggle())
-        self.bodies_btn.clicked.connect(lambda _on: window.bodies_act.toggle())
-        self.ortho_btn.clicked.connect(lambda _on: window.ortho_act.toggle())
+        self.view3d_btn.clicked.connect(lambda _on: win.view3d_act.toggle())
+        self.style_btn.clicked.connect(lambda _on: win.realistic_act.toggle())
+        self.bodies_btn.clicked.connect(lambda _on: win.bodies_act.toggle())
+        self.ortho_btn.clicked.connect(lambda _on: win.ortho_act.toggle())
         self.relief_btn.clicked.connect(lambda _on: self._cycle_relief())
-        window.view3d_act.toggled.connect(lambda _on: self.sync())
-        window.realistic_act.toggled.connect(lambda _on: self.sync())
-        window.bodies_act.toggled.connect(lambda _on: self.sync())
-        window.ortho_act.toggled.connect(lambda _on: self.sync())
-        window.relief_combo.currentIndexChanged.connect(lambda _i: self.sync())
+        win.view3d_act.toggled.connect(lambda _on: self.sync())
+        win.realistic_act.toggled.connect(lambda _on: self.sync())
+        win.bodies_act.toggled.connect(lambda _on: self.sync())
+        win.ortho_act.toggled.connect(lambda _on: self.sync())
+        win.relief_combo.currentIndexChanged.connect(lambda _i: self.sync())
+        # Loads and scenario changes can set the mode with combo signals blocked.
+        win.view.redrawn.connect(self._sync_style)
+
+        for signal in (
+            win.view.redrawn,
+            win.loaded,
+            win.solved,
+            win.view.clicked,
+            win.mode_combo.currentIndexChanged,
+            win.relief_combo.currentIndexChanged,
+            win.source_combo.currentIndexChanged,
+            win.temperature_units.currentIndexChanged,
+            win.tabs.currentChanged,
+        ):
+            signal.connect(self.defer)
+        win._tab_strip.tab_button(win._tab_temps).installEventFilter(self)
+        win._sidebar_widget.installEventFilter(self)
+
+        win.loaded.connect(self.refresh)
+        win.solved.connect(self.refresh)
+        self.floating.setChecked(prefs._load_bool("bench/floating", True))
+        self.floating.toggled.connect(lambda on: prefs._save("bench/floating", on))
         self.sync()
+        self.restyle()
+
+    def _sync_style(self) -> None:
+        """Keep the saved choice when the drawing has no board style to switch."""
+        available = self.win.view.realistic_available()
+        self.win.realistic_act.setVisible(available)
+        self.win.realistic_act.setEnabled(available)
+        self.style_btn.setVisible(available)
 
     def _cycle_relief(self) -> None:
         """As Z: Off, Per layer, Ignoring layers in turn."""
@@ -299,18 +236,295 @@ class ViewToolbar(QWidget):
         self.relief_btn.setVisible(in_3d and solved)
         self.bodies_btn.setVisible(in_3d)
         self.ortho_btn.setVisible(in_3d)
-        self.position()
+        self._sync_style()
+        self.update_bar()
 
-    def position(self) -> None:
-        """Centred along the top of the board view, clear of the editor's
-        panel when it is open."""
-        v = self.parentWidget()
-        if v is None:
-            return
-        self.adjustSize()
-        width = v.width()
-        editor = getattr(self.win, "editor", None)
-        if editor is not None and editor.panel.isVisible():
-            width -= editor.panel.width()
-        self.move(max(0, (width - self.width()) // 2), _TOP)
+
+    def option(self, label, key, default):
+        action = self.options.addAction(label)
+        action.setCheckable(True)
+        path = f"bench/{key}"
+        action.setChecked(prefs._load_bool(path, default))
+        action.toggled.connect(lambda on: prefs._save(path, on))
+        return action
+
+    def choose_icons(self):
+        if self.icon_dialog is None:
+            self.icon_dialog = BoardIconDialog(self.win, self.pair, self.set_icons)
+            self.icon_dialog.finished.connect(lambda _: setattr(self, "icon_dialog", None))
+        self.icon_dialog.show()
+        self.icon_dialog.raise_()
+        self.icon_dialog.activateWindow()
+
+    def set_icons(self, pair):
+        self.pair = pair
+        prefs._save("bench/boardIcons", pair)
+        self.style_btn.images = BOARD_ICONS[pair][1:]
+        self.style_btn.apply_theme()
+
+
+    def fit_board(self):
+        v = self.win.view.viewer
+        if self.win.view.three_d:
+            v.fit_3d_view()
+            v._cam_distance *= 1.16
+            v.update()
+        else:
+            v.fit_to_data(padding=1.28)
+
+    def mode_menu(self):
+        menu = self.mode.menu()
+        menu.clear()
+        combo = self.win.mode_combo
+        for i in range(combo.count()):
+            action = QAction(combo.itemText(i), menu)
+            action.setCheckable(True)
+            action.setChecked(i == combo.currentIndex())
+            action.setEnabled(self.win._mode_enabled(i))
+            action.triggered.connect(lambda checked=False, n=i: combo.setCurrentIndex(n))
+            menu.addAction(action)
+
+    def controls_menu(self):
+        """Keep the same commands within reach when the part panel leaves little space."""
+        menu = self.more.menu()
+        menu.clear()
+        layout = self.tool_row
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            button = item.widget() if item else None
+            if isinstance(button, QToolButton) and not button.isHidden():
+                action = menu.addAction(button.icon(), button.text())
+                action.setEnabled(button.isEnabled())
+                action.setCheckable(button.isCheckable())
+                action.setChecked(button.isChecked())
+                action.triggered.connect(button.click)
+
+    def set_control_spacing(self, gap):
+        self.tool_row.setSpacing(gap)
+        self.row.setSpacing(3 * gap)
+
+    def place_controls(self, floating):
+        view = self.win.view
+        bar = self.row
+        self.setObjectName("benchFloating" if floating else "benchBar")
+        self.set_control_spacing(4 if floating else 3)
+        self.mode.setProperty("floating", floating)
+        self.overlay.floating = floating
+        self.overlay.refresh()
+        # Board style occupies the isotherm position in Copper.
+        index = 1 if floating else self.docked_style_index
+        self.tool_row.insertWidget(index, self.style_btn)
+        for widget in (view.viewer, self.win.editor.panel, self.win.editor.handle):
+            if floating:
+                widget.installEventFilter(self)
+            else:
+                widget.removeEventFilter(self)
+        if floating:
+            view.layout().removeWidget(self)
+            bar.removeWidget(self.mode)
+            self.mode.setParent(view.viewer)
+            self.setParent(view.viewer)
+            bar.setContentsMargins(0, 0, 0, 0)
+        else:
+            self.setParent(view)
+            bar.insertWidget(0, self.mode)
+            view.layout().insertWidget(0, self)
+            bar.setContentsMargins(5, 4, 5, 4)
+            self.tools.show()
+            self.more.hide()
+        self.mode.show()
+        self.show()
+        self.update_bar()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is self.win._sidebar_widget:
+            self.layer_values()
+        elif event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.Hide,
+            QEvent.Type.DynamicPropertyChange,
+        ):
+            self.defer()
+        return False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.floating.isChecked():
+            self.update_bar()
+
+    def update_bar(self):
+        t = theme.current_theme()
+        w = self.win
+        size = 22 if self.large.isChecked() else 16
+        for button in (self.mode, self.more, *self.tools.findChildren(QToolButton, "benchAction")):
+            if button.iconSize().width() != size:
+                button.setIconSize(QSize(size, size))
+        self.mode.setText(w.mode_combo.currentText())
+        self.mode.setIcon(icon(MODE_ICONS[w.view.mode], t["accent"]))
+        self.mode.setAccessibleName(w.mode_combo.currentText())
+        self.mode.setEnabled(w.mode_combo.isEnabled())
+        self.more.setIcon(icon("more", t["fg_muted"]))
+        self.fit.setIcon(icon("fit", t["fg_muted"]))
+        for button, glyph in ((self.iso, "contours"), (self.tags, "tag")):
+            if button.isChecked():
+                button.setIcon(icon(glyph, t["accent"]))
+            else:
+                button.setIcon(icon(glyph + "_off", t["fg_muted"]))
+        floating = self.floating.isChecked()
+        viewer = w.view.viewer
+        width = viewer.width() - int(viewer._legend_right_inset)
+        available = width if floating else self.width()
+        show = self.labels.isChecked() and available >= (890 if w.view.three_d else 690)
+        text = Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        image = Qt.ToolButtonStyle.ToolButtonIconOnly
+        self.iso.setToolButtonStyle(text if show else image)
+        self.tags.setToolButtonStyle(text if show else image)
+        self.fit.setToolButtonStyle(text if show else image)
+        self.mode.setToolButtonStyle(text if floating or available >= 490 else image)
+
+        self.view3d_btn.setToolButtonStyle(image)
+        for button in (self.style_btn, self.relief_btn, self.bodies_btn, self.ortho_btn):
+            button.setToolButtonStyle(text if show else image)
+        self.style_btn.setMinimumWidth(self.iso.sizeHint().width() if floating and show else 0)
+        if floating:
+            self.centre_controls(width)
+
+    def centre_controls(self, width):
+        """Keep the editor at the left and the clickable legend at the right clear."""
+        viewer = self.win.view.viewer
+        edit = self.win.editor.toggle_btn.geometry()
+        gap = self.row.spacing()
+        mode_x = edit.right() + 1 + gap
+        legend = viewer._overlay_top_right_legend
+        right = width - 8
+        if legend:
+            longest = max(viewer.fontMetrics().horizontalAdvance(row.label) for row in legend)
+            right -= longest + 2 * viewer._LEGEND_PAD_X + viewer._LEGEND_SWATCH_W
+            right -= viewer._LEGEND_LABEL_GAP + 8
+        # Shorten the mode label before it can displace the central buttons.
+        icon_only = Qt.ToolButtonStyle.ToolButtonIconOnly
+        label_width = self.mode.sizeHint().width()
+        tools_width = self.tools.sizeHint().width()
+        target = min((width - tools_width) // 2, int(right) - tools_width)
+        if mode_x + label_width + gap > target:
+            self.mode.setToolButtonStyle(icon_only)
+        left = mode_x + self.mode.sizeHint().width() + gap
+        room = int(right) - left
+        if self.tools.sizeHint().width() > room:
+            for button in self.tools.findChildren(QToolButton, "benchAction"):
+                button.setToolButtonStyle(icon_only)
+            self.style_btn.setMinimumWidth(0)
+        overflow = self.tools.sizeHint().width() > room
+        self.tools.setVisible(not overflow)
+        self.more.setVisible(overflow)
+        # Qt otherwise propagates a changed button caption to the outer layout one event later.
+        self.tool_row.activate()
+        self.row.invalidate()
+        self.row.activate()
+        self.resize(self.sizeHint())
+        x = max(left, min((width - self.width()) // 2, int(right) - self.width()))
+        y = edit.y()
+        if x + self.width() > right:
+            # With the editor fully extended, stack More below the mode dropdown.
+            x, y = mode_x, edit.bottom() + 1 + gap
+        self.move(x, y)
         self.raise_()
+
+        limit = x - gap if y == edit.y() else right
+        if mode_x + label_width <= limit:
+            self.mode.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.mode.setGeometry(mode_x, edit.y(), self.mode.sizeHint().width(), edit.height())
+        self.mode.raise_()
+
+    def apply_theme(self):
+        # Retheme the strip after its own apply_theme has restored the standard geometry.
+        QTimer.singleShot(0, self, self.restyle)
+
+    def restyle(self):
+        w = self.win
+        t = theme.current_theme()
+        compact = self.compact.isChecked()
+        from fyta.viewer import kpi
+
+        kpi.STATUS_COLOUR.update({kpi.PASS: t["ok"], kpi.WARN: t["warn"], kpi.FAIL: t["err"]})
+        w.setStyleSheet(sheet(t, compact))
+        w.run_btn.setStyleSheet(f"""
+            QPushButton {{background:{t["accent_btn"]};color:#ffffff; padding:5px;
+                          border:0; border-radius:5px; font-weight:600;}}
+            QPushButton:hover {{background:{t["accent_btn_hov"]};}}
+            QPushButton:disabled {{background:{t["bg_header"]};color:{t["fg_dim"]};}}
+        """)
+        w._sidebar_widget.layout().setSpacing(3 if compact else 6)
+        style_tabs(w, compact)
+        for title in (w.layers_section, w.features_section, w.surroundings_section, w.models_section):
+            title.setMinimumHeight(18 if compact else 23)
+
+        for panel in (w.layers_panel, w.features_panel, w.surroundings_panel):
+            panel.list.setStyleSheet(f"""
+                QListWidget {{background:{t["bg"]}; alternate-background-color:{t["bg_alt"]};
+                             color:{t["fg"]};border:1px solid {t["border"]};border-radius:5px;
+                             padding:2px;}}
+                QListWidget::item:hover {{background:{t["bg_hover"]};}}
+            """)
+
+        w.view.viewer.update()
+        self.refresh()
+
+    def layer_values(self):
+        w = self.win
+        a = w.view.analysis
+        for i, label in enumerate(w.layers_panel.peaks):
+            visible = (
+                a and i < len(a.layer_rows) and not w._stale and w._sidebar_widget.width() >= 266
+            )
+            label.setVisible(bool(visible))
+            if visible:
+                label.setText(du.fmt(a.layer_rows[i].t_max_c, du.TEMP))
+
+    def key(self):
+        w = self.win
+        return (
+            id(w.view.analysis),
+            id(w.parts),
+            w._stale,
+            du.current().temperature,
+            w.view.mode,
+            w.view.layer_index,
+            w.view.three_d,
+            w.view.copper_only,
+            w.view._layer_filled(w.view.layer_index),
+            w.view.editing,
+            w.view.layer_shown(w.view.layer_index),
+        )
+
+    def refresh(self):
+        self._key = self.key()
+        w = self.win
+        self.pin.clear()
+        self.overlay.refresh()
+        self.update_bar()
+        self.layer_values()
+        self.results.refresh()
+        self._part = w.view.highlight
+        if not self.summary.isChecked():
+            self.results.hide()
+        if w.analysis is not None:
+            w._tab_strip.tab_button(w._tab_temps).setIcon(
+                icon("temp", theme.current_theme()["accent"])
+            )
+
+    def defer(self):
+        if not self._scheduled:
+            self._scheduled = True
+            QTimer.singleShot(0, self, self.sync_results)
+
+    def sync_results(self):
+        self._scheduled = False
+        if self.key() != self._key:
+            self.refresh()
+        else:
+            self.update_bar()
+            if self._part != self.win.view.highlight:
+                self._part = self.win.view.highlight
+                self.results.select(self._part)

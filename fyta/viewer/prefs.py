@@ -1,5 +1,6 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/prefs.py at commit
-# 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
+# 4999f4b, with names changed for FYTA and separate theme and colour scheme settings.
+# AGPL-3.0-or-later; see NOTICE.
 """Persisted viewer preferences (QSettings), as FYPA keeps them
 (:mod:`fypa.viewer.prefs`), under FYTA's own application name so the two
 products' settings stay apart.
@@ -17,6 +18,9 @@ _THEME_QS_APP = "FYTA"
 #: The application name before the rename to FYTA (the tool was HETA).
 _LEGACY_QS_APP = "HETA"
 _THEME_QS_KEY = "ui/theme"
+_COLOUR_SCHEME_QS_KEY = "ui/colour_scheme"
+THEME_MODES = ("dark", "light")
+COLOUR_SCHEMES = ("original", "blue")
 
 _TABLE_EXPORT_PLAIN_QS_KEY = "ui/table_export_plain_numbers"
 _TABLE_EXPORT_EXCEL_QS_KEY = "ui/table_export_excel_text"
@@ -87,6 +91,40 @@ def _save(key: str, value) -> None:
         _settings().setValue(key, value)
     except Exception as e:  # noqa: BLE001
         log.debug("Could not persist preference %s (%s); ignoring.", key, e)
+
+
+def _load_choice(key: str, choices: tuple[str, ...]) -> str:
+    try:
+        value = _settings().value(key, choices[0])
+        if value in choices:
+            return value
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read preference %s (%s), using default.", key, e)
+    return choices[0]
+
+
+def load_theme_mode() -> str:
+    return _load_choice(_THEME_QS_KEY, THEME_MODES)
+
+
+def save_theme_mode(mode: str) -> None:
+    _save(_THEME_QS_KEY, mode)
+
+
+def load_toolbar_captions() -> bool:
+    return _load_bool("bench/captions", False)
+
+
+def save_toolbar_captions(on: bool) -> None:
+    _save("bench/captions", on)
+
+
+def load_colour_scheme() -> str:
+    return _load_choice(_COLOUR_SCHEME_QS_KEY, COLOUR_SCHEMES)
+
+
+def save_colour_scheme(scheme: str) -> None:
+    _save(_COLOUR_SCHEME_QS_KEY, scheme)
 
 
 _EDITOR_SNAP_ON_QS_KEY = "editor/snap_on"

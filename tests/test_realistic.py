@@ -141,6 +141,49 @@ def test_realistic_board_bare_copper_is_in_the_openings(kicad_qfn):
     assert [d.key for d in d3 if d.base] == [("rl", "board"), ("rl", "board"), ("rl", "walls")]
 
 
+def test_realistic_drills_by_face_and_kind(kicad_qfn):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from fyta.importers.altium.extract import Pt2D, RawVia
+    from fyta.viewer.features import FeatureStyle, _holes, BoardFeatures
+    from fyta.viewer.realistic import RealisticBoard, RealisticLook
+
+    p = replace(kicad_qfn.extract.pads[0], is_through_hole=True, hole_mm=0.4, is_plated=True)
+    mounting = replace(p, is_plated=False, center=Pt2D(0, 1), hole_shape=2, slot_length_mm=1)
+    via = RawVia(Pt2D(2, 1), 0.7, 0.4, 1, 32, 0, mask_open_top=True, mask_open_bottom=False)
+    blind = replace(via, center=Pt2D(3, 1), layer_end=2)
+    buried = replace(via, center=Pt2D(4, 1), layer_start=2, layer_end=3)
+    x = SimpleNamespace(vias=[via, blind, buried], pads=[p, mounting])
+    drills, counts = _holes(x, 1, 32, [1, 2, 3, 32])
+    assert counts == {"through": 1, "blind": 1}
+    assert ("top", "vias", "through", False) in drills
+    assert ("bottom", "vias", "through", True) in drills
+    assert not any(k[0] == "bottom" and k[2] == "blind" for k in drills)
+    features = BoardFeatures({}, [], drills=drills)
+    board = RealisticBoard(np.zeros((0, 2)), None, {}, features, {})
+    styles = {("vias", "through"): FeatureStyle(None, (1, 1, 1)),
+              ("pths", ""): FeatureStyle(None, (1, 1, 1)),
+              ("npth", ""): FeatureStyle("on", (0, 1, 0), 0.5)}
+    sides = [("bottom", None, -1.6), ("top", None, 0)]
+    draws = board.draws(RealisticLook(), sides, three_d=True, styles=styles)
+    holes = [d for d in draws if d.key[1].startswith(("holes:", "tented:"))]
+    assert len(holes) == 3
+    assert sum(d.rgba == (0, 1, 0, 0.5) for d in holes) == 2
+    assert any("blind" in d.key[1] for d in holes)
+
+
+def test_non_pad_openings_keep_their_finish():
+    from fyta.viewer.realistic import _split_finish
+
+    bare = shapely.box(0, 0, 10, 2)
+    pad = shapely.box(-1, 0, 3, 2)
+    footprint, finish, other = _split_finish(bare, [pad], shapely.box(0, 0, 12, 4))
+    assert footprint.equals(shapely.box(0, 0, 3, 2))
+    assert finish.equals(footprint)
+    assert other.equals(shapely.box(3, 0, 10, 2))
+
+
 def test_look_from_saved_settings():
     from fyta.viewer.realistic import RealisticLook, look_from_dict
     assert look_from_dict(None) == RealisticLook()
@@ -151,6 +194,8 @@ def test_look_from_saved_settings():
 def test_bevel_strips_face_outward():
     from fyta.viewer.lit_surface import STRIDE, bevel_strips, wall_vertices
     sq = shapely.box(0, 0, 10, 10).difference(shapely.box(4, 4, 6, 6))
+    inset = bevel_strips(sq, inset=True)
+    assert np.all((inset[:, 3:5] * inset[:, 6:8]).sum(axis=1) <= 0)
     v = bevel_strips(sq)
     assert v.shape[1] == STRIDE and len(v) % 6 == 0
     # Each strip's normal leans away from the copper: out of the square on

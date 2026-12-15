@@ -370,7 +370,9 @@ def test_enter_power_and_run(window, design):
     from PySide6.QtCore import Qt
     assert all(w._mode_enabled(i) for i in range(w.mode_combo.count()))
     assert w.mode_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) is None
-    assert w._mode_label.text() == "<b>Mode</b>"
+    w.view_toolbar.mode_menu()
+    assert [a.text() for a in w.view_toolbar.mode.menu().actions()] == [
+        w.mode_combo.itemText(i) for i in range(w.mode_combo.count())]
     assert w.source_box.isHidden()       # no scenario solved yet
     w._cycle_mode(-1)
     assert w.mode_combo.currentIndex() == w.mode_combo.count() - 1
@@ -872,10 +874,12 @@ def test_sidebar_sections_collapse(window):
         assert title.is_expanded() and panel.isVisible()
         QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
         assert not title.is_expanded() and not panel.isVisible()
-        assert title.arrow.text() == "▸" and load_sidebar_section_collapsed(key)
+        collapsed = title.arrow.pixmap().toImage()
+        assert not collapsed.isNull() and load_sidebar_section_collapsed(key)
         QTest.mouseClick(title, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
         assert title.is_expanded() and panel.isVisible()
-        assert title.arrow.text() == "▾" and not load_sidebar_section_collapsed(key)
+        assert title.arrow.pixmap().toImage() != collapsed
+        assert not title.toolTip() and not load_sidebar_section_collapsed(key)
 
 
 def test_physical_layers_panel(window):
@@ -884,7 +888,7 @@ def test_physical_layers_panel(window):
     w = window
     p, v, gl = w.layers_panel, w.view, w.view.viewer
     assert w.analysis is not None
-    assert p.colours == ["#ff0000", "#0000ff"]          # FYSA's top / bottom
+    assert p.colours == ["#cd8057", "#7699e7"]          # Bench top / bottom
     w.view3d_act.setChecked(True)
     assert gl._mesh_ranges is None and gl._pending_alpha is None
     p.eyes[1].setVisibleState(False)                     # hide the bottom layer
@@ -1653,7 +1657,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     tb = w.view_toolbar
     assert w.bodies_act.shortcut().toString() == "Shift+Z"
     assert tb.bodies_btn.isVisible() and tb.relief_btn.isVisible()
-    # A button's state is its mode's index: which icon it draws and which pip is lit.
+    # Each state selects its own icon.
     assert tb.view3d_btn.state == 1 and tb.bodies_btn.state == 1
     assert not tb.view3d_btn.isCheckable()          # a mode, not an on / off
     tb.bodies_btn.click()
@@ -1668,7 +1672,7 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert "ignoring layers" in tb.relief_btn.toolTip()
     tb.relief_btn.click()
     assert w.relief_combo.currentIndex() == 0 and tb.relief_btn.state == 0
-    # Every mode has its own picture, and the lit pip moves with it.
+    # Each mode has its own picture.
     def picture(button, state):
         button.set_state(state)
         return button.grab().toImage()
@@ -2022,7 +2026,7 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     bx0, by0, _bx1, _by1 = v.outline.bounds
     assert v.part_at(bx0 - 50.0, by0 - 50.0) is None
     w._on_board_click(bx0 - 50.0, by0 - 50.0)
-    assert v.highlight is None and not w.part_list.selectedItems()
+    assert v.highlight is None and not w.view_toolbar.results.table.selectedItems()
     assert ed.viewing is None and not panel.isVisible()
     # Escape closes it too.
     w._on_board_click(pt.x, pt.y)

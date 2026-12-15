@@ -1,5 +1,6 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/app.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
+# FYTA applies the same Segoe UI font in the launcher and board windows.
 """Application entry point: ``python FYTA.py gui [DESIGN]``."""
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ def main(design: Path | None = None) -> int:
     existing = QApplication.instance()
     app = existing if isinstance(existing, QApplication) else QApplication(sys.argv)
     app.setApplicationName("FYTA")
+    from PySide6.QtGui import QFont
+    app.setFont(QFont("Segoe UI", 9))
     # The wheel scrolls the page, not a hovered spin box or combo box.
     from fyta.viewer.wheel_guard import install_wheel_guard
     install_wheel_guard(app)

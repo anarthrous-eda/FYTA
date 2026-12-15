@@ -441,8 +441,10 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
     assert sp.st[AIR_VELOCITY]["plane"] == "along_x" and sp.st[AIR_VELOCITY]["offset_mm"] == 12.0
     assert sp.styles()[AIR_VELOCITY].spacing_mm == (2.0, 3.0, 4.0)
     # the plane's own spacing boxes show (upright along x: x and z)
-    shown = [box.isVisibleTo(sp) for _tag, box in sp.spacing_boxes]
-    assert shown == [True, False, True] or not sp.isVisible()
+    sp.spacing_button.click()
+    assert [box.isVisible() for _tag, box in sp.spacing_boxes] == [True, False, True]
+    sp.spacing_button.click()
+    assert not sp.spacing_button.popup.isVisible()
     sp.set_state({AIR_VELOCITY: {"spacing_mm": [0.0, 3.0, 4.0]}})      # refused
     assert sp.st[AIR_VELOCITY]["spacing_mm"] == [2.0, 3.0, 4.0]
     sp.reset_state()

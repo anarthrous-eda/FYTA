@@ -53,6 +53,7 @@ def test_realistic_board_in_2d_and_3d(window):
     v = w.view
     w.view3d_act.setChecked(False)
     assert not v.realistic and not _keys(w)
+    assert w.realistic_act.isVisible() and w.view_toolbar.style_btn.isVisible()
     w.realistic_act.setChecked(True)
     assert v.realistic_shown()
     keys = _keys(w)
@@ -100,6 +101,129 @@ def test_bottom_face_in_2d(window):
     w.realistic_act.setChecked(False)
 
 
+@pytest.fixture()
+def realistic(window):
+    """Start from the same board in Copper for each panel check."""
+    import copy
+
+    w = window
+    panel = w.features_panel
+    saved = copy.deepcopy(panel.state())
+    w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
+    w.realistic_act.setChecked(True)
+    try:
+        yield w
+    finally:
+        w.view3d_act.setChecked(False)
+        w.realistic_act.setChecked(False)
+        panel.reset_state()
+        panel.set_state(saved)
+        panel.changed.emit()
+
+
+def _eye(panel, name):
+    from PySide6.QtWidgets import QLabel
+
+    from fyta.viewer.fypa_copies.widgets import EyeButton
+
+    for i in range(panel.list.count()):
+        row = panel.list.itemWidget(panel.list.item(i))
+        if any(label.text() == name for label in row.findChildren(QLabel)):
+            return row.findChild(EyeButton)
+    raise AssertionError(name)
+
+
+@pytest.mark.parametrize("three_d", [False, True])
+def test_realistic_feature_eyes(realistic, three_d):
+    from fyta.viewer.realistic import COPPER_RAW, LAMINATE, _hex
+
+    w = realistic
+    v, p = w.view, w.features_panel
+    w.view3d_act.setChecked(three_d)
+    geometry = v._rl
+    original = v.viewer._lit.draws
+    for label, name in (("Overlay", "silk:top"), ("Pads", "cu:top"),
+                        ("Vias", "tented:top:vias:through")):
+        eye = _eye(p, label)
+        assert ("rl", name) in _keys(w)
+        eye.setVisibleState(False)
+        assert ("rl", name) not in _keys(w)
+        assert v._rl is geometry
+        eye.setVisibleState(True)
+        assert v.viewer._lit.draws == original
+
+    _eye(p, "Solder mask").setVisibleState(False)
+    rows = {d.key: d for d in v.viewer._lit.draws}
+    assert rows["rl", "board"].rgba == pytest.approx((*_hex(LAMINATE), 1))
+    assert rows["copper", 0].rgba == pytest.approx((*_hex(COPPER_RAW), 1))
+    assert ("rl", "open:top") not in rows and ("rl", "cu:top") in rows
+    _eye(p, "Pads").setVisibleState(False)
+    assert ("rl", "cu:top") not in _keys(w)
+    assert ("rl", "pads:top") in _keys(w)  # cover the pads in the merged copper buffer
+    _eye(p, "Board outline").setVisibleState(False)
+    assert not v._realistic_outlines()
+    _eye(p, "Copper outline").setVisibleState(True)
+    assert len(v._realistic_outlines()) == (2 if three_d else 1)
+
+
+def test_realistic_overlay_text_and_designators(realistic, monkeypatch):
+    from fyta.viewer.features import BOTTOM, TOP, TextRecord
+
+    w = realistic
+    v, p = w.view, w.features_panel
+    monkeypatch.setattr(v.features, "texts", [
+        TextRecord("silkscreen", TOP, "Front", 0, 0, 1, 0, False),
+        TextRecord("silkscreen", BOTTOM, "Back", 0, 0, 1, 0, True),
+        TextRecord("designators", TOP, "U1", 2, 0, 1, 0, False),
+    ])
+    _eye(p, "Designators").setVisibleState(True)
+    assert [t["text"] for t in v.feature_labels()] == ["Front", "U1"]
+    w.view3d_act.setChecked(True)
+    _eye(p, "Overlay").setVisibleState(False)
+    assert [t["text"] for t in v.feature_labels()] == ["U1"]
+    _eye(p, "Overlay").setVisibleState(True)
+    _eye(p, "Designators").setVisibleState(False)
+    p.st["silkscreen"]["both"]["solid"] = False
+    p.changed.emit()
+    assert [(t["text"], t["face"], t["wire"]) for t in v.feature_labels()] == [
+        ("Front", 1, True), ("Back", -1, True)]
+
+
+def test_realistic_split_styles_and_saved_rows(realistic, qapp):
+    from fyta.viewer.features import BOTTOM, ON, TOP
+    from fyta.viewer.features_panel import FEATURES_KEY, FeaturesPanel
+
+    w = realistic
+    v, p = w.view, w.features_panel
+    w.view3d_act.setChecked(True)
+    p._on_split("soldermask", True)
+    qapp.processEvents()
+    _eye(p, "Bottom Solder mask").setVisibleState(False)
+    faces = [d for d in v.viewer._lit.draws if d.key == ("rl", "board")]
+    assert len(faces) == 2 and faces[0].rgba != faces[1].rgba
+    p.st["silkscreen"]["both"]["alpha_step"] = 4
+    p._on_colour("silkscreen", "both", (0.1, 0.5, 0.7))
+    silk = next(d for d in v.viewer._lit.draws if d.key == ("rl", "silk:top"))
+    assert silk.rgba == pytest.approx((0.1, 0.5, 0.7, 0.5))
+    p.st["silkscreen"]["both"]["solid"] = False
+    p.changed.emit()
+    assert ("rl", "silk:top") not in _keys(w)
+    assert any(c == silk.rgba and z > 0 for _, c, z in v._realistic_outlines())
+    saved = w.project.viewer_settings[FEATURES_KEY]
+    w.realistic_act.setChecked(False)
+    assert v.feature_styles["pads", TOP].vis is None
+    assert not p.st["soldermask"]["split"]
+    w.realistic_act.setChecked(True)
+    assert v.feature_styles["soldermask", TOP].vis == ON
+    assert v.feature_styles["soldermask", BOTTOM].vis is None
+    restored = FeaturesPanel()
+    restored.set_board(v.features, has_outline=True, has_copper=True)
+    restored.set_state(saved)
+    restored.set_look(v.look)
+    assert restored.styles() == p.styles()
+    restored.deleteLater()
+
+
 def test_after_a_run_copper_view_only(window):
     """After a run the realistic board is the Copper view's; the result views
     draw their heatmap over the layers as before."""
@@ -114,12 +238,20 @@ def test_after_a_run_copper_view_only(window):
     w.run()
     assert w.wait_solved(300000) and w.analysis is not None
     assert v.mode != "copper" and not v.realistic_shown() and not _keys(w)
+    assert not w.realistic_act.isVisible() and not w.realistic_act.isEnabled()
+    assert not w.view_toolbar.style_btn.isVisible()
+    w.copper_only.setChecked(True)
+    assert not w.realistic_act.isVisible()
+    w.copper_only.setChecked(False)
     w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
+    assert w.realistic_act.isVisible() and w.realistic_act.isEnabled()
+    assert w.view_toolbar.style_btn.isVisible() and w.realistic_act.isChecked()
     assert v.realistic_shown() and _keys(w)
     w.view3d_act.setChecked(True)
     assert ("rl", "walls") in _keys(w)
     v.viewer.grabFramebuffer()
     w.view3d_act.setChecked(False)
     w.mode_combo.setCurrentIndex(w.mode_combo.findData("temperature"))
+    assert not w.realistic_act.isVisible() and not w.view_toolbar.style_btn.isVisible()
     assert not _keys(w)
     w.realistic_act.setChecked(False)

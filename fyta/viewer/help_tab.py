@@ -92,10 +92,10 @@ carries is shown. To bring the setup back, take the <kbd>.bak</kbd> off its name
 <kbd>.fyta</kbd> saved elsewhere, a Gerber design and a sandbox board keep theirs.</p>
 """),
     ("Board", """
-<p>The board drawn as the thermal mesh. Before a run it shows the chosen layer's copper
-outline; after a run it is coloured by the <b>Mode</b> quantity (<kbd>M</kbd> /
-<kbd>Shift+M</kbd> step through them):</p>
-<p>The sidebar's <b>Physical layers</b>, <b>Board Features</b> and <b>3D models</b> sections
+<p>Choose the field to display from the menu beside <b>Edit</b> at the top left of the
+board. Before a run only Copper is available. After a run use <kbd>M</kbd> and
+<kbd>Shift+M</kbd> to cycle through the fields.</p>
+<p>The sidebar's <b>Physical layers</b>, <b>Board Features</b>, <b>Surroundings</b> and <b>3D models</b> sections
 collapse and expand when their title is clicked (the arrow beside it shows which); each is
 remembered across launches.</p>
 <p><b>Physical layers</b> (as in FYSA): each row's eye shows or hides the layer's copper
@@ -152,10 +152,11 @@ whatever the board view shows: each points the way the air moves there, and its 
 colour give its speed on the <i>Air speed</i> scale, which shows with them under the colour
 scale (drag its ends to narrow it: slower air then shows longer arrows; still air has none).
 Pick where beside it: <i>Level</i> at the height you type over the top face (the plan view
-shows this one, each arrow the air's level part), <i>Upright, along x</i> or <i>along y</i>
-at an offset from the board's middle, or <i>3D</i>, filling the whole air region. The line
-under it sets the arrows' <i>Spacing</i> along x, y and z (5 mm each by default; the boxes of
-the axes in use show); a very fine spacing over a large region is widened evenly to keep the
+shows this one, each arrow the air's level part), <i>Upright X</i> or <i>Upright Y</i>
+at an offset from the board's middle, or <i>3D</i>, filling the whole air region. Click the sliders beside
+<i>Air velocity</i> to set the spacing along the axes in use (5 mm by default).
+Click the button again or click outside to close. Press <kbd>Esc</kbd> to cancel.
+FYTA widens very fine spacing over a large region to keep the
 arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn.
 Settings &gt; Appearance &gt; <i>Air velocity arrows</i> chooses how the 3D view draws them:
 <i>Flat</i>, each arrow as lines, or <i>3D</i>, solid, a cylinder for its shaft and a shaded
@@ -166,7 +167,7 @@ mode (below). These settings are kept in the project file.</p>
 <tr><th>Mode</th><th>Meaning</th></tr>
 <tr><td>Temperature</td><td>The board's temperature at the layer (°C), the copper and the
 laminate between it, linear across each triangle as the model assumes. The parts' own
-temperatures (junction, case) are not on this scale: see <i>Hot parts</i> and the
+temperatures (junction, case) are not on this scale: see the <i>Parts</i> bar and the
 <i>Temperatures</i> tab.</td></tr>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
@@ -183,10 +184,10 @@ Physical layers colour, the active one on top.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p><b>Showing</b> appears above Mode once a scenario has been solved, and picks what the
+<p><b>Showing</b> appears in the sidebar once a scenario has been solved, and picks what the
 board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
 <i>Show on Board</i> there). The heatmap, the part outlines
-and <i>Hot parts</i> then follow that scenario; the <i>Temperatures</i> tab stays on the
+and the <i>Parts</i> bar then follow that scenario. The <i>Temperatures</i> tab stays on the
 design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
@@ -224,7 +225,7 @@ from there (dx, dy) and the difference (Δ) of the Mode quantity at the cursor f
 there, temperatures in the unit chosen in the settings. Release Shift to clear it.
 The outlines of parts with a power are
 coloured by their status: red over the limit, amber over 85 % of the budget, green
-within, grey without a junction model. Click a part (or pick it under <i>Hot parts</i>)
+within, grey without a junction model. Click a part (or pick it in the <i>Parts</i> bar)
 to find it. A part clicked on the board also opens its <b>details</b> on the right, read
 only: its part number, position, power, package, θ values, Tj max, body and heatsink.
 Its <i>Edit</i> button (or <kbd>E</kbd>, or the pencil button) enters editor mode with the
@@ -267,7 +268,8 @@ its own plane; <i>Ignoring layers</i> raises every layer from one base, so heigh
 value alone, and <i>Show relief axis</i> stands a ruler beside the board that reads a
 height as a value. The height follows the colour scale (narrowing Min / Max clips the
 peaks); <i>Relief height</i> sets how tall the top of the scale is, as a share of the
-board's larger side. In the change view no change is half way up. Hovering reads the
+board's larger side. Use <i>Reset to 25%</i> to restore the default height.
+In the change view no change is half way up. Hovering reads the
 surface under the cursor. Before a run there is no heatmap to raise, so the Relief list
 and the toolbar's relief button are hidden and <kbd>Z</kbd> does nothing. As in FYPA,
 which the relief view comes from.</p>
@@ -276,7 +278,7 @@ flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
 coloured by the air's temperature. Chassis contacts are outlined in green.</p>
 <p><b>Part bodies</b> stand on the board in 3D (<kbd>Shift+Z</kbd>, View &gt; Part Bodies
-in 3D, or the box button above the board), coloured by their temperature in the
+in 3D, or the chip button above the board), coloured by their temperature in the
 Temperature view (grey before a run, or in the other views): a STEP model's own shape,
 else the body extruded to its height. Heatsinks appear after a run. They are hidden in
 the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its file
@@ -288,24 +290,33 @@ the board as it is made: the solder mask over the copper, which shows through it
 lighter, raised trace; bare copper in its finish where the mask is open; the laminate in an
 opening with no copper; the silkscreen and its texts; and the drilled holes, dark (a tented
 via's under the mask). The board is lit as it would catch the light, so the gold glints as
-you turn it in 3D. It shows where the view shows copper: before a run and in the Copper view
-(the result views keep their heatmap). In 2D it shows the face nearer the active layer; in
+you turn it in 3D. The menu entry, toolbar button and shortcut are available in the Copper
+view, including before a run. In 2D it shows the face nearer the active layer. In
 3D the board is one solid of its true thickness, so the Layer spacing slider is hidden.
-While it shows, the Physical layers and the Board Features rows it stands for (pads,
-overlay, solder mask, holes and the copper outline) step aside; designators show while
-their row is on. Settings &gt; Appearance sets its colours: the <i>Solder mask</i>, the
-<i>Surface finish</i> (ENIG gold, HASL silver or bare copper) and the <i>Silkscreen</i>.
-Remembered.</p>
-<p>The <b>buttons along the top of the board</b> switch the view. Each shows its current
-mode: the icon changes with the mode, and the dots under it (one per mode) have the
-current one lit. The first switches 2D (a flat sheet) and 3D (a cube); the second the
-board's style, its layers in their colours (offset sheets) or the realistic board (a board
-with pads, as <kbd>R</kbd>); in 3D the next
-cycles the relief (as <kbd>Z</kbd>: flat lines for off, a peak on each layer for
-<i>Per layer</i>, one tall peak for <i>Ignoring layers</i>), the box shows or hides the
-part bodies (as <kbd>Shift+Z</kbd>; dashed when hidden) and the last switches between
-perspective (lines fanning out) and Orthographic 3D (parallel lines). The relief button
-appears once a run has given the board a heatmap to raise.</p>
+Use <b>Board Features</b> to change the visible faces. Hide <i>Solder mask</i> to see the
+underlying copper and laminate, or split its row to remove the coating on just one face.
+<i>Overlay</i> controls printed lines and text. <i>Designators</i> controls references
+separately. Only drills that reach a face appear there.</p>
+<p>Each design remembers its Realistic Board feature settings separately from the layer
+and result views. <b>Settings &gt; Appearance</b> supplies the default mask, finish and
+silkscreen colours. Pick a swatch in Board Features to override a colour for this design.</p>
+<p>The <b>canvas controls</b> show the current view. The square and cube switch between
+2D and 3D. In Copper, the offset layers and finished board switch between the layer and
+realistic views. In 3D, use the peaks for relief, the chip for part bodies and the sight
+lines for projection. Parallel lines mean orthographic. Click <i>Fit</i> to frame the board.
+When space is tight, the ellipsis opens the remaining controls.</p>
+<p>In Temperature or Change from design, <b>Isotherms</b> draws ten equally spaced levels
+on the active solid layer. The same lines follow its surface in 3D, including relief.
+Turn off Copper only to see them. In 2D, <b>Callouts</b> labels up to twelve heat loads.</p>
+<p>Open the <b>Bench</b> menu to change icon size, compact spacing, board style icons or
+the part summary. Clear <i>Float canvas controls</i> for a full-width toolbar. To show
+button names, tick <i>Show toolbar captions</i> in <b>Settings &gt; Appearance</b>.</p>
+<p>The white line on the colour scale follows the cursor. Turn it off under
+<b>Bench &gt; Track cursor on colour scale</b>. Hold <kbd>Shift</kbd> and drag on the
+scale to pin a reading. Right-click to release it.</p>
+<p>Click the <b>Parts</b> bar below the board to open or close the table of heat loads.
+After a run it includes temperatures, margins and the share of each thermal budget used.
+Click a row to highlight the part. Double-click to frame it in 2D.</p>
 <p><b>Standard 3D views</b> (View &gt; Standard 3D Views) turn the board to face you from
 the top, bottom, front, back, left or right, or from the front right at an isometric
 angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch to 3D
@@ -318,7 +329,7 @@ origin corner (left, front, bottom) and end at the corners lettered X, Y and Z.
 <b>View &gt; Orthographic 3D</b> draws 3D without perspective, so near and far parts are
 the same size and a side view reads as a true elevation of the stack. Remembered.</p>
 <p><b>Editor mode</b> (<kbd>E</kbd>, or the pencil button at the top left of the board,
-as in FYPA): the board turns bluish with a millimetre grid, and every part is outlined
+as in FYPA): a grid follows the board plane in 2D and 3D, and every part is outlined
 (parts without a power, and placed parts at any time, in grey).</p>
 <ul>
 <li><b>Place Part</b> (<kbd>P</kbd>, the rectangle button): drag a rectangle on the board.
@@ -388,10 +399,10 @@ isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <
 <kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
-<kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D the layers are pulled apart for legibility,
-not to scale; the <i>Layer spacing</i> slider in the sidebar (3D only, hidden in the
-ignoring-layers relief) sets how far, from 1× to 100× (1×, the stackup's own, at start). The part bodies
-keep their true height.</p>
+<kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D, <i>Layer spacing</i>
+starts at 1×, the stackup's true overall thickness. The copper layers are spaced evenly
+through it. Raise the slider to separate them by up to 100×. Part bodies keep their true
+height. The slider is hidden for the realistic board and the ignoring-layers relief.</p>
 """),
     ("Gerber and pick-and-place", """
 <p><b>File &gt; Open Gerber Design…</b> makes a design from Gerber and drill files, as
@@ -972,12 +983,14 @@ board.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
-<b>Appearance</b> (the theme, whether the 3D view draws the air velocity arrows flat or
-solid, and the realistic board's solder mask, surface finish and silkscreen colours),
+<b>Appearance</b> (theme, colour scheme, toolbar captions, air velocity arrows and realistic board colours),
 <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
 <b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
 designators, spread power rows and import heading names) and <b>Share settings</b> (export
 and import them). Beside each name is a word on how it is set.</p>
+<p>In <b>Appearance</b>, choose a <b>Theme</b> (Dark or Light) and a <b>Colour scheme</b>
+(Original or Blue). FYTA starts with Dark and Original and remembers each choice.
+The canvas follows the theme. The colour scheme leaves layer colours and result scales unchanged.</p>
 <p>Help tips are the cards under an amber <b>TIP</b> strip, with notes on how to use FYTA
 as you reach each part of it. <b>Got it</b> or the &times; closes one; <b>Don't show
 again</b> hides that tip for good (the card offers <b>Undo</b> for a few seconds); <b>Hide

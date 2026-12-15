@@ -1,5 +1,6 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/panels.py (LayersPanel,
 # style_list) and fysa/viewer/model.py (layer_colour) at commit 4999f4b, adapted for FYTA.
+# FYTA adds the layer swatches and peak temperatures beside each layer name.
 # AGPL-3.0-or-later; see NOTICE.
 """The sidebar's Physical layers control, as FYSA's (which follows FYPA's
 fypa/viewer/panels/layers.py): an "All layers" row whose controls apply to
@@ -18,7 +19,6 @@ filled field.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -37,13 +37,11 @@ from fyta.viewer.fypa_copies.widgets import (
     _transparency_alpha,
 )
 
-#: FYSA's layer colours (fysa/viewer/model.py, Altium's defaults).
-TOP_COLOUR = "#ff0000"
-BOTTOM_COLOUR = "#0000ff"
+#: Board colours follow stackup order from the top face.
+TOP_COLOUR = "#cd8057"
+BOTTOM_COLOUR = "#7699e7"
 INNER_CYCLE = (
-    "#bc8e00", "#70dbfa", "#00cc66", "#9966ff", "#00ffff", "#800080",
-    "#ff00ff", "#808000", "#ffff00", "#808080", "#ffffff", "#800080",
-    "#008080", "#c0c0c0",
+    "#dbb762", "#62b7b3", "#bd96d4", "#82b78d", "#ed9291", "#90c9ea", "#cd95ad",
 )
 
 
@@ -101,6 +99,7 @@ class LayersPanel(QWidget):
         self.transp: dict[int, TransparencyButton] = {}
         self.fills: dict[int, FillToggleButton] = {}
         self.items: dict[int, QListWidgetItem] = {}
+        self.peaks: list[QLabel] = []
         self.active: int | None = 0
         self._isolated_key: int | None = None
         self._all_eye: EyeButton | None = None
@@ -117,6 +116,7 @@ class LayersPanel(QWidget):
         self.transp.clear()
         self.fills.clear()
         self.items.clear()
+        self.peaks.clear()
         self._isolated_key = None
         self.active = None if active is None else min(max(active, 0), max(n - 1, 0))
         self._all_eye = EyeButton(visible=True, tip_show="Show every layer",
@@ -144,8 +144,7 @@ class LayersPanel(QWidget):
         self.list.setFixedHeight(min(rows, 18) * (self.list.sizeHintForRow(0) or 24) + 6)
         self._highlight()
 
-    @staticmethod
-    def _row(eye: EyeButton, colour: str | None, text: str, bold: bool,
+    def _row(self, eye: EyeButton, colour: str | None, text: str, bold: bool,
              transp: TransparencyButton, fill: FillToggleButton) -> QWidget:
         w = QWidget()
         w.setObjectName("layerRow")
@@ -157,15 +156,21 @@ class LayersPanel(QWidget):
         sw = QLabel()
         sw.setFixedSize(14, 14)
         if colour is not None:
-            pix = QPixmap(14, 14)
-            pix.fill(QColor(colour))
-            sw.setPixmap(pix)
+            from fyta.viewer.bench_style import swatch
+            sw.setPixmap(swatch(colour))
         h.addWidget(sw)
         name = QLabel(text)
         weight = " font-weight: bold;" if bold else ""
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']};{weight} }}")
         h.addWidget(name)
         h.addStretch(1)
+        if colour is not None:
+            peak = QLabel()
+            peak.setToolTip("Peak board temperature on this layer")
+            peak.setStyleSheet("font: 12px Consolas")
+            peak.hide()
+            self.peaks.append(peak)
+            h.addWidget(peak)
         h.addWidget(transp)
         h.addWidget(fill)
         return w

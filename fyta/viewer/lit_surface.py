@@ -230,11 +230,12 @@ def _ring_edges(geom) -> _Edges | None:
     return _Edges(a, b, na, nb, ma, mb)
 
 
-def bevel_strips(geom) -> np.ndarray:
+def bevel_strips(geom, *, inset: bool = False) -> np.ndarray:
     """Lit vertices of a strip along every edge of *geom* (copper): its
     normal tilted out from the face by :data:`BEVEL_TILT_DEG`, so the edges
     facing the light catch it and the others fall dark, as a raised edge.
-    The strip straddles the edge; its width is set at draw time. Its corners
+    With inset, the whole strip sits inside the copper so covering a pad
+    also hides its raised edge. The width is set at draw time. Its corners
     are mitred and its normals shared along a curve, so a round pad's or an
     arc's edge reads as one smooth bevel, not a fan of facets."""
     e = _ring_edges(geom)
@@ -248,8 +249,9 @@ def bevel_strips(geom) -> np.ndarray:
     nra, nrb = tilt(e.na), tilt(e.nb)
     out = np.zeros((len(e.a), 6, STRIDE), np.float32)
     # (a in, b in, b out), (a in, b out, a out)
-    ends = [(e.a, nra, e.ma, -0.5), (e.b, nrb, e.mb, -0.5), (e.b, nrb, e.mb, 0.5),
-            (e.a, nra, e.ma, -0.5), (e.b, nrb, e.mb, 0.5), (e.a, nra, e.ma, 0.5)]
+    inner, outer = (-1.0, 0.0) if inset else (-0.5, 0.5)
+    ends = [(e.a, nra, e.ma, inner), (e.b, nrb, e.mb, inner), (e.b, nrb, e.mb, outer),
+            (e.a, nra, e.ma, inner), (e.b, nrb, e.mb, outer), (e.a, nra, e.ma, outer)]
     for k, (p, nrm, mitre, side) in enumerate(ends):
         out[:, k, :2] = p
         out[:, k, 3:6] = nrm

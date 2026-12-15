@@ -1,11 +1,7 @@
 """The heatmap colour schemes and their lookup tables.
 
-FYTA's own ramp (PLAN section 2, "Colour ramp"; the logo's die uses the same
-stops) is the default: cool to hot ``#1b2a8c``, ``#00a6d6``, ``#ffe14d``,
-``#ff7a1a``, ``#e8261b``. It is registered with matplotlib as
-``fyta_thermal`` so the copied FYPA colour bar and the LUT build treat it
-like any built-in scheme (FYPA's ``display._register_custom_colormaps``
-pattern).
+Ember is the default for the interactive board. The original FYTA thermal
+ramp is available in the same menu and remains the report palette.
 """
 from __future__ import annotations
 
@@ -14,12 +10,20 @@ import numpy as np
 
 THERMAL_STOPS: tuple[str, ...] = ("#1b2a8c", "#00a6d6", "#ffe14d", "#ff7a1a", "#e8261b")
 THERMAL_CMAP = "fyta_thermal"
+BOARD_CMAP = "bench_ember"
+_RAMPS = {
+    THERMAL_CMAP: THERMAL_STOPS,
+    BOARD_CMAP: ("#13224d", "#3449a5", "#643ea0", "#a0398a", "#d9405d",
+                 "#f76836", "#ffab3f", "#ffe277", "#fff8db"),
+    "bench_lagoon": ("#092c3a", "#075874", "#078a99", "#2eb5a4", "#91d581", "#fff68b"),
+}
 
 
 def _register() -> None:
     from matplotlib.colors import LinearSegmentedColormap
-    cmap = LinearSegmentedColormap.from_list(THERMAL_CMAP, list(THERMAL_STOPS), N=256)
-    matplotlib.colormaps.register(cmap, name=THERMAL_CMAP, force=True)
+    for name, stops in _RAMPS.items():
+        cmap = LinearSegmentedColormap.from_list(name, list(stops), N=256)
+        matplotlib.colormaps.register(cmap, name=name, force=True)
 
 
 _register()
@@ -27,7 +31,9 @@ _register()
 #: ``(display name, matplotlib name)`` for the colour-scale menu; index 0 is
 #: the default.
 HEATMAP_COLORMAPS: tuple[tuple[str, str], ...] = (
-    ("FYTA thermal (default)", THERMAL_CMAP),
+    ("Ember", BOARD_CMAP),
+    ("Lagoon", "bench_lagoon"),
+    ("FYTA thermal", THERMAL_CMAP),
     ("Inferno", "inferno"),
     ("Turbo", "turbo"),
     ("Viridis", "viridis"),

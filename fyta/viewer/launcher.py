@@ -1,5 +1,5 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/launcher.py at commit
-# 4999f4b, with names changed for FYTA and FYSA's What-if mode removed.
+# 4999f4b, with names changed for FYTA, What-if removed and shared appearance controls.
 # AGPL-3.0-or-later; see NOTICE.
 """The launcher window, shown when FYTA starts with no design.
 
@@ -19,7 +19,6 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -38,7 +37,7 @@ from fyta.viewer.fypa_copies.theme import (
     _T,
     current_theme_mode,
 )
-from fyta.viewer.live_theme import switch_theme
+from fyta.viewer.live_theme import add_theme_controls, sync_theme_controls
 from fyta.viewer.recent_panel import RecentPanel
 
 # As the main window's (fyta.viewer.window.DESIGN_FILTER; not imported, to
@@ -335,22 +334,19 @@ class LauncherWindow(TitledWindow):
     def _build_settings_tab(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItems(["Dark", "Light"])
-        self.theme_combo.setCurrentIndex(0 if current_theme_mode() == "dark" else 1)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme)
-        f.addRow("Theme", self.theme_combo)
+        self.theme_combo, self.scheme_combo = add_theme_controls(f)
         return w
 
-    def _on_theme(self, index: int) -> None:
-        switch_theme("dark" if index == 0 else "light")
+    def apply_theme(self) -> None:
+        sync_theme_controls(self.theme_combo, self.scheme_combo)
+        selected = self.tabs.currentIndex()
         # Rebuild the Home tab: its inline colours and the wordmark follow the theme.
         old = self.tabs.widget(0)
         self.tabs.removeTab(0)
         self.tabs.insertTab(0, self._build_home_tab(), "Home")
         if old is not None:
             old.deleteLater()
-        self.tabs.setCurrentIndex(1)
+        self.tabs.setCurrentIndex(selected)
         self._style_launcher_tabs()
 
     # --- opening -------------------------------------------------------------------

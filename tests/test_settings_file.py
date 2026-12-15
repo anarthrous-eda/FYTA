@@ -60,6 +60,36 @@ def test_round_trip(store, tmp_path):
     assert not sf.read_settings_file(f).differing               # all the same now
 
 
+def test_canvas_captions_round_trip(store, tmp_path):
+    from fyta.viewer import prefs
+    from fyta.viewer import settings_file as sf
+
+    assert not prefs.load_toolbar_captions()
+    prefs.save_toolbar_captions(True)
+    saved = sf.export_settings(tmp_path / "appearance.json")
+    prefs.save_toolbar_captions(False)
+    changes = sf.read_settings_file(saved).differing
+    assert [c.setting.path for c in changes] == ["appearance.toolbar_captions"]
+    sf.apply_changes(changes)
+    assert prefs.load_toolbar_captions()
+
+
+def test_colour_scheme_is_independent_of_the_theme(store, tmp_path):
+    from fyta.viewer import prefs
+    from fyta.viewer import settings_file as sf
+
+    assert (prefs.load_theme_mode(), prefs.load_colour_scheme()) == ("dark", "original")
+    prefs.save_colour_scheme("blue")
+    saved = sf.export_settings(tmp_path / "appearance.json")
+    prefs.save_theme_mode("light")
+    prefs.save_colour_scheme("invalid")
+    assert prefs.load_colour_scheme() == "original"
+    changes = sf.read_settings_file(saved).differing
+    assert {c.setting.path for c in changes} == {"appearance.theme", "appearance.colour_scheme"}
+    sf.apply_changes([c for c in changes if c.setting.name == "colour_scheme"])
+    assert (prefs.load_theme_mode(), prefs.load_colour_scheme()) == ("light", "blue")
+
+
 def test_ic_designators_back_on_the_defaults_forget_the_saved_list(store, tmp_path):
     from fyta.viewer import prefs
     from fyta.viewer import settings_file as sf
