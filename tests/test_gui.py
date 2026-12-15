@@ -882,13 +882,23 @@ def test_sidebar_sections_collapse(window):
         assert not title.toolTip() and not load_sidebar_section_collapsed(key)
 
 
-def test_physical_layers_panel(window):
+def test_physical_layers_panel(window, monkeypatch):
     """FYSA's Physical layers rows: eye, transparency and wire / solid style
     the 3D view; a row click makes the layer active; Shift+click isolates."""
     w = window
     p, v, gl = w.layers_panel, w.view, w.view.viewer
     assert w.analysis is not None
-    assert p.colours == ["#cd8057", "#7699e7"]          # Bench top / bottom
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QColorDialog
+
+    assert p.colours == ["#ff0000", "#0000ff"]
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#287a34"))
+    p.swatches[1].click()
+    assert v.layer_colours == ["#ff0000", "#287a34"]
+    assert p.state()["colours"] == {p.names[1]: "#287a34"}
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#0000ff"))
+    p.swatches[1].click()
+    assert "colours" not in p.state()
     w.view3d_act.setChecked(True)
     assert gl._mesh_ranges is None and gl._pending_alpha is None
     p.eyes[1].setVisibleState(False)                     # hide the bottom layer

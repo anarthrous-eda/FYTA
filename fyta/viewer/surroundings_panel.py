@@ -240,6 +240,9 @@ class SurroundingsPanel(QWidget):
             from fyta.viewer.bench_widgets import SpacingButton
             fields = self._spacing_fields(sub)
             self.spacing_button = SpacingButton(fields, self.spacing_boxes)
+            # Showing an unparented field would open a separate native window.
+            self._show_spacing(sub)
+            self.spacing_button.refresh()
             self.velocity_plane.currentIndexChanged.connect(self.spacing_button.refresh)
             h.addWidget(self.spacing_button)
         else:                                  # (lines: no transparency)
@@ -290,7 +293,6 @@ class SurroundingsPanel(QWidget):
             self._set(AIR_VELOCITY, "height_mm" if pick.currentData() == "level"
                       else "offset_mm", float(v))
 
-        show_at()
         pick.currentIndexChanged.connect(on_pick)
         at.valueChanged.connect(on_at)
         pick.setFixedWidth(90)
@@ -298,6 +300,7 @@ class SurroundingsPanel(QWidget):
         self.velocity_plane, self.velocity_at = pick, at
         h.addWidget(pick)
         h.addWidget(at)
+        show_at()
 
     def _spacing_fields(self, sub: dict) -> QHBoxLayout:
         """Each layout uses the same unit conversion, plane selection and saved values."""
@@ -332,7 +335,6 @@ class SurroundingsPanel(QWidget):
             row.addLayout(pair)
             self.spacing_boxes.append((tag, box))
         row.addStretch(1)
-        self._show_spacing(sub)
         return row
 
     def _show_spacing(self, sub: dict) -> None:

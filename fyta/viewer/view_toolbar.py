@@ -449,6 +449,7 @@ class ViewToolbar(QFrame):
 
         kpi.STATUS_COLOUR.update({kpi.PASS: t["ok"], kpi.WARN: t["warn"], kpi.FAIL: t["err"]})
         w.setStyleSheet(sheet(t, compact))
+        self.mode.menu().setStyleSheet(f"QMenu::item:disabled {{ color: {t['fg_dim']}; }}")
         w.run_btn.setStyleSheet(f"""
             QPushButton {{background:{t["accent_btn"]};color:#ffffff; padding:5px;
                           border:0; border-radius:5px; font-weight:600;}}

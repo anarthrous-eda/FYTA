@@ -18,12 +18,16 @@ filled field.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -37,11 +41,13 @@ from fyta.viewer.fypa_copies.widgets import (
     _transparency_alpha,
 )
 
-#: Board colours follow stackup order from the top face.
-TOP_COLOUR = "#cd8057"
-BOTTOM_COLOUR = "#7699e7"
+#: FYSA's layer colours (fysa/viewer/model.py, Altium's defaults).
+TOP_COLOUR = "#ff0000"
+BOTTOM_COLOUR = "#0000ff"
 INNER_CYCLE = (
-    "#dbb762", "#62b7b3", "#bd96d4", "#82b78d", "#ed9291", "#90c9ea", "#cd95ad",
+    "#bc8e00", "#70dbfa", "#00cc66", "#9966ff", "#00ffff", "#800080",
+    "#ff00ff", "#808000", "#ffff00", "#808080", "#ffffff", "#800080",
+    "#008080", "#c0c0c0",
 )
 
 
@@ -95,6 +101,7 @@ class LayersPanel(QWidget):
         lay.addWidget(self.list)
         self.names: list[str] = []
         self.colours: list[str] = []
+        self.swatches: dict[int, QToolButton] = {}
         self.eyes: dict[int, EyeButton] = {}
         self.transp: dict[int, TransparencyButton] = {}
         self.fills: dict[int, FillToggleButton] = {}
@@ -112,6 +119,7 @@ class LayersPanel(QWidget):
         n = len(names)
         self.colours = [layer_colour(k, n) for k in range(n)]
         self.list.clear()
+        self.swatches.clear()
         self.eyes.clear()
         self.transp.clear()
         self.fills.clear()
@@ -137,14 +145,14 @@ class LayersPanel(QWidget):
             tr.toggled_transparency.connect(lambda _s: self.changed.emit())
             fill = FillToggleButton(solid=True)
             fill.toggled_fill.connect(lambda _s: self._sync_all())
-            row = self._row(eye, self.colours[k], name, False, tr, fill)
+            row = self._row(eye, k, name, False, tr, fill)
             self.items[k] = _row_item(self.list, row)
             self.eyes[k], self.transp[k], self.fills[k] = eye, tr, fill
         rows = n + 1
         self.list.setFixedHeight(min(rows, 18) * (self.list.sizeHintForRow(0) or 24) + 6)
         self._highlight()
 
-    def _row(self, eye: EyeButton, colour: str | None, text: str, bold: bool,
+    def _row(self, eye: EyeButton, k: int | None, text: str, bold: bool,
              transp: TransparencyButton, fill: FillToggleButton) -> QWidget:
         w = QWidget()
         w.setObjectName("layerRow")
@@ -153,18 +161,27 @@ class LayersPanel(QWidget):
         h.setContentsMargins(2, 1, 6, 1)
         h.setSpacing(6)
         h.addWidget(eye)
-        sw = QLabel()
-        sw.setFixedSize(14, 14)
-        if colour is not None:
-            from fyta.viewer.bench_style import swatch
-            sw.setPixmap(swatch(colour))
-        h.addWidget(sw)
+        if k is None:
+            blank = QWidget()
+            blank.setFixedSize(14, 14)
+            h.addWidget(blank)
+        else:
+            button = QToolButton()
+            button.setFixedSize(14, 14)
+            button.setIconSize(QSize(14, 14))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet("QToolButton { border: none; padding: 0; background: transparent; }")
+            button.setAccessibleName(f"{text} layer colour")
+            button.clicked.connect(lambda: self._pick_colour(k))
+            self.swatches[k] = button
+            self._set_colour(k, self.colours[k])
+            h.addWidget(button)
         name = QLabel(text)
         weight = " font-weight: bold;" if bold else ""
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']};{weight} }}")
         h.addWidget(name)
         h.addStretch(1)
-        if colour is not None:
+        if k is not None:
             peak = QLabel()
             peak.setToolTip("Peak board temperature on this layer")
             peak.setStyleSheet("font: 12px Consolas")
@@ -174,6 +191,26 @@ class LayersPanel(QWidget):
         h.addWidget(transp)
         h.addWidget(fill)
         return w
+
+    def _set_colour(self, k: int, colour: str) -> None:
+        from fyta.viewer.bench_style import swatch
+
+        self.colours[k] = colour
+        button = self.swatches[k]
+        button.setIcon(QIcon(swatch(colour)))
+        button.setToolTip(f"Change {self.names[k]} colour ({colour}). Shift+click to reset.")
+
+    def _pick_colour(self, k: int) -> None:
+        if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            colour = layer_colour(k, len(self.names))
+        else:
+            chosen = QColorDialog.getColor(QColor(self.colours[k]), self, f"{self.names[k]} colour")
+            if not chosen.isValid():
+                return
+            colour = chosen.name()
+        if colour != self.colours[k]:
+            self._set_colour(k, colour)
+            self.changed.emit()
 
     # --- state -------------------------------------------------------------------
 
@@ -191,7 +228,10 @@ class LayersPanel(QWidget):
         layer name (FYSA keys by layer id; names survive a stackup edit and
         read plainly in the file)."""
         names = self.names
-        return {"hidden": [names[k] for k, on in enumerate(self.visible()) if not on],
+        overrides = {name: self.colours[k] for k, name in enumerate(names)
+                     if self.colours[k] != layer_colour(k, len(names))}
+        return {**({"colours": overrides} if overrides else {}),
+                "hidden": [names[k] for k, on in enumerate(self.visible()) if not on],
                 "steps": {names[k]: t.step() for k, t in self.transp.items() if t.step()},
                 "wire": [names[k] for k, f in self.fills.items() if not f.isSolid()],
                 "active": names[self.active] if names and self.active is not None
@@ -206,7 +246,13 @@ class LayersPanel(QWidget):
         hidden = set(st.get("hidden") or ())
         wire = set(st.get("wire") or ())
         steps = st.get("steps") or {}
+        colours = st.get("colours")
         for name, k in index.items():
+            value = colours.get(name) if isinstance(colours, dict) else None
+            colour = (QColor(value).name() if isinstance(value, str) and QColor.isValidColorName(value)
+                      else layer_colour(k, len(self.names)))
+            if colour != self.colours[k]:
+                self._set_colour(k, colour)
             self.eyes[k].setVisibleState(name not in hidden, emit=False)
             self.fills[k].setSolid(name not in wire, emit=False)
             try:

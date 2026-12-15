@@ -1258,7 +1258,8 @@ class FytaWindow(TitledWindow):
         side.addWidget(self.speed_scale)
         self._apply_canvas_colours()
 
-        side.addStretch()
+        # Keep spare height below the controls so each heading stays with its panel.
+        side.addStretch(1)
         return w
 
     def _build_settings_tab(self) -> QWidget:
