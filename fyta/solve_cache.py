@@ -22,21 +22,27 @@ Two keys decide what opening does with a saved solve:
   (part bodies, chassis) has changed, the results are shown marked out of
   date, as if the setup had been edited after the run.
 
-Two caches in the model are left out of the file: the conduction matrix
-(``ThermalModel._k``) and the mesh's per-triangle arrays
-(``ThermalMesh._cache``). Both are rebuilt when asked for, and they are
-about three quarters of the pickle.
+The conduction matrix and the mesh's dense per-triangle arrays stay
+out of the file. They are about three quarters of the pickle. A small
+budget of sparse region and hole weights can go with the mesh. A new
+build checks all mesher inputs before using that mesh, then each weight's
+own geometry key.
 """
 from __future__ import annotations
 
 import copy
 import gzip
 import hashlib
+import io
 import json
 import logging
+import os
 import pickle
 import re
+import struct
 import time
+import zlib
+from contextlib import closing
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -49,6 +55,9 @@ SCHEMA = 1
 _FORMAT = "fyta-solve"
 #: gzip level 1: a 26 MB pickle to 6.5 MB in 0.2 s (higher levels gain little).
 _COMPRESS_LEVEL = 1
+#: Each member is an independent gzip stream. Readers decompress the
+#: concatenation as one stream, including files saved before this split.
+_BLOCK = 1024 * 1024
 
 _PKG = Path(__file__).resolve().parent
 #: Code that does not change a solve's numbers (viewer, report, command line).
@@ -58,12 +67,16 @@ _NOT_SOLVER_FILES = ("cli.py", "cli_json.py", "solve_cache.py", "log_buffer.py")
 
 @cache
 def code_key() -> str:
-    """FYTA's version and the content of the code and data a solve runs
-    through (a frozen build has no sources: its version stands for them)."""
+    """FYTA's version and the code and data used in a solve. Include the
+    optional board extension even in a frozen build without its sources."""
     from fyta import __version__
     h = hashlib.sha1(__version__.encode("utf-8"))
-    files = sorted(p for p in _PKG.rglob("*") if p.suffix in (".py", ".json")
-                   and "__pycache__" not in p.parts)
+    thermal = _PKG / "thermal"
+    files = sorted(p for p in _PKG.rglob("*") if "__pycache__" not in p.parts
+                   and (p.suffix in (".py", ".json")
+                        or (p.parent == thermal and p.suffix in (".cpp", ".h"))
+                        or (p.parent == thermal and p.name.startswith("_board_setup.")
+                            and p.suffix in (".pyd", ".so"))))
     for p in files:
         rel = p.relative_to(_PKG)
         if rel.parts[0] in _NOT_SOLVER or (len(rel.parts) == 1 and p.name in _NOT_SOLVER_FILES):
@@ -140,7 +153,13 @@ def version_tag(project_path: str | Path | None) -> str:
 def cache_path(cache_dir: str | Path, board, version: str | Path | None = None) -> Path:
     """The saved solve of *board*'s variant; *version* is the project file
     when it is not the one beside the design (see :func:`version_tag`)."""
-    v = variant_name(board)
+    return variant_path(cache_dir, variant_name(board), version)
+
+
+def variant_path(cache_dir: str | Path, variant: str | None,
+                 version: str | Path | None = None) -> Path:
+    """The file for a named variant, or the base design with no name."""
+    v = variant or ""
     slug = re.sub(r"[^A-Za-z0-9_-]+", "_", v)[:40]
     tag = f"{slug}_{hashlib.sha1(v.encode('utf-8')).hexdigest()[:8]}" if v else "base"
     ver = version_tag(version)
@@ -216,7 +235,11 @@ def _lean(analysis):
     lean.model = copy.copy(analysis.model)
     lean.model._k = None
     lean.model.mesh = copy.copy(analysis.model.mesh)
-    lean.model.mesh._cache = {}
+    lean.model.mesh._cache = analysis.model.mesh.sparse_weights()
+    if getattr(getattr(analysis, "air", None), "_factor_token", None) is not None:
+        # The numeric factorisation only lives in the current process.
+        lean.air = copy.copy(analysis.air)
+        lean.air._factor_token = None
     return lean
 
 
@@ -242,6 +265,68 @@ def pack(analysis, board, setup: str, cache_dir: str | Path,
     return Packed(cache_path(cache_dir, board, version), header, body)
 
 
+def _ordered(fn, blocks, workers: int, limit: int):
+    """A bounded queue keeps the stream in order and leaves room for the
+    viewer. If no further worker can start, finish on the current thread."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    pending = deque()
+    blocks = iter(blocks)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for part in blocks:
+            try:
+                pending.append(pool.submit(fn, part))
+            except RuntimeError as e:
+                log.info("Continuing the saved solve on one thread (%s).", e)
+                while pending:
+                    yield pending.popleft().result()
+                yield fn(part)
+                yield from map(fn, blocks)
+                return
+            if len(pending) >= limit:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
+def _write_gzip(path: Path, packed: Packed) -> None:
+    """Each gzip member can be read independently. The header records
+    compressed lengths in file order, including its own. An older reader
+    still sees a normal gzip stream containing two pickles."""
+    workers = min(8, (os.cpu_count() or 1) - 1, len(packed.body) // _BLOCK)
+    if workers >= 2:
+        body = memoryview(packed.body)
+        starts = range(0, len(body), _BLOCK)
+        lengths = bytearray(4 * (1 + len(starts)))
+
+        def header():
+            # A fixed-size byte array and level zero reserve the same
+            # space before and after the compressed lengths are known.
+            data = {**packed.header, "gzip_members": lengths}
+            return zlib.compress(pickle.dumps(data, protocol=pickle.HIGHEST_PROTOCOL), 0, wbits=31)
+
+        def compress(part):
+            return zlib.compress(part, _COMPRESS_LEVEL, wbits=31)
+
+        parts = (body[i:i + _BLOCK] for i in starts)
+        with path.open("wb") as f, closing(_ordered(compress, parts, workers, 2 * workers)) as chunks:
+            offset = len(header())
+            f.seek(offset)
+            struct.pack_into("<I", lengths, 0, offset)
+            for i, block in enumerate(chunks, 1):
+                struct.pack_into("<I", lengths, 4 * i, len(block))
+                f.write(block)
+            filled = header()
+            if len(filled) == offset:
+                f.seek(0)
+                f.write(filled)
+                return
+    with gzip.open(path, "wb", compresslevel=_COMPRESS_LEVEL) as f:
+        pickle.dump(packed.header, f, protocol=pickle.HIGHEST_PROTOCOL)
+        f.write(packed.body)
+
+
 def write(packed: Packed) -> bool:
     """Compress and write *packed* (through a temporary file, so a crash
     leaves no half file). A failure is logged, not raised."""
@@ -250,9 +335,7 @@ def write(packed: Packed) -> bool:
     t0 = time.perf_counter()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with gzip.open(tmp, "wb", compresslevel=_COMPRESS_LEVEL) as f:
-            pickle.dump(packed.header, f, protocol=pickle.HIGHEST_PROTOCOL)
-            f.write(packed.body)
+        _write_gzip(tmp, packed)
         tmp.replace(path)
     except Exception as e:  # noqa: BLE001 - the next open just solves again
         log.warning("Couldn't save the solve for next time (%s).", e)
@@ -290,6 +373,63 @@ class Restored:
         return out
 
 
+class _Blocks(io.RawIOBase):
+    """Let pickle fill its own arrays directly from ordered blocks."""
+
+    def __init__(self, blocks):
+        self.blocks = blocks
+        self.part = memoryview(b"")
+
+    def readable(self):
+        return True
+
+    def readinto(self, out):
+        if not self.part:
+            self.part = memoryview(next(self.blocks, b""))
+        n = min(len(out), len(self.part))
+        out[:n] = self.part[:n]
+        self.part = self.part[n:]
+        return n
+
+
+def _inflate(block: bytes) -> bytes:
+    """Require exactly one complete gzip member, including its checksum."""
+    member = zlib.decompressobj(wbits=31)
+    part = member.decompress(block, _BLOCK + 1)
+    if not member.eof or member.unused_data or not 0 < len(part) <= _BLOCK:
+        raise ValueError("invalid gzip member in the saved solve")
+    return part
+
+
+def _last_pickle(stream):
+    result = pickle.load(stream)
+    # A pickle can finish before gzip has checked the last checksum.
+    if stream.read(1):
+        raise ValueError("unexpected data after the saved solve")
+    return result
+
+
+def _read_body(raw, stream, index):
+    if index is None:
+        return _last_pickle(stream)
+    offset, *lengths = (n for (n,) in struct.iter_unpack("<I", index))
+    if (not lengths or min(lengths) < 18 or max(lengths) > max(64, 2 * _BLOCK)
+            or offset + sum(lengths) != os.fstat(raw.fileno()).st_size):
+        raise ValueError("invalid gzip member lengths in the saved solve")
+    workers = min(8, (os.cpu_count() or 1) - 1, len(lengths))
+    if workers < 2:
+        return _last_pickle(stream)
+    # Crossing into the body checks the header member's checksum. The
+    # buffered gzip reader may have read ahead, so seek explicitly.
+    if not stream.read(1):
+        raise EOFError("missing saved solve")
+    raw.seek(offset)
+    parts = (raw.read(n) for n in lengths)
+    with closing(_ordered(_inflate, parts, workers, workers + 1)) as blocks:
+        with io.BufferedReader(_Blocks(blocks)) as body:
+            return _last_pickle(body)
+
+
 def load(cache_dir: str | Path, board, version: str | Path | None = None) -> Restored | None:
     """The saved solve for *board* (its variant) and project file *version*
     (:func:`cache_path`), or None when there is none or it was made from
@@ -302,7 +442,7 @@ def load(cache_dir: str | Path, board, version: str | Path | None = None) -> Res
         return None
     t0 = time.perf_counter()
     try:
-        with gzip.open(path, "rb") as f:
+        with path.open("rb") as raw, gzip.GzipFile(fileobj=raw, mode="rb") as f:
             header = pickle.load(f)
             if not isinstance(header, dict) or header.get("format") != _FORMAT:
                 log.info("Saved solve: not a FYTA solve file - ignored.")
@@ -311,7 +451,11 @@ def load(cache_dir: str | Path, board, version: str | Path | None = None) -> Res
                 log.info("Saved solve: the board, variant or solver has changed since - "
                          "not used.")
                 return None
-            analysis = pickle.load(f)
+            analysis = _read_body(raw, f, header.get("gzip_members"))
+        # A power or ambient change can leave the mesh exactly as it was.
+        # The next build checks every geometry input and mesher setting.
+        from fyta.thermal.build import remember_mesh
+        remember_mesh(analysis.model.mesh, restored=True)
     except Exception as e:  # noqa: BLE001 - a bad file is just not used
         log.warning("The saved solve at %s couldn't be read (%s); not used.", path, e)
         return None

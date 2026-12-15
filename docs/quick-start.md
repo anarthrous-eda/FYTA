@@ -111,10 +111,38 @@ FYTA can work out how the air cools the board in two ways. Start with
 | Air model | How it works | Run time |
 | --- | --- | --- |
 | Correlations (fast) | Textbook formulas for the cooling of each face, part and heatsink | Seconds |
-| Solved air (CFD) | Solves the air's flow and temperature round the board, its parts and the heatsinks' fins on a 3D grid | Minutes: it uses every processor core, and an NVIDIA graphics card when there is one |
+| Solved air (CFD) | Solves the air's flow and temperature round the board, its parts and the heatsinks' fins on a 3D grid | Seconds to minutes, depending on grid and hardware |
 
 Choose it on the Conditions tab's **Air model** page, or click the air icon
 beside **Run**. The results caption names the model that produced them.
+
+For correlations, **Solve on** defaults to **Processor**. On a large
+board, try **Graphics card** and compare the time. Both use the same
+temperature tolerance. Smaller boards can be slower on the card. The
+Run tooltip shows which device solved the board when you request a card.
+
+For solved air, leave **Solve quality** at **Standard** for normal runs.
+**Draft (reduced accuracy)** is a preview. Its screening target is a change
+of at most 3% of each part's temperature rise on Standard. Larger changes
+are possible. Use Standard to check the temperatures and margins you plan
+to use. **Fine** uses 20% smaller
+target cells and tighter stopping tests. Compare it with Standard to
+see how sensitive your result is to the numerical settings. A large
+difference deserves investigation. The board mesh has its own quality
+setting.
+
+With a current Draft result, use **Analysis → Air → Switch to Standard
+and compare**. From Standard, choose **Switch to Fine and compare**.
+This saves the new level and runs from rest. The Run tooltip and
+Messages show the largest change in kelvin and the largest share of a
+temperature rise. Each percentage uses that reading's rise above ambient
+in the tighter run. If the air grid missed the board, reduce **Smallest
+cell** or use Fine and confirm that the warning clears.
+
+**Automatic** uses a supported NVIDIA graphics card when available.
+The results identify the device that completed the air solve. If the
+iteration limit is reached before the board settles, check the progress
+log and increase the limit before relying on the temperatures.
 
 ![Conditions tab, Air model page](images/quick-start/conditions-air-model.png)\
 *Conditions tab, Air model page: Correlations (fast) or Solved air (CFD). The
@@ -124,8 +152,8 @@ grid settings below apply to solved air.*
 
 1. Open the **Checklist** tab first. Fix every *High* item, and the *Medium*
    ones that apply to you; each has a **Fix on** button that takes you there.
-2. Press **Run** (F5). A window shows the progress; a correlations run takes
-   seconds, solved air takes minutes.
+2. Press **Run** (F5). A window shows the progress and identifies the
+   device for solved air.
 3. The **Board** tab colours the board by temperature. A flame marks the
    hottest point; hover any spot or part to read its temperature.
 4. The **Temperatures** tab lists every part, worst first. *Budget used* over

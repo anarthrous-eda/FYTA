@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta.cfd.quality import AIR_QUALITIES
 from fyta.settings import AIR_MODEL_LABELS
 
 #: The icon's side on the chip and in the menu (px), as the board view's buttons.
@@ -211,7 +212,7 @@ class AirModelChip(QToolButton):
     def overridden(self) -> bool:
         return self._overridden
 
-    def set_model(self, model: str, overridden: bool = False) -> None:
+    def set_model(self, model: str, overridden: bool = False, quality: str = "standard") -> None:
         """Show *model*; *overridden*: a 3D model will make the run use the
         correlations instead."""
         self._model, self._overridden = model, bool(overridden)
@@ -221,6 +222,8 @@ class AirModelChip(QToolButton):
         self.setAccessibleName(f"Air model: {label}")
         self._set_icon()
         tip = f"Air model: {label}, {_TIPS.get(model, '')}"
+        if model == "solved" and not overridden:
+            tip += f"\n\nSolve quality: {AIR_QUALITIES[quality].label}."
         if overridden:
             tip += ("\n\nThe 3D model around the board makes the run use the correlations "
                     "instead (see the Checklist).")

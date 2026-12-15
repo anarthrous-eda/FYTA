@@ -214,10 +214,12 @@ def axis_faces(lo: float, hi: float, intervals: Sequence[tuple[float, float]], *
 
 def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
           fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
-          min_cells_gap: int = MIN_CELLS_GAP, walls: Sequence[bool] = (False,) * 6) -> Grid3D:
+          min_cells_gap: int = MIN_CELLS_GAP, walls: Sequence[bool] = (False,) * 6,
+          resolve_board: bool = False) -> Grid3D:
     """The grid over the region *lo* - *hi* (mm) round *solids*. *walls*:
     which of the region's faces (left, right, front, back, above, below) are
-    walls, graded fine like a solid's face."""
+    walls, graded fine like a solid's face. With *resolve_board*, refine
+    the thickness direction where the board faces would merge."""
     sol = [s for s in solids
            if all(s.hi[a] > lo[a] and s.lo[a] < hi[a] for a in range(3))]
     fine_lo = (walls[0], walls[2], walls[5])
@@ -229,6 +231,12 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
     # whatever the grid's own smallest cell.
     tri_lines: list[list[tuple[float, float]]] = [[], [], []]
     for s in sol:
+        if resolve_board and s.name == "board":
+            # Fine check on thin boards. Otherwise the snap distance can
+            # collapse both faces and leave no solid cell in the air grid.
+            thick = s.hi[2] - s.lo[2]
+            if 0 < thick <= 0.5 * fine_mm:
+                tri_lines[2].extend((z, 0.5 * thick) for z in (s.lo[2], s.hi[2]))
         if s.tris is None:
             continue
         v = np.asarray(s.tris, float).reshape(-1, 3)
@@ -251,63 +259,86 @@ def build(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Solid], *,
     xc, yc, zc = (0.5 * (f[1:] + f[:-1]) for f in axes)
     owner = np.full((len(xc), len(yc), len(zc)), -1, np.int32)
     for k, s in enumerate(sol):
-        ix = np.flatnonzero((xc > s.lo[0]) & (xc < s.hi[0]))
-        iy = np.flatnonzero((yc > s.lo[1]) & (yc < s.hi[1]))
-        iz = np.flatnonzero((zc > s.lo[2]) & (zc < s.hi[2]))
-        if not (len(ix) and len(iy) and len(iz)):
+        # Centres are ordered. The strict interior of each axis is one
+        # slice, so even a large fin array can be marked in place.
+        spans = tuple(slice(c.searchsorted(a, side="right"), c.searchsorted(b))
+                      for c, a, b in zip((xc, yc, zc), s.lo, s.hi, strict=True))
+        if any(r.start >= r.stop for r in spans):
             continue
+        ix, iy, iz = spans
+        sub = owner[spans]
         if s.tris is not None:
             inside = _inside_mesh(np.asarray(s.tris, float), xc[ix], yc[iy], zc[iz])
-            sub = owner[np.ix_(ix, iy, iz)]
             sub[inside] = k
-            owner[np.ix_(ix, iy, iz)] = sub
             continue
         if s.footprint is None:
-            owner[np.ix_(ix, iy, iz)] = k
+            sub[...] = k
             continue
         import shapely
-        gx, gy = np.meshgrid(xc[ix], yc[iy], indexing="ij")
-        inside = shapely.contains_xy(s.footprint, gx, gy)          # (len ix, len iy)
-        sub = owner[np.ix_(ix, iy, iz)]
+        inside = shapely.contains_xy(s.footprint, xc[ix, None], yc[iy])
         sub[inside] = k
-        owner[np.ix_(ix, iy, iz)] = sub
     return Grid3D(xf, yf, zf, owner, list(sol))
+
+
+_CROSSING_BATCH = 16384
+
+
+def _crossings(tris, x, y, zs, flips):
+    """Record each crossing at the first cell centre strictly above it."""
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    e1x, e1y = b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
+    e2x, e2y = c[:, 0] - a[:, 0], c[:, 1] - a[:, 1]
+    det = e1x * e2y - e2x * e1y
+
+    def columns(axis, coords):
+        lo = tris[:, :, axis].min(axis=1)
+        hi = tris[:, :, axis].max(axis=1)
+        # Widen the search by one floating-point step. Test the original
+        # inclusive limits again below, even for a point on a shared edge.
+        with np.errstate(under="ignore", over="ignore"):
+            first = coords.searchsorted(np.nextafter(lo, -np.inf))
+            stop = coords.searchsorted(np.nextafter(hi, np.inf), side="right")
+        return first, stop - first, lo, hi
+
+    i0, nx, x0, x1 = columns(0, x)
+    j0, ny, y0, y1 = columns(1, y)
+    counts = nx * ny
+    counts[np.abs(det) < 1e-14] = 0  # edge-on from above
+    ends = np.cumsum(counts)
+    # Walk the projected rectangles in batches. A single large base
+    # triangle can cover the entire grid, the pin tips just a few cells.
+    for start in range(0, ends[-1], _CROSSING_BATCH):
+        pos = np.arange(start, min(start + _CROSSING_BATCH, ends[-1]))
+        t = ends.searchsorted(pos, side="right")
+        offset = pos - (ends[t] - counts[t])
+        i = i0[t] + offset // ny[t]
+        j = j0[t] + offset % ny[t]
+        px, py = x[i], y[j]
+        near = (px >= x0[t]) & (px <= x1[t]) & (py >= y0[t]) & (py <= y1[t])
+        dx, dy = px - a[t, 0], py - a[t, 1]
+        u = (dx * e2y[t] - e2x[t] * dy) / det[t]
+        v = (e1x[t] * dy - dx * e1y[t]) / det[t]
+        hit = near & (u >= 0) & (v >= 0) & (u + v <= 1)
+        t = t[hit]
+        z = a[t, 2] + u[hit] * (b[t, 2] - a[t, 2]) + v[hit] * (c[t, 2] - a[t, 2])
+        k = zs.searchsorted(z, side="right")
+        inside = k < len(zs)
+        # Different triangles can flip the very same cell, even within
+        # one batch. Preserve every crossing including coincident ones.
+        np.bitwise_xor.at(flips, (i[hit][inside], j[hit][inside], k[inside]), 1)
 
 
 def _inside_mesh(tris: np.ndarray, xs: np.ndarray, ys: np.ndarray,
                  zs: np.ndarray) -> np.ndarray:
-    """(len xs, len ys, len zs) bool: the points inside the closed mesh
-    *tris* (k, 3, 3), by counting where a vertical line through each (x, y)
-    crosses it below each z. The lines are nudged a hair off the grid so
-    none runs along a shared edge."""
-    gx, gy = np.meshgrid(xs + 1.37e-6, ys + 2.91e-6, indexing="ij")
-    px, py = gx.ravel(), gy.ravel()
-    count = np.zeros((len(px), len(zs)), np.int32)
-    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
-    for t in range(len(tris)):
-        x0, y0 = a[t, 0], a[t, 1]
-        e1x, e1y = b[t, 0] - x0, b[t, 1] - y0
-        e2x, e2y = c[t, 0] - x0, c[t, 1] - y0
-        det = e1x * e2y - e2x * e1y
-        if abs(det) < 1e-14:
-            continue                          # edge-on from above: no crossing
-        lo_x = min(a[t, 0], b[t, 0], c[t, 0])
-        hi_x = max(a[t, 0], b[t, 0], c[t, 0])
-        lo_y = min(a[t, 1], b[t, 1], c[t, 1])
-        hi_y = max(a[t, 1], b[t, 1], c[t, 1])
-        near = np.flatnonzero((px >= lo_x) & (px <= hi_x) & (py >= lo_y) & (py <= hi_y))
-        if not len(near):
-            continue
-        dx, dy = px[near] - x0, py[near] - y0
-        u = (dx * e2y - e2x * dy) / det
-        v = (e1x * dy - dx * e1y) / det
-        hit = (u >= 0) & (v >= 0) & (u + v <= 1)
-        if not hit.any():
-            continue
-        rows = near[hit]
-        z = a[t, 2] + u[hit] * (b[t, 2] - a[t, 2]) + v[hit] * (c[t, 2] - a[t, 2])
-        count[rows] += (z[:, None] < zs[None, :]).astype(np.int32)
-    return (count % 2 == 1).reshape(len(xs), len(ys), len(zs))
+    """For the sorted grid centres, count crossings of *tris* (k, 3, 3)
+    below each z. The vertical lines are nudged a hair off the grid so
+    none runs along a shared edge. Odd means inside the closed mesh."""
+    x, y = xs + 1.37e-6, ys + 2.91e-6
+    flips = np.zeros((len(xs), len(ys), len(zs)), np.uint8)
+    for start in range(0, len(tris), _CROSSING_BATCH):
+        _crossings(tris[start:start + _CROSSING_BATCH], x, y, zs, flips)
+    np.bitwise_xor.accumulate(flips, axis=2, out=flips)
+    return flips.view(bool)
 
 
 # --- nested grids ----------------------------------------------------------------------
@@ -381,7 +412,7 @@ def build_nested(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Soli
                  fine_mm: float = FINE_MM, max_mm: float = MAX_MM, growth: float = GROWTH,
                  min_cells_gap: int = MIN_CELLS_GAP, walls: Sequence[bool] = (False,) * 6,
                  margins: Sequence[float] = NEST_MARGIN_MM,
-                 overlap: int = NEST_OVERLAP) -> Nested | None:
+                 overlap: int = NEST_OVERLAP, resolve_board: bool = False) -> Nested | None:
     """A fine grid round *solids* nested in a coarse grid over the region
     (:class:`Nested`), or None where one grid would do as well (no solids, or
     the fine box filling most of the region). The fine box reaches *margins*
@@ -417,7 +448,7 @@ def build_nested(lo: Sequence[float], hi: Sequence[float], solids: Sequence[Soli
                    w_lo[1] and not nest_lo[1], w_hi[1] and not nest_hi[1],
                    w_hi[2] and not nest_hi[2], w_lo[2] and not nest_lo[2])
     inner = build(ilo, ihi, sol, fine_mm=fine_mm, max_mm=max_mm, growth=growth,
-                  min_cells_gap=min_cells_gap, walls=inner_walls)
+                  min_cells_gap=min_cells_gap, walls=inner_walls, resolve_board=resolve_board)
     fin = (inner.xf, inner.yf, inner.zf)
     axes, box, maps, hole = [], [], [], []
     for a in range(3):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fyta import analysis as an
 from fyta import display_units as du
+from fyta.cfd.quality import AIR_QUALITIES, DRAFT_WARNING, MISSING_BOARD
 from fyta.report.model import (
     FAIL,
     INFO,
@@ -74,6 +75,11 @@ def _accuracy(a: an.Analysis) -> list[str]:
         out.append(_LVEL_ACCURACY)
     if a.air_fell_back:
         out.append(_FELL_BACK_ACCURACY)
+    if a.air_quality == "draft":
+        out.append(DRAFT_WARNING)
+    if span := getattr(a.air, "settling", None):
+        from fyta.cfd.quality import settling_note
+        out.append("The mean temperatures settled. " + settling_note(span))
     out.extend(_ACCURACY[1:])
     if a.sink_rows:
         out.append(_SINK_ACCURACY)
@@ -112,6 +118,12 @@ def _findings(a: an.Analysis, gaps) -> list[Finding]:
     if not a.result.converged:
         out.append(Finding(WARN, "The convection / radiation iteration did not converge",
                            "The temperatures are approximate."))
+    if a.air_unresolved:
+        out.append(Finding(WARN, "The air grid missed the board", MISSING_BOARD))
+    if a.air_unsettled:
+        out.append(Finding(WARN, "The air reached its iteration limit",
+                           "The board temperatures had not settled. Allow more air iterations "
+                           "and check the temperatures again."))
     from fyta.checklist import HIGH, MEDIUM, open_gaps
     for g in open_gaps(gaps):
         if g.priority in (HIGH, MEDIUM):
@@ -197,11 +209,14 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
               + f", from {ts.flow_angle_deg:g}° (+x = 0°)"
               + (", local coefficient" if ts.local_h else ""))
     if a.air_model == "solved":
-        air_model = (f"{a.air_model_label}: cells {du.fmt_g(ts.air_fine_mm, du.LENGTH)} at the "
-                     f"solids to {du.fmt_g(ts.air_max_mm, du.LENGTH_BIG)}, "
-                     + ("LVEL turbulence" if ts.air_turbulence == "lvel" else "laminar"))
+        quality = AIR_QUALITIES[a.air_quality or "standard"]
+        fine, coarse = quality.grid(ts.air_fine_mm, ts.air_max_mm)
+        air_model = (f"{a.air_model_label}: cells {du.fmt_g(fine, du.LENGTH)} at the "
+                     f"solids to {du.fmt_g(coarse, du.LENGTH_BIG)}, "
+                     + ("LVEL turbulence" if ts.air_turbulence == "lvel" else "laminar")
+                     + f", {quality.label}")
     else:
-        air_model = a.air_model_label + (" (solved air was set; the 3D model around the "
+        air_model = a.air_result_label + (" (solved air was set; the 3D model around the "
                                          "board is solved with the correlations)"
                                          if a.air_fell_back else "")
     conditions = [
@@ -312,7 +327,12 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                 "triangles": a.model.mesh.n_tris, "layers": len(a.model.layers),
                 "barrels": a.info.n_barrels, "iterations": r.iterations,
                 "converged": r.converged, "method": r.method,
-                "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s},
+                "balance_error_w": r.balance_error_w, "seconds": a.elapsed_s,
+                "air_quality": a.air_quality, "air_device": getattr(a.air, "device", None),
+                "board_device": a.board_device,
+                "air_settling": getattr(a.air, "settling", None),
+                "air_board_cells": getattr(a.air, "board_cells", None),
+                "air_stopped": getattr(a.air, "stopped", None)},
         conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
         findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
         accuracy=_accuracy(a), figures=figures,

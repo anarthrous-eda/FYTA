@@ -293,6 +293,28 @@ so solved air runs on the card by default; if that fails, the processor solves,
 and it is tried again after the next change to `pyproject.toml` or `uv.lock`.
 The card must be NVIDIA: on other cards solved air runs on the processor.
 
+### Choosing solved-air accuracy
+
+In **Conditions → Air model**, select **Solved air (CFD)**. **Standard** keeps
+the existing air grid and stopping tests. **Draft** reduces accuracy for a
+quicker preview. The target is a change of at most 3% of each part's rise
+above ambient on Standard. Larger differences are possible. Check part
+temperatures and margins at Standard before using them for a decision.
+**Fine** targets 20% smaller air cells with
+tighter stopping tests. It takes more time and memory. All three keep the
+board mesh, radiation and turbulence choices separate.
+
+After a Draft run, open **Analysis → Air → Switch to Standard and compare**.
+After Standard the same menu offers Fine. FYTA saves the tighter setting,
+starts the air from rest, and shows where the largest changes occurred.
+To check without changing the project use `run --check-air` below.
+
+The results show which level ran. A run that reaches its iteration limit
+may still be changing. If the grid missed the board, reduce **Smallest
+cell** or run Fine. It refines the thickness direction where the two board
+faces would merge. Check that the warning clears before using the results.
+See [Solve performance](docs/solve-performance.md) for measurements.
+
 ## Command line
 
 ```sh
@@ -301,6 +323,8 @@ python FYTA.py stackup YourBoard.PrjPcb     # plies and their thermal materials
 python FYTA.py parts   YourBoard.PrjPcb     # each part's power and package model, with sources
 python FYTA.py gaps    YourBoard.PrjPcb     # the Checklist
 python FYTA.py run     YourBoard.PrjPcb     # solve: temperatures and margins
+python FYTA.py run     YourBoard.PrjPcb --air-quality draft --check-air
+python FYTA.py run     YourBoard.PrjPcb --air-quality fine --air-device gpu
 python FYTA.py scenarios YourBoard.PrjPcb   # solve the saved scenarios against the design
 python FYTA.py autosetup YourBoard.PrjPcb --datasheets DIR   # propose sinks and theta values; --apply saves
 python FYTA.py report  YourBoard.PrjPcb --format pdf --revision B   # into Reports/; -o FILE|FOLDER, --scenarios
@@ -319,11 +343,32 @@ repeatable), `--enclosure 200x150x60` (a closed box, mm), `--wakes`,
 `--air-mixing 1`, `--no-radiation`, `--mesh-area 0.5`, `--mesh-quality draft`
 (or `fine`). `run` and `gaps` take `--json` (the whole result, with its
 assumptions, as one JSON document on stdout; progress on stderr). With
-`--fail-exit`, `run` exits with status 1 when a part is over its limit
-(`--fail-on-warn`: also over 85 % or without a junction model), and `gaps`
-when a high-priority item is open. `scenarios` takes `--name` (repeatable) to
+`--fail-exit`, `run` exits with status 1 when a part is over its limit.
+Add `--fail-on-warn` to include parts over 85 % of budget, missing junction
+models and solved-air warnings, including Draft. For `gaps`, `--fail-exit`
+applies to open high-priority items. `scenarios` takes `--name` (repeatable) to
 solve only some, and `--json`. A missing design or bad arguments exit
 with 2.
+
+For `run`, `scenarios` and `report`, `--air-model correlations` selects the
+correlations. `--air-model solved` selects solved air. Either
+`--air-quality draft|standard|fine` or `--air-device auto|cpu|gpu` also selects
+solved air. These options leave the saved project alone.
+
+With `run --check-air`, FYTA solves the same design a second time one level
+tighter, from Draft to Standard or from Standard to Fine. It reports the
+largest temperature change and the largest percentage of the tighter run's
+rise above ambient. They can occur on different parts. With matching
+board nodes it also checks the temperature change at every node on
+every layer. `--json` includes the individual reported readings and the
+location of the largest nodal change in `air_check`. For Draft the
+`max_part_rise_percent` and `max_part_rise_at` fields identify the
+largest relative change at a part. `draft_within_target` is true or false
+for a valid comparison with Standard and null for an inconclusive check
+or a different pair of levels. Signed changes are
+the tighter reading minus the original. `--fail-exit` checks both runs.
+The comparison measures sensitivity to the numerical settings. It cannot
+verify the physical inputs or predict the error on a different board.
 
 Units: every command on a design takes `--units metric|imperial` and
 `--temp C|F|K` (default metric, °C). They set the text output, the report,

@@ -17,8 +17,9 @@ the parts' power and models, the materials and the conditions; options of
 ``run`` and ``gaps`` take ``--json``: the full result on stdout as one JSON
 document (:mod:`fyta.cli_json`, assumptions included), with progress on
 stderr. With ``--fail-exit`` ``run`` exits with status 1 when a part is over
-its limit (``--fail-on-warn``: also when one uses over 85 % of its budget or
-has no junction model) and ``gaps`` when a high-priority item is open. A
+its limit. With ``--fail-on-warn`` this includes solved-air warnings, parts
+over 85 % of budget and missing junction models. The ``gaps`` command
+fails when a high-priority item is open. A
 missing design or bad arguments exit with 2.
 
 GUI and command line share one compute core (:mod:`fyta.analysis`), so their
@@ -34,12 +35,14 @@ import io
 import logging
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
+from fyta.cfd.quality import AIR_QUALITIES
 from fyta.project_file import ProjectFile, load_beside
-from fyta.settings import MESH_QUALITIES, SPREAD_REGIONS, SPREAD_SIDES
+from fyta.settings import AIR_MODELS, MESH_QUALITIES, SPREAD_REGIONS, SPREAD_SIDES
 from fyta.thermal import materials as mt
 
 _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, KiCad .kicad_pcb / .kicad_pro, or Allegro .brd"
@@ -182,6 +185,13 @@ def _apply_overrides(args, project: ProjectFile):
     from fyta.parts import PartSetup, parse_quantity
     from fyta.settings import ThermalSettings
     settings = ThermalSettings.from_dict(project.thermal_settings)
+    if args.air_quality or args.air_device or args.check_air:
+        settings.air_model = "solved"
+    elif getattr(args, "board_device", None):
+        settings.air_model = "correlations"
+    for key in ("air_model", "air_quality", "air_device", "board_device"):
+        if (value := getattr(args, key, None)) is not None:
+            setattr(settings, key, value)
     for key, value in (("ambient_c", _quantity(args.ambient, du.TEMP, "--ambient")),
                        ("orientation", args.orientation),
                        ("h_mode", args.h_mode),
@@ -286,8 +296,14 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
     from fyta import checklist as ck
     from fyta import cli_json
     from fyta.analysis import FAIL, UNCHECKED, WARN, run_analysis
+    from fyta.cfd import check as air_check
     from fyta.copper import load_or_build_copper
     settings, setups = _apply_overrides(args, project)
+    tighter = air_check.NEXT_LEVEL.get(settings.air_quality)
+    if args.check_air and not tighter:
+        print("FYTA: Fine is the tightest level. Use --check-air with Draft or Standard.",
+              file=sys.stderr)
+        return "", 2
 
     def progress(msg: str) -> None:
         print(msg, file=sys.stderr)
@@ -296,13 +312,47 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
                                   read_cache=not args.clean, progress=progress)
     an = run_analysis(board, copper.shapes, project, settings=settings, part_setups=setups,
                       progress=progress)
+    comparison = None
+    if args.check_air and tighter:
+        if an.air is None:
+            print("FYTA: Cannot compare solved-air levels with a 3D model that uses correlations.",
+                  file=sys.stderr)
+            return "", 2
+        # Discard the first run's numeric factor as well as starting with
+        # fresh air. A different initial preconditioner can shift the wake
+        # in an unsteady flow and obscure the effect of changing quality.
+        from fyta.thermal.fem import release_kept
+        release_kept()
+        progress(f"Checking temperatures with {tighter.title()} solved air…")
+        check = run_analysis(board, copper.shapes, project,
+                             settings=replace(settings, air_quality=tighter),
+                             part_setups=setups, progress=progress)
+        if check.air is None or an.air.device != check.air.device:
+            print("FYTA: The two levels could not run on the same device. "
+                  "Repeat with --air-device cpu.", file=sys.stderr)
+            return "", 2
+        comparison = air_check.difference(an, check)
+        comparison["air_warnings"] = check.air_warnings
     c = an.counts
-    code = 0
-    if args.fail_exit and (c[FAIL] or (args.fail_on_warn and (c[WARN] or c[UNCHECKED]))):
-        code = 1
+    warnings = an.air_warnings or (comparison and comparison["air_warnings"])
+    code = int(bool(args.fail_exit and args.fail_on_warn and warnings))
+    for counts in [c] + ([comparison["counts"]] if comparison else []):
+        if args.fail_exit and (counts[FAIL] or
+                               (args.fail_on_warn and (counts[WARN] or counts[UNCHECKED]))):
+            code = 1
     if args.json:
-        gaps = ck.find_gaps(board, project, an.parts)
-        return cli_json.dumps(cli_json.run_doc(board, an, gaps)), code
+        effective = replace(project, thermal_settings=settings.to_dict(), parts=setups)
+        gaps = ck.find_gaps(board, effective, an.parts)
+        doc = cli_json.run_doc(board, an, gaps)
+        if comparison:
+            doc["air_check"] = comparison
+            if comparison["counts"][FAIL]:
+                doc["verdict"] = cli_json.FAIL
+            elif doc["verdict"] == cli_json.PASS and (
+                    comparison["air_warnings"]
+                    or cli_json.verdict_of(comparison["counts"]) == cli_json.WARN):
+                doc["verdict"] = cli_json.WARN
+        return cli_json.dumps(doc), code
     r = an.result
     tu = du.unit(du.TEMP)
     spread = sum(an.info.spread_w.values())
@@ -312,6 +362,20 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
              f"Temperatures in {tu}, psi in {du.unit(du.TRES)}.",
              f"Parts: {c[FAIL]} over limit, {c[WARN]} over 85 % of budget, "
              f"{c[UNCHECKED]} without a junction model, {c['pass']} pass.", ""]
+    if an.air is not None:
+        lines.insert(0, an.air.describe())
+        if comparison:
+            lines.insert(1, f"{comparison['quality'].title()} check in {comparison['seconds']:.1f} s. "
+                         f"{air_check.summary(comparison)} "
+                         f"{comparison['counts'][FAIL]} part(s) over limit at the tighter level.")
+            if span := comparison.get("air_settling"):
+                from fyta.cfd.quality import settling_note
+                lines.insert(2, settling_note(span))
+            if (an.air_unsettled or comparison["stopped"] == "limit" or
+                    not an.result.converged or not comparison["converged"]):
+                lines.insert(2, "A solve did not settle. Treat the differences as provisional.")
+    elif an.air_fell_back:
+        lines.insert(0, "Correlations used. The 3D model overrides solved air.")
     lines.append(f"{'Part':<8} {'Power W':>8} {'Model':<9} {'T board':>8} {'T case':>7} "
                  f"{'Tj':>7} {'Tj max':>7} {'Budget':>7} {'psiJT':>6} {'psiJB':>6}  Status")
     for p in an.part_rows:
@@ -337,6 +401,8 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
         lines.append(f"{la.name:<16} {_u(la.t_max_c, du.TEMP, '7.1f')} "
                      f"{_u(la.t_mean_c, du.TEMP, '7.1f')}  "
                      f"({_u(la.hotspot_xy[0], du.LENGTH)}, {_u(la.hotspot_xy[1], du.LENGTH)})")
+    if an.settings.board_device == "gpu" and an.settings.air_model == "correlations":
+        lines.append(an.air_result_label)
     lines += ["", "Heat routes:"]
     for k, v in r.routes_w.items():
         share = 100 * v / r.power_in_w if r.power_in_w else 0.0
@@ -555,6 +621,18 @@ def build_parser() -> argparse.ArgumentParser:
                              "K. JSON stays SI. Default C")
         return sp
 
+    def air_options(sp):
+        sp.add_argument("--air-model", choices=AIR_MODELS,
+                        help="Use correlations or solve the air round the board")
+        sp.add_argument("--air-quality", choices=tuple(AIR_QUALITIES),
+                        help="Select solved air. Draft trades accuracy for speed. "
+                             "Fine uses smaller air cells and tighter convergence tests")
+        sp.add_argument("--air-device", choices=("auto", "cpu", "gpu"),
+                        help="Select solved air and request a device (CPU if GPU unavailable)")
+        sp.add_argument("--board-device", choices=("cpu", "gpu"),
+                        help="Select correlations. Use CPU (default) or request GPU for "
+                             "eligible larger boards. The CPU handles other cases")
+
     design_cmd("summary", "Layers, stackup, parts and outline")
     design_cmd("stackup", "Plies with their thermal materials")
     design_cmd("parts", "Each part's power and package model, with sources")
@@ -563,12 +641,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fail-exit", action="store_true",
                     help="Exit with status 1 when a high-priority item is open")
     sp = design_cmd("run", "Solve the board: temperatures and margins")
+    air_options(sp)
+    sp.add_argument("--check-air", action="store_true",
+                    help="Solve again one level tighter (Draft to Standard or Standard to Fine) "
+                         "and report changes. --fail-exit checks both levels")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp.add_argument("--fail-exit", action="store_true",
                     help="Exit with status 1 when a part is over its limit")
     sp.add_argument("--fail-on-warn", action="store_true",
-                    help="With --fail-exit: also fail on parts over 85 %% of their budget "
-                         "or without a junction model")
+                    help="With --fail-exit, also fail for Draft, solved-air warnings, "
+                         "parts over 85 %% of budget or missing junction models")
     sp.add_argument("--ambient", help="Ambient air, in the --temp units or with its own "
                     "(25, 77F, 300K)")
     sp.add_argument("--orientation", choices=("horizontal", "vertical"))
@@ -626,6 +708,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "no power on each, half each, top or bottom")
     sp = design_cmd("scenarios", "Solve the scenarios saved in the project file and "
                     "compare each with the design as it is")
+    air_options(sp)
     sp.add_argument("--name", action="append", help="Only this scenario (repeatable)")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp.add_argument("--mesh-area", type=float, help="Largest mesh triangle, mm^2")
@@ -641,6 +724,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="With --apply: also replace values entered by hand")
     sp.add_argument("--json", action="store_true", help="JSON on stdout")
     sp = design_cmd("report", "Write the design report")
+    air_options(sp)
     sp.add_argument("-o", "--output", type=Path,
                     help="Report file (.html or .pdf), or a folder to put it in under its "
                          "standard name. Default: <board>_FYTA_Rev<revision>_<date> in the "
@@ -755,6 +839,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     du.set_units(args.units, args.temp)
     project = load_beside(args.design)
+    if args.command in ("run", "scenarios", "report"):
+        if args.air_quality or args.air_device or getattr(args, "check_air", False):
+            if args.air_model == "correlations":
+                print("FYTA: --air-quality, --air-device and --check-air require solved air.",
+                      file=sys.stderr)
+                return 2
+            args.air_model = "solved"
+        if args.board_device:
+            if args.air_model == "solved":
+                print("FYTA: --board-device selects correlations. Use --air-device for solved air.",
+                      file=sys.stderr)
+                return 2
+            args.air_model = "correlations"
+        if args.command != "run":
+            keys = ("air_model", "air_quality", "air_device", "board_device")
+            overrides = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
+            project = replace(project, thermal_settings={**project.thermal_settings, **overrides})
     variant = args.variant if args.variant is not None else project.variant
     board = load_board(args.design, read_cache=not args.clean, variant=variant)
     board.set_stackup_overrides(project.stackup_overrides)

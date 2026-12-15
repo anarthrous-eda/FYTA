@@ -71,6 +71,53 @@ def _row(table, text: str) -> int:
     raise AssertionError(f"{text} not in the table")
 
 
+def test_air_menu_runs_a_tighter_independent_check(qapp, tmp_path):
+    from fyta.viewer.window import FytaWindow
+
+    design = KICAD_INTERNAL_TEST_DESIGN
+    for file in design.parent.iterdir():
+        if file.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(file, tmp_path / file.name)
+    w = FytaWindow()
+    w.show()
+    try:
+        w.open_design(tmp_path / design.name)
+        assert w.wait_loaded(120000) and w.board is not None
+        table = w.parts_tab.table
+        table.item(_row(table, "U1"), w.parts_tab.C_P).setText("750mW")
+        w.set_air_model("solved")
+        tab = w.conditions_tab
+        tab.air_device.setCurrentIndex(tab.air_device.findData("cpu"))
+        tab.air_quality.setCurrentIndex(tab.air_quality.findData("draft"))
+        tab.air_limit.setValue(50)
+        assert not w.air_check_act.isVisible()
+        w.run()
+        assert w.wait_solved(120000) and w.analysis.air_quality == "draft"
+        assert "reduced accuracy" in w.run_btn.toolTip()
+        title, tone = w._tab_strip.group_caption("results")
+        assert "DRAFT" in title and tone == "warn"
+        if w.analysis.air_unsettled and not w.analysis.air_unresolved:
+            assert "UNSETTLED" in title
+        assert w.air_check_act.isEnabled() and "Standard" in w.air_check_act.text()
+        tab.air_limit.setValue(100)
+        assert not w.air_check_act.isEnabled()
+        tab.air_limit.setValue(50)
+        assert w.air_check_act.isEnabled()
+        for source, target in (("draft", "standard"), ("standard", "fine")):
+            w.air_check_act.trigger()
+            assert w._solver.compare_air and w._solver.air_start is None
+            assert w.wait_solved(120000) and w.analysis.air_quality == target
+            assert target.upper() in w._tab_strip.group_caption("results")[0]
+            assert tab.air_quality.currentData() == target
+            assert w.project.thermal_settings["air_quality"] == target
+            assert f"{source.title()} to {target.title()}." in w.run_btn.toolTip()
+            assert "Largest change" in w.run_btn.toolTip()
+        assert not w.air_check_act.isVisible()
+    finally:
+        w.editor._baseline = None
+        w.close()
+
+
 def test_launcher(qapp):
     from PySide6.QtWidgets import QLabel
 
@@ -1098,6 +1145,11 @@ def test_air_model_chip_menu_and_results_label(window):
     that made them (caption, Run's tooltip, the colour scale), not the one
     set since."""
     w = window
+    if not any(p.dissipates for p in w.parts):
+        # Running just this test still needs a source of heat. Otherwise
+        # Run opens the no-power dialog and waits for a user.
+        table = w.parts_tab.table
+        table.item(_row(table, "U1"), w.parts_tab.C_P).setText("750mW")
     if w._stale or w.analysis is None:
         w.run()
         assert w.wait_solved(120000)
@@ -1124,6 +1176,24 @@ def test_air_model_chip_menu_and_results_label(window):
         assert w.project.thermal_settings["air_model"] == "solved"
         assert w.air_chip.text() == "Solved air (CFD)" and not w.air_chip.overridden
         assert w.air_chip.toolTip().startswith("Air model: Solved air (CFD)")
+        quality = w.conditions_tab.air_quality
+        assert quality.isEnabled() and quality.currentData() == "standard"
+        quality.setCurrentIndex(quality.findData("draft"))
+        assert w.project.thermal_settings["air_quality"] == "draft"
+        assert "reduced accuracy" in w.air_chip.toolTip()
+        air = w.conditions_tab
+        assert "reduced accuracy" in air.air_sizes.text()
+        values = air.air_fine.value(), air.air_max.value()
+        quality.setCurrentIndex(quality.findData("fine"))
+        assert (air.air_fine.value(), air.air_max.value()) == values
+        assert "Fine" in air.air_sizes.text()
+        assert air.air_device.currentData() == "auto"
+        air.air_device.setCurrentIndex(air.air_device.findData("gpu"))
+        assert not air.air_nest.isEnabled()
+        assert w.project.thermal_settings["air_device"] == "gpu"
+        air.air_device.setCurrentIndex(air.air_device.findData("auto"))
+        assert air.air_nest.isEnabled()
+        quality.setCurrentIndex(quality.findData("standard"))
         assert w.air_chip.icon().cacheKey() != corr_icon
         assert w.air_model_acts["solved"].isChecked()
         assert w.air_model_acts["solved"].font().bold()
@@ -1140,6 +1210,7 @@ def test_air_model_chip_menu_and_results_label(window):
             "RESULTS (CORRELATIONS) - OUT OF DATE"
         # The Conditions tab's combo moves the chip and the menu too.
         combo.setCurrentIndex(combo.findData("correlations"))
+        assert not quality.isEnabled()
         assert w.air_chip.text() == "Correlations"
         assert w.air_model_acts["correlations"].isChecked()
         # Back on the air model they were solved with: up to date again.
@@ -3606,10 +3677,23 @@ def test_conditions_pages(window):
     assert status("convection") == "forced" and status("enclosure") == "in a box"
     assert status("radiation") == "off" and status("surroundings").startswith("40")
     assert status("air") == "correlations"
+    assert tab.air_device.isHidden() and tab.board_device.isEnabled()
+    assert tab.settings().board_device == "cpu"
+    tab.board_device.setCurrentIndex(tab.board_device.findData("gpu"))
+    assert status("air") == "correlations, GPU requested"
     tab.air_model.setCurrentIndex(tab.air_model.findData("solved"))
     assert status("air").startswith("solved, 2") and tab.air_nest.isEnabled()
+    assert tab.board_device.isHidden() and tab.air_device.isEnabled()
+    assert tab.settings().air_device == "auto"
+    tab.air_quality.setCurrentIndex(tab.air_quality.findData("fine"))
+    assert status("air").startswith("solved, 1.6") and status("air").endswith(", fine")
+    tab.air_quality.setCurrentIndex(tab.air_quality.findData("draft"))
+    assert status("air").startswith("solved, 2") and status("air").endswith(", draft")
+    tab.air_quality.setCurrentIndex(tab.air_quality.findData("standard"))
     tab.air_model.setCurrentIndex(tab.air_model.findData("correlations"))
     assert not tab.air_nest.isEnabled()
+    assert tab.board_device.currentData() == "gpu" and tab.settings().board_device == "gpu"
+    tab.board_device.setCurrentIndex(tab.board_device.findData("cpu"))
     tab.h_mode.setCurrentIndex(tab.h_mode.findData("natural"))
     assert status("convection") == "natural"
     n = tab.contacts.rowCount()

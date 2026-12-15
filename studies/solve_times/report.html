@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FYTA · Solve time and temperature differences</title>
+<style>
+:root {--ink:#162b3b;--muted:#526675;--rule:#d6e1e6;--bg:#f4f7f9;--std:#00645f;--draft:#9c4c00;--fine:#593f99;--trial:#5d6979}
+* {box-sizing:border-box}
+body {margin:0;color:var(--ink);font:15px/1.5 system-ui,sans-serif;background:var(--bg);font-variant-numeric:tabular-nums}
+header {background:#122e3f;color:white;border-bottom:4px solid #2cc2a7}
+main,header>div {max-width:1220px;margin:auto;padding:24px 3vw}
+header>div {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px}
+header a {color:white} h1 {font-size:clamp(23px,3vw,34px);letter-spacing:-.035em;margin:2px 0}
+.kicker {color:#95e7d9;letter-spacing:.16em;font-weight:700;font-size:12px}
+h2 {font-size:20px;letter-spacing:-.02em;margin:0}
+p {margin:.4em 0;color:var(--muted)}
+section {margin:20px 0;background:white;border:1px solid var(--rule);border-radius:12px;padding:20px}
+.controls {display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+select {font:inherit;background:white;color:var(--ink);border:1px solid #8497a4;border-radius:6px;padding:6px 10px;margin-left:6px}
+select:focus-visible,button:focus-visible {outline:3px solid #117f9a}
+.summary {margin:12px 0 0;font-size:17px;font-weight:600}
+.draft {color:var(--draft)} .standard {color:var(--std)} .fine {color:var(--fine)}
+.scroll {overflow-x:auto}
+.scroll td:first-child,.scroll th:first-child {position:sticky;left:0}
+.scroll td:first-child {background:white}
+.scroll tr.selected td:first-child {background:#e2f5f2}
+tr:hover td {background:#f5f9fa}
+table {font-size:14px;width:100%;white-space:nowrap;border-collapse:collapse;margin-top:14px}
+th,td {text-align:right;padding:8px;border-bottom:1px solid #e4ecf0}
+th:first-child,td:first-child {text-align:left}
+th {font-size:12px;color:#486171;background:#f2f6f8;font-weight:600}
+td:first-child {font-weight:600}
+button {cursor:pointer;font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left}
+button:hover {text-decoration:underline}
+tr.selected {background:#e2f5f2}
+.bar {display:inline-block;height:7px;background:#13867c;border-radius:3px;vertical-align:middle}
+.track {display:block;height:7px;width:100%;min-width:55px;text-align:left;line-height:0;background:#e2e8ec;border-radius:3px}
+.slower {color:var(--draft)}
+.slower .bar {background:#b86623}
+.note {font-size:13px;margin-top:12px}
+#reading p {overflow-wrap:anywhere}
+.flag {display:block;font-size:12px;font-weight:600;color:#944900}
+#gridNote {padding:8px 12px;background:#fff5e5;border-left:3px solid #bd6508;margin-block:10px}
+.detail {display:grid;grid-template-columns:minmax(0,2fr) minmax(220px,1fr);align-items:center;gap:16px;margin-top:14px}
+#plot {display:block;width:100%;max-height:400px}
+svg text {fill:#516a79;font:12px system-ui}
+svg circle {stroke:white;stroke-width:1.8;cursor:pointer}
+svg circle:focus,svg circle:hover,svg circle.current {stroke:#162b3b;stroke-width:3}
+#reading {background:#f3f7f8;border-radius:10px;padding:16px;font-size:14px}
+#reading h3 {margin:0;font-size:17px}
+#reading strong {font-size:22px}
+.legend {display:flex;gap:14px;flex-wrap:wrap;font-size:14px;margin-top:6px}
+.tag {font-weight:600}
+.warn {color:#944900;font-weight:600}
+input {accent-color:var(--std)}
+[hidden] {display:none!important}
+@media(max-width:800px){.detail{grid-template-columns:1fr}section{padding:12px}main{padding:16px 10px} .controls{gap:10px} .controls label{max-width:100%} select{max-width:100%;margin:3px 0;display:block} th,td{padding:7px}}
+</style>
+<header><div><div><div class="kicker">FYTA &nbsp; / &nbsp; SOLVER STUDY</div><h1>Solve time and temperature differences</h1></div>
+<a href="results.csv" download>Download measurements (CSV)</a></div></header>
+<main>
+<noscript>Enable JavaScript for the charts, or download the measurements above.</noscript>
+<div class="controls">
+<label>Method <select id="device"></select></label>
+<label id="compareLevel">Compare <select id="level"></select></label>
+<label>Design <select id="design"></select></label>
+</div>
+<section>
+<h2 id="title">Standard solve times</h2>
+<div id="totals" class="summary"></div>
+<p class="note" id="coverage" hidden></p>
+<p class="warn" id="tradeoff" hidden>Draft has reduced accuracy. Check temperatures and margins with Standard or Fine.</p>
+<p id="scope">Each row compares the same project, powers and device. Select a design to see the measurements below.</p>
+<div class="scroll"><table><thead><tr><th>Design</th><th id="from">Original</th><th id="to">Standard</th><th>Speed ratio</th><th>Time change</th><th>Max change</th><th>Max % rise</th><th>Max node</th><th>Stop</th></tr></thead><tbody id="summary"></tbody></table></div>
+<p class="note">Timing covers model construction, solution and result collection in fresh processes with warm caches. Repeated timings use the median. Temperature differences use the worst repeat. Times exclude imports and loading the project.</p>
+</section>
+<section id="levels">
+<h2 id="selected"></h2>
+<p>Draft trades accuracy for speed. Fine uses smaller air cells and tighter stopping tests. Temperatures are compared on the same device.</p>
+<p class="warn" id="gridNote" hidden></p>
+<div class="controls" style="margin-top:13px">
+<label>Vertical axis <select id="metric"><option value="max_rise_pct">Largest share of rise (%)</option><option value="max_part_pct">Parts only, share of rise (%)</option><option value="max_part_K">Parts only, change (K)</option><option value="max_K">Largest part or layer change (K)</option><option value="max_node_K">Largest nodal change (K)</option><option value="max_air_K">Largest air change (K)</option><option value="rms_air_K">Air temperature RMS (K)</option><option value="max_velocity_m_s">Largest velocity change (m/s)</option></select></label>
+<label id="extended">Change from <select id="reference"><option value="standard">Standard</option><option value="long-run">No early settling</option><option value="fine">Fine</option><option value="extra-fine">Second refinement</option></select></label>
+<label id="trials"><input id="show" type="checkbox"> Show individual experiments</label>
+</div>
+<p id="extendedNote" class="note"></p>
+<div class="detail"><div>
+<svg id="plot" role="group" aria-label="Time in seconds versus largest change from Standard" viewBox="0 0 640 302"></svg>
+<div class="legend"><span id="draftLegend" class="draft tag">● Draft</span><span class="standard tag">● Standard</span><span id="fineLegend" class="fine tag">● Fine</span><span id="trialLegend">● Experiment</span></div>
+</div><div id="reading" aria-live="polite"></div></div>
+<div class="scroll"><table><thead><tr><th>Level</th><th>Time</th><th>Peak °C</th><th>Max change</th><th>Max % rise</th><th>Parts only</th><th>Parts % rise</th><th>Max node</th><th>Air cells</th><th>Exchanges</th><th>Iterations</th><th>Stop</th></tr></thead><tbody id="measurements"></tbody></table></div>
+<p class="note">The largest temperature change and largest percentage of rise may occur at different readings. A zero reference rise with a nonzero change has no finite percentage. Select a point or table row to inspect it. A run at its limit may still be changing.</p>
+</section>
+<p class="note">The tests compare numerical settings. A close match does not establish physical accuracy. For assumptions and setup details, see the accompanying solve performance notes.</p>
+</main>
+<script>
+'use strict';
+const data = /* SOLVE_DATA */[];
+const $=id=>document.getElementById(id);
+const projects={qfn_altium:'QFN Altium',qfn_kicad:'QFN KiCad',sandbox:'Sandbox',jedec:'JEDEC',populated15:'Populated 15-PQFP',semi:'SEMI',semi_wind:'SEMI wind tunnel',vented:'Vented module',internal_altium:'Internal Altium',internal_kicad:'Internal KiCad'};
+const methods={gpu:'GPU · solved air',cpu:'CPU · solved air',correlations:'Correlations'};
+const names={standard:'Standard',fine:'Fine',draft:'Draft', 'board-pass':'One intermediate board pass', cadence:'15-step exchanges', relaxation:'Full boundary update',settling:'Shorter settling test','larger-grid-cells':'20% larger cells','smaller-grid-cells':'20% smaller cells','tighter-tests':'Tighter tests',double:'Double precision','fine-double':'Fine in double precision','no-nesting':'One grid','long-run':'No early settling','extra-fine':'Second refinement','thin-pressure':'Thin-grid pressure','acceleration':'Stack extrapolation','iteration-budget':'300-iteration limit','draft-cadence':'Draft interval only','draft-settling':'Draft stop test only','early-tolerance':'Looser first board solves','growing-interval':'Longer exchanges near the end','estimated-drift':'Estimate the remaining drift','mesh-transfer':'Sample the board triangles'};
+const colors={standard:'#00645f',fine:'#6344a6',draft:'#ac5603'};
+const fmt=(v,d=2)=>v==null?'—':v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const delta=(v,u)=>v==null?'undefined':(v===0?'0':v<.0001?v.toExponential(2):Number(v.toPrecision(4)).toString())+u;
+const sum=(arr,key)=>arr.reduce((a,r)=>a+r[key],0);
+const reading=v=>(v||'unknown location').replace(/ t_(board|junction|case)_c$/, ' $1 temperature').replace(/^layer [0-9]+ /,'layer ').replace(/^peak$/,'the board peak');
+function span(value){
+ const nearest=Math.pow(10,Math.floor(Math.log10(value/5)));
+ return Math.ceil((value/5)/nearest*2)*nearest*2.5
+}
+const text=(node,value)=>{node.textContent=value;return node};
+function elem(tag,parent,label){const n=document.createElement(tag);parent.append(n);if(label!=null)text(n,label);return n}
+function cell(tr,txt){return elem('td',tr,txt)}
+function choose(sel,values,which){sel.replaceChildren();for(const [key,title] of values){const o=elem('option',sel,title);o.value=key;o.selected=which===key}}
+function svg(tag,attrs,label){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(label!=null)text(n,label);$('plot').append(n);return n}
+function rows(level){return data.filter(r=>r.device===$('device').value && r.level===level).sort((a,b)=>b.reference_s-a.reference_s)}
+function method(){
+ const options=[['standard','Standard vs original'],['draft','Draft vs Standard'],['fine','Fine vs Standard']].filter(([id])=>rows(id).length);
+ choose($('level'),options,$('level').value);
+ $('compareLevel').hidden=options.length<2;
+ overview()
+}
+function overview(){
+ const level=$('level').value, list=rows(level); if(!list.length)return;
+ const from=level==='standard'?'Original':'Standard', to=names[level];
+ choose($('design'), list.map(r=>[r.design,projects[r.design]||r.design]),$('design').value);
+ const a=sum(list,'reference_s'), b=sum(list,'seconds');
+ text($('from'),from);text($('to'),to);
+ text($('title'),methods[$('device').value]+' · '+to+' vs '+(level==='standard'?'original':'Standard'));
+ text($('totals'),list.length+(list.length===1?' design':' designs')+' in '+fmt(b)+' s, compared with '+fmt(a)+' s. '+
+   (a>=b?fmt(a/b)+'× overall speed.':fmt(b/a)+'× as long.'));
+ $('tradeoff').hidden=level!=='draft';
+ text($('scope'),'Each row compares the same project, powers and device.'+($('device').value==='correlations'?'':' Select a design to see the measurements below.'));
+ const resolved=list.filter(r=>!r.missed_board);
+ $('coverage').hidden=resolved.length===list.length;
+ if(!$('coverage').hidden)text($('coverage'),'Timings include grids that missed the board. '+
+   (resolved.length?'Excluding those runs, '+fmt(sum(resolved,'reference_s'))+' s became '+fmt(sum(resolved,'seconds'))+' s ('+fmt(sum(resolved,'reference_s')/sum(resolved,'seconds'))+'×).':''));
+ $('summary').replaceChildren();
+ for(const r of list){
+  const tr=elem('tr',$('summary'));tr.dataset.id=r.design;
+  const bt=elem('button',cell(tr),projects[r.design]||r.design);
+  if(r.missed_board)elem('span',bt.parentNode,'Grid missed board').className='flag';
+  bt.onclick=()=>{$('design').value=r.design;detail();if(!$('levels').hidden)$('levels').scrollIntoView({block:'start'})};
+  cell(tr,fmt(r.reference_s)+' s');cell(tr,fmt(r.seconds)+' s');cell(tr,fmt(r.speedup)+'×');
+  const v=1/r.speedup-1, c=cell(tr,(v>0?'+':'')+fmt(100*v,1)+'%');
+  if(v>0)c.className='slower';
+  const bar=elem('span',elem('span',c));bar.parentNode.className='track';bar.className='bar';bar.style.width=Math.min(100,100*Math.abs(v))+'%';
+  const abs=cell(tr,delta(r.max_K,' K')),pct=cell(tr,delta(r.max_rise_pct,'%'));
+  abs.title=reading(r.worst_K_at);pct.title=reading(r.worst_pct_at);
+  cell(tr,delta(r.max_node_K,' K'));cell(tr,r.stop==='-'?'—':r.stop)
+ }
+ detail()
+}
+function detail(){
+ const name=$('design').value,mode=$('device').value;
+ for(const tr of $('summary').rows)tr.classList.toggle('selected',tr.dataset.id===name);
+ $('levels').hidden=mode==='correlations';if($('levels').hidden)return;
+ const series=data.filter(r=>r.device===mode && r.design===name);
+ const std=series.find(r=>r.level==='standard');if(!std)return;
+ for(const level of ['fine','draft'])$(level+'Legend').hidden=!series.some(r=>r.level===level);
+ const keys={'long-run':'long_',fine:'fine_','extra-fine':'refined_'};
+ const select=$('reference');
+ for(const option of select.options){
+  const k=keys[option.value];
+  option.disabled=option.hidden=!!k&&std[k+'iterations']==null;
+ }
+ if(select.selectedOptions[0].disabled)select.value='standard';
+ $('extended').hidden=[...select.options].filter(o=>!o.disabled).length<2;
+ const ref=select.value,key=keys[ref],long=ref==='long-run';
+ const note=$('extendedNote');note.hidden=!key;
+ if(key){
+  const intro=long?'The extended solve disables the stop on mean temperatures.':
+   ref==='fine'?'Fine uses 80% of the entered cell sizes.':'The second refinement uses 64% of the entered cell sizes and the same stopping tests as Fine.';
+  const stop=std[key+'stop'];
+  text(note,intro+' It ran for '+fmt(std[key+'iterations'],0)+' air iterations and '+(stop==='limit'?'reached its limit. It may still be changing.':stop==='settled'?'settled on mean temperatures.':'met the convergence tests.'));
+ }
+ const title='Time versus change from '+(long?'the extended solve':ref==='extra-fine'?'the second refinement':names[ref]);
+ text($('selected'),(projects[name]||name)+' · '+title);
+ $('plot').setAttribute('aria-label',title);
+ const trial=series.some(r=>!colors[r.level]&&r.level!==ref);
+ $('trials').hidden=!trial;$('trialLegend').hidden=!!colors[ref]&&(!trial||!$('show').checked);
+ const points=series.filter(r=>colors[r.level]||r.level===ref||$('show').checked).map(r=>{
+  const metrics=['max_K','max_rise_pct','max_node_K','max_part_K','max_part_pct','max_air_K','rms_air_K','max_velocity_m_s','rms_velocity_m_s'];
+  if(r.level===ref)return {...r,...Object.fromEntries(metrics.map(k=>[k,0]))};
+  if(key)return {...r,...Object.fromEntries([...metrics,'worst_K_at','worst_pct_at','same_air_grid','air_cells_compared'].map(k=>[k,r[key+k]]))};
+  return r
+ }).sort((a,b)=>a.seconds-b.seconds);
+ for(const option of $('metric').options){
+  if(['max_air_K','rms_air_K','max_velocity_m_s'].includes(option.value))
+   option.disabled=!points.some(r=>r.level!==ref&&r[option.value]!=null)
+ }
+ if($('metric').selectedOptions[0].disabled)$('metric').value='max_rise_pct';
+ const metric=$('metric').value;
+ const missing=points.filter(r=>r.board_cells===0).map(r=>names[r.level]||r.level);
+ $('gridNote').hidden=!missing.length;
+ if(missing.length)text($('gridNote'),'Air grid missed the board in '+missing.join(', ')+'. These timings are diagnostic only. Refine the grid before judging heat transfer.');
+ const xmax=span(Math.max(...points.map(r=>r.seconds))*1.03),ymax=span(Math.max(1e-7,...points.map(r=>r[metric]||0))*1.06);
+ const narrow=$('plot').clientWidth<475;
+ const w=narrow?369:640,h=narrow?235:302;
+ const right=w-27,bottom=h-45;
+ $('plot').setAttribute('viewBox','0 0 '+w+' '+h);
+ const X=x=>68+(right-68)*x/xmax,Y=y=>bottom-(bottom-26)*y/ymax;
+ $('plot').replaceChildren();$('measurements').replaceChildren();
+ for(let i=0;i<=5;i++){
+  const y=i*ymax/5,x=i*xmax/5;
+  svg('line',{x1:68,x2:right,y1:Y(y),y2:Y(y),stroke:'#d6e1e6'});
+  svg('text',{x:57,y:Y(y)+4,'text-anchor':'end'},y>0&&y<.001?y.toExponential(1):Number(y.toPrecision(4)));
+  svg('text',{x:X(x),y:h-26,'text-anchor':'middle'},Number(x.toPrecision(4)));
+ }
+ svg('text',{x:(68+right)/2,y:h-3,'text-anchor':'middle'},'Solve time (s)');
+ const items=[];
+ function inspect(r){
+  for(const [c,t,v] of items){if(c)c.classList.toggle('current',r===v);t.classList.toggle('selected',r===v)}
+  const p=$('reading');p.replaceChildren();const head=elem('h3',p,names[r.level]||r.level);head.style.color=colors[r.level]||'#435361';
+  elem('strong',p,fmt(r.seconds)+' s');
+  if(r.level==='draft')elem('p',p,'Reduced accuracy. Check margins in Standard.').className='warn';
+  if(r.level!=='standard')elem('p',p,fmt(std.seconds/r.seconds)+'× speed relative to Standard.');
+  if(r.level===ref)elem('p',p,'Reference for this comparison.');
+  else {
+   elem('p',p,delta(r.max_K,' K')+' at '+reading(r.worst_K_at)+'.');
+   elem('p',p,delta(r.max_rise_pct,'%')+' of rise at '+reading(r.worst_pct_at)+'.');
+   elem('p',p,'Across the parts alone, the largest changes were '+delta(r.max_part_K,' K')+' and '+delta(r.max_part_pct,'%')+' of rise.');
+   if(r.air_cells_compared){
+    elem('p',p,'At '+fmt(r.air_cells_compared,0)+' matching air cell centres, the largest changes were '+delta(r.max_air_K,' K')+' and '+delta(r.max_velocity_m_s,' m/s')+'.');
+    elem('p',p,'Root mean square changes were '+delta(r.rms_air_K,' K')+' and '+delta(r.rms_velocity_m_s,' m/s')+', weighted equally by cell.');
+   }else if(r.same_air_grid===false)elem('p',p,'Different air grids. Only board and part temperatures are compared.');
+  }
+  if(r.board_cells!=null)elem('p',p,fmt(r.board_cells,0)+' cells represent the board.');
+  const solver={'gpu-pcg':'GPU conjugate gradients',pardiso:'PARDISO',splu:'SuperLU',superlu:'SuperLU'};
+  if(r.board_method&&r.board_method!=='unknown')elem('p',p,'Last board solve used '+(solver[r.board_method]||r.board_method)+'.');
+  if(r.stop.includes('limit'))elem('p',p,'Iteration limit reached. Treat the temperatures as provisional.').className='warn';
+  if(r.runs>1)elem('p',p,r.runs+' runs, '+fmt(r.min_s)+'–'+fmt(r.max_s)+' s.');
+ }
+ for(const r of points){
+  const label=names[r.level]||r.level, tr=elem('tr',$('measurements'));
+  const b=elem('button',cell(tr),label);b.style.color=colors[r.level]||'#435361';b.onclick=()=>inspect(r);
+  if(r.board_cells===0)elem('span',b.parentNode,'Grid missed board').className='flag';
+  for(const s of [fmt(r.seconds)+' s',fmt(r.peak_C),delta(r.max_K,' K'),delta(r.max_rise_pct,'%'),delta(r.max_part_K,' K'),delta(r.max_part_pct,'%'),delta(r.max_node_K,' K'),fmt(r.cells,0),r.exchanges,r.iterations,r.stop])cell(tr,s);
+  let c=null;
+  if(r[metric]!=null){
+   c=svg('circle',{cx:X(r.seconds),cy:Y(r[metric]),r:colors[r.level]?7:5,fill:colors[r.level]||'#788596',tabindex:0,'aria-label':label+' '+fmt(r.seconds)+' seconds, '+r[metric]});
+   c.onmouseenter=c.onfocus=c.onclick=()=>inspect(r);
+   c.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspect(r)}};
+  }
+  items.push([c,tr,r])
+ }
+ inspect(points.find(r=>r.level===$('level').value&&r.level!=='standard')||points.find(r=>r.level==='draft')||points[0])
+}
+choose($('device'),Object.entries(methods).filter(([id])=>data.some(r=>r.device===id)),'gpu');
+$('device').onchange=method;
+$('level').onchange=overview;
+for(const id of ['design','metric','show','reference'])$(id).onchange=detail;
+window.matchMedia('(max-width: 520px)').addEventListener('change',detail);
+method();
+</script>
+</html>

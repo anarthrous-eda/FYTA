@@ -35,7 +35,9 @@ import numpy as np
 from fyta import display_units as du
 from fyta.parts import ResolvedPart, resolve_parts
 from fyta.settings import ThermalSettings
+from fyta.thermal import _board_cache
 from fyta.thermal.build import BuildInfo, ModelEdits, board_outline, build_model
+from fyta.thermal.convection import continuous_natural_h
 from fyta.thermal.fem import BOARD_PATH_EP, ThermalModel, ThermalResult
 
 log = logging.getLogger(__name__)
@@ -185,6 +187,54 @@ class Analysis:
         return AIR_MODEL_LABELS[self.air_model]
 
     @property
+    def air_quality(self) -> str | None:
+        """The level that actually ran. Correlations have no CFD preset."""
+        if self.air is None:
+            return None
+        return getattr(self.air, "quality", self.settings.air_quality)
+
+    @property
+    def board_device(self) -> str:
+        """Where the final board equations were solved, including a fallback."""
+        return "gpu" if self.result.method == "gpu-pcg" else "cpu"
+
+    @property
+    def air_result_label(self) -> str:
+        from fyta.cfd.quality import AIR_QUALITIES
+        quality = self.air_quality
+        if quality is None:
+            if self.settings.board_device == "gpu" and not self.air_fell_back:
+                if self.board_device == "gpu":
+                    return f"{self.air_model_label} · board on GPU"
+                return f"{self.air_model_label} · board on CPU (GPU requested)"
+            return self.air_model_label
+        return f"{self.air_model_label} · {AIR_QUALITIES[quality].label}"
+
+    @property
+    def air_unsettled(self) -> bool:
+        return getattr(self.air, "stopped", None) == "limit"
+
+    @property
+    def air_unresolved(self) -> bool:
+        return getattr(self.air, "board_cells", None) == 0
+
+    @property
+    def air_warnings(self) -> list[str]:
+        """Warnings that belong to the computed result, even after a settings edit."""
+        from fyta.cfd.quality import DRAFT_WARNING, MISSING_BOARD
+
+        warnings = []
+        if self.air_quality == "draft":
+            warnings.append(DRAFT_WARNING)
+        if self.air_unresolved:
+            warnings.append(MISSING_BOARD)
+        if self.air_unsettled:
+            warnings.append("The air reached its iteration limit before the board settled.")
+        if self.air is not None and not self.result.converged:
+            warnings.append("The board iteration did not converge. Temperatures are approximate.")
+        return warnings
+
+    @property
     def room_c(self) -> float:
         """The room's air: margins are judged against it (the box's air is
         the board's ambient when there is a box)."""
@@ -232,6 +282,8 @@ class Analysis:
         return tiles
 
     def to_dict(self) -> dict:
+        from fyta.cfd.quality import DRAFT_TARGET_PERCENT
+
         r = self.result
         return {
             "ambient_c": self.room_c,
@@ -242,6 +294,15 @@ class Analysis:
                            "walls_w": self.box.walls_w, "vents_w": self.box.vents_w,
                            "sun_w": self.box.sun_w}),
             "air_model": self.air_model,
+            "air_quality": self.air_quality,
+            "air_device": getattr(self.air, "device", None),
+            "board_device": self.board_device,
+            "air_reduced_accuracy": self.air_quality == "draft",
+            "air_draft_target_percent": DRAFT_TARGET_PERCENT if self.air_quality == "draft" else None,
+            "air_stopped": getattr(self.air, "stopped", None),
+            "air_settling": getattr(self.air, "settling", None),
+            "air_board_cells": getattr(self.air, "board_cells", None),
+            "air_warnings": self.air_warnings,
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
             "spread_power_w": dict(self.info.spread_w),
@@ -420,6 +481,62 @@ def part_outlines(board, parts: list[ResolvedPart], analysis: Analysis | None = 
     return out
 
 
+def _board_start(previous: Analysis | None, model: ThermalModel,
+                 settings: ThermalSettings) -> np.ndarray | None:
+    """A starting temperature rise after changing the room or a power.
+    Require the same retained conduction matrix and unknown numbering.
+    A forced repeat with no edits still starts as the first run did."""
+    if (previous is None or not previous.result.converged or previous.air is not None
+            or not 0 < previous.result.power_in_w < np.inf or previous.result.sun_w
+            or settings.air_model != "correlations" or settings.enclosure or settings.chassis
+            or not settings.surround_same or settings.hot_object
+            or replace(previous.settings, ambient_c=settings.ambient_c) != settings):
+        return None
+    old = previous.model
+    rise = getattr(old, "last_rise", None)
+    if (model.mesh is not old.mesh or old._k is None or rise is None
+            or rise.shape != (model.n_unknowns,)):
+        return None
+    for m in (model, old):
+        if (m.fixed or m.extras or m.contacts or m.sinks or m.node_heat_w is not None
+                or m.top.stream is not None or m.bottom.stream is not None):
+            return None
+    if settings.h_mode == "natural" and not all(
+            continuous_natural_h(f.kind, settings.ambient_c, f.length_m, f.p_ratio)
+            for f in (model.top, model.bottom)):
+        return None
+
+    def rows(m):
+        return (m.inner_sheets, [(p.designator, p.layer, p.two_resistor) for p in m.parts],
+                [(b.designator, b.layer) for b in m.bodies])
+
+    if rows(model) != rows(old):
+        return None
+    changed = settings.ambient_c != previous.settings.ambient_c
+    for a, b in zip(model.parts, old.parts, strict=True):
+        # A load moving between parts can leave a hot spot in quite
+        # the wrong place. Limit the change at each part individually.
+        if not 0 < 0.5 * b.power_w <= a.power_w <= 2 * b.power_w:
+            return None
+        if a.power_w != b.power_w:
+            changed = True
+    if not changed or model.conduction_matrix() is not old._k:
+        return None
+
+    def estimate(m, ambient):
+        top, bottom = m.face_areas()
+        faces = (("top", m.top, 0, top), ("bottom", m.bottom, m.n_layers - 1, bottom))
+        return m._start_rise(sum(p.power_w for p in m.parts), ambient, ambient, faces)
+
+    # Scale the old field by the change in the same uniform-board
+    # estimate used for a first solve. Only the initial iterate changes.
+    before = estimate(old, previous.settings.ambient_c)
+    after = estimate(model, settings.ambient_c)
+    if not (before > 0 and after > 0 and np.isfinite(rise).all()):
+        return None
+    return rise * (after / before)
+
+
 def run_analysis(board, shapes: Mapping, project=None, *,
                  settings: ThermalSettings | None = None,
                  part_setups: Mapping | None = None,
@@ -430,7 +547,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                  cancelled: Callable[[], bool] | None = None,
                  detail: Callable[[str], None] | None = None,
                  stages: Callable[[int], None] | None = None,
-                 air_start=None) -> Analysis:
+                 air_start=None, board_start: Analysis | None = None) -> Analysis:
     """Build and solve the board model for *board* with *project*'s setup
     (or explicit *settings* / *part_setups* / *ply_materials*, which win).
     *edits* and *power_scale* (every part's power and the spread power
@@ -439,11 +556,13 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     *progress* hears each stage; *detail* the lines under one (the model's
     size, each solver iteration); *stages* the number of stages, once, at
     the start (FYPA's progress dialog protocol). *cancelled* is polled
-    between stages and between solver iterations.
+    between stages and between solver iterations. The GPU may finish
+    up to eight air steps before reporting a cancellation.
 
     *air_start*: with solved air, the last run's air
     (:class:`fyta.cfd.coupling.AirSolution`) to start from: a rerun after a
-    change settles in far fewer iterations."""
+    change settles in far fewer iterations. *board_start* can give a
+    correlations rerun its previous board solution as a first guess."""
     t0 = time.perf_counter()
     timer = StageTimer(progress)
     progress = timer.stage
@@ -474,6 +593,16 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         if settings.spread_power_w > 0:
             settings = replace(settings, spread_power_w=settings.spread_power_w * power_scale)
     check()
+    card = None
+    if settings.air_model == "solved":
+        from fyta.cfd import warmup
+        warmup.start(settings)
+    elif (settings.board_device == "gpu" and settings.air_model == "correlations"
+          and not settings.enclosure and not settings.chassis):
+        from fyta.cfd import warmup
+        card = warmup.prepare_board()
+    if card is None or board_start is None:
+        _board_cache.release()
     with _copper_ahead(board, shapes, settings):
         bodies: dict[str, Any] = {}
         body_notes: list[str] = []
@@ -544,52 +673,87 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         check()
 
     air = None
-    if solved_air:
-        # Solved air: the air round the board solved and exchanged with the
-        # board model (fyta.cfd.coupling); in a box, its walls at the
-        # correlations' inner-wall temperature for now.
-        from fyta.cfd.coupling import solve_coupled
-        if progress is not None:
-            progress("Solving the air round the board…")
-        outline = board_outline(board)
-        result, air = solve_coupled(
-            model, settings, board, outline, bodies, ambient_c=solve_settings.ambient_c,
-            sinks=getattr(info, "sink_places", None) or {},
-            sink_models={p.designator: p.heatsink for p in parts if p.heatsink is not None},
-            t_surround_c=solve_settings.t_surround_c,
-            wall_c=box.t_wall_in_c if box is not None else None, tol_k=tol,
-            start=air_start,
-            on_step=lambda k, ch: detail(f"exchange {k} with the air, largest change "
-                                         f"{ch:.3g} K") if detail is not None else None,
-            detail=detail, check=check)
-        info.notes.append(air.describe())
-    elif chassis_run is not None and chassis_run.solids is not None:
-        from fyta.chassis.run import solve as solve_with_chassis
-        result = solve_with_chassis(chassis_run, model, settings, solve_settings, board,
-                                    tol_k=tol, on_step=on_step, detail=detail)
-        if chassis_run.enclosure is not None:
-            info.notes.append(chassis_run.enclosure.describe())
-        cres = result.extras.get("chassis")
-        if cres is not None:
-            info.notes.extend(n for n in cres.notes if n not in info.notes)
-    else:
-        result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
-                             t_surround_c=solve_settings.t_surround_c)
-    check()
-    progress("Collecting the results…")
-    if not result.converged:
-        log.warning("The convection / radiation iteration did not converge in %d steps.",
-                    result.iterations)
-    out = Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
-                   part_rows=_part_rows(parts, result, model, settings.ambient_c),
-                   layer_rows=_layer_rows(model, result),
-                   elapsed_s=time.perf_counter() - t0, bodies=bodies,
-                   sink_rows=_sink_rows(parts, result), box=box, chassis=chassis_run,
-                   air=air)
-    timer.finish(f"{result.info['unknowns']} unknowns, {model.mesh.n_tris} triangles "
-                 f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
-    out.stage_times = timer.times
-    return out
+    solver = None
+    try:
+        if solved_air:
+            # Solved air: the air round the board solved and exchanged with the
+            # board model (fyta.cfd.coupling); in a box, its walls at the
+            # correlations' inner-wall temperature for now.
+            from fyta.cfd.coupling import solve_coupled
+            if progress is not None:
+                progress("Solving the air round the board…")
+            outline = board_outline(board)
+            result, air = solve_coupled(
+                model, settings, board, outline, bodies, ambient_c=solve_settings.ambient_c,
+                sinks=getattr(info, "sink_places", None) or {},
+                sink_models={p.designator: p.heatsink for p in parts if p.heatsink is not None},
+                t_surround_c=solve_settings.t_surround_c,
+                wall_c=box.t_wall_in_c if box is not None else None, tol_k=tol,
+                start=air_start,
+                on_step=lambda k, ch: detail(f"exchange {k} with the air, largest change "
+                                             f"{ch:.3g} K") if detail is not None else None,
+                detail=detail, check=check if cancelled is not None else None)
+            info.notes.append(air.describe())
+        elif chassis_run is not None and chassis_run.solids is not None:
+            from fyta.chassis.run import solve as solve_with_chassis
+            result = solve_with_chassis(chassis_run, model, settings, solve_settings, board,
+                                        tol_k=tol, on_step=on_step, detail=detail)
+            if chassis_run.enclosure is not None:
+                info.notes.append(chassis_run.enclosure.describe())
+            cres = result.extras.get("chassis")
+            if cres is not None:
+                info.notes.extend(n for n in cres.notes if n not in info.notes)
+        else:
+            seed = _board_start(board_start, model, solve_settings)
+            balance = (seed is None and solve_settings.air_model == "correlations"
+                       and solve_settings.h_mode == "natural" and solve_settings.surround_same
+                       and not solve_settings.hot_object and not solve_settings.enclosure
+                       and not solve_settings.chassis and not solve_settings.sun
+                       and solve_settings.mesh_quality == "standard"
+                       and model.can_balance_guess(solve_settings.ambient_c, tol))
+            options = {}
+            if card is not None:
+                from fyta.cfd import warmup
+                previous = board_start.model if seed is not None and board_start is not None else None
+                solver = warmup.correlation_solver(model, card, previous)
+                if solver is not None:
+                    options["board_gpu"] = solver
+            result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
+                                 t_surround_c=solve_settings.t_surround_c, start=seed,
+                                 balance_guess=balance, **options)
+            if (seed is not None or balance or solver is not None) and not result.converged:
+                check()
+                result = model.solve(solve_settings.ambient_c, tol_k=tol, on_step=on_step,
+                                     t_surround_c=solve_settings.t_surround_c)
+            if settings.air_model == "correlations" and settings.board_device == "gpu":
+                if result.method == "gpu-pcg":
+                    message = "Board equations solved on the graphics card."
+                else:
+                    message = ("Graphics card requested. FYTA used the processor for the board "
+                               "because the card or this model could not use the GPU solver.")
+                if detail is not None:
+                    detail(message)
+        check()
+        progress("Collecting the results…")
+        if not result.converged:
+            log.warning("The convection / radiation iteration did not converge in %d steps.",
+                        result.iterations)
+        out = Analysis(settings=settings, parts=parts, model=model, info=info, result=result,
+                       part_rows=_part_rows(parts, result, model, settings.ambient_c),
+                       layer_rows=_layer_rows(model, result),
+                       elapsed_s=time.perf_counter() - t0, bodies=bodies,
+                       sink_rows=_sink_rows(parts, result), box=box, chassis=chassis_run,
+                       air=air)
+        timer.finish(f"{result.info['unknowns']} unknowns, {model.mesh.n_tris} triangles "
+                     f"({model.mesh.info.get('mode', '')} mesh), {result.iterations} iterations")
+        out.stage_times = timer.times
+        if (solver is not None and result.converged and result.method == "gpu-pcg"
+                and _board_cache.keep(model, solver)):
+            solver = None
+        return out
+    finally:
+        if solver is not None:
+            solver.disable()
 
 
 @contextlib.contextmanager

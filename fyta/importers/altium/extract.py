@@ -39,9 +39,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from altium_monkey import AltiumDesign
-
+# FYTA: KiCad, Gerber and sandbox designs use these same records. Load
+# the Altium parser only when a project actually needs it.
 if TYPE_CHECKING:
+    from altium_monkey import AltiumDesign
     from altium_monkey.altium_netlist_model import Netlist
 
 
@@ -2373,6 +2374,7 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
         # Parses every SchDoc; deferred so a schematic-cache hit skips it.
         nonlocal design
         if design is None:
+            from altium_monkey import AltiumDesign
             design = AltiumDesign.from_prjpcb(str(prjpcb_path))
         return design
 
@@ -2597,6 +2599,7 @@ def _target_pcbdoc_path_from_project(prjpcb_path: Path,
     try:
         paths = list_pcbdoc_paths(prjpcb_path)
         if pcbdoc_selector is not None:
+            from altium_monkey import AltiumDesign
             paths = AltiumDesign._filter_pcbdoc_paths(
                 paths, pcbdoc_selector, project_dir=Path(prjpcb_path).parent)
     except Exception as e:  # noqa: BLE001
