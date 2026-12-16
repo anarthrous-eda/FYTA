@@ -1,7 +1,9 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/table_export.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/table_export.py at commit a2c931c.
-# Changes are limited to import paths, so the file can be diffed against FYPA.
+# Changes are limited to import paths, so the file can be diffed against FYPA,
+# and the button's drop-down mark, which FYTA paints (_MenuButton) instead of
+# the "▾" character.
 # AGPL-3.0-or-later; see NOTICE.
 """CSV export and clipboard copy for the viewer's QTableWidgets.
 
@@ -42,20 +44,74 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Qt
-from PySide6.QtGui import QActionGroup, QGuiApplication
+from PySide6.QtCore import QObject, QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import (
+    QActionGroup,
+    QColor,
+    QGuiApplication,
+    QPainter,
+    QPalette,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QMenu,
     QPushButton,
+    QStyle,
     QStyledItemDelegate,
+    QStyleOptionButton,
+    QStylePainter,
     QTableWidget,
     QTableWidgetItem,
     QWidget,
 )
 
-BUTTON_TEXT = "Export table ▾"
+BUTTON_TEXT = "Export table"
+
+# The drop-down chevron, drawn rather than typed: the UI font has no "▾", so
+# Windows took it from a fallback font that rendered it small and jagged.
+_MARK_W = 7.0
+_MARK_GAP = 6
+
+
+class _MenuButton(QPushButton):
+    """A push button with a painted drop-down chevron after its label."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        hint = super().sizeHint()
+        return QSize(hint.width() + _MARK_GAP + int(_MARK_W), hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        hint = super().minimumSizeHint()
+        return QSize(hint.width() + _MARK_GAP + int(_MARK_W), hint.height())
+
+    def paintEvent(self, _e) -> None:  # noqa: N802 - Qt override
+        p = QStylePainter(self)
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        p.drawControl(QStyle.ControlElement.CE_PushButtonBevel, opt)
+        # The label centred in the button less the chevron's room, so label
+        # and chevron sit together as one centred group.
+        extra = _MARK_GAP + int(_MARK_W)
+        opt.rect = opt.rect.adjusted(0, 0, -extra, 0)
+        p.drawControl(QStyle.ControlElement.CE_PushButtonLabel, opt)
+        text_w = self.fontMetrics().horizontalAdvance(self.text())
+        right = self.width() / 2 + (text_w + extra) / 2
+        cx = right - _MARK_W / 2
+        cy = self.height() / 2 + 0.5
+        ink = QColor(self.palette().color(QPalette.ColorRole.ButtonText))
+        if not self.isEnabled():
+            ink.setAlphaF(0.4)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(ink, 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        h = 1.75
+        p.drawPolyline(QPolygonF([QPointF(cx - _MARK_W / 2, cy - h), QPointF(cx, cy + h),
+                                  QPointF(cx + _MARK_W / 2, cy - h)]))
 
 # Marks the tables put round a number: fallback (~), lower bound (≥), set by
 # hand (✎). Dropped in plain-number mode.
@@ -419,7 +475,7 @@ class TableCsvExport(QObject):
         menu.deleteLater()
 
     def make_button(self) -> QPushButton:
-        btn = QPushButton(BUTTON_TEXT)
+        btn = _MenuButton(BUTTON_TEXT)
         btn.setToolTip(
             f"Save the {self._name} table as CSV - the rows the filters "
             "show or all of them, in the current sort order - or copy it "

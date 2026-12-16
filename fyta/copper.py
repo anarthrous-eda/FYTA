@@ -203,7 +203,7 @@ def board_bounds(board: Board, shapes: dict | None = None
 # in the design's cache folder and reused while neither changes.
 
 COPPER_CACHE_NAME = "copper.pkl"
-_COPPER_CACHE_SCHEMA = 2
+_COPPER_CACHE_SCHEMA = 3   # FYTA: 3 for the shape-based region vertex-count correction
 
 
 def _copper_fingerprint(board: Board) -> dict | None:

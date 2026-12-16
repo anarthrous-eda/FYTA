@@ -17,11 +17,11 @@ name = "fyta"
 version = "0.0.0"
 description = "FEM Ψ-parameter Thermal Analyser - PCB thermal analysis for Altium, KiCad and Allegro designs."
 license = "AGPL-3.0-or-later"
-# altium_monkey pins `>=3.12,<3.13`; FYTA tracks the same window (as FYPA).
+# FYTA stays on Python 3.12, as FYPA (altium_monkey 2026.11.26 allows 3.12 to 3.14).
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    # --- Altium project parser (same release as FYPA) ---
-    "altium-monkey==2026.8.1",
+    # --- Altium project parser (2026.11.26: shape-based region vertex counts fixed) ---
+    "altium-monkey==2026.11.26",
     # --- Allegro .brd reader (fyta/importers/allegro), our own GPL-3.0-or-later
     # decoder, pinned to a tag of its repository (see [tool.uv.sources]) ---
     "allegro-brd-decoder",

@@ -1453,8 +1453,12 @@ def test_supply_sinks_and_auto_setup(window):
     # Auto setup on a board without pin names finds nothing, and says why.
     dlg = w.open_autosetup()
     assert dlg is not None
-    dlg.start()
+    # One Go button, which reads Stop while the search runs.
+    assert dlg.run_btn.text() == "Go" and not hasattr(dlg, "stop_btn")
+    dlg.run_btn.click()
+    assert dlg.run_btn.text() == "Stop" or dlg._thread is None
     assert dlg.wait(60)
+    assert dlg.run_btn.text() == "Go" and dlg.run_btn.isEnabled()
     assert dlg.result is not None and not dlg.result.suggestions
     assert "no pin names" in dlg.notes.text()
     dlg.reject()

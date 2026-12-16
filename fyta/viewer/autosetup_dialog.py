@@ -97,13 +97,15 @@ class AutoSetupDialog(QDialog):
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
         row.addWidget(browse)
-        self.run_btn = QPushButton("Find")
-        self.run_btn.clicked.connect(self.start)
+        # One button that reads Go, and Stop while the search runs. It is as
+        # wide as a Find and a Stop button side by side, so it doesn't jump
+        # about and is easy to hit.
+        self.run_btn = QPushButton("Go")
+        gap = row.spacing() if row.spacing() >= 0 else 6
+        self.run_btn.setFixedWidth(QPushButton("Find").sizeHint().width()
+                                   + QPushButton("Stop").sizeHint().width() + gap)
+        self.run_btn.clicked.connect(self._go_or_stop)
         row.addWidget(self.run_btn)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop)
-        row.addWidget(self.stop_btn)
         lay.addLayout(row)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -153,8 +155,7 @@ class AutoSetupDialog(QDialog):
                 self.main.project.viewer_settings[DATASHEETS_KEY] = folder
             else:
                 self.main.project.viewer_settings.pop(DATASHEETS_KEY, None)
-        self.run_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
+        self.run_btn.setText("Stop")
         self.apply_btn.setEnabled(False)
         self.tree.clear()
         self.notes.setText("")
@@ -169,9 +170,17 @@ class AutoSetupDialog(QDialog):
         self._thread, self._worker = thread, worker
         thread.start()
 
+    def _go_or_stop(self) -> None:
+        if self._thread is None:
+            self.start()
+        else:
+            self.stop()
+
     def stop(self) -> None:
         if self._worker is not None:
             self._worker.cancel = True
+            # Stays greyed out until the search notices and finishes.
+            self.run_btn.setEnabled(False)
 
     def wait(self, seconds: float = 120.0) -> bool:
         """Block until the search is done (for tests)."""
@@ -196,8 +205,8 @@ class AutoSetupDialog(QDialog):
             self._thread.quit()
             self._thread.wait()
         self._thread, self._worker = None, None
+        self.run_btn.setText("Go")
         self.run_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
         if error:
             self.notes.setText(error)
             self.bar.setFormat(error)
