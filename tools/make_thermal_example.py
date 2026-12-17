@@ -400,6 +400,14 @@ def altium_schlib():
     return lib
 
 
+def _unique_id(component) -> str:
+    """A placed component's unique ID: add_component_from_library always assigns
+    one, though altium_monkey types the field as optional."""
+    if component.unique_id is None:
+        raise RuntimeError(f"{component} was placed without a unique ID")
+    return component.unique_id
+
+
 def altium_schdoc(lib_path: Path):
     """The sheet, and each designator's schematic unique id."""
     from altium_monkey import (AltiumSchDoc, PowerObjectStyle, SchPointMils,
@@ -422,7 +430,7 @@ def altium_schdoc(lib_path: Path):
     ux, uy = 3000, 6800
     u1 = doc.add_component_from_library(lib_path, U1_LIBREF, "U1", ux, uy)
     u1.library_path = SCHLIB
-    uids["U1"] = u1.unique_id
+    uids["U1"] = _unique_id(u1)
     for i, (k, v) in enumerate(U1_PARAMS.items()):
         doc.add_object(make_sch_parameter(
             location_mils=SchPointMils(ux + U1_BODY_W + 1000, uy - 400 - ROW * i),
@@ -453,7 +461,7 @@ def altium_schdoc(lib_path: Path):
         cx, cy = 6500 + 500 * i, 2600
         c = doc.add_component_from_library(lib_path, CAP_LIBREF, f"C{i + 1}", cx, cy)
         c.library_path = SCHLIB
-        uids[f"C{i + 1}"] = c.unique_id
+        uids[f"C{i + 1}"] = _unique_id(c)
         port(cx, cy + 200, VCC, TextOrientation.DEGREES_90)
         port(cx, cy - 200, GND, TextOrientation.DEGREES_270)
     return doc, uids

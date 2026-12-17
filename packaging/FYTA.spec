@@ -21,6 +21,7 @@ from PyInstaller.utils.hooks import (
     collect_delvewheel_libs_directory,
     collect_dynamic_libs,
     collect_submodules,
+    copy_metadata,
 )
 
 _REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, os.pardir))
@@ -40,6 +41,9 @@ _board_sources = [
 # import time (_mark_declared_public_surfaces) plus more in its lazy __getattr__.
 # Static analysis misses these, so pull the whole package in explicitly.
 _altium_monkey_submodules = collect_submodules('altium_monkey')
+# Its dist-info, so Help > About and the extract cache's key can read the
+# release FYTA was built with (importlib.metadata) without importing it.
+_altium_monkey_metadata = copy_metadata('altium-monkey')
 
 # The window icon and the launcher's logo - named file by file, so working
 # folders under assets/logo (drafts, references) never ship.
@@ -150,7 +154,8 @@ a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYTA.py')],
     pathex=[_REPO_ROOT],
     binaries=_mkl_binaries + _cascadio_binaries + _cupy_binaries,
-    datas=_assets + _cascadio_datas + _cupy_datas + _board_sources,
+    datas=(_assets + _cascadio_datas + _cupy_datas + _board_sources
+           + _altium_monkey_metadata),
     hiddenimports=[
         # PyOpenGL resolves its platform backend and array handlers at runtime
         # via string-based imports - static analysis cannot see them.

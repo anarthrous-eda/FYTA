@@ -456,8 +456,14 @@ references and texts. A Gerber design's mask and silk files (roles 37 / 38 and
 mask file alone. `features.mask_openings` makes each side's openings (the
 Solder mask row), and `features._holes` the drills each side shows, open or
 tented. `RealisticBoard` builds the rest once a design (the bare copper is
-the outer copper intersected with the openings through an STR tree) and the
-board view hands it to the GL viewer's lit pass (`viewer/lit_surface.py`):
+the outer copper intersected with the openings through an STR tree: an
+opening inside one copper polygon is taken as it is, and only the rest are
+cut, each polygon once against all the openings it meets; the pad finish
+is split off the same way, and only pieces that meet are unioned). The
+board view builds it on a thread of its own the first time it is wanted,
+drawing the plain board until it lands (`_on_realistic_built`, dropped if
+the design changed meanwhile; `realistic_shown` is true only once built),
+and hands it to the GL viewer's lit pass (`viewer/lit_surface.py`):
 buffers of position, normal and bevel offset, drawn first in each scene with
 a camera-borne key light, a fill and, for metals, a studio reflection in the
 camera's frame. The outer copper is drawn from the viewer's own copper

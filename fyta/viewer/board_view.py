@@ -431,6 +431,13 @@ class BoardView(QWidget):
     #: shown False when no arrows are drawn (the Air speed scale hides);
     #: spacing the arrows' as drawn ("5 × 5 mm").
     speedsChanged = Signal(float, bool, str)
+    #: The realistic board's geometry began building in the background, or
+    #: finished (built or failed): what depends on :meth:`realistic_shown`
+    #: follows.
+    realisticBuilding = Signal()
+    realisticReady = Signal()
+    #: From the build's thread: ``(RealisticBoard or None, token)``.
+    _realisticBuilt = Signal(object, int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -513,11 +520,15 @@ class BoardView(QWidget):
         #: View > Realistic Board, and its colours (Settings > Appearance).
         self.realistic = False
         self.look = RealisticLook()
-        #: The design's realistic geometry, built when first shown; the token
-        #: names its buffers in the viewer (a new design, new buffers).
+        #: The design's realistic geometry, built in the background when first
+        #: wanted (a large board takes seconds); the token names its buffers
+        #: in the viewer (a new design, new buffers) and the build under way.
         self._rl: RealisticBoard | None = None
         self._rl_failed = False
         self._rl_token = 0
+        self._rl_building: int | None = None
+        self._realisticBuilt.connect(self._on_realistic_built,
+                                     Qt.ConnectionType.QueuedConnection)
         self._star: tuple[float, float, float, float] | None = None   # x, y, value, z
         #: The layer the flame (or star) is on: (index, name).
         self._peak_layer: tuple[int, str] | None = None
@@ -675,6 +686,7 @@ class BoardView(QWidget):
         self._rl = None
         self._rl_failed = False
         self._rl_token += 1
+        self._rl_building = None             # a build for the last design is dropped
         self.readout.setText("Hover the board to read the position, net and value.")
         self.barrelsChanged.emit()
         self.redraw(fit=True)
@@ -1146,8 +1158,26 @@ class BoardView(QWidget):
         return (self.outline is not None and not self._rl_failed
                 and (self.analysis is None or self.mode == MODE_COPPER))
 
-    def realistic_shown(self) -> bool:
+    def realistic_wanted(self) -> bool:
+        """View > Realistic Board is on and the view can draw it."""
         return self.realistic and self.realistic_available()
+
+    def realistic_shown(self) -> bool:
+        """Drawn: wanted and built. Until its geometry is built the board is
+        drawn as without."""
+        return self.realistic_wanted() and self._rl is not None
+
+    def realistic_building(self) -> bool:
+        return self._rl_building is not None
+
+    def wait_realistic(self, timeout_ms: int = 120000) -> bool:
+        """Block (processing events) until a realistic build lands. For tests."""
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while self._rl_building is not None and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return self._rl_building is None
 
     def _stack_note(self) -> str:
         """Only call out a departure from the board's normal thickness."""
@@ -1189,31 +1219,61 @@ class BoardView(QWidget):
         return float(self.board.stackup.total_thickness_mm) if self.board is not None else 1.6
 
     def _realistic_board(self) -> RealisticBoard | None:
-        """The design's realistic geometry, built on first use."""
-        if self._rl is None and not self._rl_failed:
-            import time
+        """The design's realistic geometry, or None while it is built: the
+        first call starts the build on a thread of its own (pure geometry,
+        no Qt), so the window stays responsive; the view redraws when it
+        lands (:meth:`_on_realistic_built`)."""
+        if (self._rl is None and not self._rl_failed
+                and self._rl_building != self._rl_token):
+            self._start_realistic_build()
+        return self._rl
+
+    def _start_realistic_build(self) -> None:
+        import threading
+        import time
+        pm = self._preview_mesh
+        tris = pm[0][pm[1].reshape(-1)] if pm is not None else np.zeros((0, 2))
+        n = len(self.layers)
+        outer = {TOP: self.layers[0][0]} if n else {}
+        if n > 1:
+            outer[BOTTOM] = self.layers[-1][0]
+        args = (tris, self.outline, self.shapes, self.features, outer)
+        token = self._rl_token
+        self._rl_building = token
+        relay = self._realisticBuilt
+
+        def build() -> None:
             t0 = time.perf_counter()
             try:
-                pm = self._preview_mesh
-                tris = (pm[0][pm[1].reshape(-1)] if pm is not None
-                        else np.zeros((0, 2)))
-                n = len(self.layers)
-                outer = {TOP: self.layers[0][0]} if n else {}
-                if n > 1:
-                    outer[BOTTOM] = self.layers[-1][0]
-                self._rl = RealisticBoard(tris, self.outline, self.shapes, self.features,
-                                          outer)
+                rl = RealisticBoard(*args)
+                log.info("Realistic board built in %.2fs", time.perf_counter() - t0)
             except Exception:  # noqa: BLE001 - a picture: fall back to the plain one
                 log.exception("Couldn't build the realistic board")
-                self._rl_failed = True
-                return None
-            log.info("Realistic board built in %.2fs", time.perf_counter() - t0)
-        return self._rl
+                rl = None
+            try:
+                relay.emit(rl, token)
+            except RuntimeError:
+                pass                                # the view closed meanwhile
+
+        threading.Thread(target=build, name="fyta-realistic-board", daemon=True).start()
+        self.realisticBuilding.emit()
+
+    def _on_realistic_built(self, rl: RealisticBoard | None, token: int) -> None:
+        if token != self._rl_token:
+            return                                  # another design's
+        self._rl_building = None
+        if rl is None:
+            self._rl_failed = True
+        else:
+            self._rl = rl
+        if self.realistic:
+            self.redraw()
+        self.realisticReady.emit()
 
     def _push_realistic(self) -> None:
         """Hand the lit pass the realistic board's draws, or none."""
         v = self.viewer
-        rl = self._realistic_board() if self.realistic_shown() else None
+        rl = self._realistic_board() if self.realistic_wanted() else None
         if rl is None:
             v.set_surface_draws([])
             return

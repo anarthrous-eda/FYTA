@@ -1,6 +1,6 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/launcher.py at commit
-# 4999f4b, with names changed for FYTA, What-if removed and shared appearance controls.
-# AGPL-3.0-or-later; see NOTICE.
+# 4999f4b, with names changed for FYTA, What-if removed, shared appearance controls and
+# a Help menu with About only. AGPL-3.0-or-later; see NOTICE.
 """The launcher window, shown when FYTA starts with no design.
 
 Laid out like FYPA's (:mod:`fypa.viewer.launcher`): a Home tab with the
@@ -176,6 +176,15 @@ class LauncherWindow(TitledWindow):
         act.setToolTip("Quit FYTA")
         act.triggered.connect(quit_app)
         m.addAction(act)
+
+        h = self.menuBar().addMenu("&Help")
+        act = QAction("&About FYTA", self)
+        act.triggered.connect(self._on_about)
+        h.addAction(act)
+
+    def _on_about(self) -> None:
+        from fyta.viewer.about import show_about
+        show_about(self)
 
     def _build_home_tab(self) -> QWidget:
         t = _T()

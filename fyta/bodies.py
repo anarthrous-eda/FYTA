@@ -607,13 +607,16 @@ def _design_model(board, des: str, rec, rec_outline, cx: float, cy: float, rot: 
     if rec.source.startswith("altium") and len(xf) >= 7:
         # Altium: the model's own rotation, its lift, then its turn and
         # position on the board, all already in board terms. A bottom-side
-        # body's angles and position are stored as seen through the board
-        # (its rotation about z is the top's negated), so the model itself is
-        # mirrored first and the stored rotations then apply as they are.
+        # body is stored as the part turned over about the board's x axis
+        # and seen through the board, so the model is rotated as stored and
+        # then mirrored in y. Mirroring in x before the rotation agrees only
+        # for a model turned a quarter about z: any other is drawn half a
+        # turn round (an upright connector facing into the board), and one
+        # whose origin is far from its body is drawn far from its part.
         x2, y2, dz, rx, ry, rz, r2 = xf[:7]
-        if bottom:
-            xyz = xyz * np.array([-1.0, 1.0, 1.0])
         xyz = _apply(_model_matrix((0.0, 0.0, dz), (rx, ry, rz)), xyz)
+        if bottom:
+            xyz = xyz * np.array([1.0, -1.0, 1.0])
         body = _from_mesh(des, xyz, tris, (x2, y2, r2, False), SOURCE_DESIGN_MODEL,
                           label, rgb)
         if rec.z_top_mm > 0 and abs(body.z_top_mm - rec.z_top_mm) > 0.25 + 0.1 * rec.z_top_mm:

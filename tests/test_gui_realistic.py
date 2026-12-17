@@ -55,6 +55,7 @@ def test_realistic_board_in_2d_and_3d(window):
     assert not v.realistic and not _keys(w)
     assert w.realistic_act.isVisible() and w.view_toolbar.style_btn.isVisible()
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     assert v.realistic_shown()
     keys = _keys(w)
     assert keys[0] == ("rl", "board") and ("copper", 0) in keys
@@ -75,9 +76,29 @@ def test_realistic_board_in_2d_and_3d(window):
     assert not _keys(w) and v.viewer._copper_draws
 
 
+def test_realistic_board_built_in_the_background(window):
+    """The geometry is built off the window's thread: the plain board is drawn
+    until it lands, then the realistic one; a build for a design no longer
+    shown is dropped."""
+    w = window
+    v = w.view
+    w.realistic_act.setChecked(False)
+    v._rl = None                                      # as a design not yet drawn so
+    w.realistic_act.setChecked(True)
+    assert v.realistic_building() and not v.realistic_shown()
+    assert not _keys(w) and v.viewer._copper_draws
+    assert v.wait_realistic()
+    assert v.realistic_shown() and _keys(w)[0] == ("rl", "board")
+    rl = v._rl
+    v._on_realistic_built(None, v._rl_token - 1)
+    assert v._rl is rl and not v._rl_failed and v.realistic_shown()
+    w.realistic_act.setChecked(False)
+
+
 def test_realistic_colours_follow_settings(window):
     w = window
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     combo = w.realistic_combos["finish"]
     combo.setCurrentIndex(combo.findData("hasl"))
     assert w.view.look.finish == "hasl"
@@ -92,6 +113,7 @@ def test_bottom_face_in_2d(window):
     w = window
     v = w.view
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     v.layer_index = len(v.layers) - 1
     v.redraw()
     assert v.realistic_face() == "bottom"
@@ -111,6 +133,7 @@ def realistic(window):
     saved = copy.deepcopy(panel.state())
     w.mode_combo.setCurrentIndex(w.mode_combo.findData("copper"))
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     try:
         yield w
     finally:
@@ -214,6 +237,7 @@ def test_realistic_split_styles_and_saved_rows(realistic, qapp):
     assert v.feature_styles["pads", TOP].vis is None
     assert not p.st["soldermask"]["split"]
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     assert v.feature_styles["soldermask", TOP].vis == ON
     assert v.feature_styles["soldermask", BOTTOM].vis is None
     restored = FeaturesPanel()
@@ -235,6 +259,7 @@ def test_after_a_run_copper_view_only(window):
                  if t.item(i, 0) is not None and t.item(i, 0).text() == "U1")
         t.item(r, w.parts_tab.C_P).setText("2W")
     w.realistic_act.setChecked(True)
+    assert w.view.wait_realistic()
     w.run()
     assert w.wait_solved(300000) and w.analysis is not None
     assert v.mode != "copper" and not v.realistic_shown() and not _keys(w)

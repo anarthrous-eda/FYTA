@@ -89,6 +89,7 @@ class ModelsPanel(QWidget):
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemSelectionChanged.connect(self._on_select)
         self.tree.itemDoubleClicked.connect(self._on_double)
+        self.tree.itemExpanded.connect(self._on_expanded)
         themed_style(self.tree, lambda t: f"QTreeWidget {{ border: 1px solid {t['border']}; }}")
         lay.addWidget(self.tree)
         row = QHBoxLayout()
@@ -103,8 +104,16 @@ class ModelsPanel(QWidget):
         row.addWidget(self.remove_btn)
         row.addStretch(1)
         lay.addLayout(row)
+        # Each row's state is held here, not in its widgets: a board's
+        # thousands of part bodies would take seconds to give widgets, so a
+        # row gets them (_rows) only once its group is expanded.
         self._rows: dict[str, _Row] = {}
         self._items: dict[str, QTreeWidgetItem] = {}
+        self._vis: dict[str, bool] = {}
+        self._partial: dict[str, bool] = {}
+        self._steps: dict[str, int] = {}
+        self._labels: dict[str, tuple[str, bool, str]] = {}
+        self._contents: tuple | None = None
         self._isolated: str | None = None
         self._before_isolate: set[str] | None = None
         self.roles: tuple[str, ...] = ()
@@ -118,7 +127,15 @@ class ModelsPanel(QWidget):
                   bodies: list[str], sinks: list[str],
                   state: dict | None = None) -> None:
         """*parts*: ``(key, label, role, replaced)``. *state*: a saved
-        :meth:`state` to apply (else the current one is kept)."""
+        :meth:`state` to apply (else the current one is kept). The same
+        solids as before (the 3D view switched on again) keep their rows:
+        only *state* is applied to them."""
+        contents = (model_name, tuple(parts), tuple(bodies), tuple(sinks))
+        if contents == self._contents:
+            if state is not None:
+                self._apply_state(state)
+            return
+        self._contents = contents
         keep = state if state is not None else self.state()
         hidden = set(keep.get("hidden", []))
         alpha = dict(keep.get("alpha", {}))
@@ -128,6 +145,10 @@ class ModelsPanel(QWidget):
         self.tree.clear()
         self._rows.clear()
         self._items.clear()
+        self._vis.clear()
+        self._partial.clear()
+        self._steps.clear()
+        self._labels.clear()
         self._model_paths = {k[6:] for k, _l, _r, _rep in parts}
 
         def add(parent, key: str, text: str, role: str = "", visible: bool = True,
@@ -135,13 +156,10 @@ class ModelsPanel(QWidget):
             it = QTreeWidgetItem(parent if parent is not None else self.tree)
             it.setData(0, _KEY, key)
             it.setText(1, role)
-            r = _Row(text, visible, _step_of(alpha.get(key, 1.0)), bold, tip)
-            self.tree.setItemWidget(it, 0, r)
-            r.eye.toggled_visible.connect(lambda on, k=key: self._on_eye(k, on))
-            r.eye.shift_clicked.connect(lambda k=key: self._isolate(k))
-            r.transp.toggled_transparency.connect(lambda s, k=key: self._on_transp(k, s))
-            self._rows[key] = r
             self._items[key] = it
+            self._vis[key] = visible
+            self._steps[key] = _step_of(alpha.get(key, 1.0))
+            self._labels[key] = (text, bold, tip)
             return it
 
         if model_name:
@@ -169,12 +187,65 @@ class ModelsPanel(QWidget):
                     visible=not all(f"sink:{d}" in hidden for d in sinks))
             for d in sinks:
                 add(g, f"sink:{d}", d, visible=f"sink:{d}" not in hidden)
+        for i in range(self.tree.topLevelItemCount()):
+            self._materialise_shown(self.tree.topLevelItem(i))
         self.tree.resizeColumnToContents(1)
         self.tree.setColumnWidth(0, max(self.tree.columnWidth(0), 170))
         self.remove_btn.setEnabled(bool(model_name))
         if sel in self._items:
             self._items[sel].setSelected(True)
         self.tree.blockSignals(False)
+
+    def _materialise(self, key: str) -> None:
+        """Give row *key* its eye, transparency button and label."""
+        if key in self._rows or key not in self._items:
+            return
+        text, bold, tip = self._labels[key]
+        r = _Row(text, self._vis[key], self._steps[key], bold, tip)
+        if self._partial.get(key):
+            r.eye.setVisibleState(self._vis[key], partial=True, emit=False)
+        self.tree.setItemWidget(self._items[key], 0, r)
+        r.eye.toggled_visible.connect(lambda on, k=key: self._on_eye(k, on))
+        r.eye.shift_clicked.connect(lambda k=key: self._isolate(k))
+        r.transp.toggled_transparency.connect(lambda s, k=key: self._on_transp(k, s))
+        self._rows[key] = r
+
+    def _materialise_shown(self, item: QTreeWidgetItem | None) -> None:
+        """*item* and every row under it that its expanded groups show."""
+        if item is None:
+            return
+        self._materialise(item.data(0, _KEY))
+        if item.isExpanded():
+            for i in range(item.childCount()):
+                self._materialise_shown(item.child(i))
+
+    def _on_expanded(self, item: QTreeWidgetItem) -> None:
+        for i in range(item.childCount()):
+            self._materialise_shown(item.child(i))
+
+    def _set_vis(self, key: str, on: bool, partial: bool = False) -> None:
+        self._vis[key] = on
+        self._partial[key] = partial
+        r = self._rows.get(key)
+        if r is not None:
+            r.eye.setVisibleState(on, partial=partial, emit=False)
+
+    def _set_step(self, key: str, step: int) -> None:
+        self._steps[key] = step
+        r = self._rows.get(key)
+        if r is not None:
+            r.transp.setStep(step, emit=False)
+
+    def _apply_state(self, state: dict) -> None:
+        """A saved :meth:`state` on the rows there are."""
+        hidden = set(state.get("hidden", []))
+        alpha = dict(state.get("alpha", {}))
+        shown_replaced = set(state.get("shown_replaced", []))
+        rep = self._replaced_keys()
+        for k in self._leaf_keys():
+            self._set_vis(k, k in shown_replaced if k in rep else k not in hidden)
+            self._set_step(k, _step_of(alpha.get(k, 1.0)))
+        self._sync_groups()
 
     def set_temps(self, temps: dict[str, str]) -> None:
         for key, it in self._items.items():
@@ -205,15 +276,15 @@ class ModelsPanel(QWidget):
 
     def hidden(self) -> set[str]:
         rep = self._replaced_keys()
-        return {k for k, r in self._rows.items()
-                if not k.startswith("group:") and k not in rep and not r.eye.isVisibleState()}
+        return {k for k, on in self._vis.items()
+                if not k.startswith("group:") and k not in rep and not on}
 
     def shown_replaced(self) -> set[str]:
-        return {k for k in self._replaced_keys() if self._rows[k].eye.isVisibleState()}
+        return {k for k in self._replaced_keys() if self._vis[k]}
 
     def alpha(self) -> dict[str, float]:
-        return {k: _transparency_alpha(r.transp.step()) for k, r in self._rows.items()
-                if not k.startswith("group:") and r.transp.step() != 0}
+        return {k: _transparency_alpha(s) for k, s in self._steps.items()
+                if not k.startswith("group:") and s != 0}
 
     def selected(self) -> str | None:
         items = self.tree.selectedItems() if hasattr(self, "tree") else []
@@ -231,47 +302,49 @@ class ModelsPanel(QWidget):
     # --- reactions ------------------------------------------------------------------
 
     def _on_eye(self, key: str, on: bool) -> None:
+        self._set_vis(key, on)
         if key.startswith("group:"):
             for k in self._leaf_keys(key):
-                self._rows[k].eye.setVisibleState(on, emit=False)
+                self._set_vis(k, on)
         self._isolated = None
         self._sync_groups()
         self.styleChanged.emit()
 
     def _on_transp(self, key: str, step: int) -> None:
+        self._set_step(key, step)
         if key.startswith("group:"):
             for k in self._leaf_keys(key):
-                self._rows[k].transp.setStep(step, emit=False)
+                self._set_step(k, step)
         self.styleChanged.emit()
 
     def _sync_groups(self) -> None:
         for g in (G_MODEL, G_REPLACED, G_BODIES, G_SINKS):
-            if g in self._rows:
-                leaves = self._leaf_keys(g)
-                on = [self._rows[k].eye.isVisibleState() for k in leaves]
-                self._rows[g].eye.setVisibleState(any(on), partial=any(on) and not all(on),
-                                                  emit=False)
+            if g in self._items:
+                on = [self._vis[k] for k in self._leaf_keys(g)]
+                self._set_vis(g, any(on), partial=any(on) and not all(on))
 
     def _isolate(self, key: str) -> None:
         """Shift+click: only this one; again: the rest back as they were."""
-        leaves = [k for k in self._leaf_keys() if k not in self._replaced_keys()]
+        rep = self._replaced_keys()
+        leaves = [k for k in self._leaf_keys() if k not in rep]
         if self._isolated == key and self._before_isolate is not None:
             for k in leaves:
-                self._rows[k].eye.setVisibleState(k not in self._before_isolate, emit=False)
+                self._set_vis(k, k not in self._before_isolate)
             self._isolated = None
         else:
             self._before_isolate = self.hidden()
             mine = set(self._leaf_keys(key)) if key.startswith("group:") else {key}
             for k in leaves:
-                self._rows[k].eye.setVisibleState(k in mine, emit=False)
+                self._set_vis(k, k in mine)
             self._isolated = key
         self._sync_groups()
         self.styleChanged.emit()
 
     def show_all(self) -> None:
+        rep = self._replaced_keys()
         for k in self._leaf_keys():
-            if k not in self._replaced_keys():
-                self._rows[k].eye.setVisibleState(True, emit=False)
+            if k not in rep:
+                self._set_vis(k, True)
         self._isolated = None
         self._sync_groups()
         self.styleChanged.emit()
@@ -300,7 +373,7 @@ class ModelsPanel(QWidget):
         tm = m.addMenu("Transparency")
         for pct in (0, 25, 50, 75, 90):
             step = int(round(pct / 100 * (_STEPS - 1)))
-            tm.addAction(f"{pct} %", lambda s=step: (self._rows[key].transp.setStep(s)))
+            tm.addAction(f"{pct} %", lambda s=step: self._on_transp(key, s))
         path = key[6:] if key.startswith("model:") else None
         if path is not None and path in self._model_paths and key not in self._replaced_keys():
             m.addSeparator()

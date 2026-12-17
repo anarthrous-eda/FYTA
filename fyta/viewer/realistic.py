@@ -301,12 +301,74 @@ def _split_finish(bare, pads, outline):
     import shapely
     if not pads:
         return None, None, bare
-    footprints = shapely.union_all(pads)
-    if outline is not None and not outline.is_empty:
+    footprints = _merge(_polygons(pads))
+    if footprints is not None and outline is not None and not outline.is_empty:
         footprints = shapely.intersection(footprints, outline)
     if bare is None or bare.is_empty:
         return footprints, None, None
-    return footprints, shapely.intersection(bare, footprints), shapely.difference(bare, footprints)
+    b_parts, f_parts = _polygons([bare]), _polygons([footprints])
+    if not len(f_parts):
+        return footprints, None, bare
+    # A piece of bare copper inside one footprint is all pad metal, one clear
+    # of them all is all other metal: only those across a footprint's edge
+    # are cut, each against just the footprints it meets.
+    tree = shapely.STRtree(f_parts)
+    bi, fi = tree.query(b_parts, predicate="intersects")
+    wb, _ = tree.query(b_parts, predicate="within")
+    inside = np.zeros(len(b_parts), bool)
+    inside[wb] = True
+    touched = np.zeros(len(b_parts), bool)
+    touched[bi] = True
+    cross = ~inside[bi]
+    bi, fi = bi[cross], fi[cross]
+    metal = np.concatenate([b_parts[inside],
+                            _cut_each(shapely.intersection, b_parts, bi, f_parts, fi)])
+    other = np.concatenate([b_parts[~touched],
+                            _cut_each(shapely.difference, b_parts, bi, f_parts, fi)])
+    return footprints, _merge(metal), _merge(other)
+
+
+def _polygons(geoms) -> np.ndarray:
+    """The non-empty polygons in *geoms* (geometries of any kind)."""
+    import shapely
+    parts = shapely.get_parts(np.asarray(geoms, dtype=object))
+    parts = parts[~shapely.is_empty(parts)]
+    return parts[shapely.get_type_id(parts) == 3]
+
+
+def _merge(parts: np.ndarray):
+    """*parts* (polygons) as one geometry, None if none: only those that meet
+    another are unioned (a union of a whole face's pieces takes seconds, and
+    most meet nothing)."""
+    import shapely
+    if not len(parts):
+        return None
+    a, b = shapely.STRtree(parts).query(parts, predicate="intersects")
+    meets = np.zeros(len(parts), bool)
+    meets[a[a != b]] = True
+    alone = parts[~meets]
+    bad = ~shapely.is_valid(alone)
+    if bad.any():
+        alone = np.concatenate([alone[~bad], _polygons(shapely.make_valid(alone[bad]))])
+    joined = _polygons([shapely.union_all(parts[meets])]) if meets.any() else alone[:0]
+    out = np.concatenate([alone, joined])
+    if not len(out):
+        return None
+    return shapely.MultiPolygon(list(out)) if len(out) > 1 else out[0]
+
+
+def _cut_each(op, a_parts: np.ndarray, ai: np.ndarray, b_parts: np.ndarray,
+              bi: np.ndarray) -> np.ndarray:
+    """``op(a, the b's it meets)`` for each *a* named in *ai*, *ai* and *bi*
+    the pairs that meet; the *b_parts* must not overlap. The polygons."""
+    import shapely
+    if not len(ai):
+        return a_parts[:0]
+    order = np.argsort(ai, kind="stable")
+    ai, bi = ai[order], bi[order]
+    first, group = np.unique(ai, return_inverse=True)
+    others = shapely.multipolygons(b_parts[bi], indices=group)
+    return _polygons(op(a_parts[first], others))
 
 
 def _layer_copper(shapes, layer_id):
@@ -337,15 +399,23 @@ def _bare_copper(copper, openings, outline):
         return None, None
     if copper is None:
         return None, openings
-    o_parts = shapely.get_parts(openings)
-    c_parts = shapely.get_parts(copper)
+    o_parts = _polygons([openings])
+    c_parts = _polygons([copper])
+    # An opening inside one copper polygon is bare copper as it is; only the
+    # rest are cut, each copper polygon once against all the openings it
+    # meets (cutting a large pour once per opening took most of the time).
+    # The openings are one union (fyta.viewer.features.mask_openings), so
+    # they do not overlap.
     tree = shapely.STRtree(o_parts)
     ci, oi = tree.query(c_parts, predicate="intersects")
     if not len(ci):
         return None, openings
-    inter = shapely.intersection(c_parts[ci], o_parts[oi])
-    inter = inter[~shapely.is_empty(inter)]
-    bare = shapely.union_all(inter) if len(inter) else None
+    _, oc = tree.query(c_parts, predicate="contains")
+    whole = np.zeros(len(o_parts), bool)
+    whole[oc] = True
+    cut = ~whole[oi]
+    bare = _merge(np.concatenate([o_parts[whole], _cut_each(shapely.intersection, c_parts,
+                                                            ci[cut], o_parts, oi[cut])]))
     # The laminate is drawn under the bare copper, so the openings themselves
     # serve: no difference to take.
     return bare, openings

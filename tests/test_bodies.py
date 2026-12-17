@@ -162,20 +162,44 @@ def _altium_rec(model: str, xf: tuple, outline=(), z_top=0.0, z_bottom=0.0,
                             source=f"altium body ({kind})", model=model, model_transform=xf)
 
 
+def _altium_model_at(rot: tuple, bottom: bool, dz: float = 0.0):
+    from fyta.bodies import _design_model
+    rec = _altium_rec(str(BOX_STEP), (0.0, 0.0, dz, *rot, 0.0))
+    return _design_model(None, "J1", rec, None, 0.0, 0.0, 0.0, bottom, STEP_DIR, [])
+
+
 def test_altium_bottom_model_is_the_top_seen_through_the_board():
     """Altium stores a bottom body's rotation as seen through the board (rz
     negated): the same model placed on the bottom at the same spot is the
     top one mirrored in x, not turned half round."""
-    from fyta.bodies import _design_model
-
     def bounds(rz, bottom):
-        rec = _altium_rec(str(BOX_STEP), (0.0, 0.0, 0.0, 0.0, 0.0, rz, 0.0))
-        b = _design_model(None, "J1", rec, None, 0.0, 0.0, 0.0, bottom, STEP_DIR, [])
-        return b.outline.bounds
+        return _altium_model_at((0.0, 0.0, rz), bottom).outline.bounds
 
     x0, y0, x1, y1 = bounds(90.0, False)          # box x 5..15, y 3..9 turned 90 deg
     assert (x0, y0, x1, y1) == pytest.approx((-9, 5, -3, 15))
     assert bounds(-90.0, True) == pytest.approx((3, 5, 9, 15))   # mirrored in x
+
+
+def test_altium_bottom_model_is_turned_over_about_x():
+    """A bottom body is the part turned over about the board's x axis: its
+    model is rotated as stored, then mirrored in y. Unturned, the box (x
+    5..15, y 3..9) lands at y -9..-3, not mirrored in x to x -15..-5."""
+    b = _altium_model_at((0.0, 0.0, 0.0), True)
+    assert b.outline.bounds == pytest.approx((5, -9, 15, -3))
+
+
+def test_altium_bottom_upright_model_faces_the_same_way_as_altium():
+    """A model stood up by a quarter turn about x (a connector drawn lying
+    down, as many makers draw them): on the top the box (z 1..3) reaches y
+    -3..-1; on the bottom it is mirrored in y to 1..3, so a connector's mouth
+    faces the board edge it faces in Altium, and the height stays upwards
+    from the mounting face."""
+    top = _altium_model_at((90.0, 0.0, 0.0), False, dz=0.5)
+    bot = _altium_model_at((90.0, 0.0, 0.0), True, dz=0.5)
+    assert top.outline.bounds == pytest.approx((5, -3, 15, -1))
+    assert bot.outline.bounds == pytest.approx((5, 1, 15, 3))
+    assert (bot.z_bottom_mm, bot.z_top_mm) == pytest.approx((top.z_bottom_mm, top.z_top_mm))
+    assert bot.z_top_mm == pytest.approx(9.5)
 
 
 def test_design_model_keeps_its_colours():

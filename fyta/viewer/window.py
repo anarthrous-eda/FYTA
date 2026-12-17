@@ -55,7 +55,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fyta import __version__
 from fyta import analysis as an
 from fyta import solve_cache
 from fyta.board import Board, load_board, project_cache_dir
@@ -1085,6 +1084,8 @@ class FytaWindow(TitledWindow):
         self.features_panel = FeaturesPanel()
         self.features_panel.changed.connect(self._on_features_changed)
         self.view.preparingFeatures.connect(self._prepare_features)
+        self.view.realisticBuilding.connect(self._on_realistic_building)
+        self.view.realisticReady.connect(self._on_realistic_ready)
         self.features_section = self._collapsible_section(
             side, "features", "Board Features",
             "What else the board carries: pads, the overlay (silkscreen), designators, "
@@ -2706,7 +2707,24 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.prefs import save_realistic_board
         save_realistic_board(on)
         self.view.set_realistic(on)
-        self._sync_relief_controls()
+        self._on_realistic_ready()
+
+    _REALISTIC_BUILDING = "Building the realistic board…"
+
+    def _on_realistic_building(self) -> None:
+        """A large board's realistic geometry takes seconds, built in the
+        background: say so unless it is done at once."""
+        def tell() -> None:
+            if self.view.realistic_building() and self.view.realistic:
+                self.statusBar().showMessage(self._REALISTIC_BUILDING)
+        QTimer.singleShot(400, self, tell)
+
+    def _on_realistic_ready(self) -> None:
+        """The controls that depend on the realistic board being drawn."""
+        if self.statusBar().currentMessage() == self._REALISTIC_BUILDING:
+            self.statusBar().clearMessage()
+        if hasattr(self, "relief_combo"):
+            self._sync_relief_controls()
         tb = getattr(self, "view_toolbar", None)
         if tb is not None:
             tb.sync()
@@ -3466,7 +3484,8 @@ class FytaWindow(TitledWindow):
     def _on_3d(self, on: bool) -> None:
         self.view.three_d = on
         self.view.levels = None
-        self._update_preview_bodies()
+        # The redraw below draws the new bodies, once and in the new mode.
+        self._update_preview_bodies(redraw=False)
         # The view mode first: the relief (and the star on it) is only in 3D.
         self.view.viewer.set_view_mode("3d" if on else "2d")
         self.view.redraw()
@@ -3743,12 +3762,8 @@ class FytaWindow(TitledWindow):
         generate_report(self)
 
     def _on_about(self) -> None:
-        QMessageBox.about(
-            self, "About FYTA",
-            f"<b>FYTA</b> {__version__} - FEM Ψ-parameter Thermal Analyser<br>"
-            "PCB thermal analysis for Altium and KiCad designs.<br><br>"
-            "Free software under the GNU AGPL v3 or later. Contains code from FYPA and "
-            "FYSA; see NOTICE.")
+        from fyta.viewer.about import show_about
+        show_about(self)
 
     def showEvent(self, ev) -> None:  # noqa: N802 (Qt override)
         super().showEvent(ev)

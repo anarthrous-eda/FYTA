@@ -184,6 +184,38 @@ def test_non_pad_openings_keep_their_finish():
     assert other.equals(shapely.box(3, 0, 10, 2))
 
 
+def test_bare_copper_and_finish_match_a_plain_overlay():
+    """The shortcuts (an opening inside the copper, copper inside or clear of
+    a footprint, taken as they are) give what a full overlay gives."""
+    from fyta.viewer.realistic import _bare_copper, _split_finish
+
+    outline = shapely.box(0, 0, 40, 20)
+    # A pour with a clearance hole, a track and a pad off the pour.
+    pour = shapely.box(1, 1, 25, 19).difference(shapely.box(10, 8, 14, 12))
+    track = shapely.box(27, 9, 39, 11)
+    copper = shapely.MultiPolygon([pour, track])
+    openings = shapely.union_all([
+        shapely.box(3, 3, 5, 5),          # inside the pour
+        shapely.box(24, 4, 26, 6),        # across its edge
+        shapely.box(9, 9, 11, 11),        # across the clearance hole
+        shapely.box(30, 8, 33, 12),       # over the track
+        shapely.box(35, 15, 37, 17),      # on bare laminate
+        shapely.box(38, 9, 41, 11),       # off the board's edge
+    ])
+    bare, laminate = _bare_copper(copper, openings, outline)
+    want = shapely.intersection(copper, shapely.intersection(openings, outline))
+    assert shapely.symmetric_difference(bare, want).area < 1e-9
+    assert laminate.equals(shapely.intersection(openings, outline))
+    # Overlapping pads; one opening inside a pad, one across a pad's edge.
+    pads = [shapely.box(2, 2, 6, 6), shapely.box(5, 2, 7, 6), shapely.box(29, 9, 31, 11)]
+    footprints, metal, other = _split_finish(bare, pads, outline)
+    fp = shapely.intersection(shapely.union_all(pads), outline)
+    assert shapely.symmetric_difference(footprints, fp).area < 1e-9
+    assert shapely.symmetric_difference(metal, shapely.intersection(bare, fp)).area < 1e-9
+    assert shapely.symmetric_difference(other, shapely.difference(bare, fp)).area < 1e-9
+    assert metal.is_valid and other.is_valid and footprints.is_valid
+
+
 def test_look_from_saved_settings():
     from fyta.viewer.realistic import RealisticLook, look_from_dict
     assert look_from_dict(None) == RealisticLook()
