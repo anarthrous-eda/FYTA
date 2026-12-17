@@ -39,6 +39,15 @@ model used by fifty parts is converted once, and on disk under the same key
 (OpenCASCADE takes seconds on a detailed model). Cached meshes' arrays are
 read-only.
 
+Conversions run in worker processes: cascadio holds the GIL while it
+converts, which stalled the window for each model, and OpenCASCADE's reader
+settings are process-wide, so in one process only one model converts at a
+time. :func:`read_step` hands a conversion to one long-lived worker and waits;
+:func:`prefetch` converts many models at once on a pool of workers before
+they are read. A model that crashes its worker is reported as unreadable
+instead of taking the application down. Where no process can be started the
+conversion runs here.
+
 Placement
 ---------
 :func:`placement_matrix` builds a 4x4 placement (scale, then rotations about
@@ -81,6 +90,7 @@ import os
 import struct
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,6 +108,7 @@ __all__ = [
     "cache_clear",
     "cache_info",
     "placement_matrix",
+    "prefetch",
     "read_step",
     "transform",
 ]
@@ -171,6 +182,31 @@ def cache_clear() -> None:
         _stats["hits"] = _stats["misses"] = 0
 
 
+def _source(source: str | Path | bytes) -> tuple[bytes, str]:
+    """``(the model's bytes, a label for messages)``."""
+    if isinstance(source, bytes | bytearray | memoryview):
+        return bytes(source), "STEP data"
+    path = Path(source)
+    try:
+        return path.read_bytes(), str(path)
+    except OSError as e:
+        raise StepReadError(f"cannot read STEP file {path}: {e}") from e
+
+
+def _key(data: bytes, linear_deflection_mm: float,
+         angular_deflection_rad: float) -> tuple[str, float, float]:
+    return (hashlib.sha256(data).hexdigest(), float(linear_deflection_mm),
+            float(angular_deflection_rad))
+
+
+def _keep(key: tuple[str, float, float], mesh: Mesh) -> None:
+    with _cache_lock:
+        _cache[key] = mesh
+        _cache.move_to_end(key)
+        while len(_cache) > CACHE_SIZE:
+            _cache.popitem(last=False)
+
+
 def read_step(
     source: str | Path | bytes,
     *,
@@ -185,23 +221,13 @@ def read_step(
     Raises :class:`StepReadError` if the input is not a readable STEP model
     or holds no triangles.
     """
-    if isinstance(source, bytes | bytearray | memoryview):
-        data = bytes(source)
-        label = "STEP data"
-    else:
-        path = Path(source)
-        label = str(path)
-        try:
-            data = path.read_bytes()
-        except OSError as e:
-            raise StepReadError(f"cannot read STEP file {label}: {e}") from e
+    data, label = _source(source)
     if not (linear_deflection_mm > 0 and angular_deflection_rad > 0):
         raise ValueError("deflection tolerances must be positive")
     if not data.strip():
         raise StepReadError(f"{label} is empty")
 
-    key = (hashlib.sha256(data).hexdigest(), float(linear_deflection_mm),
-           float(angular_deflection_rad))
+    key = _key(data, linear_deflection_mm, angular_deflection_rad)
     with _cache_lock:
         hit = _cache.get(key)
         if hit is not None:
@@ -216,11 +242,82 @@ def read_step(
 
     with _cache_lock:
         _stats["misses"] += 1
-        _cache[key] = mesh
-        _cache.move_to_end(key)
-        while len(_cache) > CACHE_SIZE:
-            _cache.popitem(last=False)
+    _keep(key, mesh)
     return mesh
+
+
+def prefetch(
+    sources: Iterable[str | Path | bytes],
+    *,
+    linear_deflection_mm: float = 0.05,
+    angular_deflection_rad: float = 0.5,
+    workers: int | None = None,
+) -> int:
+    """Convert the models among *sources* (paths or bytes, repeats allowed)
+    that are cached neither in memory nor on disk, several at once on worker
+    processes, so the :func:`read_step` calls that follow find them cached.
+    Returns how many were converted. A model that cannot be read is left for
+    :func:`read_step` to report; fewer than two to convert are left to it
+    too (starting a pool would take longer)."""
+    todo: dict[tuple[str, float, float], tuple[bytes, str]] = {}
+    seen: set = set()
+    for src in sources:
+        ident = id(src) if isinstance(src, bytes | bytearray | memoryview) else str(src)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        try:
+            data, label = _source(src)
+        except StepReadError:
+            continue
+        if not _is_step(data):
+            continue
+        key = _key(data, linear_deflection_mm, angular_deflection_rad)
+        if key in todo:
+            continue
+        with _cache_lock:
+            if key in _cache:
+                continue
+        path = _disk_path(key)
+        if path is not None and path.is_file():
+            continue
+        todo[key] = (data, label)
+    if len(todo) < 2:
+        return 0
+    import concurrent.futures
+    import multiprocessing
+    n = min(len(todo), workers or _prefetch_workers())
+    try:
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=n, mp_context=multiprocessing.get_context("spawn"))
+    except Exception:  # noqa: BLE001 - read_step converts them one by one
+        log.debug("No STEP converter pool", exc_info=True)
+        return 0
+    done = 0
+    try:
+        # Largest first, so the longest conversion starts earliest.
+        order = sorted(todo, key=lambda k: -len(todo[k][0]))
+        futures = {pool.submit(_convert_arrays, *todo[k], linear_deflection_mm,
+                               angular_deflection_rad): k for k in order}
+        for f in concurrent.futures.as_completed(futures):
+            try:
+                arrays = f.result()
+            except Exception:  # noqa: BLE001 - unreadable, or the pool broke
+                continue
+            key = futures[f]
+            mesh = _mesh(*arrays)
+            _disk_put(key, mesh)
+            _keep(key, mesh)
+            done += 1
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return done
+
+
+def _prefetch_workers() -> int:
+    """Worker processes for :func:`prefetch`: each holds its own
+    OpenCASCADE, so a few, leaving a core for the window."""
+    return max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
 #: Bump when the conversion or its rounding changes, so old files are not read.
@@ -286,22 +383,118 @@ def _disk_put(key: tuple[str, float, float], mesh: Mesh) -> None:
         log.debug("Could not write the STEP mesh cache %s", path, exc_info=True)
 
 
+def _is_step(data: bytes) -> bool:
+    return data.lstrip()[:12].upper().startswith(b"ISO-10303-21")
+
+
+#: The long-lived worker process :func:`_convert` hands conversions to
+#: (started on first use), or None.
+_converter = None
+_converter_lock = threading.Lock()
+#: Set when no worker process could be started: convert here from then on.
+_no_converter = False
+
+
 def _convert(data: bytes, label: str, tol_linear: float, tol_angular: float) -> Mesh:
-    if not data.lstrip()[:12].upper().startswith(b"ISO-10303-21"):
+    if not _is_step(data):
         raise StepReadError(f"{label} is not a STEP file (no ISO-10303-21 header)")
+    arrays = _convert_in_worker(data, label, tol_linear, tol_angular)
+    if arrays is None:
+        with _convert_lock:
+            arrays = _convert_arrays(data, label, tol_linear, tol_angular)
+    return _mesh(*arrays)
+
+
+def _converter_pool():
+    """The worker process for :func:`_convert`, or None when none can be started."""
+    global _converter, _no_converter
+    with _converter_lock:
+        if _converter is None and not _no_converter:
+            import concurrent.futures
+            import multiprocessing
+            try:
+                _converter = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+            except Exception:  # noqa: BLE001 - convert in this process instead
+                log.debug("No STEP converter process", exc_info=True)
+                _no_converter = True
+            else:
+                # Stopped before the interpreter tears its modules down: left
+                # to the garbage collector then, the pool's clean-up fails.
+                import atexit
+                atexit.register(_stop_converter)
+        return _converter
+
+
+def _stop_converter() -> None:
+    global _converter
+    with _converter_lock:
+        pool, _converter = _converter, None
+    if pool is not None:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _drop_converter(pool) -> None:
+    global _converter
+    with _converter_lock:
+        if _converter is pool:
+            _converter = None
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _convert_in_worker(data: bytes, label: str, tol_linear: float, tol_angular: float
+                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
+    """:func:`_convert_arrays` on the worker process (None: none could be
+    started). A worker that dies is replaced and the model tried once more,
+    since another model being converted may have been the one that killed
+    it; a model that kills the second as well is unreadable."""
+    from concurrent.futures.process import BrokenProcessPool
+    for attempt in (1, 2):
+        pool = _converter_pool()
+        if pool is None:
+            return None
+        try:
+            job = pool.submit(_convert_arrays, data, label, tol_linear, tol_angular)
+        except BrokenProcessPool:
+            _drop_converter(pool)
+            continue
+        except RuntimeError:
+            # Shut down: the application closing, or a pool another thread
+            # dropped meanwhile.
+            continue
+        try:
+            return job.result()
+        except BrokenProcessPool:
+            _drop_converter(pool)
+            if attempt == 2:
+                raise StepReadError(f"{label}: the STEP converter stopped while reading it "
+                                    "(the model may be damaged)") from None
+    return None
+
+
+def _mesh(vertices: np.ndarray, triangles: np.ndarray, colors: np.ndarray | None) -> Mesh:
+    for a in (vertices, triangles, colors):
+        if a is not None:
+            a.setflags(write=False)
+    return Mesh(vertices=vertices, triangles=triangles, colors=colors)
+
+
+def _convert_arrays(data: bytes, label: str, tol_linear: float, tol_angular: float
+                    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """``(vertices mm, triangles, colours or None)`` of a STEP model, by
+    cascadio. Runs on a worker process (see the module doc)."""
     import cascadio
 
-    with _convert_lock:
-        try:
-            glb = cascadio.load(
-                data,
-                file_type="step",
-                tol_linear=float(tol_linear),
-                tol_angular=float(tol_angular),
-                merge_primitives=True,
-            )
-        except Exception as e:  # the extension's own errors
-            raise StepReadError(f"cannot convert {label}: {e}") from e
+    try:
+        glb = cascadio.load(
+            data,
+            file_type="step",
+            tol_linear=float(tol_linear),
+            tol_angular=float(tol_angular),
+            merge_primitives=True,
+        )
+    except Exception as e:  # the extension's own errors
+        raise StepReadError(f"cannot convert {label}: {e}") from e
     if not glb:
         raise StepReadError(f"{label} could not be read as a STEP model")
     try:
@@ -313,10 +506,7 @@ def _convert(data: bytes, label: str, tol_linear: float, tol_angular: float) -> 
     vertices = np.round(vertices * (_M_TO_MM / _ROUND_MM)) * _ROUND_MM
     if colors is not None and np.isnan(colors).all():
         colors = None
-    for a in (vertices, triangles, colors):
-        if a is not None:
-            a.setflags(write=False)
-    return Mesh(vertices=vertices, triangles=triangles, colors=colors)
+    return vertices, triangles, colors
 
 
 # --------------------------------------------------------------------------

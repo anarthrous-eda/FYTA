@@ -291,3 +291,78 @@ def test_generated_files_are_current(tmp_path, monkeypatch):
     gen.main()
     for f in tmp_path.glob("*.step"):
         assert f.read_bytes() == (DATA / f.name).read_bytes(), f.name
+
+
+# --------------------------------------------------------------------------
+# Conversion on worker processes
+# --------------------------------------------------------------------------
+
+
+def test_worker_conversion_matches_conversion_here(monkeypatch, tmp_path):
+    """A conversion handed to the worker process gives what one in this
+    process gives, colours included."""
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
+    sm.cache_clear()
+    there = sm.read_step(COLOURED)
+    assert sm._converter is not None
+    sm.cache_clear()
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache2")
+    monkeypatch.setattr(sm, "_converter_pool", lambda: None)
+    here = sm.read_step(COLOURED)
+    assert np.array_equal(there.vertices, here.vertices)
+    assert np.array_equal(there.triangles, here.triangles)
+    assert there.colors is not None and here.colors is not None
+    assert np.array_equal(there.colors, here.colors)
+    assert not there.vertices.flags.writeable
+
+
+def test_a_model_that_kills_the_worker_is_unreadable(monkeypatch, tmp_path):
+    """The worker dying on a model is tried once more on a new worker (the
+    model may not have been the one at fault), then reported as unreadable;
+    the application goes on."""
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
+    started: list[object] = []
+
+    class Dying:
+        def submit(self, *_a):
+            f: Future = Future()
+            f.set_exception(BrokenProcessPool("worker died"))
+            return f
+
+        def shutdown(self, **_k):
+            pass
+
+    def pool():
+        started.append(Dying())
+        return started[-1]
+
+    monkeypatch.setattr(sm, "_converter_pool", pool)
+    sm.cache_clear()
+    with pytest.raises(sm.StepReadError, match="converter stopped"):
+        sm.read_step(BOX)
+    assert len(started) == 2
+
+
+def test_prefetch_converts_what_is_not_cached(monkeypatch, tmp_path):
+    """prefetch converts each uncached model once (repeats and the same
+    bytes by path or by value counted once), skips what cannot be read, and
+    leaves read_step nothing to convert."""
+    monkeypatch.setattr("fyta.board.CACHE_ROOT", tmp_path / "cache")
+    sm.cache_clear()
+    cyl = CYLINDER.read_bytes()
+    missing = tmp_path / "missing.step"
+    assert sm.prefetch([BOX, BOX, BOX.read_bytes(), cyl, cyl, b"not a STEP file",
+                        missing], workers=2) == 2
+    assert len(list((tmp_path / "cache" / "step-meshes").glob("*.npz"))) == 2
+    with pytest.raises(sm.StepReadError):                 # still reported by read_step
+        sm.read_step(b"not a STEP file")
+
+    def no_convert(*_a, **_k):
+        raise AssertionError("converted again")
+    monkeypatch.setattr(sm, "_convert", no_convert)
+    box = sm.read_step(BOX)
+    assert _close(box.bounds[0], [5, 3, 1]) and _close(box.bounds[1], [15, 9, 3])
+    sm.read_step(cyl)
+    assert sm.prefetch([BOX, CYLINDER]) == 0             # all cached now

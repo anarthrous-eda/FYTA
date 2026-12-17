@@ -211,6 +211,39 @@ def test_part_bodies_in_3d_before_a_run(window):
     assert not w.view.preview_bodies
 
 
+def test_part_bodies_read_in_the_background(window, monkeypatch):
+    """Many parts' bodies (a large design's first 3D view) are read off the
+    UI thread: the 3D view opens at once and draws them, and lists them in
+    the 3D models panel, when the read lands. A read for a design no longer
+    open is not kept."""
+    w = window
+    saved_a, saved_shown = w.analysis, w._shown
+    saved_setup = dict(w.project.parts.get("U1", {}))
+    w.analysis, w._shown = None, None
+    w.view.set_analysis(None)
+    monkeypatch.setattr(w, "_BODIES_AT_ONCE", 0)
+    try:
+        w.project.parts.setdefault("U1", {})["body_height_mm"] = 1.5
+        w._on_parts_changed()
+        w._preview_body_cache.clear()
+        w.view3d_act.setChecked(True)
+        assert w._bodies_reading and "U1" not in w.view.preview_bodies
+        assert w.wait_part_bodies()
+        assert "U1" in w.view.preview_bodies
+        assert ("body", "U1") in w.view.drawn_solids()
+        assert "body:U1" in w.chassis.panel._items
+        w._on_bodies_read(w._bodies_generation - 1, {("stale",): None})
+        assert ("stale",) not in w._preview_body_cache
+        assert not w._bodies_reading and "U1" in w.view.preview_bodies
+    finally:
+        w.view3d_act.setChecked(False)
+        w.project.parts["U1"] = saved_setup
+        w._on_parts_changed()
+        w.analysis, w._shown = saved_a, saved_shown
+        w.view.set_analysis(saved_a)
+    assert not w.view.preview_bodies
+
+
 def test_model_colours_toggle(window):
     """View > Model Colours: a STEP model's own colours on its body in 3D,
     plain grey when off; remembered."""

@@ -394,12 +394,11 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
         records.setdefault(b.component_index, []).append(b)
     out: dict[str, BodyShape] = {}
     notes: list[str] = []
+    parts = [rp for rp in parts
+             if (need is None or rp.designator in need) and rp.designator in index]
+    _prefetch_models(board, parts, index, records, design_dir, project_dir)
     for rp in parts:
-        if need is not None and rp.designator not in need:
-            continue
-        ci = index.get(rp.designator)
-        if ci is None:
-            continue
+        ci = index[rp.designator]
         try:
             body = _one_body(board, rp, ci, records.get(ci, []), design_dir, project_dir)
         except Exception as e:  # noqa: BLE001 - one part's body must not stop a run
@@ -413,6 +412,38 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
     return out, notes
 
 
+def _prefetch_models(board, parts: list, index: dict[str, int], records: dict[int, list],
+                     design_dir: Path, project_dir: Path) -> None:
+    """Convert the STEP models *parts* use that are not cached yet, several
+    at once (:func:`fyta.geometry.step_model.prefetch`), before they are
+    read one part at a time. Each part's model is the one :func:`_one_body`
+    tries first: the one assigned, else the design's."""
+    from fyta.geometry.step_model import prefetch
+    sources: list = []
+    try:
+        for rp in parts:
+            if rp.step_model:
+                p = Path(rp.step_model)
+                if not p.is_absolute():
+                    p = project_dir / p
+                if p.is_file():
+                    sources.append(p)
+                    continue
+            rec = max(records.get(index[rp.designator], []),
+                      key=lambda r: (bool(r.model), r.z_top_mm), default=None)
+            if rec is None or not rec.model:
+                continue
+            if rec.model.startswith("embedded:"):
+                src = embedded_model(board, rec.model.split(":", 1)[1])
+            else:
+                src = resolve_model_path(rec.model, design_dir)
+            if src is not None:
+                sources.append(src)
+        prefetch(sources)
+    except Exception:  # noqa: BLE001 - each model is still read on its own
+        log.warning("Could not convert the 3D models ahead", exc_info=True)
+
+
 def preview_bodies(board, parts: Iterable, cache: dict, *,
                    project_dir: Path | None = None) -> dict[str, tuple[BodyShape, bool]]:
     """The bodies of *parts* (fitted, not excluded) for drawing before a
@@ -420,13 +451,28 @@ def preview_bodies(board, parts: Iterable, cache: dict, *,
     caller) holds each part's body under what it is made from (the part's
     placement, its body records and its entered body), so only parts that
     changed are read again (a placed part being dragged); entries for parts
-    no longer as they were are dropped."""
+    no longer as they were are dropped.
+
+    The viewer reads a large design's bodies off the UI thread through the
+    three steps this takes: :func:`preview_plan`, :func:`preview_read` (which
+    leaves *cache* alone) and :func:`preview_from_cache`."""
+    keys, missing = preview_plan(board, parts, cache, project_dir=project_dir)
+    if missing:
+        cache.update(preview_read(board, missing, keys, project_dir=project_dir))
+    return preview_from_cache(keys, cache)
+
+
+def preview_plan(board, parts: Iterable, cache: dict, *,
+                 project_dir: Path | None = None) -> tuple[dict[str, tuple], list]:
+    """``(keys, missing)`` for :func:`preview_bodies`: the cache key of each
+    part to draw (designator -> key, in the parts' order) and the parts whose
+    key *cache* does not hold. Drops the entries of parts no longer as they
+    were."""
     x = board.extract
     index = {c.designator: i for i, c in enumerate(x.pcb_components)}
     records: dict[int, list] = {}
     for b in x.component_bodies:
         records.setdefault(b.component_index, []).append(b)
-    out: dict[str, tuple[BodyShape, bool]] = {}
     missing, keys = [], {}
     for rp in parts:
         if not rp.fitted or rp.excluded:
@@ -438,24 +484,33 @@ def preview_bodies(board, parts: Iterable, cache: dict, *,
                rp.step_offset, rp.step_rotate, rp.body_height_mm, rp.standoff_mm,
                rp.body_mm, rp.two_resistor, str(project_dir))
         keys[rp.designator] = key
-        if key in cache:
-            if cache[key] is not None:
-                out[rp.designator] = cache[key]
-        else:
+        if key not in cache:
             missing.append(rp)
-    if missing:
-        got, _notes = part_bodies(board, missing, project_dir=project_dir)
-        for rp in missing:
-            b = got.get(rp.designator)
-            entry = None if b is None else (b, str(rp.side).upper().startswith("B"))
-            cache[keys[rp.designator]] = entry
-            if entry is not None:
-                out[rp.designator] = entry
     # Only what the parts are now: a dragged part leaves no trail.
     used = set(keys.values())
     for k in [k for k in cache if k not in used]:
         del cache[k]
+    return keys, missing
+
+
+def preview_read(board, parts: Iterable, keys: dict[str, tuple], *,
+                 project_dir: Path | None = None) -> dict[tuple, tuple[BodyShape, bool] | None]:
+    """The cache entries of *parts* (key -> ``(body, on the bottom)``, or
+    None for a part without a body), keyed as :func:`preview_plan` gave."""
+    parts = list(parts)
+    got, _notes = part_bodies(board, parts, project_dir=project_dir)
+    out: dict[tuple, tuple[BodyShape, bool] | None] = {}
+    for rp in parts:
+        b = got.get(rp.designator)
+        out[keys[rp.designator]] = (None if b is None
+                                    else (b, str(rp.side).upper().startswith("B")))
     return out
+
+
+def preview_from_cache(keys: dict[str, tuple], cache: dict
+                       ) -> dict[str, tuple[BodyShape, bool]]:
+    """The bodies *cache* holds for *keys* (designator -> key)."""
+    return {d: e for d, k in keys.items() if (e := cache.get(k)) is not None}
 
 
 def _one_body(board, rp, ci: int, records: list, design_dir: Path,

@@ -642,6 +642,28 @@ linear light; `step_model` turns each back to sRGB per triangle
 Colours is on (`BoardView.model_colours`) and the body is not coloured by its
 temperature.
 
+Before a run the 3D view draws the bodies from `bodies.preview_bodies`,
+cached in the window by all a body is made from, so a dragged part is the
+only one read again. `FytaWindow._read_preview_bodies` reads up to
+`_BODIES_AT_ONCE` missing parts at once; more (a large design's first 3D
+view) go to a worker thread (`preview_plan`, then `preview_read`, which leaves
+the cache alone), and `_on_bodies_read` keeps the entries on the UI thread and
+draws them unless another design has been opened since. A change made during
+the read is read when it lands.
+
+STEP conversions run in worker processes (spawned; `FYTA.py` calls
+`freeze_support`). cascadio holds the GIL for a whole conversion, which
+stalled the window once per model, and OpenCASCADE's reader settings are
+process-wide, so one process converts one model at a time (`_convert_lock`,
+still used when no process can be started). `step_model.read_step` hands a
+conversion to one long-lived worker and waits; `bodies.part_bodies` first
+gathers the model each part will read (`_prefetch_models`) and
+`step_model.prefetch` converts the ones cached neither in memory nor on disk
+on a pool of up to four workers, largest first. A worker that dies is
+replaced and the model tried once more (another model in flight may have
+killed it); a model that kills the second is reported unreadable
+(`StepReadError`) instead of taking the application down.
+
 **Placed parts and editor mode.** A placed part is a dict in the project's
 `placed_parts`; `placed.with_placed_parts` returns a board copy with each as a
 `RawPcbComponent` (marked `FYTA_PLACED`) and a body record of its rectangle,

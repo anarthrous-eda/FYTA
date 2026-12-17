@@ -369,6 +369,8 @@ class FytaWindow(TitledWindow):
 
     loaded = Signal()
     solved = Signal()
+    #: A background read of the parts' bodies done: (board generation, cache entries).
+    _bodiesRead = Signal(int, object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -402,6 +404,11 @@ class FytaWindow(TitledWindow):
         self._report_job = None
         #: fyta.bodies.preview_bodies' cache: the parts' bodies drawn before a run.
         self._preview_body_cache: dict = {}
+        #: Bumped with each design loaded, so a body read for the last one is dropped.
+        self._bodies_generation = 0
+        #: A read of many parts' bodies is running in the background.
+        self._bodies_reading = False
+        self._bodiesRead.connect(self._on_bodies_read, Qt.ConnectionType.QueuedConnection)
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
         #: fyta.analysis.part_outlines' cache: a part's outline kept while it
@@ -2095,6 +2102,7 @@ class FytaWindow(TitledWindow):
         self.analysis = None
         self._shown = None
         self._preview_body_cache = {}
+        self._bodies_generation += 1
         self._preview_sink_cache = {}
         self._outline_cache = {}
         self._set_change_mode_offered(False)
@@ -3161,18 +3169,7 @@ class FytaWindow(TitledWindow):
             return
         bodies: dict = {}
         if self.view.three_d and self.view.show_bodies:
-            from fyta.bodies import preview_bodies
-            project_dir = (Path(self.project.design_path).parent
-                           if self.project is not None and self.project.design_path else None)
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                bodies = preview_bodies(self.board, self.parts, self._preview_body_cache,
-                                        project_dir=project_dir)
-            except Exception:  # noqa: BLE001 - a picture, not a result
-                log.exception("Part bodies for the 3D view")
-                bodies = {}
-            finally:
-                QApplication.restoreOverrideCursor()
+            bodies = self._read_preview_bodies()
         sinks: dict = {}
         if any(p.heatsink is not None for p in self.parts):
             from fyta.thermal.build import place_sinks
@@ -3186,6 +3183,91 @@ class FytaWindow(TitledWindow):
                 log.exception("Heatsinks before a run")
                 sinks = {}
         self.view.set_preview_bodies(bodies, redraw, sinks=sinks)
+
+    #: Up to this many parts' bodies are read at once (a placed part dragged,
+    #: a model assigned), so the body follows the change; more (a design's
+    #: first 3D view) are read in the background.
+    _BODIES_AT_ONCE = 16
+    _BODIES_READING = "Reading the parts' 3D bodies…"
+
+    def _read_preview_bodies(self) -> dict:
+        """The bodies to draw now: those read before, and those of a few
+        changed parts read here; many more start a background read and are
+        drawn when it lands (:meth:`_on_bodies_read`)."""
+        from fyta.bodies import preview_from_cache, preview_plan, preview_read
+        assert self.board is not None
+        project_dir = (Path(self.project.design_path).parent
+                       if self.project is not None and self.project.design_path else None)
+        cache = self._preview_body_cache
+        try:
+            keys, missing = preview_plan(self.board, self.parts, cache, project_dir=project_dir)
+            if len(missing) > self._BODIES_AT_ONCE:
+                self._start_bodies_read(missing, keys, project_dir)
+            elif missing:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    cache.update(preview_read(self.board, missing, keys,
+                                              project_dir=project_dir))
+                finally:
+                    QApplication.restoreOverrideCursor()
+            return preview_from_cache(keys, cache)
+        except Exception:  # noqa: BLE001 - a picture, not a result
+            log.exception("Part bodies for the 3D view")
+            return {}
+
+    def _start_bodies_read(self, parts: list, keys: dict, project_dir: Path | None) -> None:
+        """Read *parts*' bodies on a worker thread. One read at a time: a
+        change made meanwhile is read when this one lands."""
+        if self._bodies_reading:
+            return
+        import threading
+
+        from fyta.bodies import preview_read
+        self._bodies_reading = True
+        board, generation, relay = self.board, self._bodies_generation, self._bodiesRead
+
+        def work() -> None:
+            try:
+                got = preview_read(board, parts, keys, project_dir=project_dir)
+            except Exception:  # noqa: BLE001 - a picture, not a result
+                log.exception("Part bodies for the 3D view")
+                # Kept as bodiless, so the landing does not start the read again.
+                got = {keys[p.designator]: None for p in parts}
+            try:
+                relay.emit(generation, got)
+            except RuntimeError:            # the window has gone
+                pass
+
+        threading.Thread(target=work, name="fyta-part-bodies", daemon=True).start()
+
+        def tell() -> None:
+            if self._bodies_reading:
+                self.statusBar().showMessage(self._BODIES_READING)
+        QTimer.singleShot(400, self, tell)
+
+    def _on_bodies_read(self, generation: int, got: dict) -> None:
+        """A background read landed: keep its bodies (unless another design
+        has been opened since) and draw what the parts are now."""
+        self._bodies_reading = False
+        if self.statusBar().currentMessage() == self._BODIES_READING:
+            self.statusBar().clearMessage()
+        if generation == self._bodies_generation:
+            # Entries are keyed by all a body is made from, so those of parts
+            # changed meanwhile are simply not used (and dropped next time).
+            self._preview_body_cache.update(got)
+        if self.board is not None:
+            self._update_preview_bodies()
+            if self.view.three_d:
+                self.chassis.refresh()          # the 3D models panel's body rows
+
+    def wait_part_bodies(self, timeout_ms: int = 120000) -> bool:
+        """Block (processing events) until a background body read lands. For tests."""
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while self._bodies_reading and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return not self._bodies_reading
 
     # --- what the board shows: the design or a scenario ---------------------------------
 
