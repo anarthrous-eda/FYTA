@@ -146,20 +146,25 @@ def test_pads_and_designators_draw_and_follow_the_layers(window):
     p.st["pads"]["both"]["solid"] = True
     eye.setVisibleState(False)
     assert gl._n_ovl_vertices == before
-    # Designators: labels in the viewer, faded by the row's transparency.
+    # Designators: printed geometry in the fill batch (not screen labels),
+    # faded by the row's transparency.
     d_eye = _eye(p, "Designators")
     d_eye.setVisibleState(True)
-    labels = gl._overlay_labels
-    assert labels and all(lab["color"].startswith("#ff") for lab in labels)
+    assert gl._n_ovl_vertices > before and not gl._overlay_labels
+
+    def designator_alphas():
+        return {st.alpha for key, _side, _mesh, st in v._feature_runs() if key == "designators"}
+
+    assert designator_alphas() == {1.0}
     p.st["designators"]["both"]["alpha_step"] = 2
     p.changed.emit()
-    assert not gl._overlay_labels[0]["color"].startswith("#ff")
+    assert designator_alphas() and max(designator_alphas()) < 1.0
     # A merged row's bottom side takes the bottom colour.
     assert v.feature_styles[("designators", BOTTOM)].rgb != v.feature_styles[
         ("designators", TOP)].rgb
     p.st["designators"]["both"]["alpha_step"] = 0
     d_eye.setVisibleState(False)
-    assert gl._overlay_labels == []
+    assert gl._n_ovl_vertices == before
 
 
 def test_split_and_state_saved(window):
