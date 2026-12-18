@@ -8,7 +8,14 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QCoreApplication,
+    QElapsedTimer,
+    QEvent,
+    QPoint,
+    QSettings,
+    Qt,
+)
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
@@ -161,6 +168,17 @@ def test_view_switch_is_icon_only(window):
             assert switch.toolTip() and not switch.icon().isNull()
 
 
+def _wait_strip_laid_out(strip, timeout_ms=5000):
+    """Wait for the board view to give the result strip its new height. Qt lays
+    out the strip and then the view in separate event passes, and on a slow
+    runner a short fixed wait can end between them, with the toggle still
+    centred in the expanded strip's height."""
+    timer = QElapsedTimer()
+    timer.start()
+    while strip.height() != strip.sizeHint().height() and timer.elapsed() < timeout_ms:
+        QTest.qWait(10)
+
+
 def test_part_bar_before_and_after_solve(window):
     w = window
     r = w.view_toolbar.results
@@ -179,6 +197,7 @@ def test_part_bar_before_and_after_solve(window):
                 assert target is r.toggle
                 QTest.mouseClick(target, Qt.MouseButton.LeftButton, pos=target.mapFrom(w, pos))
                 QTest.qWait(30)
+                _wait_strip_laid_out(r)
                 assert r.table.isVisible() == opened
                 if not opened:
                     assert r.toggle.mapTo(w, QPoint(0, 0)) == collapsed
