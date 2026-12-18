@@ -209,7 +209,8 @@ load</i>) sits on each part that dissipates power, and a blue down triangle
 (<i>Heatsink</i>) on each heatsink, before a run as well as after; they show on the parts
 of the active layer (in editor mode, of the side being edited). Hovering a part reads what
 it dissipates and, after a run, what it gives its heatsink (and, for a sink on several
-parts, what the sink takes in all); hovering a chassis contact reads what it takes out.
+parts, what the sink takes in all); hovering a chassis contact reads what it takes out, and
+hovering a copper coin names it.
 After a run, in the Temperature view, hovering a part also reads its <b>junction</b> and
 <b>case</b> temperatures after the board temperature under the cursor, when the part has a
 junction model, and hovering a heatsink, anywhere inside its outline, reads the
@@ -279,7 +280,8 @@ which the relief view comes from.</p>
 <p>With <b>moving air</b>, cyan arrows inside the board's leading edge show the way it
 flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
-coloured by the air's temperature. Chassis contacts are outlined in green.</p>
+coloured by the air's temperature. Chassis contacts are outlined in green and copper coins
+in a bright copper (in 3D, a block through the board).</p>
 <p><b>Part bodies</b> stand on the board in 3D (<kbd>Shift+Z</kbd>, View &gt; Part Bodies
 in 3D, or the chip button above the board), coloured by their temperature in the
 Temperature view (grey before a run, or in the other views): a STEP model's own shape,
@@ -777,8 +779,9 @@ the project.</p>
     ("Conditions", """
 <p>The tab is in pages, listed on the left: <b>Surroundings</b>, <b>Radiation</b> (with the
 sun and hot objects), <b>Convection</b> (with the moving air), <b>Enclosure</b>,
-<b>Contacts</b>, <b>Materials and vias</b> and <b>Mesh</b>. Beside each name is a word on
-how it is set (the ambient, on or off, the mode, how many contacts), so a page need not be
+<b>Contacts</b>, <b>Materials and vias</b>, <b>Copper coins</b> and <b>Mesh</b>. Beside each
+name is a word on how it is set (the ambient, on or off, the mode, how many contacts), so a
+page need not be
 opened to see what it holds.</p>
 <p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
 (Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
@@ -915,6 +918,22 @@ gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The
 loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
 editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
 shown.</p>
+<p><b>Copper coins</b> are solid metal blocks set into the board through its whole thickness,
+under a hot part, to carry its heat straight to the far face (where a heatsink or a chassis
+contact usually takes it). A coin is a rectangle in board millimetres, an outline read from a
+drawing layer (<i>Coins From Layer…</i>: an Altium mechanical layer, a KiCad user layer, or a
+Gerber file; a line drawn round a coin is taken along its middle), or a part's exposed pad or
+body grown or shrunk by a margin. Its metal comes from FYTA's sourced list (copper C1100 by
+default). A <i>bonded</i> coin (plated over or soldered in) is one piece with the board's
+copper; a <i>press-fit</i> coin is joined to the layers through an area resistance on its side
+wall, 0.5 K·cm²/W unless you enter the board maker's figure (no measured value was found, so
+FYTA takes the upper end of a maker's coin-to-heatsink range). Inside a coin every copper layer
+is solid metal and the laminate is the coin's metal, in plane and through the thickness; vias
+inside it are left out (the metal is there instead). In editor mode the copper-coloured
+<i>Place Copper Coin</i> button lets you drag one out. The Checklist also checks the coins
+against NCAB Group's coin design tips: one hole size in a coin, sizes at least 1 mm apart,
+long and short sides at least 1 mm apart, coins more than 1 mm apart and at most 32 of one
+size. Each part's heat routes include what goes down a coin.</p>
 <p><b>3D models</b> (<i>File &gt; Import 3D Model…</i>, or the 3D models panel): a STEP model
 of what is around the board, an enclosure, brackets, a lid, a heat spreader. FYTA reads it
 part by part and looks for the design's board in it: a plate as thick as the stackup whose
@@ -1000,8 +1019,9 @@ size is meaningful.</p>
 as it is. A scenario changes only what it lists: conditions you tick (ambient, air,
 radiation, via plating ...), every part's power by a factor or single parts' power and
 package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
-layers made solid over the whole board, and arrays of thermal vias through the board
-under a part's largest pad.</p>
+layers made solid over the whole board, arrays of thermal vias through the board
+under a part's largest pad, and copper coins under a part (its exposed pad or body, grown
+by a margin), to compare a coin with a via array.</p>
 <p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
 date) and lists each part's temperature before and after. When vias are the only change,
 the summary gives the change per via. <b>Show on Board</b> colours the board by the

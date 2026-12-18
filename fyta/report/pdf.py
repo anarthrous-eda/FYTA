@@ -193,7 +193,8 @@ def _render_pdf(r: Report) -> bytes:
         f"({sv['iterations']} iterations, "
         f"{'converged' if sv['converged'] else 'NOT converged'}); energy balance error "
         f"{sv['balance_error_w']:.2g} W.", st["muted"]))
-    keys = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
+    keys = ("case to air", "heatsink", "vias", "coin", "laminate", "board face to air",
+            "sideways")
     route_rows = [[p["designator"], f"{p['power_w']:.3g}"]
                   + [f"{p['routes'].get(k, 0.0):.3g}" for k in keys]
                   + [f"{100 * p['routes'].get('vias', 0.0) / p['power_w']:.0f} %"]
@@ -204,8 +205,8 @@ def _render_pdf(r: Report) -> bytes:
             "Net flows out of each part's footprint on its mounting layer; a neighbour's heat "
             "passing through mixes in. Via share: the share of its power going down its vias.",
             st["muted"]))
-        story.append(_table(["Part", "Power", "Case to air", "Heatsink", "Vias", "Laminate",
-                             "Board face", "Sideways", "Via share"], route_rows))
+        story.append(_table(["Part", "Power", "Case to air", "Heatsink", "Vias", "Coin",
+                             "Laminate", "Board face", "Sideways", "Via share"], route_rows))
 
     n = 6
     if r.scenarios:

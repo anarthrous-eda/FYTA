@@ -147,6 +147,28 @@
       "assumption": "A solid copper plug with no voids or dimple; copper-filled microvias and plated-shut small vias."
     }
   },
+  "coins": {
+    "Copper C1100 (ETP)": {
+      "k": 386.0,
+      "source": "Cu C1100 (ETP copper), 386 W/mK: Ventec VT-4B1 data sheet, 'Metal Plate Selection' table, https://www.mclpcb.com/wp-content/uploads/2021/05/Ventec-200616VT-4B1.pdf",
+      "assumption": "The usual coin and metal-base stock. Isotropic."
+    },
+    "Copper C10200 (OFHC)": {
+      "k": 391.0,
+      "source": "Kyocera heat-spreader materials table, OFHC copper 391 W/(m K), https://global.kyocera.com/prdct/semicon/search_material/detail/weldable_metal.html (search snippet read 18 Dec 2026)",
+      "assumption": "Isotropic."
+    },
+    "Copper (pure, annealed)": {
+      "k": 401.0,
+      "source": "Ho, Powell and Liley, 'Thermal Conductivity of the Elements', J. Phys. Chem. Ref. Data 1, 279 (1972), recommended values for copper, 300 K: 4.01 W/(cm K), https://srd.nist.gov/jpcrdreprint/1.3253100.pdf",
+      "assumption": "An upper bound: a real coin's alloy and work-hardening conduct a little less."
+    },
+    "Aluminium 6061-T6": {
+      "k": 167.0,
+      "source": "Protolabs material data sheet, aluminium 6061-T651/T6, 'Thermal Conductivity' row, https://www.protolabs.com/media/h54d0gnp/2026-026-cnc-material-data-sheet_aluminum-6061-t651_t6.pdf",
+      "assumption": "Isotropic."
+    }
+  },
   "solar_absorptivity": {
     "Soldermask, green": {
       "value": 0.85,

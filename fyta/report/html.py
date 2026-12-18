@@ -305,7 +305,7 @@ def _part_routes(r: Report) -> str:
     head = "".join(f'<th class="num">{esc(k)} (W)</th>' for k in _ROUTE_KEYS)
     return ("<h3>Each part's heat routes</h3><p class='muted'>Net heat flows out of each "
             "part's footprint on its mounting layer: off its case top, down the vias and "
-            "through the laminate under it, off the board's face there, and sideways in the "
+            "copper coins and through the laminate under it, off the board's face there, and sideways in the "
             "copper (the rest). A neighbour's heat passing through mixes in. Via share: the "
             "share of its power going down its vias, a measure of how much they do.</p>"
             '<div class="scroll"><table><thead><tr><th>Part</th><th class="num">Power (W)'
@@ -313,7 +313,8 @@ def _part_routes(r: Report) -> str:
             + "".join(rows) + "</tbody></table></div>")
 
 
-_ROUTE_KEYS = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
+_ROUTE_KEYS = ("case to air", "heatsink", "vias", "coin", "laminate", "board face to air",
+               "sideways")
 
 
 def _scenarios(r: Report, n: int) -> str:

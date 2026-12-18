@@ -239,6 +239,11 @@ fyta/
                         own (Custom) sinks kept beside the library
   heatsink_shape.py     a sink's solid shape: the triangles drawn, and its STEP export
                         (one closed B-rep written directly, no geometry kernel)
+  coins.py              copper coins: solid metal through the board's thickness (a
+                        rectangle, an outline or a part's pad or body), bonded or
+                        press-fit; NCAB Group's coin design tips (design_findings)
+  coin_layers.py        coins read from a drawing layer: an Altium mechanical layer,
+                        a KiCad user layer, a Gerber file
   contacts.py           chassis contacts: board-face regions held at a temperature
                         or joined through a contact resistance
   chassis/              3D models around the board: model.py (STEP read part by
@@ -814,9 +819,43 @@ writing through `FytaWindow.set_spread`; the Conditions tab and the
 `power_scale` multiplies it (`run_analysis`); an enclosure's air counts it.
 
 **Heat routes.** `ThermalModel.part_routes` splits a part's power into net
-flows out of its footprint on the mounting layer (case to air, vias,
+flows out of its footprint on the mounting layer (case to air, vias, coin,
 laminate, board face to air, and the rest sideways). They are net flows, so
 heat from a neighbour passing through is mixed in.
+
+**Copper coins.** A coin is a `fyta.coins.Coin` dict in
+`ThermalSettings.coins` (the design's) or `Scenario.coins` (added by a
+scenario, carried to the build as `ModelEdits.coins`). Only full-thickness
+coins are modelled. `build.place_coins` makes each one's region, clipped to the
+board, with no two overlapping (a later coin loses what an earlier one covers);
+barrels inside a coin are dropped (its metal is there instead). The mesh follows
+the coins: their outlines are merged into every layer's copper (a conforming
+mesh) and added to `keep` (a coverage mesh), after the zone near the heat is
+worked out so they do not widen it. A press-fit coin's side-wall band
+(`coins.interface_band`, 0.1 mm or a tenth of its short side) has an inner
+edge that is no copper edge, so `build_mesh(edges=...)` makes every mesh follow
+it. `build.coin_blocks_on` turns each coin into a `fem.CoinBlock`:
+`ThermalModel.sheet_conductance` mixes each triangle between the board and the
+coin's metal by its share inside the coin (`k_coin h_l`, `h_l` the layer's
+share of the board's thickness, `_Stack.edge_height_mm`), and `_joins` adds
+the metal between neighbouring layers node by node, less the laminate already
+there (`A (k / pitch - 1 / R'')`). In a press-fit band each layer's sheet
+conducts across as the interface does (`w h_l / R''`, in series with the
+band's metal), and `ThermalModel.inner_scale` takes the hidden laminate sheets'
+in-plane conductance to zero there, so heat cannot go round the wall through
+them. Every solver (CPU, GPU, solved air) takes the assembled matrix, so none
+needs anything of its own. `BuildInfo.coin_regions` is what the board view
+draws (an outline on every layer, and walls in 3D from `board_view.walls`);
+the Checklist's `coin-*` gaps come from `checklist._coin_gaps`.
+
+`fyta/coin_layers.py` reads coins from a drawing layer without changing the
+importers (which are kept close to FYPA's): Altium's mechanical-layer
+primitives are already in the extract; a KiCad board's user layers are read
+again from the `.kicad_pcb` with the importer's own helpers and its y flip;
+a Gerber file is rendered with `render_gerber_to_shapely`. A drawn outline is
+taken along its middle (`polygonize` of the centre lines; a stroked Gerber
+outline's inner edge grown by half its stroke), and a shape covering most of
+the board (its outline drawn on the same layer) is left out.
 
 **Sources.** Every material and package value cites its source beside it in
 `fyta/data/*.json`, and values FYTA assumes say so (`assumption`). The

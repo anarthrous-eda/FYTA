@@ -52,7 +52,8 @@ LEVEL_2R = "FEM + 2R"
 #: The two-resistor model with the board path through the exposed pad.
 LEVEL_2R_EP = "FEM + 2R (exposed pad)"
 #: Keys of a part's heat routes (:meth:`ThermalModel.part_routes`), in order.
-ROUTE_KEYS = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
+ROUTE_KEYS = ("case to air", "heatsink", "vias", "coin", "laminate", "board face to air",
+              "sideways")
 ACCURACY_2R = "two-resistor package model: typically 10-30 % on the junction rise"
 ACCURACY_BOARD = ("board temperature under the part; its junction is hotter by an "
                   "unknown amount")

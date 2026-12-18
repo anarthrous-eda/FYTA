@@ -388,12 +388,13 @@ def cmd_run(board: Board, project: ProjectFile, args) -> tuple[str, int]:
                      f"{_u(p.psi_jt, du.TRES, '.3g'):>6} {_u(p.psi_jb, du.TRES, '.3g'):>6}  "
                      f"{p.status}")
     lines += ["", "Where each part's heat goes (W; net flows out of its footprint):",
-              f"{'Part':<8} {'case':>7} {'vias':>7} {'laminate':>9} {'face':>7} "
+              f"{'Part':<8} {'case':>7} {'vias':>7} {'coin':>7} {'laminate':>9} {'face':>7} "
               f"{'sideways':>9}"]
     for p in an.part_rows:
         rt = p.routes
         if rt:
             lines.append(f"{p.designator:<8} {rt['case to air']:7.3f} {rt['vias']:7.3f} "
+                         f"{rt.get('coin', 0.0):7.3f} "
                          f"{rt['laminate']:9.3f} {rt['board face to air']:7.3f} "
                          f"{rt['sideways']:9.3f}")
     lines += ["", f"{'Layer':<16} {'T max':>7} {'T mean':>7}  Hotspot ({du.unit(du.LENGTH)})"]

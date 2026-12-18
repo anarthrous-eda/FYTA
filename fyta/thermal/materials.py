@@ -26,6 +26,8 @@ FILL_COPPER = "Copper (plated shut)"
 #: The fill taken for a via the design says is filled without naming a
 #: material FYTA knows: the usual one, and the one that changes least.
 DEFAULT_VIA_FILL = FILL_EPOXY
+#: A copper coin's material (``coins`` in materials.json) when none is chosen.
+DEFAULT_COIN = "Copper C1100 (ETP)"
 #: Solar (short-wave) absorptivity (``solar_absorptivity`` in materials.json).
 DEFAULT_SOLAR_BOARD = "Soldermask, green"
 DEFAULT_SOLAR_PACKAGE = "Package (black moulding)"
@@ -134,6 +136,13 @@ def via_fills() -> dict[str, ViaFill]:
     return {k: ViaFill(k, None if v["k"] is None else float(v["k"]), v["source"],
                        v["assumption"])
             for k, v in _load("materials.json")["via_fills"].items()}
+
+
+def coin_materials() -> dict[str, Conductor]:
+    """Solid metals a copper coin can be made of, as :class:`Conductor`
+    records (isotropic: one k)."""
+    return {k: Conductor(k, float(v["k"]), v["source"], v["assumption"])
+            for k, v in _load("materials.json")["coins"].items()}
 
 
 def packages() -> dict[str, Package]:

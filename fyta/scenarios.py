@@ -175,6 +175,9 @@ class Scenario:
     #: Copper layer names made solid copper.
     filled_layers: list[str] = field(default_factory=list)
     via_arrays: list[ViaArray] = field(default_factory=list)
+    #: Copper coins the scenario adds (:class:`fyta.coins.Coin` dicts), on
+    #: top of the design's own.
+    coins: list[dict[str, Any]] = field(default_factory=list)
 
     # --- persistence ------------------------------------------------------------
 
@@ -185,7 +188,8 @@ class Scenario:
                 "ply_materials": dict(self.ply_materials),
                 "stackup": {k: dict(v) for k, v in self.stackup.items()},
                 "filled_layers": list(self.filled_layers),
-                "via_arrays": [v.to_dict() for v in self.via_arrays]}
+                "via_arrays": [v.to_dict() for v in self.via_arrays],
+                **({"coins": [dict(c) for c in self.coins]} if self.coins else {})}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> Scenario:
@@ -212,6 +216,9 @@ class Scenario:
         s.filled_layers = [str(x) for x in d.get("filled_layers") or ()]
         s.via_arrays = [ViaArray.from_dict(v) for v in d.get("via_arrays") or ()
                         if isinstance(v, dict)]
+        from fyta.coins import Coin
+        s.coins = [Coin.from_dict(c).to_dict() for c in d.get("coins") or ()
+                   if isinstance(c, dict)]
         return s
 
     # --- words ------------------------------------------------------------------
@@ -247,6 +254,9 @@ class Scenario:
         for name in self.filled_layers:
             out.append(f"{name} filled with copper")
         out.extend(v.describe() for v in self.via_arrays)
+        if self.coins:
+            from fyta.coins import Coin
+            out.extend("adds " + Coin.from_dict(c).describe() for c in self.coins)
         return out
 
     def describe(self) -> str:
@@ -338,7 +348,8 @@ def scenario_edits(board, scenario: Scenario) -> ModelEdits:
     names = {c.name: c.layer_id for c in board.stackup.copper}
     vias = [(*v, arr.fill) for arr in scenario.via_arrays for v in via_positions(board, arr)]
     return ModelEdits(vias=vias,
-                      filled_layer_ids={names[n] for n in scenario.filled_layers if n in names})
+                      filled_layer_ids={names[n] for n in scenario.filled_layers if n in names},
+                      coins=[dict(c) for c in scenario.coins])
 
 
 def scenario_board(board, scenario: Scenario):
@@ -431,7 +442,7 @@ class ScenarioResult:
         mix in)."""
         sc = self.scenario
         if (sc.conditions or sc.power_scale != 1.0 or sc.parts or sc.ply_materials
-                or sc.stackup or sc.filled_layers):
+                or sc.stackup or sc.filled_layers or sc.coins):
             return None
         targets = {v.designator: v.count for v in self.scenario.via_arrays if v.count}
         vals = [r.delta_k / targets[r.designator] for r in self.rows
@@ -476,7 +487,8 @@ def _scenario_start(board, project, scenario: Scenario, base: an.Analysis) -> an
             or base.settings.mesh_quality != "standard" or base.settings.tolerance_k != 1e-3
             or (not scenario.conditions and not scenario.parts and scenario.power_scale == 1.0)
             or scenario.stackup or scenario.ply_materials or scenario.filled_layers
-            or scenario.via_arrays or scenario.conditions.keys() - {"ambient_c"}
+            or scenario.via_arrays or scenario.coins
+            or scenario.conditions.keys() - {"ambient_c"}
             or any(d.keys() - {"power_w"} for d in scenario.parts.values())
             or base.settings != ThermalSettings.from_dict(project.thermal_settings)
             or base.parts != resolve_parts(board, project.parts)):

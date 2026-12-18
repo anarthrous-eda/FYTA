@@ -3825,9 +3825,10 @@ class FytaWindow(TitledWindow):
             return
         ed = self.editor
         if ed.active and (ed.selected or ed.multi or ed.place_btn.isChecked()
-                          or ed.contact_btn.isChecked()):
+                          or ed.contact_btn.isChecked() or ed.coin_btn.isChecked()):
             ed.place_btn.setChecked(False)
             ed.contact_btn.setChecked(False)
+            ed.coin_btn.setChecked(False)
             self.editor.select(None)
             return
         if ed.region.selected:

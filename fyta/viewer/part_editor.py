@@ -176,6 +176,26 @@ def _contact_icon() -> QIcon:
     return icon
 
 
+def _coin_icon() -> QIcon:
+    """A copper block seen edge-on through a board: a copper coin."""
+    icon = QIcon()
+    for tint, state in (("#ffb36b", QIcon.State.Off), ("#1d2128", QIcon.State.On)):
+        pm = QPixmap(40, 40)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(tint), 2.5))
+        p.drawLine(QPointF(4, 13), QPointF(36, 13))
+        p.drawLine(QPointF(4, 27), QPointF(36, 27))
+        fill = QColor(tint)
+        fill.setAlpha(170)
+        p.setBrush(fill)
+        p.drawRect(QRectF(13, 8, 14, 24))
+        p.end()
+        icon.addPixmap(pm, QIcon.Mode.Normal, state)
+    return icon
+
+
 def _copper_icon() -> QIcon:
     """A filled copper-coloured rectangle with a corner handle: draw a pour."""
     icon = QIcon()
@@ -1233,6 +1253,17 @@ class PartEditor(QObject):
         themed_style(self.contact_btn, qss)
         self.contact_btn.toggled.connect(self._on_contact_armed)
         self.contact_btn.hide()
+        self.coin_btn = QToolButton(v)
+        self.coin_btn.setCheckable(True)
+        self.coin_btn.setIcon(_coin_icon())
+        self.coin_btn.setIconSize(QSize(20, 20))
+        self.coin_btn.setFixedSize(_BTN, _BTN)
+        self.coin_btn.setToolTip("Place Copper Coin: drag a rectangle on the board for a solid "
+                                 "copper block through its whole thickness. Set its metal and "
+                                 "bond on the Conditions tab's Copper coins page.")
+        themed_style(self.coin_btn, qss)
+        self.coin_btn.toggled.connect(self._on_coin_armed)
+        self.coin_btn.hide()
         # A sandbox board's Place Copper: a copper rectangle on the layer
         # shown (fyta.importers.sandbox pours).
         self.copper_btn = QToolButton(v)
@@ -1311,13 +1342,14 @@ class PartEditor(QObject):
         self.toggle_btn.move(8, 8)
         self.place_btn.move(8, 8 + _BTN + 6)
         self.contact_btn.move(8, 8 + 2 * (_BTN + 6))
-        row = 3
+        self.coin_btn.move(8, 8 + 3 * (_BTN + 6))
+        row = 4
         if self._sandbox():
-            self.copper_btn.move(8, 8 + 3 * (_BTN + 6))
-            row = 4
+            self.copper_btn.move(8, 8 + 4 * (_BTN + 6))
+            row = 5
         self.grid_btn.move(8, 8 + row * (_BTN + 6))
-        for b in (self.toggle_btn, self.place_btn, self.contact_btn, self.copper_btn,
-                  self.grid_btn):
+        for b in (self.toggle_btn, self.place_btn, self.contact_btn, self.coin_btn,
+                  self.copper_btn, self.grid_btn):
             b.raise_()
         # FYPA's _position_editor_panel: flush right, full height, the width
         # kept within the view; the handle on its left edge (or the view's
@@ -1388,6 +1420,7 @@ class PartEditor(QObject):
         self.viewer.set_editor_mode(on)
         self.place_btn.setVisible(on)
         self.contact_btn.setVisible(on)
+        self.coin_btn.setVisible(on)
         self.copper_btn.setVisible(on and self._sandbox())
         self.grid_btn.setVisible(on)
         grid_act = getattr(self.win, "grid_act", None)
@@ -1405,6 +1438,7 @@ class PartEditor(QObject):
         if not on:
             self.place_btn.setChecked(False)
             self.contact_btn.setChecked(False)
+            self.coin_btn.setChecked(False)
             self.copper_btn.setChecked(False)
             self.select(None)
             self.viewer.editor_snap_mm = None
@@ -1450,7 +1484,7 @@ class PartEditor(QObject):
 
     def _on_copper_armed(self, on: bool) -> None:
         if on:
-            for b in (self.place_btn, self.contact_btn):
+            for b in (self.place_btn, self.contact_btn, self.coin_btn):
                 if b.isChecked():
                     b.setChecked(False)
         self._on_place_armed(on or self.place_btn.isChecked())
@@ -1467,11 +1501,39 @@ class PartEditor(QObject):
         return bool(w.add_sandbox_pour(layers[idx][1], x0, y0, x1, y1))
 
     def _on_contact_armed(self, on: bool) -> None:
-        if on and self.place_btn.isChecked():
-            self.place_btn.setChecked(False)
-        if on and self.copper_btn.isChecked():
-            self.copper_btn.setChecked(False)
+        if on:
+            for b in (self.place_btn, self.copper_btn, self.coin_btn):
+                if b.isChecked():
+                    b.setChecked(False)
         self._on_place_armed(on or self.place_btn.isChecked())
+
+    def _on_coin_armed(self, on: bool) -> None:
+        if on:
+            for b in (self.place_btn, self.copper_btn, self.contact_btn):
+                if b.isChecked():
+                    b.setChecked(False)
+        self._on_place_armed(on or self.place_btn.isChecked())
+
+    def place_coin(self, x0: float, y0: float, x1: float, y1: float) -> str | None:
+        """Add a copper coin over the rectangle (mm)."""
+        from fyta.coins import Coin
+        w = self.win
+        if w.project is None or w.board is None or abs(x1 - x0) < 0.2 or abs(y1 - y0) < 0.2:
+            return None
+        ts = dict(w.project.thermal_settings)
+        coins = [dict(c) for c in ts.get("coins") or ()]
+        name = f"Coin {len(coins) + 1}"
+        coins.append(Coin(name=name, rect=[round(min(x0, x1), 3), round(min(y0, y1), 3),
+                                           round(max(x0, x1), 3), round(max(y0, y1), 3)]
+                          ).to_dict())
+        ts["coins"] = coins
+        w.project.thermal_settings = ts
+        self.coin_btn.setChecked(False)
+        w.conditions_tab.fill()
+        w._on_conditions_changed()
+        w.notify(f"{name}: solid copper through the board, bonded, until it is set on the "
+                 "Conditions tab.")
+        return name
 
     def place_contact(self, x0: float, y0: float, x1: float, y1: float) -> str | None:
         """Add a chassis contact over the rectangle (mm) on the shown face."""
@@ -1922,6 +1984,13 @@ class PartEditor(QObject):
             return
         if self.contact_btn.isChecked():
             self.place_contact(x0, y0, x1, y1)
+        elif self.coin_btn.isChecked():
+            x0, y0 = self.grid.snap(x0, y0)
+            x1, y1 = self.grid.snap(x1, y1)
+            self.viewer.set_cursor_readout(None)
+            if self.place_coin(x0, y0, x1, y1) is None:
+                self.win.notify("Too small to place: drag over at least one grid step each "
+                                "way, or hold Ctrl to draw it freely.")
         elif self.copper_btn.isChecked():
             x0, y0 = self.grid.snap(x0, y0)
             x1, y1 = self.grid.snap(x1, y1)
@@ -1949,7 +2018,7 @@ class PartEditor(QObject):
 
     def _hit_placed(self, x: float, y: float) -> bool:
         if not self.active or self.place_btn.isChecked() or self.contact_btn.isChecked() \
-                or self.copper_btn.isChecked():
+                or self.coin_btn.isChecked() or self.copper_btn.isChecked():
             return False
         return any(_inside(p, x, y) for p in self._placed()) or self.region.hit(x, y)
 

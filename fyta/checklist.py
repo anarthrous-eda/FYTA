@@ -46,6 +46,13 @@ CONDITIONS_PAGES = {
     "sun-steady": "radiation",
     "sun-light-finish": "radiation",
     "contact-no-region": "contacts",
+    "coin-no-region": "coins",
+    "coin-press-fit-assumed": "coins",
+    "coin-hole-sizes": "coins",
+    "coin-size-step": "coins",
+    "coin-near-square": "coins",
+    "coin-spacing": "coins",
+    "coin-count": "coins",
     "no-fan-curve": "convection",
     "enclosure-mixed": "enclosure",
     "air-not-warming": "convection",
@@ -162,6 +169,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                            "Give the part a STEP model or its body height on the Parts "
                            "tab, or add a 3D body to its footprint.", _few(flat)))
     out.extend(_sink_gaps(board, parts, settings))
+    out.extend(_coin_gaps(board, settings))
     out.extend(_chassis_gaps(settings, project))
     notes = [f"{p.designator}: {n}" for p in parts for n in p.notes]
     if notes:
@@ -566,6 +574,56 @@ def _sink_gaps(board, parts: list[ResolvedPart], settings: ThermalSettings) -> l
                        "cage, parts downstream of hot ones see warmer air.",
                        (BOARD, JUNCTIONS), TAB_CONDITIONS,
                        "Tick 'Air warms along the board' and give the channel height."))
+    return out
+
+
+def _coin_gaps(board, settings: ThermalSettings) -> list[Gap]:
+    """The design's copper coins: those with no region, press-fit walls on
+    the assumed resistance, and NCAB Group's coin design tips."""
+    if not settings.coins:
+        return []
+    import shapely
+
+    from fyta.coins import PRESS_FIT, PRESS_FIT_R_K_CM2_W, coin_region, design_findings, \
+        load_coins
+    from fyta.thermal.build import board_outline
+    out: list[Gap] = []
+    coins = load_coins(settings)
+    try:
+        outline = board_outline(board)
+    except Exception:  # noqa: BLE001 - no outline is its own gap
+        outline = None
+    missing, placed = [], []
+    for c in coins:
+        try:
+            g = coin_region(board, c)
+        except Exception:  # noqa: BLE001 - a bad region is reported, not raised
+            g = None
+        if g is not None and outline is not None:
+            g = shapely.intersection(g, outline)
+        if g is None or g.is_empty or g.area <= 1e-6:
+            missing.append(c.name)
+        else:
+            placed.append((c, g))
+    if missing:
+        out.append(Gap("coin-no-region", MEDIUM, "Copper coins with no region",
+                       "Their rectangle or outline is empty or off the board, or their part "
+                       "is not on the board, so they are left out.", (BOARD, JUNCTIONS),
+                       TAB_CONDITIONS, "Give each a rectangle, an outline or a part on the "
+                       "Conditions tab.", _few(missing)))
+    assumed = [c.name for c in coins if c.bond == PRESS_FIT
+               and c.r_k_cm2_w == PRESS_FIT_R_K_CM2_W]
+    if assumed:
+        out.append(Gap("coin-press-fit-assumed", LOW, "Press-fit coins' side wall assumed",
+                       f"No measured value for a press-fit coin's side wall was found: "
+                       f"{PRESS_FIT_R_K_CM2_W:g} K·cm²/W is taken (the upper end of a PCB "
+                       "maker's coin-to-heatsink range), which errs towards a hotter part.",
+                       (JUNCTIONS,), TAB_CONDITIONS, "Enter the board maker's figure if it "
+                       "has one.", _few(assumed)))
+    for f in design_findings(board, placed):
+        out.append(Gap(f.id, LOW, f.title, f.detail, (BOARD,), TAB_CONDITIONS,
+                       "Check the coins with the board maker; NCAB Group's PCB design "
+                       "guidelines give these as design tips.", _few(f.coins)))
     return out
 
 

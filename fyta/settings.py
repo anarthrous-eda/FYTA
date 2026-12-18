@@ -204,6 +204,9 @@ class ThermalSettings:
     #: joined to a chassis through a contact resistance
     #: (:class:`fyta.contacts.Contact` dicts).
     contacts: list = field(default_factory=list)
+    #: Copper coins: solid metal blocks through the board's thickness
+    #: (:class:`fyta.coins.Coin` dicts).
+    coins: list = field(default_factory=list)
     radiation: bool = True
     emissivity: float = field(
         default_factory=lambda: mt.emissivities()[mt.DEFAULT_EMISSIVITY].value)
@@ -328,6 +331,7 @@ class ThermalSettings:
                 curve.append([q, p])
         out.fan_curve = sorted(curve)
         out.contacts = [dict(c) for c in out.contacts if isinstance(c, dict)]
+        out.coins = [dict(c) for c in out.coins if isinstance(c, dict)]
         if not isinstance(out.chassis, dict):
             out.chassis = {}
         if not isinstance(out.air_region, dict):
@@ -645,6 +649,16 @@ class ThermalSettings:
         if self.contacts:
             out.append(f"{len(self.contacts)} chassis contact region(s) on the board faces "
                        "(see the Conditions tab).")
+        if self.coins:
+            from fyta.coins import PRESS_FIT, load_coins
+            coins = load_coins(self)
+            press = sum(c.bond == PRESS_FIT for c in coins)
+            out.append(f"{len(coins)} copper coin(s) through the board's whole thickness: inside "
+                       "each, every copper layer is solid metal and the laminate is the "
+                       "coin's metal, in plane and through the thickness"
+                       + (f"; {press} press-fit, joined to the board's layers through an "
+                          "area resistance on the side wall" if press else "")
+                       + " (see the Conditions tab).")
         how = {"conforming": "following every copper edge",
                "coverage": "each triangle a mix of copper and laminate by its copper share",
                }.get(self.mesh_mode, "following every copper edge unless the board is too "

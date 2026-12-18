@@ -362,6 +362,7 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                simplify_mm: float = DEFAULT_SIMPLIFY_MM,
                min_angle_deg: float = MIN_ANGLE_DEG,
                keep: list[BaseGeometry] | None = None,
+               edges: list[BaseGeometry] | None = None,
                refine: BaseGeometry | None = None,
                refine_area_mm2: float | None = None,
                mode: str = MODE_AUTO, area_scale: float = 1.0,
@@ -372,6 +373,8 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
                waiting: Callable[[], bool] | None = None) -> ThermalMesh:
     """Mesh *outline* conforming to each layer's copper, or by coverage on a
     dense board (see module doc). *keep*: edges a coverage mesh follows too.
+    *edges*: outlines every mesh follows, conforming or by coverage (a
+    press-fit coin's side-wall band, whose inner edge is no copper edge).
     *refine*: where the triangles are no larger than *refine_area_mm2*
     (seeded on a lattice; :func:`_seeds`), for the steep gradients near the
     heat. *area_scale*: the automatic largest triangle is this many times
@@ -415,8 +418,14 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     coverage_area = (max_area_mm2 if max_area_mm2 is not None
                      else default_max_area(outline, DENSE_TARGET_TRIANGLES) * area_scale)
 
+    always = []
+    for part in edges or []:
+        g = _clean(part, outline, simplify_mm)
+        if not g.is_empty:
+            always.append(shapely.boundary(g))
+
     def coverage_graph():
-        boundaries = [shapely.boundary(outline)]
+        boundaries = [shapely.boundary(outline), *always]
         for part in keep or []:
             g = _clean(part, outline, simplify_mm)
             if not g.is_empty:
@@ -427,9 +436,9 @@ def build_mesh(outline: BaseGeometry, layer_copper: list[BaseGeometry],
     if conform:
         area = (max_area_mm2 if max_area_mm2 is not None
                 else default_max_area(outline) * area_scale)
-        edges = [shapely.boundary(outline)] + [shapely.boundary(c) for c in copper
-                                               if not c.is_empty]
-        graph = _graph(outline, edges, pts, area, min_angle_deg, refine, refine_area_mm2)
+        lines = [shapely.boundary(outline), *always] + [shapely.boundary(c) for c in copper
+                                                        if not c.is_empty]
+        graph = _graph(outline, lines, pts, area, min_angle_deg, refine, refine_area_mm2)
         # The coverage graph depends only on the original board and the
         # part outlines. Prepare its edges during the wait for a large
         # copper union. The actual triangle count still decides the mesh.

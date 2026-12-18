@@ -20,6 +20,18 @@ layer's thickness over k_Cu. Plated barrels (vias, through-hole pads) add
 ``A`` the wall's copper plus the bore's fill as the copper that conducts the
 same (:mod:`fyta.thermal.barrels`).
 
+Copper coins (:class:`CoinBlock`, :mod:`fyta.coins`): inside a coin's outline
+each layer's sheet conducts as the coin's metal over its share of the board's
+thickness, ``s = k_coin h_l`` (the copper and the laminate it carries alike),
+and each pair of neighbouring layers is joined, node to node, by the metal
+between them, ``A_i (1 / R''_coin - 1 / R'')`` on top of the laminate's own
+``A_i / R''`` (so the two together are the metal's ``A_i / R''_coin``, with
+``R''_coin`` the layers' pitch over ``k_coin``). Where the board's laminate is
+cut by hidden sheets, the laminate's chain through them stays as well, in
+parallel: it carries ``k_z / k_coin`` of the metal's share (under 0.1 %).
+A press-fit coin's side wall is a band inside its outline whose sheets
+conduct across it as the interface does (``w h_l / R''_wall``).
+
 The outer faces lose heat to the air by convection and radiation, a Robin
 term ``(h_c + h_r,i) A_i`` on the diagonal (lumped). ``h_c`` comes from a
 correlation at the face's mean temperature (:mod:`fyta.thermal.convection`),
@@ -432,6 +444,37 @@ class Barrel:
         if self.nodes is not None and self.weights is not None and len(self.nodes):
             return np.asarray(self.nodes), np.asarray(self.weights)
         return np.array([self.node]), np.array([1.0])
+
+
+@dataclass
+class CoinBlock:
+    """A copper coin on the mesh (:mod:`fyta.coins`): what it changes in the
+    layers' sheets and between them.
+
+    ``tris`` / ``share``: the triangles it covers and each one's share
+    inside its outline (0..1, its side-wall band included); ``sheet`` (L,):
+    each layer's in-plane conductance per square (W/K) where it is the
+    coin's metal. ``band`` / ``band_sheet``: a press-fit coin's side-wall
+    band, each of ``tris``' share in it and each layer's conductance per
+    square there (None: a bonded coin). ``nodes`` / ``node_area_mm2``: the
+    coin's area lumped onto the mesh's nodes; ``g_gap`` (L - 1,): the
+    conductance per area (W/(m^2 K)) it adds between layers l and l + 1."""
+    name: str
+    tris: np.ndarray
+    share: np.ndarray
+    sheet: np.ndarray
+    nodes: np.ndarray
+    node_area_mm2: np.ndarray
+    g_gap: np.ndarray
+    band: np.ndarray | None = None
+    band_sheet: np.ndarray | None = None
+    k: float = 0.0
+
+    def joins(self, li: int) -> np.ndarray:
+        """Each of :attr:`nodes`' conductance (W/K) between layers li, li + 1."""
+        if li >= len(self.g_gap):
+            return np.zeros(len(self.nodes))
+        return self.node_area_mm2 * 1e-6 * float(self.g_gap[li])
 
 
 @dataclass
@@ -2296,6 +2339,8 @@ class ThermalModel:
     sinks: list[SinkNode] = field(default_factory=list)
     #: Chassis contacts with a contact resistance.
     contacts: list[ContactNodes] = field(default_factory=list)
+    #: Copper coins: metal through the board's thickness.
+    coins: list[CoinBlock] = field(default_factory=list)
     #: Extra heat per (layer, node), W (copper Joule heat later).
     node_heat_w: np.ndarray | None = None
     #: Per-triangle share (0..1) of the top / bottom face open to the air.
@@ -2567,7 +2612,32 @@ class ThermalModel:
         for li, lay in enumerate(self.layers):
             s[li] = (lay.k_copper * lay.copper_t_mm * 1e-3 * self.mesh.copper[li]
                      + lay.laminate_kt)
+        for c in self.coins:
+            if not len(c.tris):
+                continue
+            # Each triangle mixes the board and the coin by its share in
+            # the coin (and the side wall's band by its share in that).
+            band = c.band if c.band is not None else np.zeros(len(c.tris))
+            metal = np.clip(c.share - band, 0.0, 1.0)
+            out = s[:, c.tris] * (1.0 - c.share) + c.sheet[:, None] * metal
+            if c.band is not None and c.band_sheet is not None:
+                out += c.band_sheet[:, None] * band
+            s[:, c.tris] = out
         return s
+
+    def inner_scale(self) -> np.ndarray | None:
+        """(M,) factor on the hidden sheets' in-plane conductance: 0 across a
+        press-fit coin's side-wall band, whose layers already carry the wall's
+        whole height through the interface (the laminate cannot go round it);
+        None when no coin has a band."""
+        out = None
+        for c in self.coins:
+            if c.band is None or not len(c.tris):
+                continue
+            if out is None:
+                out = np.ones(self.mesh.n_tris)
+            out[c.tris] = np.clip(out[c.tris] - c.band, 0.0, 1.0)
+        return out
 
     def conduction_matrix(self) -> sp.csr_matrix:
         """The temperature-independent part: sheets, layer coupling, barrels
@@ -2586,6 +2656,7 @@ class ThermalModel:
         nn = m.n_nodes
         s = self.sheet_conductance()
         single, chains, inner_sheets = self._joins()
+        scale = self.inner_scale() if inner_sheets else None
 
         key = None
         if REUSE_CONDUCTION:
@@ -2595,7 +2666,7 @@ class ThermalModel:
             import hashlib
             h = hashlib.sha256()
             h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
-            for arr in (s, *single):
+            for arr in (s, *single, *(() if scale is None else (scale,))):
                 h.update(np.ascontiguousarray(arr))
             key = h.digest()
             hit = m._cache.get("conduction")
@@ -2627,7 +2698,8 @@ class ThermalModel:
         inner_values: dict[float, np.ndarray] = {}
         for start, kt in inner_sheets:
             if kt not in inner_values:
-                inner_values[kt] = sheet.values(local * kt)
+                inner_values[kt] = sheet.values(
+                    local * (kt if scale is None else (kt * scale)[:, None]))
             blocks.append((start, inner_values[kt]))
         blocks.sort(key=lambda bl: bl[0])
         node_a = m.node_area() * 1e-6       # m^2
@@ -2673,6 +2745,13 @@ class ThermalModel:
                 dz = self.layer_pitch_mm(li)
                 g = self.k_copper_barrel * 1e-3 * br.area_mm2 / max(dz, 1e-6)
                 couple(self.uid(li, bn), self.uid(li + 1, bn), g * bw)
+        for c in self.coins:
+            if not len(c.nodes):
+                continue
+            for li in range(self.n_layers - 1):
+                g = c.joins(li)
+                if np.any(g > 0):
+                    couple(self.uid(li, c.nodes), self.uid(li + 1, c.nodes), g)
         for k, part in enumerate(self.two_r_parts()):
             j = self.n_board + 2 * k
             cnode = j + 1
@@ -3934,6 +4013,8 @@ class ThermalModel:
         * ``heatsink``: through its heatsink to the air;
         * ``vias``: down (or up) the plated barrels inside its footprint to
           the next copper layer;
+        * ``coin``: down (or up) the copper coins' metal inside its
+          footprint to the next copper layer;
         * ``laminate``: through the laminate under its footprint to the next
           copper layer;
         * ``board face to air``: off the board's own open face inside the
@@ -3948,7 +4029,8 @@ class ThermalModel:
         sink_w = float(pr.sink_w) if sp_ is not None else 0.0
         from_board = sp_ is not None and sp_[2] == "board"
         out = {"case to air": float(pr.to_case_w + pr.gap_w - (0.0 if from_board else sink_w)),
-               "heatsink": sink_w, "vias": 0.0, "laminate": 0.0, "board face to air": 0.0}
+               "heatsink": sink_w, "vias": 0.0, "coin": 0.0, "laminate": 0.0,
+               "board face to air": 0.0}
         foot = np.asarray(part.footprint_nodes, dtype=np.int64)
         li = part.layer
         t = result.t_nodes
@@ -3973,6 +4055,14 @@ class ThermalModel:
                         bn, bw = br.spread()
                         via += gb * float((bw * (t[li][bn] - t[other][bn])).sum())
                 out["vias"] = float(via)
+                coin = 0.0
+                for c in self.coins:
+                    inside = np.isin(c.nodes, foot)
+                    if inside.any():
+                        n_in = c.nodes[inside]
+                        coin += float((c.joins(lo)[inside]
+                                       * (t[li][n_in] - t[other][n_in])).sum())
+                out["coin"] = coin
             name, face = (("top", self.top) if li == 0 else ("bottom", self.bottom))
             a_open = self._face_area(li == 0)[foot] * 1e-6
             tf = t[li][foot]
@@ -3980,7 +4070,8 @@ class ThermalModel:
             hr = (radiation_h(face.emissivity, tf, amb) if face.radiation
                   else np.zeros(len(foot)))
             out["board face to air"] = float(((hc + hr) * a_open * (tf - amb)).sum())
-        out["sideways"] = float(pr.to_board_w - pr.gap_w - out["vias"] - out["laminate"]
+        out["sideways"] = float(pr.to_board_w - pr.gap_w - out["vias"] - out["coin"]
+                                - out["laminate"]
                                 - out["board face to air"] - (sink_w if from_board else 0.0))
         return out
 

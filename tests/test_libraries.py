@@ -7,7 +7,7 @@ from fyta.thermal import materials as mt
 
 
 def test_every_material_has_a_source():
-    for lib in (mt.dielectrics(), mt.conductors(), mt.emissivities()):
+    for lib in (mt.dielectrics(), mt.conductors(), mt.emissivities(), mt.coin_materials()):
         assert lib
         for name, entry in lib.items():
             assert len(entry.source) > 20, name
@@ -17,6 +17,7 @@ def test_defaults_exist():
     assert mt.DEFAULT_DIELECTRIC in mt.dielectrics()
     assert mt.DEFAULT_SOLDERMASK in mt.dielectrics()
     assert mt.DEFAULT_CONDUCTOR in mt.conductors()
+    assert mt.DEFAULT_COIN in mt.coin_materials()
     assert mt.DEFAULT_EMISSIVITY in mt.emissivities()
     assert mt.DEFAULT_PACKAGE_EMISSIVITY in mt.emissivities()
 

@@ -166,6 +166,7 @@ class ScenariosTab(QWidget):
         el.addWidget(self._build_stackup())
         el.addWidget(self._build_copper())
         el.addWidget(self._build_vias())
+        el.addWidget(self._build_coins())
         el.addWidget(self._build_sinks())
         el.addStretch(1)
         scroll.setWidget(editor)
@@ -397,6 +398,46 @@ class ScenariosTab(QWidget):
         v.addWidget(rem, 0, Qt.AlignmentFlag.AlignLeft)
         return g
 
+    def _build_coins(self) -> QGroupBox:
+        from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS
+        g = QGroupBox("Copper coins: solid metal through the board under a part")
+        v = QVBoxLayout(g)
+        row = QHBoxLayout()
+        self.coin_part = QComboBox()
+        self.coin_fit = QComboBox()
+        for f in FITS:
+            self.coin_fit.addItem(FIT_LABELS[f], f)
+        self.coin_fit.setToolTip("The coin's outline: the part's exposed pad (its body when it "
+                                 "has none), or its body")
+        self.coin_margin = UnitSpinBox(du.LENGTH, -20, 20, 0.1, 2)
+        self.coin_margin.setValue(0.0)
+        self.coin_margin.setToolTip("Grows (or, negative, shrinks) the outline on every side")
+        self.coin_material = QComboBox()
+        for name, m in mt.coin_materials().items():
+            self.coin_material.addItem(f"{name} ({m.k:g} W/m·K)", name)
+        self.coin_bond = QComboBox()
+        for b in BONDS:
+            self.coin_bond.addItem(BOND_LABELS[b], b)
+        self.coin_bond.setToolTip("Bonded: plated over or soldered in, one piece with the "
+                                  "board's copper. Press-fit: joined to the layers through its "
+                                  "side wall's contact resistance (set on the Conditions tab "
+                                  "for the design's own coins)")
+        add = QPushButton("Add")
+        add.clicked.connect(self._add_coin)
+        for w in (QLabel("part"), self.coin_part, QLabel("outline"), self.coin_fit,
+                  QLabel("margin"), self.coin_margin, QLabel("metal"), self.coin_material,
+                  self.coin_bond, add):
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.coin_list = QListWidget()
+        self.coin_list.setMaximumHeight(80)
+        v.addWidget(self.coin_list)
+        rem = QPushButton("Remove selected")
+        rem.clicked.connect(self._remove_coin)
+        v.addWidget(rem, 0, Qt.AlignmentFlag.AlignLeft)
+        return g
+
     def _build_sinks(self) -> QGroupBox:
         g = QGroupBox("Heatsinks: add, replace or take away a part's heatsink")
         v = QVBoxLayout(g)
@@ -543,7 +584,8 @@ class ScenariosTab(QWidget):
 
     def _set_enabled(self, on: bool) -> None:
         for wdg in (self.scale, self.parts, self.stack, self.via_list, self.run_btn,
-                    self.via_part, self.sink_part, self.sink_list):
+                    self.via_part, self.sink_part, self.sink_list, self.coin_part,
+                    self.coin_list):
             wdg.setEnabled(on)
         for box, _w in self.cond.values():
             box.setEnabled(on)
@@ -579,6 +621,7 @@ class ScenariosTab(QWidget):
             for b in self.fill_boxes:
                 b.setChecked(b.text() in names)
             self._fill_vias(s)
+            self._fill_coins(s)
             self._fill_sinks(s)
         finally:
             self._filling = False
@@ -600,6 +643,8 @@ class ScenariosTab(QWidget):
         t.resizeColumnsToContents()
         self.via_part.clear()
         self.via_part.addItems([p.designator for p in hot])
+        self.coin_part.clear()
+        self.coin_part.addItems([p.designator for p in hot])
 
     def _fill_stack(self, s: Scenario) -> None:
         w = self.main
@@ -625,6 +670,12 @@ class ScenariosTab(QWidget):
                 t.setItem(i, 4, _ro(m.name))
                 t.setItem(i, 5, QTableWidgetItem(s.ply_materials.get(p.name, _DESIGN)))
         t.resizeColumnsToContents()
+
+    def _fill_coins(self, s: Scenario) -> None:
+        from fyta.coins import Coin
+        self.coin_list.clear()
+        for c in s.coins:
+            self.coin_list.addItem(Coin.from_dict(c).describe())
 
     def _fill_vias(self, s: Scenario) -> None:
         self.via_list.clear()
@@ -762,6 +813,39 @@ class ScenariosTab(QWidget):
         self.add_vias(ViaArray(des, self.via_rows.value(), self.via_cols.value(),
                                self.via_pitch.value(), self.via_drill.value(),
                                str(self.via_fill.currentData() or "")))
+
+    def add_coin(self, coin: dict) -> None:
+        s = self.current()
+        if s is None:
+            return
+        s.coins.append(dict(coin))
+        self._fill_coins(s)
+        self._save(s)
+
+    def _add_coin(self) -> None:
+        from fyta.coins import Coin
+        s = self.current()
+        des = self.coin_part.currentText()
+        if s is None:
+            return
+        if not des:
+            self.notify("Give a part a power first: a coin goes under a part.")
+            return
+        coin = Coin(name=f"Coin under {des}", designator=des,
+                    fit=str(self.coin_fit.currentData()),
+                    margin_mm=float(self.coin_margin.value()),
+                    material=str(self.coin_material.currentData()),
+                    bond=str(self.coin_bond.currentData()))
+        self.add_coin(coin.to_dict())
+
+    def _remove_coin(self) -> None:
+        s = self.current()
+        row = self.coin_list.currentRow()
+        if s is None or not 0 <= row < len(s.coins):
+            return
+        del s.coins[row]
+        self._fill_coins(s)
+        self._save(s)
 
     def _remove_vias(self) -> None:
         s = self.current()

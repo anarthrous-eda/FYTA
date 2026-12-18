@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
+from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS
 from fyta.importers import part_data as pd
 from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.importers.tables import WORKBOOK_SUFFIXES, parse_text
@@ -1890,6 +1891,38 @@ class ConditionsTab(PagedTab):
         f.addRow(self.laminate_sheets)
         lay.addStretch(1)
 
+        v = self.add_page("coins", "Copper coins")
+        self.coins = QTableWidget(0, len(self.COIN_COLS))
+        self.coins.setHorizontalHeaderLabels(headers(self.COIN_COLS))
+        self.coins.verticalHeader().setVisible(False)
+        self.coins.setToolTip(
+            "Solid metal blocks through the board's whole thickness: a rectangle, an outline "
+            "read from a drawing layer, or a part's exposed pad or body grown by a margin. "
+            "Bonded: plated over or soldered in. Press-fit: joined to the layers through its "
+            "side wall's area resistance")
+        self.coins.setItemDelegateForColumn(
+            2, _ComboDelegate(lambda _r: [FIT_LABELS[f] for f in FITS], self.coins))
+        self.coins.setItemDelegateForColumn(
+            5, _ComboDelegate(lambda _r: list(mt.coin_materials()), self.coins))
+        self.coins.setItemDelegateForColumn(
+            6, _ComboDelegate(lambda _r: [BOND_LABELS[b] for b in BONDS], self.coins))
+        self.coins.itemChanged.connect(self._on_contact_edit)
+        self.coins.setMinimumHeight(110)
+        v.addWidget(self.coins, 1)
+        row = QHBoxLayout()
+        add = QPushButton("Add Coin")
+        add.clicked.connect(self._add_coin)
+        rem = QPushButton("Remove Coin")
+        rem.clicked.connect(self._remove_coin)
+        from_layer = QPushButton("Coins From Layer…")
+        from_layer.setToolTip("Read coin outlines from a drawing layer of the design (an "
+                              "Altium mechanical layer, a KiCad user layer) or a Gerber file")
+        from_layer.clicked.connect(self._coins_from_layer)
+        for b in (add, rem, from_layer):
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+
         lay = self.add_page("mesh", "Mesh")
         f = QFormLayout()
         lay.addLayout(f)
@@ -1922,6 +1955,9 @@ class ConditionsTab(PagedTab):
     CONTACT_COLS = ["Name", "Face", "Part (or blank)", ("Rectangle x0 y0 x1 y1", du.LENGTH),
                     "Mode", ("Area resistance", du.CONTACT_RES), ("Chassis", du.TEMP)]
     FAN_COLS = [("Flow", du.FLOW), ("Pressure", du.PRESSURE)]
+    COIN_COLS = ["Name", "Part (or blank)", "Outline", ("Margin", du.LENGTH),
+                 ("Rectangle x0 y0 x1 y1", du.LENGTH), "Metal", "Bond",
+                 ("Side wall", du.CONTACT_RES)]
 
     def _show_status(self) -> None:
         """A word beside each page's name on how it is set, so a page need not
@@ -1934,6 +1970,7 @@ class ConditionsTab(PagedTab):
         modes = {"natural": "natural", "forced": "forced", "fixed": "fixed h"}
         meshes = {"auto": "automatic", "conforming": "copper edges", "coverage": "copper share"}
         n = self.contacts.rowCount()
+        n_coins = self.coins.rowCount()
         air = "correlations"
         if self.air_model.currentData() == "solved":
             quality = AIR_QUALITIES[self.air_quality.currentData()]
@@ -1950,6 +1987,7 @@ class ConditionsTab(PagedTab):
             "convection": modes.get(str(self.h_mode.currentData()), ""),
             "enclosure": "in a box" if self.enclosure.isChecked() else "none",
             "contacts": str(n) if n else "none",
+            "coins": str(n_coins) if n_coins else "none",
             "materials": self.dielectric.currentText().split(" (")[0],
             "mesh": ", ".join(w for w in (
                 meshes.get(str(self.mesh_mode.currentData()), ""),
@@ -2009,6 +2047,7 @@ class ConditionsTab(PagedTab):
                        (self.box_standoff, s.box_standoff_mm)):
             wdg.setValue(v)
         self._fill_contacts(s)
+        self._fill_coins(s)
         self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
         self.air_model.setCurrentIndex(max(self.air_model.findData(s.air_model), 0))
         self.air_quality.setCurrentIndex(self.air_quality.findData(s.air_quality))
@@ -2159,6 +2198,7 @@ class ConditionsTab(PagedTab):
         s.channel_top_mm = self.ch_top.value()
         s.channel_bottom_mm = self.ch_bot.value()
         s.contacts = self._read_contacts()
+        s.coins = self._read_coins()
         s.air_mixing_mm = self.mixing.value()
         s.wakes = self.wakes.isChecked()
         s.wake_factor = self.wake_factor.value()
@@ -2307,6 +2347,104 @@ class ConditionsTab(PagedTab):
         if r >= 0:
             self.contacts.removeRow(r)
             self._on_change()
+
+    # --- copper coins -----------------------------------------------------------------
+
+    #: The coin's full dict on its name cell, so an outline read from a layer
+    #: (which the table does not show) comes back.
+    _COIN_ROLE = Qt.ItemDataRole.UserRole + 7
+
+    def _fill_coins(self, s: ThermalSettings) -> None:
+        from fyta.coins import load_coins
+        t = self.coins
+        cs = load_coins(s)
+        t.blockSignals(True)
+        t.setHorizontalHeaderLabels(headers(self.COIN_COLS))
+        t.setRowCount(len(cs))
+        for r, c in enumerate(cs):
+            name = QTableWidgetItem(c.name)
+            name.setData(self._COIN_ROLE, c.to_dict())
+            rect = QTableWidgetItem()
+            if c.polygon:
+                rect.setText(c.where())
+                rect.setFlags(rect.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                rect.setToolTip("Read from the design: remove the coin and read the layer "
+                                "again to change it")
+            else:
+                shown = " ".join(_unit_text(v, du.LENGTH) for v in c.rect)
+                rect.setText(shown)
+                rect.setData(UNIT_ROLE, (shown, list(c.rect)))
+            vals = [name, c.designator, FIT_LABELS.get(c.fit, c.fit),
+                    unit_item(c.margin_mm, du.LENGTH), rect, c.material,
+                    BOND_LABELS.get(c.bond, c.bond), unit_item(c.r_k_cm2_w, du.CONTACT_RES)]
+            for col, v in enumerate(vals):
+                t.setItem(r, col, v if isinstance(v, QTableWidgetItem) else QTableWidgetItem(v))
+        t.blockSignals(False)
+        t.resizeColumnsToContents()
+
+    def _read_coins(self) -> list[dict]:
+        from fyta.coins import Coin
+        out = []
+        t = self.coins
+        fits = {v: k for k, v in FIT_LABELS.items()}
+        bonds = {v: k for k, v in BOND_LABELS.items()}
+        for r in range(t.rowCount()):
+            def cell(col: int, r: int = r) -> str:
+                it = t.item(r, col)
+                return it.text().strip() if it is not None else ""
+            name_item = t.item(r, 0)
+            held = name_item.data(self._COIN_ROLE) if name_item is not None else None
+            d: dict = dict(held) if isinstance(held, dict) else {}
+            d.update({"name": cell(0) or f"Coin {r + 1}", "designator": cell(1),
+                      "fit": fits.get(cell(2), cell(2)), "material": cell(5),
+                      "bond": bonds.get(cell(6), cell(6))})
+            if not d.get("polygon"):
+                d.pop("rect", None)
+                rect_item = t.item(r, 4)
+                kept = rect_item.data(UNIT_ROLE) if rect_item is not None else None
+                if isinstance(kept, (tuple, list)) and cell(4) == str(kept[0]).strip():
+                    rect = list(kept[1])
+                else:
+                    rect = [du.try_parse(x, du.LENGTH)
+                            for x in cell(4).replace(",", " ").split()]
+                if len(rect) == 4 and all(v is not None for v in rect):
+                    d["rect"] = rect
+            for key, col, kind in (("margin_mm", 3, du.LENGTH),
+                                   ("r_k_cm2_w", 7, du.CONTACT_RES)):
+                try:
+                    v = item_si(t.item(r, col), kind)
+                    if v is not None:
+                        d[key] = v
+                except ValueError:
+                    pass
+            out.append(Coin.from_dict(d).to_dict())
+        return out
+
+    def _append_coins(self, coins: list[dict]) -> None:
+        ts = dict(self.main.project.thermal_settings) if self.main.project else {}
+        s = ThermalSettings.from_dict(ts)
+        s.coins = self._read_coins() + [dict(c) for c in coins]
+        self._fill_coins(s)
+        self._on_change()
+
+    def _add_coin(self) -> None:
+        from fyta.coins import Coin
+        self._append_coins([Coin(name=f"Coin {self.coins.rowCount() + 1}").to_dict()])
+
+    def _remove_coin(self) -> None:
+        r = self.coins.currentRow()
+        if r >= 0:
+            self.coins.removeRow(r)
+            self._on_change()
+
+    def _coins_from_layer(self) -> None:
+        board = getattr(self.main, "board", None)
+        if board is None:
+            return
+        from fyta.viewer.coin_layer_dialog import pick_coins
+        coins = pick_coins(self, board, start=self.coins.rowCount() + 1)
+        if coins:
+            self._append_coins([c.to_dict() for c in coins])
 
     def _solar_combo(self, target: QDoubleSpinBox) -> QComboBox:
         """A "pick a surface" list setting *target* to a sourced solar

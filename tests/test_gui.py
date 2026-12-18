@@ -3721,7 +3721,7 @@ def test_conditions_pages(window):
     saved = dict(w.project.thermal_settings)
     keys = [tab.pages.item(i).data(PAGE_ROLE) for i in range(tab.pages.count())]
     assert keys == ["surroundings", "radiation", "air", "convection", "enclosure",
-                    "contacts", "materials", "mesh"]
+                    "contacts", "materials", "coins", "mesh"]
     assert tab.stack.count() == len(keys)
     tab.show_page("mesh")
     assert tab.pages.currentRow() == keys.index("mesh")
@@ -3736,6 +3736,7 @@ def test_conditions_pages(window):
     assert status("convection") == "forced" and status("enclosure") == "in a box"
     assert status("radiation") == "off" and status("surroundings").startswith("40")
     assert status("air") == "correlations"
+    assert status("coins") == "none"
     assert tab.air_device.isHidden() and tab.board_device.isEnabled()
     assert tab.settings().board_device == "cpu"
     tab.board_device.setCurrentIndex(tab.board_device.findData("gpu"))

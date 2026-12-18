@@ -107,24 +107,25 @@ class TemperaturesTab(QWidget):
     PART_COLS = ["Part", "Status", "Budget used", ("Tj", du.TEMP), ("Tj max", du.TEMP),
                  ("T case", du.TEMP), ("T sink", du.TEMP), ("T board", du.TEMP),
                  ("ΨJT", du.TRES), ("ΨJB", du.TRES), "Power (W)",
-                 "Case to air (W)", "Heatsink (W)", "Vias (W)", "Laminate (W)",
+                 "Case to air (W)", "Heatsink (W)", "Vias (W)", "Coin (W)", "Laminate (W)",
                  "Board face (W)", "Sideways (W)", "Via share", "Model", "Footprint", "Side"]
-    NUMERIC = tuple(range(2, 18))
+    NUMERIC = tuple(range(2, 19))
     #: The characterisation parameters' columns.
     C_PSI_JT, C_PSI_JB = 8, 9
     C_POWER = 10
     #: The first heat-route column (:data:`fyta.analysis.ROUTE_KEYS` in order).
     C_ROUTES = 11
-    C_VIA_SHARE, C_MODEL, C_FOOTPRINT, C_SIDE = 17, 18, 19, 20
+    C_VIA_SHARE, C_MODEL, C_FOOTPRINT, C_SIDE = 18, 19, 20, 21
     ROUTE_TIPS = {
         11: "Through θJC and off the case top (two-resistor parts), less what goes on into "
             "a heatsink",
         12: "Through the part's heatsink to the air",
         13: "Down the plated vias inside the part's footprint to the next copper layer",
-        14: "Through the laminate under the footprint to the next copper layer",
-        15: "Off the board's own face inside the footprint",
-        16: "Out of the footprint sideways in the mounting layer's copper (the rest)",
-        17: "Share of the part's power going down its vias: how much they do",
+        14: "Down the copper coins' metal inside the part's footprint to the next copper layer",
+        15: "Through the laminate under the footprint to the next copper layer",
+        16: "Off the board's own face inside the footprint",
+        17: "Out of the footprint sideways in the mounting layer's copper (the rest)",
+        18: "Share of the part's power going down its vias: how much they do",
     }
     PSI_TIPS = {
         8: "Junction-to-top characterisation parameter as mounted on this board (JESD51-2A): "
@@ -308,7 +309,7 @@ class TemperaturesTab(QWidget):
             for col, key in zip(range(c0, c0 + len(an.ROUTE_KEYS)), an.ROUTE_KEYS,
                                 strict=True):
                 v = p.routes.get(key)
-                if key == "heatsink" and not v:
+                if key in ("heatsink", "coin") and not v:
                     v = None
                 t.setItem(i, col, _num(_f(v, ".3g"), v))
             vs = p.via_share

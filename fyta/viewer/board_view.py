@@ -173,6 +173,7 @@ ROLE_MARKER_PX = 14
 LEGEND_FLOW = "flow"
 LEGEND_PATHS = "paths"
 LEGEND_CONTACT = "contact"
+LEGEND_COIN = "coin"
 #: Facets of a drawn hole or tube: fewer on a board with very many.
 VIA_FACETS = ((5000, 12), (30000, 8), (10 ** 9, 5))
 #: 3D: past this many tube pieces (a barrel between two neighbouring shown
@@ -185,6 +186,8 @@ FLOW_RGB = "#7fd8ff"
 #: The air's paths (faint), and chassis contacts (green).
 PATHS_RGB = "#a9c9de"
 CONTACT_RGB = "#6fdc8c"
+#: Copper coins' outlines (a bright copper, apart from the copper layers).
+COIN_RGB = "#ffb36b"
 #: A 3D model's parts before a run, by role: solved ones a light metal
 #: blue-grey, shown ones paler, replaced ones (ghosted) a warm grey.
 _MODEL_RGB = {"one temperature": (0.66, 0.70, 0.76), "conducting": (0.62, 0.68, 0.78),
@@ -392,6 +395,36 @@ def tubes(x: np.ndarray, y: np.ndarray, r: np.ndarray, z_top: float, z_bottom: f
         light = 0.72 + 0.28 * np.abs(np.cos(mid - np.radians(50.0)))
         col = col * np.repeat(light, 6)[None, :, None]
     return pos.reshape(-1, 3), col.reshape(-1, 3).astype(np.float32)
+
+
+def walls(geom, z_top: float, z_bottom: float, rgb) -> tuple[np.ndarray, np.ndarray]:
+    """The side walls of *geom*'s outline from *z_top* to *z_bottom*:
+    ``(positions (6 k, 3), colours (6 k, 3))`` for GL_TRIANGLES, each wall
+    shaded by how it faces the light (a copper coin's block in 3D)."""
+    import shapely
+    pos, col = [], []
+    base = np.asarray(rgb, np.float32)
+    for poly in shapely.get_parts(geom):
+        if poly.geom_type != "Polygon":
+            continue
+        xy = np.asarray(poly.exterior.coords, np.float64)
+        if len(xy) < 3:
+            continue
+        a, b = xy[:-1], xy[1:]
+        k = len(a)
+        top_a = np.column_stack([a, np.full(k, z_top)])
+        bot_a = np.column_stack([a, np.full(k, z_bottom)])
+        top_b = np.column_stack([b, np.full(k, z_top)])
+        bot_b = np.column_stack([b, np.full(k, z_bottom)])
+        quad = np.stack([top_a, bot_a, top_b, top_b, bot_a, bot_b], axis=1).reshape(-1, 3)
+        d = b - a
+        ang = np.arctan2(d[:, 0], -d[:, 1])           # each wall's outward normal
+        light = 0.72 + 0.28 * np.abs(np.cos(ang - np.radians(50.0)))
+        pos.append(quad.astype(np.float32))
+        col.append(np.repeat(base[None, :] * light[:, None], 6, axis=0).astype(np.float32))
+    if not pos:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32)
+    return np.concatenate(pos), np.concatenate(col)
 
 
 def _flat_lut(lo: str, hi: str) -> np.ndarray:
@@ -905,10 +938,31 @@ class BoardView(QWidget):
             v.clear_cylinders()
             return
         pos, col = self.barrel_tubes(dz)
+        coins = self.coin_walls(dz)
+        if len(coins[0]):
+            pos = np.concatenate([pos, coins[0]])
+            col = np.concatenate([col, coins[1]]).astype(np.float32)
         if len(pos):
             v.set_cylinders(pos, col)
         else:
             v.clear_cylinders()
+
+    def coin_walls(self, dz: float) -> tuple[np.ndarray, np.ndarray]:
+        """3D: each copper coin's side walls through the shown layers
+        (positions, RGBA colours)."""
+        empty = np.zeros((0, 3), np.float32), np.zeros((0, 4), np.float32)
+        layers = [k for k in range(len(self.layers)) if self.layer_shown(k)]
+        if LEGEND_COIN in self.hidden_legend or len(layers) < 2:
+            return empty
+        pos, col = [], []
+        for _name, region, _bond in self._coin_regions():
+            p, c = walls(region, -layers[0] * dz, -layers[-1] * dz, _rgb(COIN_RGB))
+            if len(p):
+                pos.append(p)
+                col.append(np.column_stack([c, np.ones(len(c), np.float32)]))
+        if not pos:
+            return empty
+        return np.concatenate(pos), np.concatenate(col).astype(np.float32)
 
     def barrel_at(self, x: float, y: float):
         """The barrel whose drilled hole (x, y) is in on the shown layer
@@ -2700,6 +2754,10 @@ class BoardView(QWidget):
             rows.append(LegendRow(key=LEGEND_CONTACT, glyph="■", color=CONTACT_RGB,
                                   label="Chassis contact",
                                   hidden=LEGEND_CONTACT in self.hidden_legend))
+        if self._coin_regions():
+            rows.append(LegendRow(key=LEGEND_COIN, glyph="■", color=COIN_RGB,
+                                  label="Copper coin",
+                                  hidden=LEGEND_COIN in self.hidden_legend))
         pl = self.parts_layer()
         used = ({status for li, _body, status in self.part_bodies.values() if li == pl}
                 if self.layer_shown(self.layer_index) or self.editing else set())
@@ -2936,6 +2994,10 @@ class BoardView(QWidget):
             for _name, cli, region in self._contact_regions():
                 if cli == self.layer_index:
                     flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
+        if LEGEND_COIN not in self.hidden_legend:
+            # A coin runs through every layer: its outline on whichever is shown.
+            for _name, region, _bond in self._coin_regions():
+                flat.append((ring_segments(region), _rgb(COIN_RGB), z))
         self._push_outlines([(*g[:2], z, *g[2:]) for g in parts], flat, relief_on)
 
     # --- the air's direction ----------------------------------------------------------
@@ -2956,6 +3018,22 @@ class BoardView(QWidget):
     def _contact_regions(self) -> list:
         a = self.analysis
         return list(getattr(getattr(a, "info", None), "contact_regions", None) or [])
+
+    def _coin_regions(self) -> list:
+        """``(name, region, bond)`` of the shown run's copper coins."""
+        a = self.analysis
+        return list(getattr(getattr(a, "info", None), "coin_regions", None) or [])
+
+    def coin_at(self, x: float, y: float) -> list[str]:
+        """The copper coin under (x, y), after a run."""
+        if LEGEND_COIN in self.hidden_legend:
+            return []
+        import shapely
+        pt = shapely.Point(x, y)
+        for name, region, bond in self._coin_regions():
+            if region.covers(pt):
+                return [f"copper coin {name} ({bond})"]
+        return []
 
     def _flow_frame(self):
         """``(d, n, s range, n range, size)`` of the flow over the board's
@@ -3687,6 +3765,7 @@ class BoardView(QWidget):
             bits += temps
         if hit is None:
             bits += self.contact_at(x, y)
+            bits += self.coin_at(x, y)
             barrel = self.barrel_at(x, y)
             if barrel is not None:
                 bits.append(barrel.describe())

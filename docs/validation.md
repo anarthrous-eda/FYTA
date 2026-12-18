@@ -166,6 +166,41 @@ turns them off for the old, faster model. `tests/test_fem_closed_form.py`
 checks the disc with three hidden sheets to 4 % and with none to more than
 10 % low.
 
+## Copper coins
+
+A copper coin (`fyta/coins.py`) is solid metal through the board's whole
+thickness. Three checks against closed forms, on a 30 × 30 mm two-layer board
+(1.5 mm laminate, 35 µm copper) with its faces and edges shut, so the only way
+out is what the case holds; `tests/test_coins.py` runs them.
+
+| Case | FYTA | Reference | Unit | Error |
+|---|---|---|---|---|
+| Bonded coin, 10 × 10 mm, 10 W through it (conforming mesh) | 0.397525 | 0.397668 | K | −0.036 % |
+| The same (coverage mesh) | 0.397527 | 0.397668 | K | −0.036 % |
+| Press-fit side wall, 0.5 K·cm²/W | 0.809064 | 0.796178 | K | +1.6 % |
+| Press-fit side wall, 5 K·cm²/W | 8.04711 | 7.96178 | K | +1.1 % |
+
+* **A coin as a metal column**: 10 W into the top layer over the coin, its
+  bottom held: the rise is `P t / (k A)`, `t` the copper layers' centre-to-
+  centre distance (1.535 mm) and `k` 386 W/(m·K) (C1100). The −0.036 % is the
+  laminate's own path through its hidden sheets, kept in parallel with the
+  metal (`k_z / k` of it). Both kinds of mesh give the same answer.
+* **A press-fit side wall**: every layer held outside the coin, 1 W into its
+  middle, so all of it crosses the wall: the mean rise along the inside of
+  the wall's band is `P R'' / (perimeter × thickness)` (40 mm × 1.57 mm). The
+  extra 1–1.6 % is the band's own metal in series and the corners, where the
+  heat crowds.
+* **Coin against copper-filled vias**: 2 W into the top over 10 × 10 mm,
+  the bottom held there. The bare board's rise is 26.6 K; copper-filled
+  0.3 mm vias at 1 mm pitch (100) 1.07 K, at 0.5 mm pitch (400) 0.278 K,
+  0.4 mm vias at 0.5 mm pitch (half the area copper) 0.157 K; the coin
+  0.0793 K. The densest array is within 1 % of the coin's resistance over its
+  copper share, as it should be: a via array is a coin with holes in it.
+
+Not validated against a measured coin board: the side wall's default
+(0.5 K·cm²/W) is a PCB maker's coin-to-heatsink planning figure, not a
+measured press-fit value.
+
 ## JEDEC θJA
 
 (December 2026: these moved by 0.5 to 5 % when the mesh was made fine near the
@@ -586,6 +621,8 @@ for soldermask, so green mask is an assumption (0.85).
   round a tall part), and the channel's walls take no heat.
 * **The enclosure** against a measured box: its air is one temperature, and
   heat through mounts and cables is left out.
+* **Copper coins** against a measured coin board, and a press-fit coin's
+  side wall against a measured interface.
 * **Against a JEDEC θJA measurement.** The θJA comparison above is against
   the vendors' simulations, with approximate land patterns; the JESD51-3
   (1s) board has not been tried.

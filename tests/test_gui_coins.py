@@ -1,0 +1,121 @@
+"""Copper coins in the window, off screen on a copy of the KiCad internal test
+design: the Conditions tab's Copper coins page, Place Copper Coin in editor
+mode, a run with a coin (the board view's outline, 3D walls and readout, the
+part's coin route) and a scenario's coin under a part."""
+from __future__ import annotations
+
+import os
+import shutil
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from tests.conftest import KICAD_INTERNAL_TEST_DESIGN  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp(tmp_path_factory):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                      str(tmp_path_factory.mktemp("qsettings")))
+    app = QApplication.instance() or QApplication([])
+    from fyta.viewer.prefs import save_show_setup_chooser
+    save_show_setup_chooser(False)
+    yield app
+
+
+@pytest.fixture(scope="module")
+def window(qapp, tmp_path_factory):
+    from fyta.viewer.window import FytaWindow
+    d = tmp_path_factory.mktemp("kicad")
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, d / f.name)
+    w = FytaWindow()
+    w.show()
+    w.open_design(d / KICAD_INTERNAL_TEST_DESIGN.name)
+    assert w.wait_loaded(120000)
+    yield w
+    w.editor._baseline = None
+    w.close()
+
+
+def test_coins_in_the_window(window):
+    from fyta.coins import PRESS_FIT, Coin, coin_region
+    from fyta.viewer.board_view import LEGEND_COIN
+    w = window
+    w.project.parts.setdefault("U1", {})["power_w"] = 0.5
+    w.project.thermal_settings = {**w.project.thermal_settings, "mesh_max_area_mm2": 4.0}
+    w.conditions_tab.fill()
+    c = w.conditions_tab
+    x0, y0, x1, y1 = w.outline.bounds
+
+    # The page: add a coin, give it a rectangle and a press-fit bond.
+    c._add_coin()
+    assert c.coins.rowCount() == 1
+    c.coins.item(0, 4).setText(f"{x0 + 2:g} {y0 + 2:g} {x0 + 6:g} {y0 + 5:g}")
+    c.coins.item(0, 6).setText("Press-fit")
+    coins = w.project.thermal_settings["coins"]
+    assert coins[0]["rect"] == pytest.approx([x0 + 2, y0 + 2, x0 + 6, y0 + 5])
+    assert coins[0]["bond"] == PRESS_FIT
+    c.fill()
+    assert c.coins.rowCount() == 1 and c.coins.item(0, 6).text() == "Press-fit"
+
+    # An outline read from a layer keeps its polygon through the table.
+    c._append_coins([{"name": "Drawn", "origin": "User.1",
+                      "polygon": [[x0 + 8, y0 + 2], [x0 + 12, y0 + 2], [x0 + 10, y0 + 6]]}])
+    coins = w.project.thermal_settings["coins"]
+    assert len(coins) == 2 and len(coins[1]["polygon"]) == 3
+    assert "outline from User.1" in c.coins.item(1, 4).text()
+    c.coins.selectRow(1)
+    c._remove_coin()
+    assert len(w.project.thermal_settings["coins"]) == 1
+
+    # Place Copper Coin: a rectangle dragged in editor mode.
+    ed = w.editor
+    ed.set_active(True)
+    ed.coin_btn.setChecked(True)
+    w._on_escape()
+    assert not ed.coin_btn.isChecked() and ed.active
+    ed.coin_btn.setChecked(True)
+    ed._on_marquee(x0 + 10, y0 + 10, x0 + 14, y0 + 13, False, False)
+    assert not ed.coin_btn.isChecked()
+    coins = w.project.thermal_settings["coins"]
+    assert len(coins) == 2 and coins[1]["name"] == "Coin 2"
+    assert c.coins.rowCount() == 2
+    ed.set_active(False)
+
+    # A run: the coins on the board view, in 3D and in the readout.
+    w._on_parts_changed()
+    w.run()
+    assert w.wait_solved(120000)
+    a = w.analysis
+    assert [n for n, _g, _b in a.info.coin_regions] == ["Coin 1", "Coin 2"]
+    v = w.view
+    assert any(row.key == LEGEND_COIN for row in v.legend_rows())
+    region = coin_region(w.board, Coin.from_dict(coins[1]))
+    assert region is not None
+    cx, cy = region.centroid.x, region.centroid.y
+    assert v.coin_at(cx, cy) == ["copper coin Coin 2 (bonded)"]
+    v.three_d = True
+    pos, col = v.coin_walls(1.0)
+    assert len(pos) and len(pos) == len(col) and col.shape[1] == 4
+    v.three_d = False
+    assert "coin" in a.part_rows[0].routes
+
+    # A scenario's coin under a part.
+    from fyta.scenarios import Scenario
+    tab = w.scenarios_tab
+    tab.scenarios.append(Scenario(name="Coin"))
+    tab._fill_list(len(tab.scenarios) - 1)
+    tab.coin_part.setCurrentText("U1")
+    tab._add_coin()
+    s = tab.current()
+    assert s is not None and s.coins and s.coins[0]["designator"] == "U1"
+    assert tab.coin_list.count() == 1
+    tab.coin_list.setCurrentRow(0)
+    tab._remove_coin()
+    assert not s.coins
