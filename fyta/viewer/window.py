@@ -1096,11 +1096,12 @@ class FytaWindow(TitledWindow):
         self.features_section = self._collapsible_section(
             side, "features", "Board Features",
             "What else the board carries: pads, the overlay (silkscreen), designators, "
-            "vias, plated and non-plated holes, the board outline and the copper outline "
+            "vias, plated and non-plated holes, the board outline, the copper outline "
             "(the edges of the active layer's copper over the results; on a dense board "
             "hide it, or fade it with its transparency, to see the colours when zoomed "
-            "out). In Realistic Board the rows apply to the visible faces and have their "
-            "own settings. Hide Solder mask to see the underlying copper and laminate. "
+            "out) and the component outline (each part's outline, hatched, in its status "
+            "colour; hidden, only a picked part's shows). In Realistic Board the rows "
+            "apply to the visible faces and have their own settings. Hide Solder mask to see the underlying copper and laminate. "
             "In the layer and result views the eye shows a "
             "feature where the Physical layers show their copper (a Top or Bottom feature "
             "while that side's layer is shown; a via or hole where it reaches a shown "
@@ -1108,8 +1109,8 @@ class FytaWindow(TitledWindow):
             "transparency and wire / solid buttons style it, and the split button gives "
             "the Top and Bottom sides rows of their own. With more than one kind of via "
             "the Vias row lists them; a shown scenario's added vias have a row of their "
-            "own. Only the vias and holes and the board and copper outlines show in the "
-            "relief view.", self.features_panel)
+            "own. Only the vias and holes and the board, copper and component outlines "
+            "show in the relief view.", self.features_panel)
 
         side.addSpacing(8)
         from fyta.viewer.surroundings_panel import SurroundingsPanel
@@ -1176,12 +1177,6 @@ class FytaWindow(TitledWindow):
         self.copper_only = QCheckBox("Copper only")
         self.copper_only.toggled.connect(self._on_copper_only)
         side.addWidget(self.copper_only)
-        self.show_outlines = QCheckBox("Show Component Outline")
-        self.show_outlines.setToolTip(
-            "Draw each part's outline, hatched, in its status colour; in editor mode too")
-        self.show_outlines.setChecked(self.view.show_part_outlines)
-        self.show_outlines.toggled.connect(self._on_show_outlines)
-        side.addWidget(self.show_outlines)
         # Layer spacing (FYPA's fypa/viewer/ui_build.py): 3D only, and not
         # in the ignoring-layers relief (one base: nothing to separate).
         # Dragging stretches the drawn stack (one uniform); the stack is
@@ -3148,7 +3143,8 @@ class FytaWindow(TitledWindow):
             a, parts = self._shown_analysis()
             self._update_preview_bodies(redraw=False)     # set_parts redraws
             # Every part, in editor mode or not: the board draws each one's
-            # outline (Show Component Outline), a part without a power in grey.
+            # outline (Board Features: Component outline), a part without a
+            # power in grey.
             self.view.set_parts(
                 an.part_outlines(self.board, parts, a, every=True, cache=self._outline_cache),
                 power={p.designator: float(p.power_w or 0.0) for p in parts if p.dissipates},
@@ -3557,10 +3553,6 @@ class FytaWindow(TitledWindow):
 
     def _on_copper_only(self, on: bool) -> None:
         self.view.copper_only = on
-        self.view.redraw()
-
-    def _on_show_outlines(self, on: bool) -> None:
-        self.view.show_part_outlines = on
         self.view.redraw()
 
     def _on_3d(self, on: bool) -> None:

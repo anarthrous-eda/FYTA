@@ -229,12 +229,6 @@ def _rgba(c) -> tuple[float, ...]:
     return c if len(c) == 4 else (*c[:3], 1.0)
 
 
-def _label_colour(rgb: tuple[float, float, float], alpha: float) -> str:
-    """Qt's ``#aarrggbb`` for a label of colour *rgb* faded to *alpha*."""
-    a, r, g, b = (max(0, min(255, round(v * 255))) for v in (alpha, *rgb))
-    return f"#{a:02x}{r:02x}{g:02x}{b:02x}"
-
-
 def face_field(analysis, per_face: dict, default: float) -> np.ndarray:
     """(L, N) a per-face quantity shown on each layer: the top face's on the
     upper half of the stack, the bottom face's on the rest."""
@@ -283,8 +277,8 @@ def ring_segments(geom) -> np.ndarray:
 
 #: Each part body is hatched at 45 degrees so it stands out from the copper
 #: (or the heatmap) under it; the hatch pitch is this share of the board's
-#: larger side, closer on a part too small for three lines. The sidebar's
-#: Show Component Outline turns the bodies off.
+#: larger side, closer on a part too small for three lines. Board Features'
+#: Component outline row turns the bodies off or fades them.
 HATCH_PITCH_FRAC = 0.01
 #: How far the hatch's colour is mixed from the outline's toward the board's.
 HATCH_DIM = 0.45
@@ -485,9 +479,6 @@ class BoardView(QWidget):
         #: picture as a fine dark wireframe, as FYPA's. Only after a run (the
         #: board before one is not the thermal mesh) and not in relief.
         self.show_mesh = False
-        #: Draw the parts' hatched outlines (the sidebar's Show Component
-        #: Outline). Off, only the highlighted part is drawn.
-        self.show_part_outlines = True
         self.three_d = False
         self.cmap = BOARD_CMAP
         self.levels: tuple[float, float] | None = None
@@ -1410,9 +1401,13 @@ class BoardView(QWidget):
                 rgb[2] * a + bg[2] * (1 - a))
 
     def _copper_alpha(self, k: int) -> float:
-        """FYSA's base copper opacity (fysa/viewer/canvas.py layer_alpha):
-        the active layer strongest, the others half (all alike when no
-        layer is active); times the layer's transparency."""
+        """2D: FYSA's base copper opacity (fysa/viewer/canvas.py
+        layer_alpha): the active layer strongest, the others half (all alike
+        when no layer is active); times the layer's transparency. 3D: the
+        layer's transparency alone, so a board with none set is solid and
+        hides the far side's parts, as the field views do."""
+        if self.three_d:
+            return self._layer_alpha(k)
         if self.active_layer is None:
             a = 0.65
         else:
@@ -1421,9 +1416,9 @@ class BoardView(QWidget):
 
     def _push_copper_draws(self) -> None:
         """Before a run, and in the Copper view after one: each shown, solid
-        layer's copper filled in its colour and transparency (FYSA's look);
-        in 2D the active layer last, on top. The other views draw the field
-        instead."""
+        layer's copper filled in its colour and transparency (FYSA's look in
+        2D, solid in 3D); in 2D the active layer last, on top. The other
+        views draw the field instead."""
         v = self.viewer
         if self.outline is None or self.realistic_shown():
             v.set_copper_draws([])
@@ -2485,7 +2480,7 @@ class BoardView(QWidget):
         assert self.features is not None
         st = self.feature_styles
         for side in self._feature_faces():
-            for key in ("soldermask", "pads", "silkscreen"):
+            for key in ("soldermask", "pads", "silkscreen", "designators"):
                 mesh = self.features.meshes.get((key, side))
                 style = st.get((key, side))
                 if mesh is not None and mesh.n_items and self._side_shown(style, side):
@@ -2514,27 +2509,6 @@ class BoardView(QWidget):
             pos.append(p)
             col.append(np.tile(np.array([*style.rgb, style.alpha], np.float32), (len(p), 1)))
         return pos, col
-
-    def feature_labels(self) -> list[dict]:
-        """The designators and silkscreen strings shown, as the viewer's
-        overlay labels."""
-        if not self._features_drawn():
-            return []
-        assert self.features is not None
-        st = self.feature_styles
-        if self.realistic_shown():
-            return self._realistic_labels()
-        out = []
-        for t in self.features.texts:
-            style = st.get((t.key, t.side))
-            if not self._side_shown(style, t.side):
-                continue
-            assert style is not None
-            out.append({"x": t.x, "y": t.y, "z": self._feature_z(t.side), "text": t.text,
-                        "color": _label_colour(style.rgb, style.alpha),
-                        "height_mm": t.height_mm, "rotation_deg": t.rotation_deg,
-                        "center": True})
-        return out
 
     def _realistic_outlines(self) -> list[tuple[np.ndarray, tuple[float, ...], float]]:
         """Outlines lie on the actual faces, even with an inner layer selected."""
@@ -2567,39 +2541,10 @@ class BoardView(QWidget):
                     out.append((ring_segments(self.outline), (*st.rgb, st.alpha), z))
         return out
 
-    def _realistic_labels(self) -> list[dict]:
-        """Printed references and overlay text follow their own row on each visible face."""
-        assert self.features is not None
-        faces = [TOP, BOTTOM] if self.three_d else [self.realistic_face()]
-        out = []
-        for t in self.features.texts:
-            if t.side not in faces:
-                continue
-            style = self.feature_styles.get((t.key, t.side))
-            if style is None or style.vis is None or style.alpha <= 0:
-                continue
-            colour = _label_colour(style.rgb, style.alpha)
-            if self.three_d:
-                z = 0.0 if t.side == TOP else -self._board_depth()
-                face = 1 if t.side == TOP else -1
-            else:
-                z, face = 0.0, 0
-            lab = {"x": t.x, "y": t.y, "z": z, "text": t.text, "color": colour,
-                   "height_mm": t.height_mm, "rotation_deg": t.rotation_deg,
-                   "center": True}
-            if not style.solid:
-                lab["wire"] = True
-            if face:
-                lab["face"] = face
-            out.append(lab)
-        return out
-
     def _draw_features(self) -> None:
-        labels = self.feature_labels()
-        if labels:
-            self.viewer.set_overlay_labels(labels)
-        else:
-            self.viewer.clear_overlay_labels()
+        # Texts are board geometry in their rows (as printed), so the viewer
+        # has no feature labels; clear any a previous design left.
+        self.viewer.clear_overlay_labels()
 
     def set_feature_styles(self, styles: dict[tuple[str, str], FeatureStyle]) -> None:
         """The Board Features panel changed: draw by its new styles."""
@@ -2917,12 +2862,16 @@ class BoardView(QWidget):
         return n - 1 if n > 1 and self.layer_index == n - 1 else 0
 
     def _part_outline_groups(self, li: int, step: float = 0.0,
-                             ) -> list[tuple[np.ndarray, tuple[float, float, float]]]:
-        """``(segments, colour)`` of the parts mounted on layer *li*: each
+                             ) -> list[tuple[np.ndarray, tuple[float, ...]]]:
+        """``(segments, RGBA)`` of the parts mounted on layer *li*: each
         body's outline in its status colour and its hatch. *step* > 0 cuts
         the lines into pieces that long (mm), to ride the relief. With
-        Show Component Outline off, only the highlighted part."""
-        out: list[tuple[np.ndarray, tuple[float, float, float]]] = []
+        Board Features' Component outline row off, only the highlighted
+        part; its transparency fades the others."""
+        out: list[tuple[np.ndarray, tuple[float, ...]]] = []
+        st = self.feature_styles.get(("component_outline", ""))
+        shown = st is not None and st.vis is not None
+        alpha = st.alpha if st is not None else 1.0
         hatch = self.outline is not None
         if hatch:
             bx0, by0, bx1, by1 = self.outline.bounds
@@ -2931,10 +2880,11 @@ class BoardView(QWidget):
         for des, (pli, body, status) in self.part_bodies.items():
             if pli != li:
                 continue
-            if des != self.highlight and (status in self.hidden_legend
-                                          or not self.show_part_outlines):
+            if des != self.highlight and (status in self.hidden_legend or not shown):
                 continue
             colour = "#ffffff" if des == self.highlight else STATUS_RGB.get(status, "#9aa0a6")
+            # The highlighted part stays solid, whatever the row's transparency.
+            a = 1.0 if des == self.highlight else alpha
             if hatch:
                 bb = body.bounds
                 pitch = min(board_pitch, min(bb[2] - bb[0], bb[3] - bb[1]) / 3.0)
@@ -2945,9 +2895,9 @@ class BoardView(QWidget):
                 else:
                     h = hatch_segments(body, pitch)
                     self._hatch_cache[des] = (body, pitch, h)
-                out.append((self._densify(h, step) if step > 0.0 else h, tuple(dim)))
+                out.append((self._densify(h, step) if step > 0.0 else h, (*dim, a)))
             segs = ring_segments(body)
-            out.append((self._densify(segs, step) if step > 0.0 else segs, _rgb(colour)))
+            out.append((self._densify(segs, step) if step > 0.0 else segs, (*_rgb(colour), a)))
         return out
 
     def _draw_outlines(self, z: float) -> None:

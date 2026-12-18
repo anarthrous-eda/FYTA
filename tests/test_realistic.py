@@ -263,3 +263,30 @@ def test_bevel_strips_smooth_on_curves():
     sq = bevel_strips(shapely.box(0, 0, 1, 1)).reshape(-1, 6, STRIDE)
     # A right-angle corner: each side keeps its own normal (a crease).
     assert not np.allclose(sq[0, 1, 3:6], sq[1, 0, 3:6])
+
+
+def test_bare_copper_bevel_has_no_seam_where_a_track_meets_a_pad():
+    """A track running into a pad in the same opening is one piece of
+    copper: its raised edge runs round the outside only, never along the
+    line the pad's finish is cut from the rest."""
+    from types import SimpleNamespace
+
+    from fyta.viewer.lit_surface import STRIDE
+    from fyta.viewer.realistic import RealisticBoard
+
+    pad = shapely.box(0, 0, 4, 3)
+    track = shapely.box(1.5, 3, 2.5, 6)
+    net = shapely.union_all([pad, track])
+    opening = pad.buffer(0.5, join_style="mitre")
+    features = SimpleNamespace(meshes={}, mask_openings={"top": opening},
+                               pad_shapes={"top": [pad]}, drills={})
+    rl = RealisticBoard(np.zeros((0, 2)), shapely.box(-5, -5, 10, 10),
+                        {(1, "N"): net}, features, {"top": 1})
+    bare = shapely.intersection(net, opening)
+    for name, region in (("cubevel:top", pad), ("exposedbevel:top", track)):
+        e = rl.verts[name].reshape(-1, 6, STRIDE)
+        assert len(e), name
+        mids = shapely.points((e[:, 0, :2] + e[:, 1, :2]) / 2)
+        # On the bare copper's boundary, not across its inside.
+        assert np.all(shapely.distance(bare.boundary, mids) < 1e-5), name
+        assert np.all(shapely.distance(region, mids) < 1e-5), name

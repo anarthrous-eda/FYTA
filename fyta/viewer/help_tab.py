@@ -118,14 +118,17 @@ in the project file.</p>
 <i>Overlay</i> (silkscreen), the <i>Solder mask</i> (its openings: what the design draws on
 the mask layer, and the pads and untented vias it leaves bare, each grown by its mask
 expansion; a Gerber design's mask file as drawn), <i>Designators</i>, <i>Vias</i>, <i>Plated TH</i> (component
-holes), <i>Non Plated TH</i> (mounting holes), the <i>Board outline</i> and the <i>Copper
-outline</i>; a row shows only when the design has that feature. The copper outline is the
+holes), <i>Non Plated TH</i> (mounting holes), the <i>Board outline</i>, the <i>Copper
+outline</i> and the <i>Component outline</i>; a row shows only when the design has that
+feature. The component outline draws each part on the active layer's side outlined and
+hatched in its status colour (the legend's), so its row has no swatch; with its eye off only
+the part you pick is drawn, and its transparency fades the rest. The copper outline is the
 edge of the active layer's copper, near-black, in every view (the Copper view too). On a board with dense copper these lines merge into dark blocks when
 zoomed out and hide the colours under them: turn its eye off, or fade it with its
 transparency button, to see them. Each row's eye shows or hides it, following the Physical
 layers: a Top or Bottom feature shows while the copper layer on its side is shown, and a via
 or plated hole where it reaches a shown layer (in 2D, the active layer); the board outline and
-the mounting holes, on no copper layer, whenever their eye is on. The swatch picks its colour, the transparency button fades it a quarter
+the mounting holes, on no copper layer, and the component outline whenever their eye is on. The swatch picks its colour, the transparency button fades it a quarter
 at a click, and the wire-mesh / solid button draws pads, overlay and holes as outlines. The
 split button gives Pads, Overlay, Solder mask and Designators separate <i>Top</i> and <i>Bottom</i> rows;
 merged, the bottom side keeps a darker colour of its own. With more than one kind of via the
@@ -134,7 +137,7 @@ its own eye and colour (the Vias row's eye is half open while they differ); whil
 has a row of its own. In 2D the features draw over the heatmap, the side farther from the
 active layer first. In 3D they sit just off the board's outer faces, and the vias and plated
 holes are the tubes (coloured by temperature in the Temperature and Change views). The relief
-view keeps only the vias, holes and the board and copper outlines. These settings are kept in the project
+view keeps only the vias, holes and the board, copper and component outlines. These settings are kept in the project
 file.</p>
 <p><b>Surroundings</b>: what is round the board rather than on it. The <i>Air region</i> is
 the box of air round the board: with an enclosure (Conditions tab) the air inside its walls,

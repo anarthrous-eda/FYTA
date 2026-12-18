@@ -2102,13 +2102,23 @@ def test_editor_mode_outlines_parts_whatever_the_active_layer(window, monkeypatc
     assert drawn[-1] > without
     pt = next(iter(top.values())).representative_point()
     assert v.part_at(pt.x, pt.y) in top
-    # Show Component Outline off: no outlines (but for the highlighted
-    # part), and a part is still picked.
+    # Board Features' Component outline row off: no outlines (but for the
+    # highlighted part), and a part is still picked. Faded, the outlines
+    # carry the row's alpha.
+    from fyta.viewer.features import BOTH, ON
+    fp = w.features_panel
+    assert fp.row_shown("component_outline")
+    row = fp.st["component_outline"][BOTH]
     v.highlight = None
-    w.show_outlines.setChecked(False)
+    row["vis"] = None
+    fp.changed.emit()
     assert v._part_outline_groups(0) == []
     assert v.part_at(pt.x, pt.y) in top
-    w.show_outlines.setChecked(True)
+    row["vis"], row["alpha_step"] = ON, 1
+    fp.changed.emit()
+    assert all(c[3] < 1.0 for _s, c in v._part_outline_groups(0))
+    row["alpha_step"] = 0
+    fp.changed.emit()
     # An inner active layer: the top's parts; the bottom layer: its own.
     monkeypatch.setattr(v, "layers", [(k, f"L{k}") for k in range(1, 5)])
     for active, side in ((0, 0), (1, 0), (2, 0), (3, 3)):

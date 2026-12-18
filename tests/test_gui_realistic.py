@@ -189,27 +189,22 @@ def test_realistic_feature_eyes(realistic, three_d):
     assert len(v._realistic_outlines()) == (2 if three_d else 1)
 
 
-def test_realistic_overlay_text_and_designators(realistic, monkeypatch):
-    from fyta.viewer.features import BOTTOM, TOP, TextRecord
-
+def test_realistic_designators_are_printed(realistic):
+    """Designators are ink on the board, not screen labels, and follow their row."""
     w = realistic
     v, p = w.view, w.features_panel
-    monkeypatch.setattr(v.features, "texts", [
-        TextRecord("silkscreen", TOP, "Front", 0, 0, 1, 0, False),
-        TextRecord("silkscreen", BOTTOM, "Back", 0, 0, 1, 0, True),
-        TextRecord("designators", TOP, "U1", 2, 0, 1, 0, False),
-    ])
     _eye(p, "Designators").setVisibleState(True)
-    assert [t["text"] for t in v.feature_labels()] == ["Front", "U1"]
+    assert ("rl", "desig:top") in _keys(w)
+    assert not v.viewer._overlay_labels
     w.view3d_act.setChecked(True)
-    _eye(p, "Overlay").setVisibleState(False)
-    assert [t["text"] for t in v.feature_labels()] == ["U1"]
-    _eye(p, "Overlay").setVisibleState(True)
+    assert ("rl", "desig:top") in _keys(w)
     _eye(p, "Designators").setVisibleState(False)
-    p.st["silkscreen"]["both"]["solid"] = False
-    p.changed.emit()
-    assert [(t["text"], t["face"], t["wire"]) for t in v.feature_labels()] == [
-        ("Front", 1, True), ("Back", -1, True)]
+    assert ("rl", "desig:top") not in _keys(w)
+    w.view3d_act.setChecked(False)
+    w.realistic_act.setChecked(False)
+    _eye(p, "Designators").setVisibleState(True)
+    assert any(key == "designators" for key, *_ in v._feature_runs())
+    assert not v.viewer._overlay_labels
 
 
 def test_realistic_split_styles_and_saved_rows(realistic, qapp):

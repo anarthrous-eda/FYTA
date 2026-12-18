@@ -1,7 +1,8 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/panels.py (FeaturesPanel)
 # at commit 8a00653, adapted for FYTA: one eye per row (FYSA's two: selected signals /
-# everywhere), which follows the Physical layers, there is no Components row, the Vias row has a sub-row for the vias a
-# scenario adds, rows the board has nothing for are left out, and the panel hands the
+# everywhere), which follows the Physical layers, the Components row is Component
+# outline with no swatch (the parts take their status colours), the Vias row has a
+# sub-row for the vias a scenario adds, rows the board has nothing for are left out, and the panel hands the
 # board view a style per row (styles()) instead of canvas draws. Realistic and
 # layer views remember their own rows and colours. AGPL-3.0-or-later;
 # see NOTICE.
@@ -37,6 +38,7 @@ from fyta.viewer.features import (
     DEFAULT_VISIBLE,
     FEATURE_ROWS,
     LEGACY_ON,
+    NO_COLOUR_ROWS,
     NO_FILL_ROWS,
     ON,
     TOP,
@@ -78,7 +80,8 @@ def _default_row(key: str) -> dict:
 
 
 class FeaturesPanel(QWidget):
-    """Pads, silkscreen, designators, vias, holes, the board and copper outlines."""
+    """Pads, silkscreen, designators, vias, holes, the board, copper and
+    component outlines."""
 
     #: Anything changed: visibility, colour, transparency, style, split.
     changed = Signal()
@@ -256,6 +259,9 @@ class FeaturesPanel(QWidget):
             return self.has_outline
         if key == "copper_outline":
             return self.has_copper
+        if key == "component_outline":
+            # Any design: parts can be placed after it opens (the editor).
+            return self.features is not None
         return self.features is not None and self.features.has(key)
 
     def rebuild(self) -> None:
@@ -326,10 +332,13 @@ class FeaturesPanel(QWidget):
         if mixed:
             eye.setVisibleState(True, partial=True, emit=False)
         h.addWidget(eye)
-        colour = OverlayColorButton(rgb=self._swatch(key, variant))
-        colour.setToolTip(f"Colour of the {text.lower()}")
-        colour.colorChanged.connect(lambda rgb: self._on_colour(key, variant, rgb))
-        h.addWidget(colour)
+        if key in NO_COLOUR_ROWS:
+            h.addWidget(_spacer(OverlayColorButton))
+        else:
+            colour = OverlayColorButton(rgb=self._swatch(key, variant))
+            colour.setToolTip(f"Colour of the {text.lower()}")
+            colour.colorChanged.connect(lambda rgb: self._on_colour(key, variant, rgb))
+            h.addWidget(colour)
         name = QLabel(text)
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)

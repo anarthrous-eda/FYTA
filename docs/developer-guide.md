@@ -472,10 +472,23 @@ strips whose normals lean outward, a pixel or two wide at any zoom, to read
 as raised. In 3D the board's faces and edge are the depth-writing solid and
 every other draw a decal over it (polygon offset, no depth write), so the
 board hides what is behind it; the realistic board ignores the Layer spacing
-(`_z_spacing` is 1x while it shows), so bodies sit on its true faces. A label
-may carry a `face` so a face's silkscreen text shows only while that face is
-toward the camera. The lit pass is self-contained, meant to go to FYPA's
-viewer as it is.
+(`_z_spacing` is 1x while it shows), so bodies sit on its true faces. The
+lit pass is self-contained, meant to go to FYPA's viewer as it is.
+
+**Overlay text and designators.** Texts are board geometry, never screen
+labels: `viewer/text_geometry.py` (adapted from FYPA's `truetype_text.py` and
+its loader's stroke-font layout) turns each `RawText` into its printed shape
+in board mm. A stroke-font text is laid out from altium_monkey's glyph tables
+and swept by a round pen of its stroke width; a TrueType text is outlined in
+its face with Qt's font engine, sized by its character cell (ascent + descent)
+and anchored by `box_anchor` (the glyphs' box corner) or else the cell's
+bottom-left. KiCad text is centred on its anchor and kept readable. Free
+overlay text joins the Overlay row's mesh and designators get their own
+(`("designators", side)`), so all three views (2D, 3D, realistic:
+`desig:<side>`) draw them like any other feature. Qt's font engine needs a
+GUI application with fonts; without one (a script, the offscreen platform) a
+TrueType text falls back to the Default stroke font. `_mesh_from`
+triangulates rows of many shapes in threads (GEOS releases the GIL).
 
 **Bench controls.** `viewer/view_toolbar.py` shares actions and the mode list
 with the menu and keyboard shortcuts. It keeps the mode selector next to

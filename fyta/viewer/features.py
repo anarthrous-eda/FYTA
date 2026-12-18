@@ -1,10 +1,11 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/features.py at commit
-# 8a00653, adapted for FYTA: no Components row (FYTA's part outlines are a result,
-# coloured by budget), vias and plated holes come from the thermal model's barrels
-# (fyta.thermal.barrels) instead, the board outline is the board view's own, and a
+# 8a00653, adapted for FYTA: the Components row is Component outline, with no swatch
+# (FYTA's part outlines are a result, coloured by budget), vias and plated holes come
+# from the thermal model's barrels (fyta.thermal.barrels) instead, the board outline is the board view's own, and a
 # row has one eye, which follows the Physical layers (FYSA's two: selected signals /
 # everywhere). Realistic draws keep pad footprints and group drills by row, side
-# and tenting. AGPL-3.0-or-later; see NOTICE.
+# and tenting. Texts are geometry in their printed shapes (fyta.viewer.text_geometry),
+# not screen labels. AGPL-3.0-or-later; see NOTICE.
 """Board features (the Board Features control): pads, silkscreen, solder mask,
 designators, vias, plated and non-plated holes, board outline, copper outline.
 
@@ -14,7 +15,9 @@ and Designators split into Top and Bottom; Vias (with a sub-row per via kind
 and one for the vias a scenario adds), Plated TH, Non Plated TH and the board
 outline are through features. FYTA adds Copper outline: the edges of the
 active layer's copper drawn over the results (dense copper turns them into a
-dark block when zoomed out, hence a row to hide or fade them).
+dark block when zoomed out, hence a row to hide or fade them), and
+Component outline: FYPA's Components row, the parts' hatched outlines, each in
+its budget status colour (so the row has no swatch).
 
 This module builds the geometry of the rows the board view does not already
 draw - pads, silkscreen, non-plated holes and the texts - as a
@@ -25,8 +28,10 @@ view's.
 
 Geometry follows FYPA's loader (``_build_overlay_records``): silkscreen is the
 tracks and arcs on the overlay layers (Altium 33 / 34), and FYTA adds their
-regions and fills (logos, a Gerber silk file); designators are the designator
-texts.
+regions and fills (logos, a Gerber silk file) and the free overlay text;
+designators are the designator texts. FYTA draws each text in its printed shape
+(:mod:`fyta.viewer.text_geometry`: Altium's stroke font or the TrueType face, at
+its height, anchored and mirrored as Altium places it), not as a screen label.
 
 FYTA's Solder mask row draws the mask's openings on each side
 (:func:`mask_openings`): what is drawn on the mask layer (Altium 37 / 38), and
@@ -39,7 +44,7 @@ A row's visibility is ``None`` (hidden) or :data:`ON` (shown, following the
 Physical layers: a Top / Bottom row while that side's copper layer is shown, a
 via or hole where it reaches a shown layer; the board outline and non-plated
 holes, on no copper layer, whenever on; the copper outline on the active layer
-while it is shown).
+while it is shown; the component outline, the active layer's parts, whenever on).
 """
 from __future__ import annotations
 
@@ -62,8 +67,9 @@ BOTH = "both"
 ON = "on"
 LEGACY_ON = frozenset({"layers", "all"})
 
-#: (key, label, has Top / Bottom sides) - FYPA's Board Features rows, less
-#: Components (FYTA's part outlines carry the budget colours, in the key).
+#: (key, label, has Top / Bottom sides) - FYPA's Board Features rows, with
+#: Components as Component outline (last: FYTA's part outlines carry the
+#: budget colours, in the key, rather than the row's).
 FEATURE_ROWS: list[tuple[str, str, bool]] = [
     ("pads", "Pads", True),
     ("silkscreen", "Overlay", True),
@@ -74,9 +80,14 @@ FEATURE_ROWS: list[tuple[str, str, bool]] = [
     ("npth", "Non Plated TH", False),
     ("board_outline", "Board outline", False),
     ("copper_outline", "Copper outline", False),
+    ("component_outline", "Component outline", False),
 ]
 #: Rows with no wire / solid choice (lines: the outlines, via rings and tubes).
-NO_FILL_ROWS = frozenset({"board_outline", "copper_outline", "vias", "pths", "designators"})
+NO_FILL_ROWS = frozenset({"board_outline", "copper_outline", "component_outline", "vias",
+                          "pths", "designators"})
+#: Rows with no colour swatch: the part outlines take their budget status
+#: colours (the key's), not one of the row's.
+NO_COLOUR_ROWS = frozenset({"component_outline"})
 #: Rows drawn from the thermal model's barrels (by the board view).
 BARREL_ROWS = frozenset({"vias", "pths"})
 
@@ -101,6 +112,8 @@ DEFAULT_COLOURS: dict[str, tuple[float, float, float]] = {
     # The active layer's copper edges, in every view: near-black, as they
     # were over the results before the row.
     "copper_outline": (0.08, 0.08, 0.08),
+    # Unused (no swatch): each part's outline is in its status colour.
+    "component_outline": (0x9A / 255, 0xA0 / 255, 0xA6 / 255),
 }
 DEFAULT_BOTTOM_COLOURS: dict[str, tuple[float, float, float]] = {
     "silkscreen": (0.50, 0.50, 0.00),
@@ -113,7 +126,7 @@ DEFAULT_ADDED_COLOUR: tuple[float, float, float] = (1.00, 0x8A / 255, 0xD8 / 255
 WIRE_BY_DEFAULT: frozenset[str] = frozenset()
 #: Rows shown when a design opens: the vias, holes and outlines as before.
 DEFAULT_VISIBLE: dict[str, str] = {"vias": ON, "pths": ON, "board_outline": ON,
-                                   "copper_outline": ON}
+                                   "copper_outline": ON, "component_outline": ON}
 
 TOP_OVERLAY_LAYER_ID = 33
 BOTTOM_OVERLAY_LAYER_ID = 34
@@ -121,6 +134,8 @@ MULTI_LAYER_ID = 74
 TOP_SOLDER_LAYER_ID = 37
 BOTTOM_SOLDER_LAYER_ID = 38
 _SILK_MIN_WIDTH_MM = 0.05
+#: A row with at least this many shapes is triangulated in threads.
+_THREADED_MESH_MIN = 256
 _CIRCLE_SEGS = 24
 
 
@@ -215,8 +230,18 @@ def default_styles() -> dict[tuple[str, str], FeatureStyle]:
 
 
 def _mesh_from(key: str, side: str, geoms: list[BaseGeometry]) -> FeatureMesh:
-    tri_parts = [_tris(g) for g in geoms]
-    edge_parts = [_edges(g) for g in geoms]
+    if len(geoms) >= _THREADED_MESH_MIN:
+        # GEOS releases the GIL, so a dense board's thousands of pads and
+        # printed texts triangulate in parallel (map keeps their order).
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+            tri_parts = list(pool.map(_tris, geoms, chunksize=64))
+            edge_parts = list(pool.map(_edges, geoms, chunksize=64))
+    else:
+        tri_parts = [_tris(g) for g in geoms]
+        edge_parts = [_edges(g) for g in geoms]
     tris = [t for t in tri_parts if len(t)]
     edges = [e for e in edge_parts if len(e)]
     return FeatureMesh(
@@ -332,7 +357,17 @@ def build_features(board: Board) -> BoardFeatures:
     for side, g in silk.items():
         g.extend(_layer_areas(x, TOP_OVERLAY_LAYER_ID if side == TOP
                               else BOTTOM_OVERLAY_LAYER_ID))
-        meshes[("silkscreen", side)] = _mesh_from("silkscreen", side, g)
+
+    # Texts, as printed: free overlay text is part of the Overlay row's
+    # geometry, the designators are their own row's.
+    texts, shapes = _texts(board)
+    des: dict[str, list[BaseGeometry]] = {TOP: [], BOTTOM: []}
+    for rec, g in zip(texts, shapes, strict=True):
+        if g is not None and not g.is_empty:
+            (silk if rec.key == "silkscreen" else des)[rec.side].append(g)
+    for side in (TOP, BOTTOM):
+        meshes[("silkscreen", side)] = _mesh_from("silkscreen", side, silk[side])
+        meshes[("designators", side)] = _mesh_from("designators", side, des[side])
 
     # FYTA: the solder mask's openings, and the drilled holes each side shows.
     openings = mask_openings(board)
@@ -349,24 +384,37 @@ def build_features(board: Board) -> BoardFeatures:
     for h in getattr(x, "npth_holes", ()) or ():
         npth.append(_circle(h.center.x, h.center.y, h.diameter_mm))
     meshes[("npth", BOTH)] = _mesh_from("npth", BOTH, npth)
+    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings,
+                         pad_shapes=pads, drills=drills, via_counts=via_counts)
 
-    # Texts.
+
+def _texts(board: Board) -> tuple[list[TextRecord], list[BaseGeometry | None]]:
+    """The designators and the free overlay text, with each one's printed
+    shape (:mod:`fyta.viewer.text_geometry`). KiCad anchors a text at its
+    middle, Altium at its corner."""
+    from fyta.importers.design_source import KICAD
+    from fyta.viewer.text_geometry import text_shape
+
+    centred = board.kind == KICAD
     texts: list[TextRecord] = []
-    for t in getattr(x, "texts", ()) or ():
+    shapes: list[BaseGeometry | None] = []
+    for t in getattr(board.extract, "texts", ()) or ():
         if not t.text:
             continue
         if t.is_designator:
+            key = "designators"
             side = (BOTTOM if t.layer_id == BOTTOM_OVERLAY_LAYER_ID
                     or (t.layer_id != TOP_OVERLAY_LAYER_ID and t.is_mirrored) else TOP)
-            texts.append(TextRecord("designators", side, t.text, t.center.x, t.center.y,
-                                    t.height_mm, t.rotation_deg, t.is_mirrored))
         elif (t.layer_id in (TOP_OVERLAY_LAYER_ID, BOTTOM_OVERLAY_LAYER_ID)
               and not t.is_comment and not t.text.startswith(".")):
+            key = "silkscreen"
             side = TOP if t.layer_id == TOP_OVERLAY_LAYER_ID else BOTTOM
-            texts.append(TextRecord("silkscreen", side, t.text, t.center.x, t.center.y,
-                                    t.height_mm, t.rotation_deg, t.is_mirrored))
-    return BoardFeatures(meshes=meshes, texts=texts, mask_openings=openings,
-                         pad_shapes=pads, drills=drills, via_counts=via_counts)
+        else:
+            continue
+        texts.append(TextRecord(key, side, t.text, t.center.x, t.center.y,
+                                t.height_mm, t.rotation_deg, t.is_mirrored))
+        shapes.append(text_shape(t, centred=centred))
+    return texts, shapes
 
 
 def _layer_areas(x, layer_id: int) -> list[BaseGeometry]:
@@ -482,7 +530,7 @@ FEATURES_CACHE_NAME = "features.pkl"
 
 def load_or_build_features(board: Board, cache_dir, read_cache: bool = True) -> BoardFeatures:
     """:func:`build_features`, through a pickle cache in *cache_dir* (``None``
-    disables it) keyed on the copper cache's fingerprint and this file."""
+    disables it) keyed on the copper cache's fingerprint, this file and text_geometry."""
     import hashlib
     import logging
     import pickle
@@ -494,7 +542,9 @@ def load_or_build_features(board: Board, cache_dir, read_cache: bool = True) -> 
     fp = _copper_fingerprint(board) if cache_dir is not None else None
     if fp is not None:
         try:
-            code = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+            # The texts' shapes come from text_geometry, so it keys the cache too.
+            code = hashlib.sha1(Path(__file__).read_bytes() + Path(__file__).with_name(
+                "text_geometry.py").read_bytes()).hexdigest()
         except OSError:          # frozen build: the release version stands in
             from fyta import __version__
             code = __version__

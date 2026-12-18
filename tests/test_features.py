@@ -13,10 +13,11 @@ from fyta.viewer.features import (
 )
 
 
-def test_rows_leave_out_components():
+def test_rows_have_component_outline_not_components():
     keys = [k for k, _label, _sides in FEATURE_ROWS]
     assert "components" not in keys
     assert keys[:4] == ["pads", "silkscreen", "soldermask", "designators"]
+    assert keys[-1] == "component_outline"
 
 
 def test_internal_test_design_features(internal_test_design):

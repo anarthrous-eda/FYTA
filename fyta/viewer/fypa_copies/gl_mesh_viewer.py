@@ -20,6 +20,7 @@
 # The heatmap shader can trace isotherms on one layer, including its relief.
 # The host draws an editor grid in both projections and part callouts after the labels.
 # Overlay chips keep light text in both themes.
+# In 3D the per-layer copper draws far side first, from below as from above.
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -2552,7 +2553,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def set_copper_draws(self, draws: list[CopperDraw]) -> None:
         """Set which copper layers are drawn, in draw order (bottom of the
-        stackup first). Cheap: no geometry is touched."""
+        stackup first). Cheap: no geometry is touched. FYTA: in 3D the
+        camera decides the order (:meth:`_far_first_3d`)."""
         self._copper_draws = list(draws)
         self.update()
 
@@ -5378,6 +5380,9 @@ class GLMeshViewer(OffscreenGLWidget):
         if not draws:
             return
         opaque_only = self._opaque_depth_only and not cover
+        in_2d = self._view_mode != "3d"
+        if not in_2d:
+            draws = self._far_first_3d(draws)
         prog.bind()
         prog.setUniformValue(self._copper_u_mvp_loc, self._current_mvp())
         self._copper_vao.bind()
@@ -5385,7 +5390,6 @@ class GLMeshViewer(OffscreenGLWidget):
         if not cover:
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-        in_2d = self._view_mode != "3d"
         for d in draws:
             if cover or opaque_only:
                 passes = [p for p in d.passes
@@ -5433,6 +5437,15 @@ class GLMeshViewer(OffscreenGLWidget):
         GL.glDisableVertexAttribArray(0)
         self._copper_vao.release()
         prog.release()
+
+    def _far_first_3d(self, draws: list[CopperDraw]) -> list[CopperDraw]:
+        """FYTA: the 3D copper layers farthest from the camera first. A
+        see-through layer blends only over what was drawn before it, and its
+        depth then turns away every layer behind it. Drawn near side first,
+        only the nearest layer would cover the far side's parts, so from
+        below the top layer goes first."""
+        below = self._cam_pitch_deg < 0.0
+        return sorted(draws, key=lambda d: -d.z if below else d.z)
 
     def _draw_series_bars(self, first: int, count: int) -> None:
         """Draw a slice of the series-bar triangle batch via the line

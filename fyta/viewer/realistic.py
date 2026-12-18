@@ -18,7 +18,7 @@ gold catches the light as the board turns. Each face, back to front:
 1. the face of the board, in the mask colour (the solid, in 3D);
 2. the outer layer's copper (the viewer's own copper buffer) and its edges'
    bevels, in the mask-over-copper colour;
-3. the silkscreen;
+3. the silkscreen (its overlay text included), then the designators;
 4. the mask openings, in the laminate's colour;
 5. the copper in the openings and its bevels, in the finish;
 6. the drilled holes.
@@ -36,6 +36,7 @@ import numpy as np
 
 from fyta.viewer.features import DEFAULT_COLOURS, ON, FeatureStyle
 from fyta.viewer.lit_surface import (
+    STRIDE,
     SurfaceDraw,
     bevel_strips,
     flat_vertices,
@@ -172,9 +173,10 @@ class RealisticBoard:
             copper = _layer_copper(shapes, lid)
             if copper is not None:
                 self.verts[f"bevel:{side}"] = bevel_strips(copper, inset=True)
-            silk = features.meshes.get(("silkscreen", side)) if features else None
-            self.verts[f"silk:{side}"] = flat_vertices(silk.tris if silk is not None
-                                                       else np.zeros((0, 2)))
+            for key, name in (("silkscreen", "silk"), ("designators", "desig")):
+                ink = features.meshes.get((key, side)) if features else None
+                self.verts[f"{name}:{side}"] = flat_vertices(ink.tris if ink is not None
+                                                             else np.zeros((0, 2)))
             openings = (features.mask_openings.get(side) if features is not None
                         and getattr(features, "mask_openings", None) else None)
             bare, laminate = _bare_copper(copper, openings, outline)
@@ -186,7 +188,17 @@ class RealisticBoard:
             for prefix, geom in (("cu", pad_metal), ("exposed", other)):
                 if geom is not None and not geom.is_empty:
                     self.verts[f"{prefix}:{side}"] = flat_vertices(_tris(geom))
-                    self.verts[f"{prefix}bevel:{side}"] = bevel_strips(geom)
+            if bare is not None and not bare.is_empty:
+                # The raised edge follows the bare copper as one piece, so a
+                # track running into a pad shows no seam where the two meet;
+                # its strips are then sorted by which side of the split they
+                # border, for the pads' own colour and visibility.
+                strips = bevel_strips(bare)
+                on_pad = _strips_on(strips, pad_metal)
+                self.verts[f"cubevel:{side}"] = strips.reshape(-1, 6, STRIDE)[on_pad] \
+                    .reshape(-1, STRIDE)
+                self.verts[f"exposedbevel:{side}"] = strips.reshape(-1, 6, STRIDE)[~on_pad] \
+                    .reshape(-1, STRIDE)
             if features is None:
                 continue
             for (face, key, kind, tented), mesh in features.drills.items():
@@ -265,6 +277,8 @@ class RealisticBoard:
 
             silk = style("silkscreen", side)
             add(f"silk:{side}", silk.rgb, _opacity(silk), gloss=0.1, spec=0.1)
+            refs = style("designators", side)
+            add(f"desig:{side}", refs.rgb, _opacity(refs), gloss=0.1, spec=0.1)
             add(f"open:{side}", laminate, coat, gloss=0.15, spec=0.15)
             # The copper buffer and the openings both contain the pads. Cover their
             # footprints when hidden, leaving tracks and non-pad openings alone.
@@ -273,10 +287,12 @@ class RealisticBoard:
             add(f"pads:{side}", face, 1 - pad_alpha, gloss=surface.gloss, spec=surface.spec)
             # Apply a custom colour once across the entire footprint, even under mask.
             fill = "cu" if np.array_equal(pads.rgb, look.finish_rgb()) else "pads"
-            for name in (fill, "cubevel"):
-                add(f"{name}:{side}", pads.rgb, pad_alpha, metal=True, gloss=gloss, spec=shine)
-            for name in ("exposed", "exposedbevel"):
-                add(f"{name}:{side}", look.finish_rgb(), metal=True, gloss=gloss, spec=shine)
+            # Both fills before either bevel, so neither covers the other's edge.
+            for name, rgb, alpha in ((fill, pads.rgb, pad_alpha),
+                                     ("exposed", look.finish_rgb(), 1.0),
+                                     ("cubevel", pads.rgb, pad_alpha),
+                                     ("exposedbevel", look.finish_rgb(), 1.0)):
+                add(f"{name}:{side}", rgb, alpha, metal=True, gloss=gloss, spec=shine)
 
             for name, (key, kind, tented) in self.drills[side].items():
                 hole = style(key, kind)
@@ -326,6 +342,28 @@ def _split_finish(bare, pads, outline):
     other = np.concatenate([b_parts[~touched],
                             _cut_each(shapely.difference, b_parts, bi, f_parts, fi)])
     return footprints, _merge(metal), _merge(other)
+
+
+def _strips_on(strips: np.ndarray, region) -> np.ndarray:
+    """For each edge's strip of :func:`bevel_strips` (six vertices, the
+    first two the edge's ends): whether the copper just inside the edge's
+    middle lies in *region*."""
+    import shapely
+    e = strips.reshape(-1, 6, STRIDE)
+    if region is None or region.is_empty or not len(e):
+        return np.zeros(len(e), bool)
+    a, b = e[:, 0, :2].astype(float), e[:, 1, :2].astype(float)
+    d = b - a
+    ln = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-12)
+    # The copper lies left of a -> b; step a hair's breadth into it, off the
+    # line the pad and the other metal were cut along.
+    inward = np.stack([-d[:, 1], d[:, 0]], axis=1) / ln[:, None]
+    points = shapely.points((a + b) / 2 + inward * np.minimum(1e-3, ln / 4)[:, None])
+    parts = _polygons([region])
+    hit, _ = shapely.STRtree(parts).query(points, predicate="intersects")
+    out = np.zeros(len(e), bool)
+    out[hit] = True
+    return out
 
 
 def _polygons(geoms) -> np.ndarray:

@@ -52,6 +52,14 @@ Copied directly from FYPA at commit c2d19ea:
   fyta/viewer/fypa_copies/tri_sampler.py   <- fypa/viewer/mesh_geometry.py
                                               (_FastTriSampler)
 
+Adapted from FYPA at commit 2a038cd:
+
+  fyta/viewer/text_geometry.py             <- fypa/viewer/truetype_text.py and
+                                              fypa/altium/loader.py
+                                              (_stroke_font_tables,
+                                              _stroke_text_polylines); shapely
+                                              shapes out, KiCad text centred
+
 Copied from FYPA by way of FYSA (each header names the FYPA file and commit;
 most at a2c931c):
 
