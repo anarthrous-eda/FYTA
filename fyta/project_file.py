@@ -17,7 +17,10 @@ file, and an atomic save. It holds:
 * **stackup overrides** (ply thickness) and **ply materials**, keyed by ply
   name,
 * the viewer's settings, What-If scenarios, report settings and the
-  Checklist items the user dismissed.
+  Checklist items the user dismissed,
+* the **copper heating** taken in from a FYPA run (:attr:`ProjectFile.copper_heat`):
+  the copy of it kept beside the project, whether it is on, and where it
+  came from.
 
 When the design's folder can't be written, :func:`save_beside` falls back to
 the design's per-user cache folder, as FYPA's setup sidecar does.
@@ -87,6 +90,12 @@ class ProjectFile:
     # Sandbox boards only (source_kind "sandbox"): the board's size and
     # stackup (fyta.importers.sandbox).
     sandbox: dict[str, Any] = field(default_factory=dict)
+    # Copper heating from a FYPA heat file (fyta.importers.fyheat): ``file``
+    # (the copy beside the project; absolute in memory, relative on disk),
+    # ``on``, and the source's details (``source``, ``producer``, ``run``,
+    # ``design``, ``created``, ``planes_w``, ``vias_w``,
+    # ``copper_temperature_c``, ``design_sha256``). Empty when there is none.
+    copper_heat: dict[str, Any] = field(default_factory=dict)
 
     # --- serialisation ---------------------------------------------------------
 
@@ -109,6 +118,8 @@ class ProjectFile:
             "bom_file": _rel(self.bom_file, base),
             "gerber": _gerber_to_disk(self.gerber, base),
             **({"sandbox": dict(self.sandbox)} if self.sandbox else {}),
+            **({"copper_heat": _copper_heat_to_disk(self.copper_heat, base)}
+               if self.copper_heat else {}),
         }
 
     def save(self, path: str | Path) -> None:
@@ -152,7 +163,24 @@ class ProjectFile:
             gerber=_gerber_from_disk(doc.get("gerber"), path.parent),
             sandbox=dict(doc.get("sandbox") or {}) if isinstance(doc.get("sandbox"), dict)
             else {},
+            copper_heat=_copper_heat_from_disk(doc.get("copper_heat"), path.parent),
         )
+
+
+def _copper_heat_to_disk(c: dict[str, Any], base: Path) -> dict[str, Any]:
+    out = dict(c)
+    if out.get("file"):
+        out["file"] = _rel(out["file"], base)
+    return out
+
+
+def _copper_heat_from_disk(c: Any, base: Path) -> dict[str, Any]:
+    if not isinstance(c, dict) or not c.get("file"):
+        return {}
+    out = dict(c)
+    out["file"] = _abs(out["file"], base)
+    out["on"] = bool(out.get("on", True))
+    return out
 
 
 def _gerber_to_disk(g: dict[str, Any], base: Path) -> dict[str, Any]:

@@ -40,7 +40,7 @@ ROUTE_CAD = "cad"
 ROUTE_BOARD = "board"
 ROUTE_AUTO = "auto"
 ROUTE_MANUAL = "manual"
-# Not a card: the link under them (File > Import Part Data…).
+# Not a card: the link under them (File > Import > Part Data…).
 ROUTE_IMPORT = "import"
 
 # The schematic parameters in full, linked from the how-to page.

@@ -48,8 +48,11 @@ unpowered part) gets a node of its own, joined across the gap.
 Parts with a two-resistor model (JESD15-3 style: theta_JC to the case top,
 theta_JB to the board) add a junction node and a case node; the junction
 couples to the board through the nodes under the part's pads (weighted by
-pad area), the case loses heat to the air like a face. Parts without one
-put their power straight into the board under their pads.
+pad area), the case loses heat to the air like a face. A part without one
+whose heat goes in through its pads gets a node of its own, tied to them by
+:data:`PAD_TIE_K_PER_W` (a fallback, not a measured value): its power goes
+in there and leaves by the pads the copper takes it from. A part given a heat
+area puts its power straight into the board there.
 
 Units: millimetres for geometry, W/(m K) for conductivity, W/(m^2 K) for h,
 watts and kelvin. Temperatures are solved as rises over the ambient.
@@ -467,9 +470,30 @@ class PartThermal:
     ref_weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
     ref_on: str = ""
 
+    #: A part without a two-resistor model: its pads tied to a node of its
+    #: own by this resistance in all (K/W), shared by their weights, and its
+    #: power put in at that node (:data:`PAD_TIE_K_PER_W`). None: its power
+    #: goes straight into those nodes by their weights.
+    pad_tie_k_per_w: float | None = None
+
     @property
     def two_resistor(self) -> bool:
         return self.theta_jb is not None and self.theta_jc is not None
+
+    @property
+    def tied(self) -> bool:
+        return not self.two_resistor and self.pad_tie_k_per_w is not None
+
+
+#: The fallback tie (K/W, in all) between a part with no package model and its
+#: pads. Every part conducts between its own pads (a die and its bumps, a
+#: resistor's alumina, an inductor's core), so its heat leaves by the pads the
+#: copper can take it from, not a fixed share through each. 1 K/W is well under
+#: the board's spreading resistance under a part (tens of K/W), so the pads run
+#: close to one temperature, and no stiffer than a typical exposed pad's
+#: theta_JC(bottom), so the solve is no harder. Not a measured value: a package
+#: model (theta_JC and theta_JB) replaces it.
+PAD_TIE_K_PER_W = 1.0
 
 
 @dataclass
@@ -2356,10 +2380,17 @@ class ThermalModel:
                             self.n_board + 2 * k + 1))
         return out
 
-    def _n_before_sinks(self) -> int:
+    def tied_parts(self) -> list[PartThermal]:
+        return [p for p in self.parts if p.tied]
+
+    def _tie_base(self) -> int:
+        """The first tied part's node (after the bodies' own nodes)."""
         two_r = {p.designator for p in self.two_r_parts()}
         own = sum(1 for b in self.bodies if b.designator not in two_r)
         return self.n_board + 2 * len(two_r) + own
+
+    def _n_before_sinks(self) -> int:
+        return self._tie_base() + len(self.tied_parts())
 
     @property
     def n_unknowns(self) -> int:
@@ -2681,6 +2712,12 @@ class ThermalModel:
             couple(np.full(len(part.nodes), j), self.uid(part.layer, part.nodes),
                    g_jb * part.weights)
             couple(j, cnode, 1.0 / max(part.theta_jc, 1e-9))
+        tie0 = self._tie_base()
+        for k, part in enumerate(self.tied_parts()):
+            assert part.pad_tie_k_per_w is not None
+            g_tie = 1.0 / max(part.pad_tie_k_per_w, 1e-9)
+            couple(np.full(len(part.nodes), tie0 + k), self.uid(part.layer, part.nodes),
+                   g_tie * part.weights)
         for ex, base in zip(self.extras, self.extra_bases(), strict=False):
             r_, c_, v_ = ex.conduction(self, base)
             rows.extend(r_)
@@ -2745,10 +2782,14 @@ class ThermalModel:
         if self.node_heat_w is not None:
             q[:self.n_board] += np.asarray(self.node_heat_w, dtype=np.float64).ravel()
         k = 0
+        tie = self._tie_base()
         for part in self.parts:
             if part.two_resistor:
                 q[self.n_board + 2 * k] += part.power_w
                 k += 1
+            elif part.tied:
+                q[tie] += part.power_w
+                tie += 1
             else:
                 np.add.at(q, self.uid(part.layer, part.nodes), part.power_w * part.weights)
         for ex, base in zip(self.extras, self.extra_bases(), strict=False):
@@ -4010,11 +4051,30 @@ class ThermalModel:
             out[li] = acc / np.maximum(w, 1e-30)
         return out
 
-    def power_density(self) -> np.ndarray:
+    def power_density(self, result: ThermalResult | None = None) -> np.ndarray:
         """(L, N) heat input per area (W/m^2) at each node, from the parts
-        put into the board directly and through their theta_JB."""
+        put into the board directly and through their theta_JB or pad tie.
+        With *result*, a tied or two-resistor part's heat is what crosses
+        each pad's link at the solved temperatures; without, its power shared
+        by the pads' weights."""
         q = np.zeros((self.n_layers, self.mesh.n_nodes))
         for part in self.parts:
+            pr = result.parts.get(part.designator) if result is not None else None
+            if pr is not None and (part.tied or part.two_resistor) and len(part.nodes):
+                assert result is not None
+                t_pads = result.t_nodes[part.layer][part.nodes]
+                if part.tied:
+                    # The node joins only its pads, so it stands P r above
+                    # their weighted mean, and each pad takes g w (T - T_pad).
+                    assert part.pad_tie_k_per_w is not None
+                    g = 1.0 / max(part.pad_tie_k_per_w, 1e-9)
+                    t_node = float((t_pads * part.weights).sum()) + part.power_w / g
+                else:
+                    assert part.theta_jb is not None
+                    g = 1.0 / max(part.theta_jb, 1e-9)
+                    t_node = pr.t_junction_c
+                np.add.at(q[part.layer], part.nodes, g * part.weights * (t_node - t_pads))
+                continue
             np.add.at(q[part.layer], part.nodes, part.power_w * part.weights)
         if self.node_heat_w is not None:
             q += np.asarray(self.node_heat_w).reshape(q.shape)

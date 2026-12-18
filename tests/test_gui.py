@@ -1518,7 +1518,7 @@ def test_ics_only_filter(window):
     ed._emit()
     assert load_ic_designators() == ["IC?"]
     assert shown() == set()
-    assert tab.count.text() == f"0 of {t.rowCount()} part(s)"
+    assert tab.count.text() == f"0 of {t.rowCount()} parts"
     ed.add_edit.setText("u2")                       # literal, case insensitive
     ed._add_from_edit()
     assert load_ic_designators() == ["IC?", "u2"]
@@ -2882,7 +2882,7 @@ def test_import_part_data_from_a_file(window, tmp_path):
     assert by["U2"].fields[pd.POWER_W].status == pd.CHANGED
     assert by["U2"].fields["tj_max_c"].status == pd.ERROR
     assert "U7 (row 6)" in dlg.unmatched.text()
-    assert "1 not readable" in dlg.summary() and "2 of 2 part(s) ticked" in dlg.summary()
+    assert "1 not readable" in dlg.summary() and "2 of 2 parts ticked" in dlg.summary()
     tops = {pp.designator: top for top, pp in dlg._tops}
     col = dlg._col
     assert tops["U1"].text(col[pd.POWER_W]) == "0.5"

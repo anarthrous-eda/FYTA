@@ -512,6 +512,47 @@ def save_spread_names(names) -> None:
         log.debug("Could not persist the spread row names (%s); ignoring.", e)
 
 
+# --- small parts into the spread power -----------------------------------------
+#
+# Import Part Data's small-parts rule (fyta.importers.part_data.mark_small):
+# whether it is on, and the power (W) under which a part goes into the spread
+# power instead of being put in at the part.
+
+_SMALL_PARTS_ON_QS_KEY = "import/small_parts_on"
+_SMALL_PARTS_W_QS_KEY = "import/small_parts_w"
+#: Under 10 mW: a ferrite bead's or a pull-up's heat, too small to show as a
+#: hot spot of its own on any board FYTA is used for.
+DEFAULT_SMALL_PARTS_W = 0.01
+
+
+def load_small_parts() -> tuple[bool, float]:
+    """``(on, below_w)``: the small-parts rule as last set (on, under
+    :data:`DEFAULT_SMALL_PARTS_W`, by default)."""
+    on, w = True, DEFAULT_SMALL_PARTS_W
+    try:
+        qs = _settings()
+        raw = qs.value(_SMALL_PARTS_ON_QS_KEY, None)
+        if raw is not None:
+            on = str(raw).lower() in ("1", "true", "yes")
+        raw = qs.value(_SMALL_PARTS_W_QS_KEY, None)
+        if raw is not None:
+            v = float(raw)
+            if 0 < v < 1e6:
+                w = v
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the small-parts rule (%s); using the default.", e)
+    return on, w
+
+
+def save_small_parts(on: bool, below_w: float) -> None:
+    try:
+        qs = _settings()
+        qs.setValue(_SMALL_PARTS_ON_QS_KEY, "true" if on else "false")
+        qs.setValue(_SMALL_PARTS_W_QS_KEY, float(below_w))
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not persist the small-parts rule (%s); ignoring.", e)
+
+
 # --- import heading names ------------------------------------------------------
 #
 # The headings each parameter of Import Part Data goes by

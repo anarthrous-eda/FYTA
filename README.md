@@ -41,6 +41,10 @@ much margin each part's junction has, in still or moving air.
   parts' area (or half each, or one side). Entered on the Parts tab, in editor
   mode with no part selected, by an OTHER / MISC / REST row of an imported sheet,
   in a scenario, or with `--spread` on the command line.
+- **Results from FYPA**: a heat file FYPA writes from a solved run brings in each
+  part's power as its supply rails (a regulator's loss as input less output),
+  reviewed as an import, and the I²R heat in the copper's planes, traces and vias,
+  placed on each copper layer where FYPA solved it.
 - **Part bodies in 3D**: each part's body loses heat from its top and sides, and
   the board under it is covered and joined to it across the air gap. Bodies come
   from STEP models (the design's own, embedded or linked, or one you assign), an
@@ -227,7 +231,10 @@ every copper edge on every layer, so a 0.2 mm trace is a 0.2 mm strip of
 copper. Neighbouring layers are joined through the laminate between them
 (thick laminate cut by hidden sheets, so heat spreads through it), and
 plated vias and through-hole pads join the layers they span. A part's heat
-goes in through its pads, each pad by its own area. The board's edges lose
+goes in through its pads, each pad linked to the part by its own area: to
+the junction of a part with a package model, else to a node tied to all its
+pads by a default 1 K/W, so the heat leaves by the pads with the best copper
+behind them. The board's edges lose
 heat as well as its faces. The faces
 lose heat by convection, from textbook correlations at the face temperature
 (Incropera; natural or forced air, optionally local along the flow) or from a

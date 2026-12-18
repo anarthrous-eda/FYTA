@@ -29,9 +29,10 @@ laminate thicker than 0.4 mm between two copper layers is cut by up to three
 hidden sheets, so heat spreads through it as well as across it (see
 Spreading resistance). Plated barrels join the layers they span
 (`k_Cu A_wall / dz`), each spread over the nodes inside its drilled hole by
-area. A part's heat (or, with a package model, its junction's link to the
-board) goes in through its pads, each triangle taking the share of the pads'
-area it covers, so every pad gets its own area's share on any mesh; what a
+area. A part's link to the board (its junction's through theta_JB with a
+package model, else a node tied to its pads by a fallback 1 K/W in all) goes
+in through its pads, each triangle taking the share of the pads' area it
+covers, so every pad gets its own area's share of the link on any mesh; what a
 body, heatsink or chassis contact covers is taken by area the same way. The
 board's edges (perimeter × thickness) lose heat by convection (a vertical
 strip as tall as the board is thick, or the faces' coefficient in moving

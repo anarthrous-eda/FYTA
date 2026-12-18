@@ -172,7 +172,9 @@ def _parts(r: Report, n: int) -> str:
     out = [f'<h2 id="parts">{n} · Part temperatures and margins</h2>',
            '<p class="muted">Budget used = (Tj - ambient) / (Tj max - ambient); over 100 % '
            "fails, 85 % and over warns. Model: FEM is the board model alone (the board under "
-           "the part); FEM + 2R adds the part's two-resistor package model.</p>"]
+           "the part); FEM + 2R adds the part's two-resistor package model; FEM + pad tie is "
+           "a part with no package model, its pads tied together by a default fallback "
+           "1 K/W.</p>"]
     if not r.parts:
         out.append('<div class="na-line">No part has a power.</div>')
         return "\n".join(out)
@@ -320,7 +322,7 @@ def _scenarios(r: Report, n: int) -> str:
     out = [f'<h2 id="scenarios">{n} · Scenarios</h2>',
            '<p class="muted">Each scenario changes the setup as listed and is solved '
            "with the same model; temperatures are the junction (FEM + 2R) or the board under "
-           "the part (FEM), against the design as it is.</p>"]
+           "the part (FEM, FEM + pad tie), against the design as it is.</p>"]
     for sc in r.scenarios:
         changes = "".join(f"<li>{esc(c)}</li>" for c in sc["changes"]) or \
             "<li>no changes</li>"

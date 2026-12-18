@@ -14,7 +14,8 @@ which understates its junction and so is never a pass: it is "unchecked".
 
 **Levels.** Every number says which model produced it (PLAN section 6):
 ``FEM`` for the board model, ``FEM + 2R`` for a junction from a two-resistor
-package model. The typical accuracy quoted is the package model's 10-30 %
+package model, ``FEM + pad tie`` for a part with no package model whose pads
+are tied by the fallback resistance (the board under its pads). The typical accuracy quoted is the package model's 10-30 %
 (ROHM, "Two-resistor model for thermal simulation"); the board model's
 discretisation error is under 1 % on the closed-form cases in
 docs/validation.md, but its inputs (convection correlations, materials)
@@ -51,11 +52,17 @@ LEVEL_BOARD = "FEM"
 LEVEL_2R = "FEM + 2R"
 #: The two-resistor model with the board path through the exposed pad.
 LEVEL_2R_EP = "FEM + 2R (exposed pad)"
+#: No package model: the pads tied to a node of the part's own by the
+#: fallback resistance (:data:`fyta.thermal.fem.PAD_TIE_K_PER_W`).
+LEVEL_PAD_TIE = "FEM + pad tie"
 #: Keys of a part's heat routes (:meth:`ThermalModel.part_routes`), in order.
 ROUTE_KEYS = ("case to air", "heatsink", "vias", "laminate", "board face to air", "sideways")
 ACCURACY_2R = "two-resistor package model: typically 10-30 % on the junction rise"
 ACCURACY_BOARD = ("board temperature under the part; its junction is hotter by an "
                   "unknown amount")
+ACCURACY_PAD_TIE = ("board temperature under its pads, which are tied together by a default "
+                    "fallback resistance as it has no package model; its junction is hotter "
+                    "by an unknown amount")
 
 
 class Cancelled(Exception):
@@ -306,6 +313,7 @@ class Analysis:
             "t_max_c": r.t_max_c,
             "power_w": r.power_in_w,
             "spread_power_w": dict(self.info.spread_w),
+            "copper_heat_w": getattr(self.info, "copper_heat_w", 0.0),
             "sun_absorbed_w": r.sun_w,
             "surroundings_c": dict(r.surround_faces_c),
             "counts": self.counts,
@@ -390,7 +398,8 @@ def _part_rows(parts: list[ResolvedPart], result: ThermalResult,
                    "psi_jb_sheet": rp.package.psi_jb if rp.package else None}
         else:
             used, status, tj = None, UNCHECKED, None
-            level, acc = LEVEL_BOARD, ACCURACY_BOARD
+            level, acc = ((LEVEL_PAD_TIE, ACCURACY_PAD_TIE) if pt is not None and pt.tied
+                          else (LEVEL_BOARD, ACCURACY_BOARD))
             psi: dict[str, Any] = {}
         rows.append(PartRow(
             **psi, t_sink_c=pr.t_sink_c,
@@ -507,7 +516,8 @@ def _board_start(previous: Analysis | None, model: ThermalModel,
         return None
 
     def rows(m):
-        return (m.inner_sheets, [(p.designator, p.layer, p.two_resistor) for p in m.parts],
+        return (m.inner_sheets,
+                [(p.designator, p.layer, p.two_resistor, p.tied) for p in m.parts],
                 [(b.designator, b.layer) for b in m.bodies])
 
     if rows(model) != rows(old):
@@ -535,6 +545,25 @@ def _board_start(previous: Analysis | None, model: ThermalModel,
     if not (before > 0 and after > 0 and np.isfinite(rise).all()):
         return None
     return rise * (after / before)
+
+
+def project_copper_heat(project) -> tuple[Any, list[str]]:
+    """The copper heating *project* takes from FYPA
+    (:class:`fyta.importers.fyheat.CopperHeat`), None when it has none or it
+    is off, and the notes on why one named was not used."""
+    entry = getattr(project, "copper_heat", None) or {}
+    if not entry.get("file") or not entry.get("on", True):
+        return None, []
+    from fyta.importers.fyheat import HeatFileError
+    from fyta.thermal import copper_heat as ch
+    name = Path(entry["file"]).name
+    try:
+        return ch.load(entry["file"]), []
+    except FileNotFoundError:
+        return None, [f"Copper heating left out: {name} is missing. Import the FYPA "
+                      "results again."]
+    except (OSError, HeatFileError) as e:
+        return None, [f"Copper heating left out: {e}"]
 
 
 def run_analysis(board, shapes: Mapping, project=None, *,
@@ -592,6 +621,9 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                 p.power_w *= power_scale
         if settings.spread_power_w > 0:
             settings = replace(settings, spread_power_w=settings.spread_power_w * power_scale)
+    copper, copper_notes = project_copper_heat(project)
+    # I²R at the same resistance: the copper's heat goes as the current squared.
+    copper_scale = power_scale * power_scale
     check()
     card = None
     if settings.air_model == "solved":
@@ -628,7 +660,8 @@ def run_analysis(board, shapes: Mapping, project=None, *,
         if settings.enclosure and not chassis_box:
             from fyta.enclosure import box_air
             power = sum(float(p.power_w or 0.0) for p in parts if p.dissipates) \
-                + settings.spread_power_w
+                + settings.spread_power_w \
+                + (copper.total_w * copper_scale if copper is not None else 0.0)
             vent = settings.box_vent_m3_h
             if settings.h_mode == "forced" and settings.flow_m3_h is not None:
                 vent += settings.flow_m3_h       # a fan's flow goes through the box
@@ -645,7 +678,9 @@ def run_analysis(board, shapes: Mapping, project=None, *,
                                   progress=progress, edits=edits, bodies=bodies,
                                   detail=detail,
                                   chassis_c=box.t_wall_in_c if box is not None else None,
-                                  check=check, solve_next=not settings.chassis)
+                                  check=check, solve_next=not settings.chassis,
+                                  copper_heat=copper, copper_scale=copper_scale)
+    info.notes.extend(copper_notes)
     if box is not None:
         info.notes.append(box.describe())
     info.notes.extend(body_notes)

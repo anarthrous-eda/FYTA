@@ -349,11 +349,27 @@ def describe() -> str:
     return f"{_current.distance}, {unit(TEMP)}"
 
 
+def plural(n: int, one: str, many: str | None = None) -> str:
+    """*n* and the noun to suit it: "1 part", "3 parts" (*many* for an
+    irregular plural)."""
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def watts(w: float) -> str:
+    """A power in the unit that suits its size: "1.54 W", "6.8 mW", "68 µW"."""
+    a = abs(w)
+    if a == 0 or a >= 1.0:
+        return f"{w:.3g} W"
+    if a >= 1e-3:
+        return f"{w * 1e3:.3g} mW"
+    return f"{w * 1e6:.3g} µW"
+
+
 __all__ = [
     "CELSIUS", "CONTACT_RES", "DISTANCES", "DTEMP", "FAHRENHEIT", "FLOW", "IMPERIAL", "KELVIN",
     "KINDS", "LENGTH", "LENGTH_BIG", "METRIC", "OZ_MM", "PRESSURE", "SPEED", "TEMP",
     "TEMPERATURES", "THIN", "TRES", "Unit", "Units", "add_listener", "current", "decimals",
     "describe", "fmt", "fmt_dims", "fmt_g", "fmt_xy", "from_display", "kind_name", "label",
-    "nice_step", "number", "parse", "remove_listener", "set_units", "shift", "split",
-    "to_display", "try_parse", "typed_unit", "unit", "using",
+    "nice_step", "number", "parse", "plural", "remove_listener", "set_units", "shift", "split",
+    "to_display", "try_parse", "typed_unit", "unit", "using", "watts",
 ]

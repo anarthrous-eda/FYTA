@@ -47,6 +47,9 @@ settings (:class:`fyta.settings.ThermalSettings`).
   the "peanut butter"): the low-power parts' heat as one figure, put into the
   outer copper layer of each side, evenly over the board or over the bodies
   of the parts with no power (:func:`spread_heat`).
+* **Copper heating** from a FYPA run (:mod:`fyta.thermal.copper_heat`): the
+  I²R heat of the planes, traces and vias, placed on the copper layers it
+  was solved on.
 """
 from __future__ import annotations
 
@@ -66,6 +69,7 @@ from shapely.geometry.base import BaseGeometry
 
 from fyta.bodies import BodyShape
 from fyta.importers.altium.extract import STACK_PLY_COPPER, STACK_PLY_SOLDERMASK, RawPad
+from fyta.importers.fyheat import CopperHeat
 from fyta.parts import ResolvedPart
 from fyta.placed import is_placed
 from fyta.settings import (
@@ -84,6 +88,7 @@ from fyta.thermal.fem import (
     BOARD_PATH_EP,
     MIN_GAP_MM,
     OPEN_GAP_MM,
+    PAD_TIE_K_PER_W,
     AirStream,
     Barrel,
     ContactNodes,
@@ -160,6 +165,9 @@ class BuildInfo:
     #: heat area), and parts with no pads on the mesh, spread over their body.
     parts_heat_area: list[str] = field(default_factory=list)
     parts_no_pads: list[str] = field(default_factory=list)
+    #: Parts with no package model whose pads are tied to a node of their own
+    #: by the fallback :data:`~fyta.thermal.fem.PAD_TIE_K_PER_W`.
+    parts_pad_tied: list[str] = field(default_factory=list)
     #: Parts given a margin but with a two-resistor model: θJB is measured
     #: through the leads, balls or exposed pad, so their heat stays there.
     parts_margin_ignored: list[str] = field(default_factory=list)
@@ -191,6 +199,8 @@ class BuildInfo:
     mesh_mode: str = ""
     #: The spread power put into each side ("top", "bottom"), W.
     spread_w: dict[str, float] = field(default_factory=dict)
+    #: Copper heating from a FYPA run placed on the mesh (W, as scaled).
+    copper_heat_w: float = 0.0
 
 
 #: A piece of board smaller than this (mm^2: a square micrometre) is dropped
@@ -1346,6 +1356,30 @@ def spread_heat(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
     return q
 
 
+def _node_heat(board, parts: list[ResolvedPart], mesh, layers, settings: ThermalSettings,
+               info: BuildInfo, copper_heat: CopperHeat | None,
+               copper_scale: float,
+               tell: Callable[[str], None] | None = None) -> np.ndarray | None:
+    """Heat per (layer, node) besides the parts': the spread power and the
+    copper heating from FYPA, None when there is neither."""
+    layer_ids = [lay.layer_id for lay in layers]
+    q = spread_heat(board, parts, mesh, layer_ids, settings, info)
+    if copper_heat is None or copper_scale <= 0:
+        return q
+    from fyta.thermal import copper_heat as ch
+    if tell is not None:
+        n = sum(len(la.tri_w) for la in copper_heat.layers)
+        tell(f"Placing the copper heating from FYPA ({n:,} triangles, "
+             f"{len(copper_heat.via_w):,} vias)…")
+    got, placed = ch.place(copper_heat, mesh, layer_ids, [lay.name for lay in layers])
+    info.notes.extend(ch.describe(placed, copper_scale))
+    if placed.placed_w <= 0:
+        return q
+    got *= copper_scale
+    info.copper_heat_w = placed.placed_w * copper_scale
+    return got if q is None else q + got
+
+
 def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 parts: list[ResolvedPart], settings: ThermalSettings,
                 ply_materials: Mapping[str, str] | None = None,
@@ -1355,9 +1389,12 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 detail: Callable[[str], None] | None = None,
                 chassis_c: float | None = None,
                 check: Callable[[], None] | None = None,
-                solve_next: bool = False) -> tuple[ThermalModel, BuildInfo]:
+                solve_next: bool = False, copper_heat: CopperHeat | None = None,
+                copper_scale: float = 1.0) -> tuple[ThermalModel, BuildInfo]:
     """*progress* hears each stage; *detail*, when given, the lines under
     a stage (the model's size), which otherwise go to *progress*.
+    *copper_heat*: the copper's I²R heat from a FYPA run
+    (:mod:`fyta.thermal.copper_heat`), times *copper_scale*.
     *chassis_c*: the temperature of a chassis contact that gives none
     (None: the ambient; a box's wall when the board is in one).
     *check* is called between the build's steps (and between parts); it
@@ -1370,7 +1407,8 @@ def build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     made: list = []
     try:
         return _build_model(board, shapes, parts, settings, ply_materials, progress, edits,
-                            bodies, detail, chassis_c, check, solve_next, made)
+                            bodies, detail, chassis_c, check, solve_next, made,
+                            copper_heat, copper_scale)
     except BaseException:
         for mesh in made:               # shares still being worked out: not wanted
             mesh.abandon()
@@ -1386,7 +1424,8 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                  detail: Callable[[str], None] | None,
                  chassis_c: float | None,
                  check: Callable[[], None] | None,
-                 solve_next: bool, made: list) -> tuple[ThermalModel, BuildInfo]:
+                 solve_next: bool, made: list, copper_heat: CopperHeat | None = None,
+                 copper_scale: float = 1.0) -> tuple[ThermalModel, BuildInfo]:
     def stop_point() -> None:
         if check is not None:
             check()
@@ -1566,6 +1605,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         use_ep = (settings.exposed_pad_path and rp.two_resistor and ep is not None
                   and rp.theta_jc_bot is not None and margin is None)
         spread: tuple[np.ndarray, np.ndarray] | None = None
+        tie = False
         if margin is not None:
             # The user's heat area: the body inset by the margin, evenly.
             region = heat_region(body, margin)
@@ -1579,11 +1619,14 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
             info.parts_heat_area.append(rp.designator)
         else:
             # Through its pads (or exposed pad), each triangle taking the
-            # share of the pads it covers: every pad gets heat (or, for a
-            # two-resistor part, conductance to the junction) in proportion
-            # to its own area, however the mesh happens to fall on it.
+            # share of the pads it covers: every pad gets its conductance to
+            # the junction (a two-resistor part) or to the part's tie node
+            # (any other: fem.PAD_TIE_K_PER_W) in proportion to its own area,
+            # however the mesh happens to fall on it. The copper then decides
+            # which pad takes how much of the heat.
             attach = ep if use_ep and ep is not None else pad_geom
             spread = None if attach.is_empty else area_weights(mesh, attach)
+            tie = spread is not None and not rp.two_resistor
             if spread is None and not body.is_empty:
                 # No pads on the mesh (a part placed over bare laminate, or
                 # its pads too small for it): spread over its whole body.
@@ -1612,6 +1655,9 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                 face_open = top_open if li == 0 else bottom_open
                 np.minimum(face_open, 1.0 - covered, out=face_open)
             info.parts_two_resistor.append(rp.designator)
+        elif tie:
+            pt.pad_tie_k_per_w = PAD_TIE_K_PER_W
+            info.parts_pad_tied.append(rp.designator)
         model_parts.append(pt)
         info.parts_modelled.append(rp.designator)
 
@@ -1689,8 +1735,8 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                          top_open=top_open, bottom_open=bottom_open,
                          k_copper_barrel=mt.conductors()[settings.conductor].k,
                          pitch_mm=pitch, sinks=sinks, contacts=contacts, fixed=fixed,
-                         node_heat_w=spread_heat(board, parts, mesh, layer_ids, settings,
-                                                 info),
+                         node_heat_w=_node_heat(board, parts, mesh, layers, settings, info,
+                                                copper_heat, copper_scale, say_detail),
                          inner_sheets=stack.inner_sheets, inner_kt=stack.inner_kt,
                          edge_height_mm=stack.edge_height_mm if settings.board_edges else [],
                          # A strip as tall as the board is thick lying flat;
@@ -1723,6 +1769,11 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     if info.parts_no_pads:
         info.notes.append("No pads on the mesh, heat spread over the whole body: "
                           + ", ".join(info.parts_no_pads) + ".")
+    if info.parts_pad_tied:
+        tied = info.parts_pad_tied
+        info.notes.append(f"No package model, pads tied by the default {PAD_TIE_K_PER_W:g} K/W "
+                          "(a fallback, not a measured value): " + ", ".join(tied[:10])
+                          + (f" and {len(tied) - 10} more" if len(tied) > 10 else "") + ".")
     if info.sinks:
         info.notes.append("Heatsinks: " + "; ".join(f"{d} {t}" for d, t in info.sinks.items())
                           + ".")
@@ -1760,6 +1811,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         say_detail(f"Model ready with {mesh.n_nodes} nodes x {n_l} layers, {len(model_parts)} heat "
             f"load(s), {len(model_barrels)} barrels"
             + (f", {settings.spread_power_w:.3g} W spread" if info.spread_w else "")
+            + (f", {info.copper_heat_w:.3g} W copper heating" if info.copper_heat_w else "")
             + (f", {len(sinks)} heatsink(s)" if sinks else "")
             + (f", {len(contacts) + len(fixed)} chassis contact(s)" if contacts or fixed else "")
             + ".")

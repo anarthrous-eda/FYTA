@@ -373,6 +373,10 @@ class FytaWindow(TitledWindow):
     _bodiesRead = Signal(int, object)
     #: How far that read is: (board generation, stage, done, total).
     _bodiesProgress = Signal(int, str, int, int)
+    #: A FYPA heat file's read or copy done: (board generation, kind, result, error).
+    _fyheatDone = Signal(int, str, object, str)
+    #: How far it is: (board generation, what, done, total).
+    _fyheatProgress = Signal(int, str, int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -415,6 +419,13 @@ class FytaWindow(TitledWindow):
                                      Qt.ConnectionType.QueuedConnection)
         #: The window is closing: a body read stops at its next progress report.
         self._bodies_closing = False
+        #: A FYPA heat file is being read or its copper copied (one at a time).
+        self._fyheat_busy = False
+        #: The Import FYPA Results window last shown (for tests).
+        self.fypa_heat_dialog = None
+        self._fyheatDone.connect(self._on_fyheat_done, Qt.ConnectionType.QueuedConnection)
+        self._fyheatProgress.connect(self._on_fyheat_progress,
+                                     Qt.ConnectionType.QueuedConnection)
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
         #: fyta.analysis.part_outlines' cache: a part's outline kept while it
@@ -542,24 +553,35 @@ class FytaWindow(TitledWindow):
             m.addAction(act)
             self.save_acts.append(act)
         m.addSeparator()
-        self.pnp_act = QAction("Import &Pick-and-Place…", self)
+        imp = m.addMenu("&Import")
+        imp.setToolTipsVisible(True)
+        #: File > Import, for tests and for enabling with a design open.
+        self.import_menu = imp
+        self.pnp_act = QAction("&Pick-and-Place…", self)
         self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
                                 "parts")
         self.pnp_act.triggered.connect(self._on_import_placement)
         self.pnp_act.setEnabled(False)
-        m.addAction(self.pnp_act)
-        self.part_data_act = QAction("Import Part &Data…", self)
+        imp.addAction(self.pnp_act)
+        self.part_data_act = QAction("Part &Data…", self)
         self.part_data_act.setToolTip(
             "Read each part's power, supply rails and package values from a spreadsheet "
             "or a CSV file; you review the values before they are applied")
         self.part_data_act.triggered.connect(self._on_import_part_data)
         self.part_data_act.setEnabled(False)
-        m.addAction(self.part_data_act)
-        act = QAction("Import 3D &Model…", self)
+        imp.addAction(self.part_data_act)
+        self.fypa_heat_act = QAction("&FYPA Results…", self)
+        self.fypa_heat_act.setToolTip(
+            "Read a heat file FYPA wrote (File > Export > Heat for FYTA…): each part's "
+            "power, the heat in the copper, or both")
+        self.fypa_heat_act.triggered.connect(self._on_import_fypa_results)
+        self.fypa_heat_act.setEnabled(False)
+        imp.addAction(self.fypa_heat_act)
+        act = QAction("3D &Model…", self)
         act.setToolTip("Read a STEP model of what is around the board (an enclosure, "
                        "brackets, a lid); FYTA finds the board in it or you place it")
         act.triggered.connect(lambda: self.chassis.import_model())
-        m.addAction(act)
+        imp.addAction(act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
         self.reload_act.setToolTip("Read the design again, ignoring the caches and the last run; "
@@ -2092,6 +2114,7 @@ class FytaWindow(TitledWindow):
         self.features = features
         self.pnp_act.setEnabled(True)
         self.part_data_act.setEnabled(True)
+        self.fypa_heat_act.setEnabled(True)
         self.analysis = None
         self._shown = None
         self._preview_body_cache = {}
@@ -2533,7 +2556,7 @@ class FytaWindow(TitledWindow):
         return res
 
     def _on_import_part_data(self) -> None:
-        """File > Import Part Data… and the Parts tab's Import…: ask for the
+        """File > Import > Part Data… and the Parts tab's Import…: ask for the
         file."""
         from fyta.importers.tables import FILE_FILTER
         if self.board is None or self.project is None:
@@ -2599,6 +2622,214 @@ class FytaWindow(TitledWindow):
         if ts == self.project.thermal_settings:
             return
         self.project.thermal_settings = ts
+        self._save_project()
+        self.refresh_spread()
+        self._mark_stale()
+        self.checklist.refresh()
+
+    # --- FYPA results ----------------------------------------------------------------
+
+    def _on_import_fypa_results(self) -> None:
+        """File > Import > FYPA Results…: ask for the heat file."""
+        from fyta.importers.fyheat import FILE_FILTER
+        if self.board is None or self.project is None:
+            return
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Import FYPA Results", start, FILE_FILTER)
+        if path:
+            self.open_fypa_heat(Path(path))
+
+    #: The toast key of a FYPA heat file's progress card.
+    _FYHEAT_TOAST = "fyheat"
+    #: A read or copy that ends sooner than this shows no card.
+    _FYHEAT_TOAST_DELAY_MS = 300
+    #: Fewest seconds between progress reports sent from the worker.
+    _FYHEAT_PROGRESS_S = 0.1
+
+    def open_fypa_heat(self, path: Path) -> bool:
+        """Read the FYPA heat file at *path* on a worker thread, with a
+        progress card, then show the Import FYPA Results window on it
+        (:meth:`_on_fyheat_done`; its Import takes in what is ticked,
+        :meth:`take_fypa_heat`). False when nothing was started."""
+        if self.board is None or self.project is None:
+            return False
+        from fyta.importers import fyheat
+        board = self.board
+
+        def work(report):
+            heat = fyheat.read(path, report)
+            report("Checking it is this board", 1, 1)
+            return heat, fyheat.design_warnings(heat, board)
+
+        return self._start_fyheat_job("read", work, f"Reading {path.name}")
+
+    def take_fypa_heat(self, heat, parts: bool, copper: bool):
+        """Take in *heat*'s copper heating (copied beside the project on a
+        worker thread, :meth:`set_copper_heat`) and/or open Import Part Data
+        on its part power. Returns that window, if opened."""
+        if self.board is None or self.project is None:
+            return None
+        if copper and heat.copper is not None:
+            self.set_copper_heat(heat)
+        if parts:
+            from fyta.importers.fyheat import parts_table
+            got = parts_table(heat)
+            if got is not None:
+                table, cmap = got
+                return self.open_part_import(table=table, cmap=cmap, review=True)
+        return None
+
+    def set_copper_heat(self, heat) -> bool:
+        """Keep *heat*'s copper heating with the project: a copy beside the
+        project file (else in the design's cache folder), written on a worker
+        thread; when it lands it is named in the project's ``copper_heat``
+        entry, on. False when nothing was started."""
+        if self.project is None or self.design is None or heat.copper is None:
+            return False
+        from fyta.importers import fyheat
+        target = fyheat.copper_copy_path(self._project_file())
+        fallback = project_cache_dir(self.design) / target.name
+
+        def work(report):
+            try:
+                written = fyheat.write_copper(heat, target, report)
+            except OSError:
+                fallback.parent.mkdir(parents=True, exist_ok=True)
+                written = fyheat.write_copper(heat, fallback, report)
+            return heat, written
+
+        return self._start_fyheat_job("keep", work, "Saving the copper heating")
+
+    def _start_fyheat_job(self, kind: str, work, text: str) -> bool:
+        """Run *work(report)* on a worker thread with a progress card; its
+        result lands in :meth:`_on_fyheat_done`. One job at a time."""
+        if self._fyheat_busy:
+            self.notify("A FYPA heat file is still being read; try again when it is done.")
+            return False
+        import threading
+        import time
+
+        from fyta.importers.fyheat import HeatFileError
+        self._fyheat_busy = True
+        generation = self._bodies_generation
+        told, relay = self._fyheatProgress, self._fyheatDone
+        last = [0.0]
+
+        def report(what: str, done: int, total: int) -> None:
+            now = time.monotonic()
+            if done in (0, total) or now - last[0] >= self._FYHEAT_PROGRESS_S:
+                last[0] = now
+                try:
+                    told.emit(generation, what, done, total)
+                except RuntimeError:        # the window has gone
+                    pass
+
+        def run() -> None:
+            result, error = None, ""
+            try:
+                result = work(report)
+            except HeatFileError as e:
+                error = str(e)
+            except OSError as e:
+                error = f"{e.strerror or e}" + (f": {e.filename}" if e.filename else "")
+            except Exception as e:  # noqa: BLE001 - said to the user, logged in full
+                log.exception("FYPA heat file")
+                error = f"Could not read it: {e}"
+            try:
+                relay.emit(generation, kind, result, error)
+            except RuntimeError:            # the window has gone
+                pass
+
+        threading.Thread(target=run, name=f"fyta-fyheat-{kind}", daemon=True).start()
+        self.statusBar().progress(self._FYHEAT_TOAST, text,
+                                  delay_ms=self._FYHEAT_TOAST_DELAY_MS)
+        return True
+
+    def _on_fyheat_progress(self, generation: int, what: str, done: int, total: int) -> None:
+        if not self._fyheat_busy or generation != self._bodies_generation:
+            return
+        self.statusBar().progress(self._FYHEAT_TOAST, what, done if total else None,
+                                  total or None, delay_ms=self._FYHEAT_TOAST_DELAY_MS)
+
+    def _on_fyheat_done(self, generation: int, kind: str, result, error: str) -> None:
+        """A FYPA heat file's read or copy landed: show the window on what
+        was read, or keep the copy. Dropped when another design has been
+        opened since."""
+        self._fyheat_busy = False
+        bar = self.statusBar()
+        if generation != self._bodies_generation or self.project is None:
+            bar.end_progress(self._FYHEAT_TOAST)
+            return
+        title = "Import FYPA Results"
+        if error:
+            bar.end_progress(self._FYHEAT_TOAST)
+            QMessageBox.warning(self, title, error if kind == "read" else
+                                f"Could not keep a copy of the copper heating: {error}")
+            return
+        if kind == "keep":
+            heat, written = result
+            c = heat.copper
+            self.project.copper_heat = {
+                "file": str(written), "on": True,
+                "source": heat.path.name if heat.path is not None else "",
+                "producer": heat.producer, "run": heat.run, "design": heat.design_name,
+                "created": heat.created, "planes_w": c.planes_w, "vias_w": c.vias_w,
+                "copper_temperature_c": heat.copper_temperature_c,
+                "design_sha256": heat.design_sha256 or "",
+            }
+            self._copper_heat_changed()
+            bar.end_progress(self._FYHEAT_TOAST,
+                             f"Copper heating from FYPA taken in: {c.total_w:.3g} W.",
+                             always=True)
+            return
+        bar.end_progress(self._FYHEAT_TOAST)
+        heat, warnings = result
+        if heat.parts_csv is None and heat.copper is None:
+            name = heat.path.name if heat.path is not None else "The file"
+            QMessageBox.warning(self, title,
+                                f"{name} holds neither part power nor copper heating.")
+            return
+        from fyta.viewer.fypa_heat import FypaHeatDialog
+        dlg = FypaHeatDialog(self, heat, warnings)
+        dlg.setModal(True)
+        dlg.accepted.connect(lambda: self.take_fypa_heat(heat, *dlg.choice()))
+        self.fypa_heat_dialog = dlg
+        dlg.show()
+
+    def wait_fypa_heat(self, timeout_ms: int = 60000) -> bool:
+        """Block (processing events) until a FYPA heat file's read or copy
+        lands. For tests."""
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while self._fyheat_busy and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+        return not self._fyheat_busy
+
+    def set_copper_heat_on(self, on: bool) -> None:
+        """Switch the project's copper heating on or off."""
+        if self.project is None or not self.project.copper_heat:
+            return
+        if bool(self.project.copper_heat.get("on", True)) == on:
+            return
+        self.project.copper_heat = {**self.project.copper_heat, "on": on}
+        self._copper_heat_changed()
+
+    def remove_copper_heat(self) -> None:
+        """Drop the project's copper heating and FYTA's copy of it."""
+        if self.project is None or not self.project.copper_heat:
+            return
+        copy = self.project.copper_heat.get("file")
+        self.project.copper_heat = {}
+        if copy:
+            try:
+                Path(copy).unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Could not delete %s: %s", copy, e)
+        self._copper_heat_changed()
+
+    def _copper_heat_changed(self) -> None:
         self._save_project()
         self.refresh_spread()
         self._mark_stale()

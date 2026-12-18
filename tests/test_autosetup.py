@@ -63,6 +63,21 @@ IDD(SLEEP) VDD sleep current TA = 25°C 2 5 µA
 IDDIO VDDIO supply current no load 1 2 mA
 """
 
+# Maxim's layout: theta_JA and a plain theta_JC, then theta_JA again on the
+# evaluation kit.
+FC_QFN_TEXT = """HX2081 Dual-Phase Step-Down Regulator
+Package Information
+16 FC2QFN
+Package Code F164HX+2
+Thermal Resistance, Four-Layer Board:
+Junction to Ambient (θJA) 48.0°C/W
+Junction to Case (θJC) 10.0°C/W
+Junction to Ambient (θJA) on HX2081EVKIT# (no heat sink,
+no airflow)
+18.0°C/W
+Electrical Characteristics
+"""
+
 OPA_TEXT = """HX789 Dual, 36-V Operational Amplifier
 6.5 Electrical Characteristics
 IQ Quiescent current per amplifier VS = ±15 V, IO = 0 A 1.5 2.0 mA
@@ -135,6 +150,16 @@ def test_thermal_table_columns_and_limits():
     # The sleep row is not a worst case; the two running rows are.
     assert [(sorted(r.rails), round(r.worst_a, 6)) for r in rows] == [
         (["VDD"], 0.012), (["VDDIO"], 0.002)]
+
+
+def test_plain_theta_jc_is_the_top():
+    cols = thermal_tables(FC_QFN_TEXT)
+    assert len(cols) == 1
+    # The first theta_JA row is the JEDEC board's; the kit's is not taken.
+    assert cols[0].values == {"theta_ja": 48.0, "theta_jc": 10.0}
+    # A face named in brackets is not read as the top.
+    cols = thermal_tables(LDO_TEXT.replace("RθJC(top)", "RθJC(back)"))
+    assert "theta_jc" not in cols[0].values
 
 
 def test_load_with_two_rails(result):

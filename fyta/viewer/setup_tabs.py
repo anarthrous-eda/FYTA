@@ -68,6 +68,7 @@ from fyta.viewer.page_list import PAGE_ROLE, STATUS_ROLE, PagedTab  # noqa: F401
 from fyta.viewer.fypa_copies.widgets import HelpBadge
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.fypa_heat import CopperHeatRow
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.stackup_view import (
     ASYM_KEY,
@@ -167,7 +168,7 @@ class PartsTab(QWidget):
     _PASTE = {C_DES: pd.DESIGNATOR, C_PN: pd.PART_NUMBER, C_P: pd.POWER_W, C_PKG: pd.PKG, C_JC: "theta_jc",
               C_JB: "theta_jb", C_JCB: "theta_jc_bot", C_TJ: "tj_max_c", C_EX: pd.EXCLUDED}
     #: Files that can be dropped on the tab.
-    _DROP_SUFFIXES = (".csv", ".tsv", ".txt", *WORKBOOK_SUFFIXES)
+    _DROP_SUFFIXES = (".csv", ".tsv", ".txt", ".fyheat", *WORKBOOK_SUFFIXES)
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -189,7 +190,7 @@ class PartsTab(QWidget):
         self.import_btn = QPushButton("Import…")
         self.import_btn.setToolTip(
             "Read each part's power, supply rails and package values from a spreadsheet "
-            "or a CSV file (also File > Import Part Data…). You review the values first. "
+            "or a CSV file (also File > Import > Part Data…). You review the values first. "
             "A block copied from a spreadsheet can be pasted straight into the table "
             "(Ctrl+V), and a file dropped on it.")
         self.import_btn.clicked.connect(self.importRequested)
@@ -217,6 +218,11 @@ class PartsTab(QWidget):
         self.spread = SpreadFields(compact=True)
         self.spread.edited.connect(lambda vals: self.main.set_spread(vals))
         lay.addWidget(self.spread)
+        #: The copper heating from FYPA (the window writes it).
+        self.copper_heat = CopperHeatRow()
+        self.copper_heat.toggled.connect(lambda on: self.main.set_copper_heat_on(on))
+        self.copper_heat.removeRequested.connect(lambda: self.main.remove_copper_heat())
+        lay.addWidget(self.copper_heat)
         split = QSplitter(Qt.Orientation.Vertical)
         lay.addWidget(split, 1)
         top = QWidget()
@@ -391,8 +397,9 @@ class PartsTab(QWidget):
         self._show_sinks(self._sink_part)
 
     def show_summary(self, parts: list[ResolvedPart] | None = None) -> None:
-        """The parts' power in all, the spread power and their sum, and the
-        spread fields as the project has them."""
+        """The parts' power in all, the spread power, the copper heating and
+        their sum, and the spread fields and copper heating row as the project
+        has them."""
         if parts is None:
             parts = getattr(self.main, "parts", []) or []
         project = getattr(self.main, "project", None)
@@ -401,9 +408,15 @@ class PartsTab(QWidget):
         hot = sum(1 for p in parts if p.dissipates)
         total = sum(p.power_w or 0.0 for p in parts if p.dissipates)
         spread = settings.spread_power_w if settings is not None else 0.0
-        text = f"{hot} part(s) dissipate {total:.3g} W"
-        self.summary.setText(f"{text} + {spread:.3g} W spread = {total + spread:.3g} W in all"
-                             if spread > 0 else f"{text} in all")
+        entry = getattr(project, "copper_heat", None) if project is not None else None
+        self.copper_heat.set_entry(entry)
+        copper = self.copper_heat.total_w(entry)
+        text = f"{du.plural(hot, 'part')} {'dissipates' if hot == 1 else 'dissipate'} " \
+            f"{total:.3g} W"
+        extra = (f" + {spread:.3g} W spread" if spread > 0 else "") \
+            + (f" + {copper:.3g} W copper" if copper > 0 else "")
+        self.summary.setText(f"{text}{extra} = {total + spread + copper:.3g} W in all"
+                             if extra else f"{text} in all")
 
     def _evidence_tips(self, r: int, p: ResolvedPart) -> None:
         """Where auto setup found a value: the data sheet's own words."""
@@ -450,7 +463,7 @@ class PartsTab(QWidget):
                     and (ic or not only_ics))
             self.table.setRowHidden(r, not show)
             shown += int(show)
-        self.count.setText(f"{shown} of {total} part(s)")
+        self.count.setText(f"{shown} of {du.plural(total, 'part')}")
 
     def selected_part(self) -> str | None:
         rows = {i.row() for i in self.table.selectedItems()}
@@ -546,6 +559,10 @@ class PartsTab(QWidget):
         imp = menu.addAction("Import Part Data…")
         imp.setEnabled(self.main.project is not None)
         imp.triggered.connect(self.importRequested)
+        fypa = menu.addAction("Import FYPA Results…")
+        fypa.setEnabled(self.main.project is not None)
+        fypa.triggered.connect(lambda: self.main._on_import_fypa_results())
+        menu.setToolTipsVisible(True)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def paste_clipboard(self) -> None:
@@ -643,7 +660,10 @@ class PartsTab(QWidget):
         path = self._dropped_file(event)
         if path is not None:
             event.acceptProposedAction()
-            self.main.open_part_import(path)
+            if path.suffix.lower() == ".fyheat":
+                self.main.open_fypa_heat(path)
+            else:
+                self.main.open_part_import(path)
 
     # --- the sinks of one part ------------------------------------------------------
 

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QStackedWidget,
@@ -46,7 +47,13 @@ from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
 from fyta.viewer.edit_mark import draw_edited_outline, edited_icon
 from fyta.viewer.fypa_copies.theme import _T
-from fyta.viewer.prefs import load_import_headings, load_spread_names, save_import_headings
+from fyta.viewer.prefs import (
+    load_import_headings,
+    load_small_parts,
+    load_spread_names,
+    save_import_headings,
+    save_small_parts,
+)
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +125,8 @@ class PartImportDialog(QDialog):
               ("theta_jc_bot", ("θJC bot", du.TRES)), ("tj_max_c", ("Tj max", du.TEMP)),
               (pd.EXCLUDED, "Exclude"), ("note", "Notes"))
     V_PART, V_ROW = 0, 1
+    #: The review's notes box shows this many lines before it scrolls.
+    _NOTE_LINES = 4
 
     def __init__(self, window, table: Table, *, path: Path | None = None,
                  cmap: pd.ColumnMap | None = None, review: bool = False) -> None:
@@ -616,8 +625,13 @@ class PartImportDialog(QDialog):
         self.unmatched.setWordWrap(True)
         self.unmatched.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.unmatched)
-        self.plan_notes = QLabel("")
-        self.plan_notes.setWordWrap(True)
+        # One note a line in a box of a few lines that scrolls: a large sheet's
+        # notes would otherwise push the table off the window.
+        self.plan_notes = QPlainTextEdit()
+        self.plan_notes.setReadOnly(True)
+        self.plan_notes.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        fm = self.plan_notes.fontMetrics()
+        self.plan_notes.setMaximumHeight(fm.lineSpacing() * self._NOTE_LINES + 12)
         lay.addWidget(self.plan_notes)
         opts = QHBoxLayout()
         self.blank_clears = QCheckBox("Blank cells clear my values")
@@ -633,6 +647,25 @@ class PartImportDialog(QDialog):
             "rail the sheet does not name is kept). On: the part's rails become exactly "
             "the sheet's.")
         opts.addWidget(self.replace_sinks)
+        opts.addSpacing(18)
+        on, below = load_small_parts()
+        self.small_on = QCheckBox("Parts under")
+        self.small_on.setChecked(on)
+        self.small_on.setToolTip(
+            "Put a part whose power is under this figure into the spread power, spread "
+            "over the board, instead of putting it in at the part: a ferrite bead's or a "
+            "pull-up's heat is too small to be worth a heat load of its own. A part at or "
+            "over it comes back out. Right-click a part on the Parts tab to change one.")
+        self.small_on.toggled.connect(lambda _on: self._on_small_parts())
+        opts.addWidget(self.small_on)
+        self.small_w = QLineEdit(f"{below * 1e3:g} mW")
+        self.small_w.setMaximumWidth(90)
+        self.small_w.setToolTip(self.small_on.toolTip())
+        self.small_w.editingFinished.connect(self._on_small_parts)
+        opts.addWidget(self.small_w)
+        opts.addWidget(QLabel("go into the spread power"))
+        self.small_count = QLabel("")
+        opts.addWidget(self.small_count)
         opts.addStretch(1)
         lay.addLayout(opts)
         foot = QHBoxLayout()
@@ -684,6 +717,48 @@ class PartImportDialog(QDialog):
                         pd.edit_sink(k, which, text)
             if pp.writes():
                 pp.ticked = True
+        self._mark_small()
+        self._fill_review()
+
+    def small_parts_w(self) -> float | None:
+        """The small-parts rule's figure (W), None when it is off or does
+        not read."""
+        if not self.small_on.isChecked():
+            return None
+        from fyta.parts import parse_quantity
+        text = self.small_w.text().strip()
+        w = parse_quantity(text, "W")
+        if w is None:
+            try:
+                w = float(text.replace(",", "."))
+            except ValueError:
+                return None
+        return w if w > 0 else None
+
+    def _mark_small(self) -> None:
+        if self.plan is None:
+            return
+        pd.mark_small(self.plan, self.small_parts_w())
+        self._show_small_count()
+        bad = self.small_on.isChecked() and self.small_parts_w() is None
+        self.small_w.setStyleSheet(f"color: {_T()['warn_fg']};" if bad else "")
+
+    def _show_small_count(self) -> None:
+        """How many ticked parts go into the spread power, and their power."""
+        small = [pp for pp in self.plan.parts if pp.to_spread and pp.ticked] \
+            if self.plan is not None else []
+        w = sum(pp.power_after() or 0.0 for pp in small)
+        self.small_count.setText(f"{du.plural(len(small), 'part')}, {du.watts(w)}"
+                                 if small else "")
+
+    def _on_small_parts(self) -> None:
+        w = self.small_parts_w()
+        if w is not None or not self.small_on.isChecked():
+            save_small_parts(self.small_on.isChecked(), w if w is not None
+                             else load_small_parts()[1])
+        if self.plan is None or self.pages.currentIndex() != 1:
+            return
+        self._mark_small()
         self._fill_review()
 
     def _fill_review(self) -> None:
@@ -734,7 +809,7 @@ class PartImportDialog(QDialog):
                 f"<b>Not in this design ({len(plan.unmatched)}):</b> {names}"
                 + (f" and {more} more" if more > 0 else "") + ". These rows are not imported.")
         self.unmatched.setVisible(bool(plan.unmatched))
-        self.plan_notes.setText(" ".join(plan.notes))
+        self.plan_notes.setPlainText("\n".join(plan.notes))
         self.plan_notes.setVisible(bool(plan.notes))
         self._update_count()
 
@@ -756,6 +831,11 @@ class PartImportDialog(QDialog):
                 self._show_sink(top.child(i), k)
         notes += [f"{pd.PARAM[key].label}: {c.error}" for key, c in pp.fields.items()
                   if c.error]
+        if pp.to_spread:
+            notes.append("Under the small-parts figure: its power goes into the spread "
+                         "power, not to the part"
+                         + (", and the power it has now is taken away." if pp.had_power
+                            else "."))
         note = " ".join(notes)
         top.setText(self._col["note"], note)
         top.setToolTip(self._col["note"], note)
@@ -864,6 +944,7 @@ class PartImportDialog(QDialog):
         else:
             pd.edit_sink(spec[2], spec[3], text)
             self._sink_edits[(des, spec[2].net.upper(), spec[3])] = text
+        self._mark_small()                  # its power may have crossed the figure
         item = self.tree.itemFromIndex(index)
         top = item.parent() or item
         if pp.writes() and not pp.ticked:
@@ -911,9 +992,11 @@ class PartImportDialog(QDialog):
             bits.append(f"{n[pd.CLEARED]} cleared")
         if n[pd.ERROR]:
             bits.append(f"{n[pd.ERROR]} not readable (left out)")
-        self.count.setText(f"{len(ticked)} of {len(plan.parts)} part(s) ticked: "
+        self._show_small_count()
+        self.count.setText(f"{len(ticked)} of {du.plural(len(plan.parts), 'part')} ticked: "
                            + ", ".join(bits))
-        self.apply_btn.setEnabled(any(pp.writes() for pp in ticked))
+        self.apply_btn.setEnabled(any(pp.writes() or (pp.to_spread and pp.power_after())
+                                      for pp in ticked))
 
     def summary(self) -> str:
         return self.count.text()
@@ -925,7 +1008,8 @@ class PartImportDialog(QDialog):
             return
         setups, n = pd.apply(self.main.project.parts, self.plan,
                              replace_sinks=self.replace_sinks.isChecked())
-        spread = pd.spread_power(self.plan)
+        ts = ThermalSettings.from_dict(self.main.project.thermal_settings)
+        spread, shares = pd.spread_after(self.plan, ts.spread_power_w, ts.spread_parts)
         if self.remember.isChecked():
             learnt = pd.remembered(load_import_headings(), self.cmap)
             if learnt is not None:
@@ -934,11 +1018,15 @@ class PartImportDialog(QDialog):
         self.main.project.parts = setups
         self.main.parts_tab.changed.emit()
         if spread is not None:
-            self.main.set_spread({"spread_power_w": spread})
-        msg = (f"Imported part data for {n} part(s) from "
+            self.main.set_spread({"spread_power_w": spread, "spread_parts": shares})
+        msg = (f"Imported part data for {du.plural(n, 'part')} from "
                f"{self.table.name or 'the clipboard'}")
+        into = [pp for pp in self.plan.parts if pp.ticked and pp.to_spread]
+        if into:
+            w = sum(pp.power_after() or 0.0 for pp in into)
+            msg += f" ({du.plural(len(into), 'small part')}, {du.watts(w)}, into the spread power)"
         if spread is not None:
-            msg += (f", and the spread power ({spread:.4g} W)" if spread > 0
+            msg += (f", and the spread power is now {du.watts(spread)}" if spread > 0
                     else ", and cleared the spread power")
         if self.plan.unmatched:
             msg += f"; {len(self.plan.unmatched)} row(s) were not in this design"

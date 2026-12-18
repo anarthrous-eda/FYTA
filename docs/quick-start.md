@@ -15,7 +15,7 @@ Example**) before your own design.
 1. Choose **File > Open Design…** (Ctrl+O) and pick the board file: Altium
    `.PrjPcb` or `.PcbDoc`, KiCad `.kicad_pcb` or `.kicad_pro`, or Allegro `.brd`.
 2. With only Gerber files, use **File > Open Gerber Design…** instead, then
-   **File > Import Pick-and-Place…** so FYTA knows where the parts are.
+   **File > Import > Pick-and-Place…** so FYTA knows where the parts are.
 3. With no layout yet, **File > New Sandbox Board…** makes a plain board of the
    size and layer count you give; draw the hot parts on it in editor mode (press
    **E**, then **P**).

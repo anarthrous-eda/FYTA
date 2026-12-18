@@ -419,7 +419,7 @@ stackup and the board thickness. Plain Gerbers have copper but no parts: place t
 editor mode, or import a pick-and-place file. The silkscreen (<i>Top Silk</i>, <i>Bottom
 Silk</i>) and solder mask (<i>Top Mask</i>, <i>Bottom Mask</i>) files are read for the
 board's look: the Overlay and Solder mask rows of Board Features and the realistic board.</p>
-<p><b>File &gt; Import Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
+<p><b>File &gt; Import &gt; Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
 placement file, or any CSV with designator, X, Y, rotation and side columns, and
 optionally a BOM (values, manufacturer part numbers for Auto Setup). Each part the
 design lacks becomes a placed part: its size is its package's when the footprint names
@@ -491,8 +491,13 @@ from the design or the library: hover it for its source; typing over it makes it
 and clearing the cell gives it back.</p>
 <p><b>Package models.</b> A part with θJC and θJB is a two-resistor model (JEDEC
 JESD15-3): a junction node joined to the board under its pads through θJB and to its
-top surface through θJC, which convects and radiates. Without them the part's heat goes
-straight into the board under its pads and only the board temperature is known.</p>
+top surface through θJC, which convects and radiates. Without them FYTA falls back to
+a default: the part's pads are tied to a node of its own by 1 K/W in all (shared by pad
+area), and its heat goes in there. Every part conducts between its own pads (a die and
+its balls, a resistor's ceramic), so the heat leaves by the pads with the best copper
+behind them rather than a fixed share through each. 1 K/W is not a measured value; it
+is low enough that the pads run close to one temperature. Only the board temperature
+under the pads is known, and the Model column says <i>FEM + pad tie</i>.</p>
 <p><b>Validation examples.</b> <i>File > Open Example > Validation: …</i> opens boards
 FYTA was checked against published measurements, each set up as it was measured, with
 a README of the measured values in its folder: a PQFP on the SEMI test board (still air,
@@ -693,7 +698,7 @@ set show as <i>from the data sheet</i> and become yours when you edit them. Data
 are laid out for people, so check what it found.</p>
 """),
     ("Import Part Data", """
-<p><b>Import…</b> on the Parts tab (or <b>File &gt; Import Part Data…</b>) reads each
+<p><b>Import…</b> on the Parts tab (or <b>File &gt; Import &gt; Part Data…</b>) reads each
 part's power, supply rails and package values from a spreadsheet: an Excel workbook
 (.xlsx), or a CSV or tab-separated file. You can also copy the cells in the spreadsheet
 and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the tab.
@@ -735,11 +740,41 @@ you changed. Untick a part to leave it alone. Rows whose designator is not in th
 are listed under the table. A blank cell leaves the part's value alone, unless you tick
 <i>Blank cells clear my values</i>. Rails are merged into the rails a part has, by net,
 unless you tick <i>Replace</i>.</p>
+<p><b>Small parts.</b> <i>Parts under 10 mW go into the spread power</i> (the figure is
+yours to change, and the tick to clear): a ferrite bead's or a pull-up's few microwatts
+are not worth a heat load of their own. Such a part is not given its power, and loses any
+it had; its power is added to the spread power instead, and the review says so on its
+row. The spread power's row on the Parts tab says how much of it came from small parts.
+Importing again replaces each part's share rather than adding it twice, and a part that
+is now over the figure takes its power back out of the spread.</p>
 <p><b>Pasting.</b> One copied cell goes into the selected cell as if typed. A block with
 a heading row is read by its headings. A block without one goes where the selected cell
 is, column by column and down the rows shown (so sort and filter first); started in the
 Part column, its first column is the designators. Imported values are yours, the same as
 typed ones. The table's own <i>Export table</i> file reads back unchanged.</p>
+"""),
+    ("Import FYPA Results", """
+<p>FYPA, the power analyser, can hand FYTA two things from a solved run: each part's
+power and the heat the current makes in the copper itself. In FYPA, choose <b>File &gt;
+Export &gt; Heat for FYTA…</b> and tick either or both; it writes one <kbd>.fyheat</kbd>
+file. In FYTA, choose <b>File &gt; Import &gt; FYPA Results…</b> (or drop the file on the Parts
+tab) and tick what to take in.</p>
+<p><b>Part power.</b> Each part's supply rails as FYPA solved them: the voltage across its
+pins and the current on each rail. A regulator gets its input rail and its output rail,
+so its power is its loss; a series part (a resistor, an inductor, a switch) or a diode
+gets a single figure. They open in the Import Part Data review, where you see each value
+against what the part has now and nothing changes until you press Apply.</p>
+<p><b>Copper heating.</b> The I²R heat in the planes, the traces and the vias, placed on
+each copper layer where FYPA found it, on top of the parts' own power. FYTA keeps a copy
+beside the project, so the export file can move. The Parts tab shows it under the spread
+power: untick it to run without it, or Remove it. Importing again replaces it.</p>
+<p><b>Checks.</b> The window says when the file looks like another board (another version
+of the board file, or an outline elsewhere), and when what FYPA's supplies deliver differs
+by more than 1 % from what the parts and the copper take. The Checklist says when the
+board has changed since the export.</p>
+<p><b>Limits.</b> The copper's heat is FYPA's at the copper temperature FYPA used; it does
+not rise as FYTA's board warms. A scenario's power multiplier scales it by its square
+(the current's square, at the same resistance).</p>
 """),
     ("Stackup", """
 <p>Every ply of the stackup with its thermal conductivity in the plane of the board and
@@ -915,7 +950,7 @@ gap-pad and interface data sheets give: 1 K·cm²/W over 1 cm² is 1 °C/W). The
 loses nothing to the air. Blank temperature: the ambient (the box's wall inside a box). In
 editor mode, the green <i>Place Chassis Contact</i> button lets you drag one out on the face
 shown.</p>
-<p><b>3D models</b> (<i>File &gt; Import 3D Model…</i>, or the 3D models panel): a STEP model
+<p><b>3D models</b> (<i>File &gt; Import &gt; 3D Model…</i>, or the 3D models panel): a STEP model
 of what is around the board, an enclosure, brackets, a lid, a heat spreader. FYTA reads it
 part by part and looks for the design's board in it: a plate as thick as the stackup whose
 outline matches the board's, turned or upside down (a second board, a mezzanine card, is not
@@ -957,14 +992,16 @@ for the figures you keep, Fine to check that they no longer move with the mesh. 
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
 the mesh</i> chooses. Either way a part's pads, bodies, heatsinks and contacts are laid on
-the board by the area they cover, so each pad gets its own area's share of the heat.
-Messages lists how long each stage of a run took.</p>
+the board by the area they cover, so each pad's link to the part is in proportion to its
+own area, however the mesh falls on it. Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
 <p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
 over the rise its limit allows, (Tj - ambient) / (Tj max - ambient): over 100 % fails,
 85 % and over warns. <b>Model</b> says what produced the number: <i>FEM</i> the board
-model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
+model alone, <i>FEM + 2R</i> with the part's two-resistor package model, <i>FEM + pad
+tie</i> for a part with no package model, its pads tied together by the default fallback
+of 1 K/W (Parts tab, Package models).</p>
 <p><b>Where the heat goes</b> splits the power between convection and radiation from each
 face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
 mesh and solver, and every assumption the numbers rest on.</p>

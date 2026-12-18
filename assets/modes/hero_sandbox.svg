@@ -1,35 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="200" viewBox="0 0 480 200">
-  <!-- Sandbox hero: a plain board with a part being placed (dashed) and its
-       heat spreading, beside the board's stackup edge-on. -->
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg"
+     width="520" height="156" viewBox="0 0 520 156">
+  <!-- Match the launcher's 260 by 78 pixel image area so the whole board stays in view. -->
   <defs>
-    <radialGradient id="hot" cx="150" cy="100" r="170" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#e8261b"/>
-      <stop offset="0.16" stop-color="#ff7a1a"/>
-      <stop offset="0.36" stop-color="#ffe14d"/>
-      <stop offset="0.66" stop-color="#00a6d6"/>
-      <stop offset="1" stop-color="#1b2a8c"/>
-    </radialGradient>
-    <clipPath id="pcb"><rect x="24" y="24" width="270" height="152" rx="8"/></clipPath>
+    <linearGradient id="mask" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#126357"/>
+      <stop offset="1" stop-color="#23886a"/>
+    </linearGradient>
+    <linearGradient id="body" x2="0" y2="1">
+      <stop offset="0" stop-color="#495462"/>
+      <stop offset="1" stop-color="#242c39"/>
+    </linearGradient>
+    <linearGradient id="copper">
+      <stop offset="0" stop-color="#d88935"/>
+      <stop offset=".54" stop-color="#ffcb6b"/>
+      <stop offset="1" stop-color="#dc852e"/>
+    </linearGradient>
+    <g id="hole">
+      <ellipse rx="11" ry="6" fill="#f3b859"/>
+      <ellipse rx="6.5" ry="3.6" fill="#10252e"/>
+    </g>
+    <path id="pins" d="M0 0 h14 M-8 9 h14 M-16 18 h14 M-24 27 h14"/>
   </defs>
-  <rect width="480" height="200" rx="14" fill="#10141c"/>
-  <rect x="24" y="24" width="270" height="152" rx="8" fill="url(#hot)"/>
-  <g clip-path="url(#pcb)" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="2">
-    <circle cx="150" cy="100" r="30"/><circle cx="150" cy="100" r="66"/><circle cx="150" cy="100" r="118"/>
+  <rect width="520" height="156" fill="#10141c"/>
+  <g id="board">
+    <path fill="#123f37" d="M52 108 H384 L460 22 V52 L384 138 H52Z"/>
+    <path stroke="url(#copper)" stroke-width="4"
+          d="M52 109 H384 M52 118 H384 M52 127 H384 M52 136 H384"/>
+    <path stroke="#b46e31" stroke-width="4"
+          d="M384 109 L460 23 M384 118 L460 32 M384 127 L460 41 M384 136 L460 50"/>
+    <path d="M128 22 H460 L384 108 H52Z" fill="url(#mask)" stroke="#62c79b"
+          stroke-width="2" stroke-linejoin="round"/>
+    <path fill="none" stroke="#95f9c7" stroke-opacity=".27" stroke-width="1.5"
+          d="M109 43.5 H441 M90 65 H422 M71 86.5 H403
+             M161 22 l-76 86 M194 22 l-76 86 M227 22 l-76 86 M260 22 l-76 86
+             M293 22 l-76 86 M326 22 l-76 86 M359 22 l-76 86 M392 22 l-76 86 M425 22 l-76 86"/>
+    <use xlink:href="#hole" x="143" y="35"/>
+    <use xlink:href="#hole" x="90" y="94"/>
+    <use xlink:href="#hole" x="423" y="35"/>
+    <use xlink:href="#hole" x="370" y="94"/>
+    <path d="M209 57 H295 L259 98 H173Z" fill="#133c38" stroke="#fff6bd"
+          stroke-width="3" stroke-dasharray="8 5"/>
+    <g transform="translate(-21 0)" stroke="#ffca5e" stroke-width="6">
+      <use xlink:href="#pins" x="210" y="64"/>
+      <use xlink:href="#pins" x="315" y="64"/>
+    </g>
+    <path d="M183 53 L173 94 M269 53 L259 94" stroke="#f5fff3" stroke-width="2.5"
+          stroke-dasharray="5 5"/>
+    <g id="chip" transform="translate(-11 0)" stroke="#10141c"
+       stroke-linejoin="round" stroke-width="3">
+      <g stroke-width="8">
+        <use xlink:href="#pins" x="209" y="25"/>
+        <use xlink:href="#pins" x="312" y="25"/>
+      </g>
+      <g stroke="#e1e6ef" stroke-width="5">
+        <use xlink:href="#pins" x="209" y="25"/>
+        <use xlink:href="#pins" x="312" y="25"/>
+      </g>
+      <path d="M194 48 L230 8 H316 V16 L280 56 H194Z" fill="#141a23"/>
+      <path d="M194 48 L230 8 H316 L280 48Z" fill="url(#body)"/>
+      <ellipse cx="216" cy="39" rx="5" ry="3" fill="#e3eaf4" stroke="none"/>
+    </g>
+    <g id="cursor" transform="translate(278 26)">
+      <path d="M0 0 L4 27 L10 21 L17 31 L23 27 L16 17 L25 15Z" stroke="#0a1120"
+            stroke-width="2.8" stroke-linejoin="round" fill="#fff"/>
+    </g>
   </g>
-  <rect x="24" y="24" width="270" height="152" rx="8" fill="none" stroke="#3a4558" stroke-width="2"/>
-  <rect x="124" y="76" width="52" height="48" rx="4" fill="#2a2e35" stroke="#e8edf3" stroke-width="2.5"
-        stroke-dasharray="7 4"/>
-  <g stroke="#000" stroke-width="1.5">
-    <rect x="322" y="40" width="134" height="120" rx="4" fill="#2f6b3a"/>
-    <rect x="322" y="40" width="134" height="8" fill="#d39a4a"/>
-    <rect x="322" y="78" width="134" height="6" fill="#d39a4a"/>
-    <rect x="322" y="116" width="134" height="6" fill="#d39a4a"/>
-    <rect x="322" y="152" width="134" height="8" fill="#d39a4a"/>
-  </g>
-  <g font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#e8edf3">
-    <text x="389" y="68" text-anchor="middle">signal</text>
-    <text x="389" y="104" text-anchor="middle">ground</text>
-    <text x="389" y="141" text-anchor="middle">power</text>
-  </g>
-  <text x="240" y="194" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#c9d6e3">a board's size · a standard stackup · parts placed by hand</text>
 </svg>

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta import display_units as du
 from fyta.parts import parse_quantity
 from fyta.settings import (
     SPREAD_REGION_LABELS,
@@ -94,6 +95,12 @@ class SpreadFields(QWidget):
                               "parts with no power on each side, half each, or one side")
         self.sides.currentIndexChanged.connect(self._on_edit)
         self.help = HelpBadge(SPREAD_HELP)
+        #: How much of the figure the last part import's small parts put in.
+        self.from_parts = QLabel("")
+        self.from_parts.setToolTip(
+            "Import Part Data put the parts under its small-parts figure into the spread "
+            "power instead of giving them a power of their own. Importing again replaces "
+            "their share rather than adding to it.")
         self.status = QLabel("")
         if compact:
             lay = QHBoxLayout(self)
@@ -103,6 +110,7 @@ class SpreadFields(QWidget):
             lay.addWidget(label)
             lay.addWidget(self.help, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(self.power)
+            lay.addWidget(self.from_parts)
             lay.addWidget(QLabel("over"))
             lay.addWidget(self.region)
             lay.addWidget(QLabel("side"))
@@ -119,6 +127,7 @@ class SpreadFields(QWidget):
             hl.addWidget(QLabel("Spread power"))
             hl.addWidget(self.help, 0, Qt.AlignmentFlag.AlignVCenter)
             f.addRow(label, self.power)
+            f.addRow("", self.from_parts)
             f.addRow("Over", self.region)
             f.addRow("Side", self.sides)
             self.status.setWordWrap(True)
@@ -127,6 +136,11 @@ class SpreadFields(QWidget):
 
     def set_settings(self, s: ThermalSettings | None) -> None:
         """Show *s*'s spread (None: no design, the fields off)."""
+        small = s.spread_parts if s is not None else {}
+        self.from_parts.setText(
+            f"includes {du.watts(s.spread_parts_w)} from "
+            f"{du.plural(len(small), 'small part')}" if small and s is not None else "")
+        self.from_parts.setVisible(bool(small))
         self._filling = True
         try:
             self.setEnabled(s is not None)

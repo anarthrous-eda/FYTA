@@ -1055,7 +1055,7 @@ class BoardView(QWidget):
         if mode == MODE_HEAT_FLOW:
             return m.heat_flow_density(a.result)
         if mode == MODE_POWER:
-            return m.power_density()
+            return m.power_density(a.result)
         if mode == MODE_CHANGE:
             return change_field(a, self.base) if self.base is not None else None
         if mode == MODE_AIR:
