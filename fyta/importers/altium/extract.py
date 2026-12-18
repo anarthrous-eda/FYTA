@@ -1,6 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/importers/altium/extract.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
-# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/altium/extract.py at commit a2c931c.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/altium/extract.py at commit a2c931c,
+# brought up to date with FYPA at commit 2a038cd.
 # Changes are limited to import paths and the FYTA notes marked "FYTA:", so the
 # file can be diffed against FYPA when the shared import package is extracted.
 # Custom pad outlines (RawPad.custom_outlines, _pad_custom_outlines) were added
@@ -37,9 +38,14 @@ import gc
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from fyta.importers.altium._region_holes import PackedHoles, read_pcbdoc
+from fyta.importers.altium._schematic_worker import check_cancelled, schematic_task
 
 # FYTA: KiCad, Gerber and sandbox designs use these same records. Load
 # the Altium parser only when a project actually needs it.
@@ -1183,6 +1189,8 @@ def _split_holes(hole_vertices, hole_count: int,
     or as a list of vertex lists, depending on version. Handle both."""
     if hole_count == 0 or not hole_vertices:
         return ()
+    if isinstance(hole_vertices, PackedHoles):
+        return hole_vertices.points_mm(ox_mm, oy_mm)
     # Case 1: list of lists (preferred shape if altium_monkey already split them)
     if hole_vertices and isinstance(hole_vertices[0], (list, tuple)):
         return tuple(
@@ -1329,7 +1337,9 @@ def _extract_shape_based_regions(pcb, ox_mm: float, oy_mm: float,
                 and int(verts[0].y) == int(verts[-1].y)):
             verts = verts[:-1]
         outline = tuple(_shape_based_vertex(v, ox_mm, oy_mm) for v in verts)
-        holes = tuple(_shape_based_hole(h, ox_mm, oy_mm) for h in r.holes)
+        holes = (r.holes.points_mm(ox_mm, oy_mm)
+                 if isinstance(r.holes, PackedHoles) else
+                 tuple(_shape_based_hole(h, ox_mm, oy_mm) for h in r.holes))
         raw_net = r.net_index
         poly_idx = int(getattr(r, "polygon_index", NO_POLYGON))
         # ShapeBasedRegion sets net_index = 0xFFFF for "unassigned" rather
@@ -1623,6 +1633,11 @@ def _v9_dielectric_gaps(pcb) -> dict[str, tuple[float | None, float | None]]:
             if df > 0.0:
                 df_wsum += df * h
                 df_h += h
+        else:
+            # No copper below: what follows is solder mask and overlay, not a
+            # gap between conductors (the bottom layer has none).
+            out[str(layer.name).strip().lower()] = (None, None)
+            continue
         out[str(layer.name).strip().lower()] = (
             dk_wsum / dk_h if dk_h > 0.0 else None,
             df_wsum / df_h if df_h > 0.0 else None,
@@ -1675,6 +1690,24 @@ def _extract_stack_plies(pcb, stackup: tuple[RawStackupLayer, ...]
     return tuple(out)
 
 
+def _zero_gap_below_bottom(rows: list[RawStackupLayer]) -> list[RawStackupLayer]:
+    """Clear the dielectric "below" the last copper layer of the enabled
+    chain. There is no copper under it, so no gap: Altium stores the bottom
+    solder mask there (or a default thickness), which is not a dielectric
+    between conductors."""
+    by_id = {r.layer_id: r for r in rows}
+    cur, last, seen = 1, None, set()
+    while cur and cur in by_id and cur not in seen:
+        seen.add(cur)
+        last = cur
+        cur = by_id[cur].next_layer_id
+    if last is None or cur != 0:
+        return rows        # broken chain: leave the rows as read
+    return [replace(r, dielectric_thickness_mm=0.0, dielectric_dk=None,
+                    dielectric_df=None) if r.layer_id == last else r
+            for r in rows]
+
+
 def _extract_stackup(pcb) -> tuple[RawStackupLayer, ...]:
     # ``plane_net_names_by_index`` is keyed by the *internal-plane index*
     # (1..16, parsed from the ``PLANE<n>NETNAME`` board records), NOT by the
@@ -1724,7 +1757,7 @@ def _extract_stackup(pcb) -> tuple[RawStackupLayer, ...]:
     # byte unchanged.
     if plane_map:
         out = _splice_plane_layers(pcb, out, plane_map)
-    return tuple(out)
+    return tuple(_zero_gap_below_bottom(out))
 
 
 def _parse_mil_value(s) -> float:
@@ -1834,6 +1867,8 @@ def _splice_plane_layers(
             if _is_conductor(nxt):
                 break
             diel += float(nxt.thickness_mils or 0.0)
+        else:
+            diel = 0.0      # nothing but mask/overlay below the bottom layer
         conductors.append(
             (int(rl.legacy_id), float(rl.thickness_mils or 0.0), diel,
              str(rl.display_name or "")))
@@ -2337,6 +2372,23 @@ def _collect_schdoc_paths(
     return out
 
 
+#: Called with no arguments at the start of every project extract. Modules
+#: that memoize per-project state (``fypa.altium.annotations``) register their
+#: cache-clear here, so this module does not have to import them.
+_PROJECT_LOAD_HOOKS: list[Callable[[], None]] = []
+
+
+def register_project_load_hook(hook: Callable[[], None]) -> None:
+    """Run ``hook()`` whenever a project starts loading (once per hook)."""
+    if hook not in _PROJECT_LOAD_HOOKS:
+        _PROJECT_LOAD_HOOKS.append(hook)
+
+
+def run_project_load_hooks() -> None:
+    for hook in list(_PROJECT_LOAD_HOOKS):
+        hook()
+
+
 def extract_project(prjpcb_path: str | Path,
                     pcbdoc_selector: str | Path | None = None,
                     cache_dir: str | Path | None = None,
@@ -2363,6 +2415,11 @@ def extract_project(prjpcb_path: str | Path,
     that half; a half that is re-extracted is written back.
     ``read_cache=False`` forces both halves to be re-extracted (a clean load)
     but still refreshes the caches. ``None`` disables caching.
+
+    Large cold loads may start one private schematic reader using Windows
+    multiprocessing's spawn convention. A script embedding FYPA should
+    guard its entry point with ``if __name__ == "__main__":``. Set
+    ``FYPA_PARALLEL_IMPORT=0`` for an in-process read.
 
     A KiCad ``.kicad_pcb`` / ``.kicad_pro`` path is read by
     :func:`fypa.kicad.extract.extract_kicad_project` instead (one board per
@@ -2395,19 +2452,66 @@ def extract_project(prjpcb_path: str | Path,
         log.info("Loading Altium board without its project: %s", prjpcb_path)
     else:
         log.info("Loading Altium project: %s", prjpcb_path)
-    # FYTA: FYPA clears its PDN annotation caches here; FYTA has none.
+    # Drop per-project memoization held elsewhere (the annotation resolver
+    # registers itself here) so a reload of the same path cannot reuse stale
+    # child-sheet / resolver state.
+    run_project_load_hooks()
 
     # Parsing builds tens of millions of small objects that are never garbage
     # (a big board's vertices alone are ~45M). The cyclic GC would rescan the
     # whole growing heap again and again for nothing - measured ~40% of the
     # PcbDoc parse - so it is paused for the extract. No data is affected.
     with paused_gc():
-        return _extract_project(prjpcb_path, pcbdoc_selector,
-                                cache_dir, read_cache)
+        hint = None if board_only else _cold_board_hint(prjpcb_path, cache_dir, read_cache)
+        if hint is not None:
+            with schematic_task(prjpcb_path, hint, need_header=cache_dir is not None) as pending:
+                return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache,
+                                        early_task=contextlib.nullcontext(pending))
+        return _extract_project(prjpcb_path, pcbdoc_selector, cache_dir, read_cache)
+
+
+def _cold_board_hint(project: Path, cache_dir, read_cache: bool) -> Path | None:
+    """Scheduling hint only. The reader always chooses the actual board.
+
+    For a first import both interpreters can load the parser concurrently.
+    Limit this shortcut to an unambiguous local board and no cache files.
+    """
+    import os
+    import sys
+
+    if ("altium_monkey" in sys.modules or project.suffix.lower() != ".prjpcb"
+            or os.getenv("FYPA_PARALLEL_IMPORT") == "0"):
+        return None
+    try:
+        if read_cache and cache_dir is not None and any(
+            (Path(cache_dir) / name).exists()
+            for name in (PCB_EXTRACT_CACHE_NAME, SCH_EXTRACT_CACHE_NAME)
+        ):
+            return None
+        with project.open("rb") as source:
+            data = source.read(512 * 1024)
+            if source.read(1):
+                return None
+        board = None
+        for line in data.splitlines():
+            key, _, raw = line.partition(b"=")
+            if key.strip().lower() != b"documentpath":
+                continue
+            raw = raw.strip()
+            if not raw.lower().endswith(b".pcbdoc"):
+                continue
+            name = raw.decode("ascii")
+            if board is not None or any(c in name for c in "\\/:\0") or Path(name).is_reserved():
+                return None
+            board = project.with_name(name)
+        return board
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
-                     read_cache: bool) -> ExtractedProject:
+                     read_cache: bool, *, early_task=None) -> ExtractedProject:
     design = None
 
     def get_design():
@@ -2415,7 +2519,9 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
         nonlocal design
         if design is None:
             from altium_monkey import AltiumDesign
+            check_cancelled()
             design = AltiumDesign.from_prjpcb(str(prjpcb_path))
+            check_cancelled()
         return design
 
     cache_dir = Path(cache_dir) if cache_dir is not None else None
@@ -2437,22 +2543,42 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
     if read_cache and pcb_fp is not None:
         pcb_fields = _load_two_part_cache(
             cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp, "PCB extract")
+    # Check both halves before spawning. A cache hit on either side leaves
+    # no work to overlap. A project with an ambiguous board selector may
+    # have parsed its schematics already to locate that board.
+    sch_path = (cache_dir / SCH_EXTRACT_CACHE_NAME
+                if cache_dir is not None and not board_only else None)
+    sch_fields = (_load_sch_extract_cache(sch_path, prjpcb_path)
+                  if read_cache and sch_path is not None else None)
     if pcb_fields is None:
-        if target is not None:
-            from altium_monkey.altium_pcbdoc import AltiumPcbDoc
-            pcb = AltiumPcbDoc.from_file(target)
+        if target is not None and not board_only and design is None and sch_fields is None:
+            task = early_task or schematic_task(prjpcb_path, target, need_header=sch_path is not None)
         else:
-            pcb = get_design().load_pcbdoc(selector=pcbdoc_selector)
-        if pcb is None:
-            raise RuntimeError(
-                f"Project {prjpcb_path.name} does not reference a PcbDoc; "
-                "FYPA needs a PCB document for power analysis."
-            )
-        pcb_fields = _extract_pcb_fields(pcb, prjpcb_path)
-        del pcb
-        if pcb_fp is not None:
-            _save_two_part_cache(cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp,
-                                 pcb_fields, "PCB extract")
+            task = contextlib.nullcontext()
+        with task as read_schematic:
+            check_cancelled()
+            if target is not None:
+                pcb = read_pcbdoc(target)
+            else:
+                pcb = get_design().load_pcbdoc(selector=pcbdoc_selector)
+            if pcb is None:
+                raise RuntimeError(
+                    f"Project {prjpcb_path.name} does not reference a PcbDoc; "
+                    "FYPA needs a PCB document for power analysis."
+                )
+            check_cancelled()
+            pcb_fields = _extract_pcb_fields(pcb, prjpcb_path)
+            del pcb
+            check_cancelled()
+            if pcb_fp is not None:
+                _save_two_part_cache(cache_dir / PCB_EXTRACT_CACHE_NAME, pcb_fp,
+                                     pcb_fields, "PCB extract")
+            if read_schematic is not None:
+                result = read_schematic()
+                if result is not None:
+                    sch_fields, header = result
+                    if sch_path is not None:
+                        _save_two_part_cache(sch_path, header, sch_fields, "Schematic extract")
 
     # --- schematic half ------------------------------------------------------
     if board_only:
@@ -2462,15 +2588,13 @@ def _extract_project(prjpcb_path: Path, pcbdoc_selector, cache_dir,
             **{**BOARD_ONLY_SCH_FIELDS, "schdoc_paths": {}},
             **pcb_fields,
         )
-    sch_fields = None
-    sch_path = cache_dir / SCH_EXTRACT_CACHE_NAME if cache_dir is not None else None
-    if read_cache and sch_path is not None:
-        sch_fields = _load_sch_extract_cache(sch_path, prjpcb_path)
+    check_cancelled()
     if sch_fields is None:
         sch_fields = _extract_sch_fields(get_design(), prjpcb_path)
+        check_cancelled()
         if sch_path is not None:
-            _save_sch_extract_cache(sch_path, prjpcb_path, get_design(),
-                                    sch_fields)
+            _save_two_part_cache(sch_path, _schematic_header(prjpcb_path, get_design()),
+                                 sch_fields, "Schematic extract")
 
     return ExtractedProject(
         prjpcb_path=prjpcb_path,
@@ -2648,16 +2772,42 @@ def _target_pcbdoc_path_from_project(prjpcb_path: Path,
     return Path(paths[0]).resolve() if paths else None
 
 
-def _code_identity() -> dict:
-    """The code that turns Altium files into these records: this file (which
-    also defines them) and the package versions."""
+@lru_cache(maxsize=1)
+def _frozen_tool_hash(executable: str) -> str:
+    """Fingerprint the embedded Python archive once per application launch.
+
+    PyInstaller keeps the bytecode in the executable. No individual
+    extract.py or solver.py is available to hash in the distribution.
+    """
     import hashlib
-    from importlib.metadata import version
+    import os
 
     try:
-        src_hash = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+        with open(executable, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
     except OSError:
-        src_hash = None   # frozen build: covered by the package versions
+        # Reuse within this process only. Never match an unknown release.
+        return os.urandom(32).hex()
+
+
+def _code_identity() -> dict:
+    """The code that turns Altium files into these records: this file (which
+    also defines them), its read-only parser helpers and package versions."""
+    import hashlib
+    import sys
+    from importlib.metadata import version
+
+    if getattr(sys, "frozen", False):
+        src_hash = _frozen_tool_hash(sys.executable)
+    else:
+        try:
+            source = Path(__file__)
+            digest = hashlib.sha1(source.read_bytes())
+            digest.update(source.with_name("_region_holes.py").read_bytes())
+            digest.update(source.with_name("_schematic_worker.py").read_bytes())
+            src_hash = digest.hexdigest()
+        except OSError:
+            src_hash = None
     versions = {}
     for dist in ("altium-monkey", "fyta"):
         try:
@@ -2752,12 +2902,10 @@ def _load_sch_extract_cache(path: Path, prjpcb_path: Path) -> dict | None:
         return None
 
 
-def _save_sch_extract_cache(path: Path, prjpcb_path: Path, design,
-                            fields: dict) -> None:
+def _schematic_header(prjpcb_path: Path, design) -> dict:
     files = _schematic_source_files(prjpcb_path, design)
-    header = {"code": _code_identity(),
-              "files": {str(f): _stat(f) for f in sorted(files)}}
-    _save_two_part_cache(path, header, fields, "Schematic extract")
+    return {"code": _code_identity(),
+            "files": {str(f): _stat(f) for f in sorted(files)}}
 
 
 def _load_payload(f, path: Path, label: str):
@@ -2804,14 +2952,14 @@ def _save_two_part_cache(path: Path, fingerprint, payload, label: str) -> None:
     import pickle
     import time
 
-    from fyta.importers._cache_io import _GilYieldingWriter
+    from fyta.importers._cache_io import _GilYieldingWriter as GilYieldingWriter
 
     t0 = time.monotonic()
     tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "wb") as f, paused_gc():
-            w = _GilYieldingWriter(f)
+            w = GilYieldingWriter(f)
             pickle.dump(fingerprint, w, protocol=pickle.HIGHEST_PROTOCOL)
             pickle.dump(payload, w, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp, path)
@@ -2840,9 +2988,18 @@ def _plane_rule_kwargs(pcb) -> dict[str, float | int]:
 
 # --- self-check ---------------------------------------------------------------
 
+def enabled_layers_label(proj: ExtractedProject) -> str:
+    """The enabled copper stack as ``"1(Top Layer), 39(L2), ..."``, top to
+    bottom. Each id is labelled from its own stackup row: the stackup is in
+    record order, not indexed by layer id (planes 39+ are spliced in after
+    the signal layers), so ``stackup[i - 1]`` would name the wrong layer."""
+    names = {s.layer_id: s.name for s in proj.stackup}
+    return ", ".join(f"{i}({names[i]})" if i in names else str(i)
+                     for i in proj.enabled_copper_layer_ids())
+
+
 def _summarise(proj: ExtractedProject) -> str:
-    enabled = proj.enabled_copper_layer_ids()
-    enabled_str = ", ".join(f"{i}({proj.stackup[i-1].name})" if 1 <= i <= len(proj.stackup) else str(i) for i in enabled)
+    enabled_str = enabled_layers_label(proj)
     return (
         f"Project: {proj.prjpcb_path.name}\n"
         f"  tracks       : {len(proj.tracks):>6}\n"

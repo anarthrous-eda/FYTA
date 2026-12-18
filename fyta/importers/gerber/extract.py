@@ -1,5 +1,6 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gerber/extract.py at commit
-# e37b443. Changes: import paths; render_gerber_to_shapely takes an already
+# e37b443, brought up to date with FYPA at commit 2a038cd. Changes: import
+# paths; render_gerber_to_shapely takes an already
 # parsed file; each layer's render also harvests its Gerber X2 attributes
 # (fyta.importers.gerber.attributes) and extract_gerber_project hands the
 # harvests back. FYTA changes are marked "FYTA:". AGPL-3.0-or-later; see NOTICE.
@@ -53,6 +54,7 @@ import shapely
 import shapely.affinity
 import shapely.geometry
 import shapely.ops
+from fyta.geometry._pour_repair import is_valid
 
 from fyta.importers.altium.extract import (
     NO_NET,
@@ -472,7 +474,7 @@ def _arcpoly_to_polygon(outline, arc_centers) -> shapely.geometry.Polygon:
     pts = _tessellate_arcpoly_ring(outline, arc_centers)
     # Close ring implicitly; let shapely figure out validity.
     poly = shapely.geometry.Polygon(pts)
-    if not poly.is_valid:
+    if not is_valid(poly):
         poly = shapely.make_valid(poly)
         # ``make_valid`` may return a MultiPolygon or GeometryCollection;
         # caller will handle that by accepting any (multi)polygon.
@@ -896,7 +898,7 @@ def render_gerber_to_shapely(gerber_path: Path,
         )
     else:
         log.debug("%s: %d polarity flip(s)", gerber_path.name, flip_count)
-    if not accumulated.is_valid:
+    if not is_valid(accumulated):
         accumulated = shapely.make_valid(accumulated)
     return accumulated
 

@@ -61,6 +61,52 @@ for these board operations.
 See [solve performance](solve-performance.md) for timings and the
 [study commands](../studies/solve_times/README.md) for comparisons.
 
+### Optional parallel copper union
+
+The per-net copper union runs through pyclipr. A second, optional
+extension (`fyta/geometry/_clipper_native`, as FYPA's) unions batches of
+independent nets on up to four threads when at least 4 GiB of memory is
+free. It speeds up the first opening of a large board and any rebuild of
+its copper cache. The result is the same either way.
+
+Download the [pyclipr 0.1.8 source archive](https://files.pythonhosted.org/packages/e3/96/c8049cfb9166c1f50d878535f2d1cdae1303e994dea7783a3f9075aa0679/pyclipr-0.1.8.tar.gz)
+listed in `uv.lock`. The helper checks its SHA-256 digest and compiles
+only the Clipper2 engine and headers from it, in a temporary folder. In
+an x64 Native Tools Command Prompt, or with `--compiler` and a path to
+Zig, run from the project root:
+
+```powershell
+.venv\Scripts\python.exe tools\build_clipper_native.py --sdist pyclipr-0.1.8.tar.gz
+.venv\Scripts\python.exe tools\build_clipper_native.py --sdist pyclipr-0.1.8.tar.gz --compiler C:\tools\zig\zig.exe
+.venv\Scripts\python.exe -m pytest tests/test_fast_geometry.py tests/test_pour_repair.py
+```
+
+The `.pyd` is ignored by Git. The PyInstaller spec collects it, with
+Clipper2's licence, when it is present. Set `FYPA_DISABLE_NATIVE=1`
+before launch to test the pyclipr path. The variable keeps FYPA's name,
+like the rest of the copied geometry code.
+
+### Import and copper worker processes
+
+Two stages of opening a design can start worker processes:
+
+- **Altium schematics.** For a large first import (a board file of 8 MB
+  or more, no extract cache), one process reads the schematics while the
+  board is parsed (`fyta/importers/altium/_schematic_worker.py`, from
+  FYPA). Set `FYPA_PARALLEL_IMPORT=0` to read both in one process.
+- **Copper triangles.** The viewer's copper is triangulated with Triangle
+  (`fyta/geometry/copper_tris.py`, from FYPA). With 3,000 polygons or
+  more, FYTA itself uses up to eight worker processes, leaving two cores
+  free. Set `FYTA_COPPER_WORKERS` to choose the number, or `0` to keep
+  the work in one process. A script that imports FYTA keeps the work in
+  its own process unless it sets the variable, because spawned workers
+  import the script again. A worker that fails or cannot start leaves its
+  polygons to the main process.
+
+Worker processes start with `spawn`. A script that sets
+`FYTA_COPPER_WORKERS` or reads large Altium boards should guard its entry
+point with `if __name__ == "__main__":`.
+
 ### Building
 
 From the project root, double-click **`packaging\build_dist.bat`** (or run

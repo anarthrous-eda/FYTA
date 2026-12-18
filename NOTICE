@@ -28,7 +28,8 @@ Copied directly from FYPA at commit e37b443:
   fyta/thermal/fypa_grid.py                <- pdnsolver/thermal.py (used only as
                                               a cross-check in the tests)
   fyta/importers/gerber/extract.py         <- fypa/gerber/extract.py (X2 attribute
-                                              harvest added)
+                                              harvest added; since brought up to
+                                              date at 2a038cd)
   fyta/importers/gerber/__init__.py        <- fypa/gerber/__init__.py (adapted)
   fyta/importers/gerber/loader.py          <- fypa/gerber/loader.py (part)
   fyta/importers/gerber/design.py          <- fypa/gerber/import_ui.py (the
@@ -60,13 +61,33 @@ Adapted from FYPA at commit 2a038cd:
                                               _stroke_text_polylines); shapely
                                               shapes out, KiCad text centred
 
+Copied directly from FYPA at commit 2a038cd:
+
+  fyta/geometry/_pour_repair.py            <- fypa/_pour_repair.py
+  fyta/geometry/_clipper_native.cpp        <- fypa/_clipper_native.cpp
+  fyta/geometry/copper_tris.py             <- fypa/viewer/copper_tris.py
+                                              (wire_rings removed)
+  fyta/importers/altium/_region_holes.py   <- fypa/altium/_region_holes.py
+  fyta/importers/altium/_schematic_worker.py <- fypa/altium/_schematic_worker.py
+  tests/test_pour_repair.py, tests/test_region_holes.py,
+  tests/test_copper_batch.py, tests/test_schematic_start.py,
+  tests/test_schematic_indexes.py          <- the same files in FYPA's tests/
+  tests/test_fast_geometry.py              <- tests/test_fast_geometry.py (part)
+  packaging/Clipper2-LICENSE.txt           <- packaging/Clipper2-LICENSE.txt
+
+The copper triangulation's chunks and worker count in fyta/copper.py follow
+FYPA's fypa/viewer/copper_triangulator.py, and tools/build_clipper_native.py
+follows FYPA's scripts/build_native.py, both at 2a038cd.
+
 Copied from FYPA by way of FYSA (each header names the FYPA file and commit;
 most at a2c931c):
 
-  fyta/importers/altium/extract.py     <- fypa/altium/extract.py
+  fyta/importers/altium/extract.py     <- fypa/altium/extract.py (since
+                                          brought up to date at 2a038cd)
   fyta/importers/altium/variants.py    <- fypa/altium/variants.py
   fyta/importers/kicad/__init__.py     <- fypa/kicad/__init__.py
-  fyta/importers/kicad/extract.py      <- fypa/kicad/extract.py
+  fyta/importers/kicad/extract.py      <- fypa/kicad/extract.py (since
+                                          brought up to date at 2a038cd)
   fyta/importers/kicad/schematic_nets.py <- fypa/kicad/schematic_nets.py
   fyta/importers/kicad/sexpr.py        <- fypa/kicad/sexpr.py
   fyta/importers/kicad/variants.py     <- fypa/kicad/variants.py
@@ -74,8 +95,10 @@ most at a2c931c):
   fyta/importers/_cache_io.py          <- fypa/cli.py (part)
   fyta/units.py                        <- fypa/altium/annotations.py (part)
   fyta/netclass.py                     <- fypa/autosetup/nets.py (part)
-  fyta/geometry/altium_geometry.py     <- fypa/altium_geometry.py
-  fyta/geometry/_clipper_fuse.py       <- fypa/_clipper_fuse.py
+  fyta/geometry/altium_geometry.py     <- fypa/altium_geometry.py (since
+                                          brought up to date at 2a038cd)
+  fyta/geometry/_clipper_fuse.py       <- fypa/_clipper_fuse.py (since
+                                          brought up to date at 2a038cd)
   fyta/log_buffer.py                   <- fypa/log_buffer.py (e37b443)
   fyta/viewer/fypa_copies/theme.py     <- fypa/viewer/theme.py
   fyta/viewer/fypa_copies/numeric.py   <- fypa/viewer/numeric.py
@@ -231,6 +254,16 @@ Font Awesome Free - the editor-mode icon
 * Upstream: https://fontawesome.com (Font Awesome Free v7.2.0)
 * License:  CC BY 4.0 (icons); Copyright 2026 Fonticons, Inc.
 * Used as:  assets/icon_editmode.svg (by way of FYPA), unmodified
+
+--------------------------------------------------------------------------------
+Clipper2 - polygon clipping engine
+--------------------------------------------------------------------------------
+* Upstream: https://github.com/AngusJohnson/Clipper2
+* License:  Boost Software License 1.0, Copyright Angus Johnson 2010-2025
+            (packaging/Clipper2-LICENSE.txt, shipped in licenses/clipper2)
+* Used by:  the optional extension fyta/geometry/_clipper_native, compiled by
+            tools/build_clipper_native.py from the engine in the pyclipr 0.1.8
+            source release (unmodified). pyclipr itself is a PyPI dependency.
 
 --------------------------------------------------------------------------------
 VisualGerber - the realistic board's look

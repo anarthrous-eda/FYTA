@@ -37,6 +37,17 @@ _board_sources = [
     for path in glob.glob(os.path.join(_REPO_ROOT, 'fyta', 'thermal', pattern))
 ] if _board_imports else []
 
+# The optional parallel copper union (tools/build_clipper_native.py), imported
+# by name in fyta/geometry/_clipper_fuse.py when present. Clipper2's licence
+# ships with it, as FYPA's build does.
+_clipper_imports = ['fyta.geometry._clipper_native'] if any(
+    os.path.isfile(os.path.join(_REPO_ROOT, 'fyta', 'geometry', '_clipper_native' + ext))
+    for ext in EXTENSION_SUFFIXES
+) else []
+_clipper_notices = [
+    (os.path.join(SPECPATH, 'Clipper2-LICENSE.txt'), 'licenses/clipper2'),
+] if _clipper_imports else []
+
 # altium_monkey loads ~16 submodules via importlib.import_module at package
 # import time (_mark_declared_public_surfaces) plus more in its lazy __getattr__.
 # Static analysis misses these, so pull the whole package in explicitly.
@@ -154,7 +165,7 @@ a = Analysis(
     [os.path.join(_REPO_ROOT, 'FYTA.py')],
     pathex=[_REPO_ROOT],
     binaries=_mkl_binaries + _cascadio_binaries + _cupy_binaries,
-    datas=(_assets + _cascadio_datas + _cupy_datas + _board_sources
+    datas=(_assets + _cascadio_datas + _cupy_datas + _board_sources + _clipper_notices
            + _altium_monkey_metadata),
     hiddenimports=[
         # PyOpenGL resolves its platform backend and array handlers at runtime
@@ -199,7 +210,7 @@ a = Analysis(
         'fyta.importers.kicad.extract',
         'fyta.importers.kicad.sexpr',
         'fyta.importers.design_source',
-    ] + _altium_monkey_submodules + _cupy_imports + _board_imports,
+    ] + _altium_monkey_submodules + _cupy_imports + _board_imports + _clipper_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

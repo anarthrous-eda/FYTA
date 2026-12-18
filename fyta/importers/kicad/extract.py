@@ -1,6 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/importers/kicad/extract.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
-# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/kicad/extract.py at commit a2c931c.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/kicad/extract.py at commit a2c931c,
+# brought up to date with FYPA at commit 2a038cd.
 # Changes are limited to import paths and the FYTA notes marked "FYTA:", so the
 # file can be diffed against FYPA when the shared import package is extracted.
 # AGPL-3.0-or-later; see NOTICE.
@@ -197,8 +198,10 @@ def _rotate_local(px: float, py: float, deg: float) -> tuple[float, float]:
         gx = px·cos(-θ) - py·sin(-θ)
         gy = px·sin(-θ) + py·cos(-θ)
 
-    NOTE: rotation sign is the top field-verification risk for KiCad import; it
-    is exercised only by rotated footprints (the bundled example uses 0°).
+    The sign is verified on KiCad's own demo boards: with it, routed track
+    ends and vias land on the pads of 90° and 270° footprints on both sides
+    (bottom footprints are written already flipped, so no extra mirroring).
+    ``test_pad_position_rotation_sign`` pins it.
     """
     a = math.radians(-deg)
     ca, sa = math.cos(a), math.sin(a)
@@ -537,6 +540,7 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
 
     from shapely.geometry import Point, Polygon
     from shapely.prepared import prep
+    from fyta.geometry._pour_repair import is_valid
 
     order = [row.layer_id for row in stackup]
     name_of = {row.layer_id: row.name for row in stackup}
@@ -544,7 +548,7 @@ def _unconnected_via_layers(vias: list, modes: list, stackup, tracks, arcs,
     for r in regions:
         if r.polygon_index != NO_POLYGON and len(r.outline) >= 3:
             poly = Polygon([(v.pos.x, v.pos.y) for v in r.outline])
-            if not poly.is_valid:
+            if not is_valid(poly):
                 poly = poly.buffer(0)
             zones.setdefault((r.layer_id, r.net_index), []).append(prep(poly))
 
@@ -847,12 +851,13 @@ def _shape_touches_pad(rings, segs, width: float, pad: dict) -> bool:
     """True when a footprint shape overlaps the middle of a pad (a disc of the
     pad's smaller half-size) - enough to say whose net the shape carries."""
     from shapely.geometry import LineString, Point, Polygon
+    from fyta.geometry._pour_repair import is_valid
     c = pad["center"]
     disc = Point(c.x, c.y).buffer(
         max(1e-3, min(pad["width_mm"], pad["height_mm"]) / 2.0), quad_segs=4)
     for ring in rings:
         poly = Polygon([(q.x, q.y) for q in ring])
-        if not poly.is_valid:
+        if not is_valid(poly):
             poly = poly.buffer(0)
         if poly.intersects(disc):
             return True
@@ -1151,10 +1156,10 @@ def _parse_footprint(
             pad_layer = _CopperShapes.ALL if is_tht else lid
             for kind, tag in zip(_SHAPE_KINDS, _BOARD_SHAPES):
                 for g in prims.nodes(tag):
-                    rings, segs, w = _shape_geometry(g, kind)
+                    rings, segs, stroke_width = _shape_geometry(g, kind)
                     shapes.add(pad_layer, pad_net,
                                [[pad_xf(q) for q in r] for r in rings],
-                               [(pad_xf(a), pad_xf(b)) for a, b in segs], w,
+                               [(pad_xf(a), pad_xf(b)) for a, b in segs], stroke_width,
                                comp_index)
         # FYTA: the solder mask over the pad: open on a side whose mask layer
         # the pad names, by its own margin, else the footprint's, else the
