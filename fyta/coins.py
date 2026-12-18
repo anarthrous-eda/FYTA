@@ -1,5 +1,5 @@
-"""Copper coins: solid metal blocks set into the board through its whole
-thickness, under a hot part, to carry its heat straight to the far face.
+"""Copper coins and pedestals: solid metal set into the board, under a hot
+part, to carry its heat through the board's thickness.
 
 A :class:`Coin` is one such block, given as
 
@@ -19,9 +19,18 @@ default) and is joined to the board one of two ways:
   between the coin and the board's layers crosses its side wall through an
   area resistance ``r_k_cm2_w``.
 
-Only full-thickness coins are modelled: a coin runs from the top copper to
-the bottom copper. Saved in the settings (``ThermalSettings.coins``), so a
-scenario can add or change them.
+A coin runs from the top copper to the bottom copper unless it is given a
+span (``top`` .. ``bottom``, copper layer names): a recessed or blind coin.
+
+A **pedestal** (``kind`` :data:`KIND_PEDESTAL`) is the metal base of an
+insulated metal substrate board rising through the dielectric to the circuit
+layer under a part, so the part's thermal pad sits on the base's metal. It
+runs from the circuit layer (``top``, or its part's side) to the board's
+metal base (``ThermalSettings.base_layer``) and is made of the base's metal;
+without a metal base it is left out.
+
+Saved in the settings (``ThermalSettings.coins``), so a scenario can add or
+change them.
 
 How the board model takes a coin (:mod:`fyta.thermal.build`): inside its
 outline every copper layer is solid copper, the laminate's share of each
@@ -30,9 +39,11 @@ thickness by the metal instead of the laminate. A press-fit coin's side
 wall is a thin band inside its outline whose conductance across is that of
 the interface (:func:`interface_band_mm`).
 
-The design checks (:func:`design_findings`) follow NCAB Group's coin
-design tips (NCAB Group, "PCB design guidelines", Thermal management:
-Coin technology - design tips).
+The design checks follow NCAB Group's coin design tips
+(:func:`design_findings`) and pedestal design rules
+(:func:`pedestal_findings`) (NCAB Group, "PCB design guidelines", Thermal
+management: Coin technology - design tips; Material - pedestal design
+rules).
 """
 from __future__ import annotations
 
@@ -49,6 +60,11 @@ BONDED = "bonded"
 PRESS_FIT = "press-fit"
 BONDS = (BONDED, PRESS_FIT)
 BOND_LABELS = {BONDED: "Bonded (plated or soldered)", PRESS_FIT: "Press-fit"}
+
+KIND_COIN = "coin"
+KIND_PEDESTAL = "pedestal"
+KINDS = (KIND_COIN, KIND_PEDESTAL)
+KIND_LABELS = {KIND_COIN: "Coin", KIND_PEDESTAL: "Pedestal"}
 
 FIT_PAD = "pad"
 FIT_BODY = "body"
@@ -91,6 +107,19 @@ MAX_SAME_SIZE = 32
 #: Sizes closer than this (mm) are the same size.
 _SIZE_TOL_MM = 1e-3
 
+# --- NCAB Group's pedestal design rules (see the module docstring) ------------------
+
+#: A: the dielectric between the circuit layer and the base (mm).
+PEDESTAL_DIELECTRIC_MM = (0.08, 0.12)
+#: B: a pedestal at least this far from a circuit pad (mm).
+PEDESTAL_PAD_GAP_MM = 0.25
+#: D: the circuit copper at most 3 oz (mm).
+PEDESTAL_COPPER_MAX_MM = 0.105
+#: E: the copper base's thicknesses (mm).
+PEDESTAL_BASES_MM = (0.8, 1.0, 1.2, 1.5, 2.0)
+#: F: the smallest pedestal (mm, each side).
+PEDESTAL_MIN_MM = 0.6
+
 
 @dataclass
 class Coin:
@@ -111,6 +140,12 @@ class Coin:
     #: Where the coin came from when it was read from the design ("Mechanical
     #: 13", "User.2", a Gerber file's name); "" when entered.
     origin: str = ""
+    kind: str = KIND_COIN
+    #: Its span, copper layer names: "" for the board's top / bottom (a
+    #: pedestal's ``top`` is its circuit layer, "" its part's side or the
+    #: top; its far end is always the metal base).
+    top: str = ""
+    bottom: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d = {k: v for k, v in asdict(self).items() if v not in (None, "", [])}
@@ -121,6 +156,8 @@ class Coin:
         if self.bond == BONDED:
             d.pop("bond", None)
             d.pop("r_k_cm2_w", None)
+        if self.kind == KIND_COIN:
+            d.pop("kind", None)
         return d
 
     @classmethod
@@ -133,6 +170,9 @@ class Coin:
         c.fit = d.get("fit") if d.get("fit") in FITS else FIT_PAD
         c.bond = d.get("bond") if d.get("bond") in BONDS else BONDED
         c.origin = str(d.get("origin") or "")
+        c.kind = d.get("kind") if d.get("kind") in KINDS else KIND_COIN
+        c.top = str(d.get("top") or "")
+        c.bottom = str(d.get("bottom") or "")
         material = d.get("material")
         c.material = str(material) if material in mt.coin_materials() else mt.DEFAULT_COIN
         try:
@@ -173,15 +213,72 @@ class Coin:
             return "rectangle " + du.fmt_dims(self.rect, du.LENGTH, sep=" ")
         return "no region"
 
+    def span_words(self) -> str:
+        if self.kind == KIND_PEDESTAL:
+            return f"{self.top or 'circuit layer'} to the metal base"
+        if self.top or self.bottom:
+            return f"{self.top or 'top'} to {self.bottom or 'bottom'}"
+        return "whole thickness"
+
     def describe(self) -> str:
         from fyta import display_units as du
         bond = ("bonded" if self.bond == BONDED else
                 f"press-fit, {du.fmt_g(self.r_k_cm2_w, du.CONTACT_RES)} side wall")
-        return f"{self.name}: {self.where()}, {self.material}, {bond}"
+        if self.kind == KIND_PEDESTAL:
+            return f"{self.name}: pedestal, {self.where()}, {self.span_words()}, {bond}"
+        span = "" if not (self.top or self.bottom) else f", {self.span_words()}"
+        return f"{self.name}: {self.where()}{span}, {self.material}, {bond}"
+
+    def metal(self, settings=None) -> mt.Conductor:
+        """The coin's metal: a pedestal's is the metal base's."""
+        lib = mt.coin_materials()
+        if self.kind == KIND_PEDESTAL and settings is not None:
+            name = getattr(settings, "base_metal", "")
+            if name in lib:
+                return lib[name]
+        return lib.get(self.material, lib[mt.DEFAULT_COIN])
 
 
 def load_coins(settings) -> list[Coin]:
     return [Coin.from_dict(d) for d in getattr(settings, "coins", ()) or ()]
+
+
+def base_index(board, settings) -> int | None:
+    """The metal base's stack index (``ThermalSettings.base_layer``), or None."""
+    name = getattr(settings, "base_layer", "") or ""
+    names = [c.name for c in board.stackup.copper]
+    return names.index(name) if name in names else None
+
+
+def _part_side_index(board, coin: Coin, n: int) -> int:
+    from fyta.thermal.build import _mount_index
+    comps = board.extract.pcb_components
+    c = next((c for c in comps if c.designator == coin.designator), None)
+    return _mount_index(str(c.layer_name), n) if c is not None else 0
+
+
+def coin_span(board, coin: Coin, settings=None) -> tuple[int, int] | None:
+    """``(top, bottom)`` stack indices of the copper layers the coin runs
+    between, or None when it has no span: a layer name the board does not
+    have, a span of one layer, or a pedestal on a board with no metal base."""
+    names = [c.name for c in board.stackup.copper]
+    n = len(names)
+    if n < 2:
+        return None
+    for name in (coin.top, coin.bottom):
+        if name and name not in names:
+            return None
+    if coin.kind == KIND_PEDESTAL:
+        kb = base_index(board, settings)
+        if kb is None:
+            return None
+        circuit = (names.index(coin.top) if coin.top else
+                   _part_side_index(board, coin, n) if coin.designator else 0)
+        a, b = sorted((circuit, kb))
+    else:
+        a = names.index(coin.top) if coin.top else 0
+        b = names.index(coin.bottom) if coin.bottom else n - 1
+    return (a, b) if a < b else None
 
 
 def _part_region(board, coin: Coin) -> BaseGeometry | None:
@@ -354,4 +451,85 @@ def design_findings(board, placed: list[tuple[Coin, BaseGeometry]]) -> list[Find
             "coin-count", "More than 32 coins of one size",
             f"NCAB's coin design tips allow at most {MAX_SAME_SIZE} coins of the same size on "
             "one board.", tuple(many)))
+    return out
+
+
+def _plies_between(board, a: int, b: int) -> list:
+    """The non-copper plies between copper layers *a* and *b* (stack indices)."""
+    from fyta.importers.altium.extract import STACK_PLY_COPPER
+    plies = list(board.stackup.plies)
+    cu = [i for i, p in enumerate(plies) if p.kind == STACK_PLY_COPPER]
+    if b >= len(cu):
+        return []
+    return [p for p in plies[cu[a] + 1:cu[b]] if p.kind != STACK_PLY_COPPER]
+
+
+def pedestal_findings(board, placed: list[tuple[Coin, BaseGeometry, tuple[int, int]]],
+                      settings) -> list[Finding]:
+    """NCAB Group's pedestal design rules, checked on the pedestals *placed*
+    (each with its region and span): A the dielectric, B the gap to circuit
+    pads, D the circuit copper, E the base and F the pedestal's size. (C, the
+    pedestal's bump, is a process tolerance the design does not hold.)"""
+    from fyta.geometry.altium_geometry import _pad_polygon
+    out: list[Finding] = []
+    peds = [(c, g, sp) for c, g, sp in placed if c.kind == KIND_PEDESTAL]
+    if not peds:
+        return out
+    copper = list(board.stackup.copper)
+    kb = base_index(board, settings)
+    lo, hi = PEDESTAL_DIELECTRIC_MM
+    thin, pads_near, thick_cu, small = [], [], [], []
+    for c, g, (a, b) in peds:
+        circuit = a if b == kb else b
+        t = sum(p.thickness_mm for p in _plies_between(board, a, b))
+        if not lo - 1e-6 <= t <= hi + 1e-6:
+            thin.append(f"{c.name} ({t:.3g} mm)")
+        lid = copper[circuit].layer_id
+        near = []
+        for p in board.extract.pads:
+            if p.layer_id not in (lid, 74):
+                continue
+            pg = _pad_polygon(p, lid)
+            if pg is None or pg.is_empty or pg.intersects(g):
+                continue
+            if pg.distance(g) < PEDESTAL_PAD_GAP_MM - 1e-6:
+                comps = board.extract.pcb_components
+                owner = (comps[p.component_index].designator
+                         if 0 <= p.component_index < len(comps) else "")
+                near.append(f"{owner}.{p.designator}" if owner else p.designator or "pad")
+        if near:
+            pads_near.append(f"{c.name} ({', '.join(sorted(set(near))[:4])})")
+        if copper[circuit].thickness_mm > PEDESTAL_COPPER_MAX_MM + 1e-6:
+            thick_cu.append(f"{c.name} ({copper[circuit].name}, "
+                            f"{1000 * copper[circuit].thickness_mm:.0f} um)")
+        if coin_size(g)[1] < PEDESTAL_MIN_MM - 1e-6:
+            small.append(f"{c.name} ({coin_size(g)[1]:.2g} mm)")
+    if thin:
+        out.append(Finding(
+            "pedestal-dielectric", "Pedestal boards' dielectric off NCAB's 0.1 mm",
+            "NCAB's pedestal design rules prefer a dielectric of 0.1 ± 0.02 mm between the "
+            "circuit layer and the base.", tuple(thin)))
+    if pads_near:
+        out.append(Finding(
+            "pedestal-pad-gap", "Pedestals closer than 0.25 mm to a circuit pad",
+            f"NCAB's pedestal design rules ask for at least {PEDESTAL_PAD_GAP_MM:g} mm "
+            "between a pedestal and a circuit pad.", tuple(pads_near)))
+    if thick_cu:
+        out.append(Finding(
+            "pedestal-copper", "Circuit copper over 3 oz on a pedestal board",
+            "NCAB's pedestal design rules allow at most 3 oz (105 um) of circuit copper.",
+            tuple(thick_cu)))
+    if kb is not None:
+        t_base = copper[kb].thickness_mm
+        if not any(abs(t_base - x) <= 0.01 for x in PEDESTAL_BASES_MM):
+            out.append(Finding(
+                "pedestal-base", "Metal base not one of NCAB's thicknesses",
+                "NCAB's pedestal design rules list copper bases of "
+                + " / ".join(f"{x:g}" for x in PEDESTAL_BASES_MM) + " mm.",
+                (f"{copper[kb].name} ({t_base:.3g} mm)",)))
+    if small:
+        out.append(Finding(
+            "pedestal-size", "Pedestals smaller than 0.6 x 0.6 mm",
+            f"NCAB's pedestal design rules give {PEDESTAL_MIN_MM:g} x {PEDESTAL_MIN_MM:g} mm "
+            "as the smallest pedestal.", tuple(small)))
     return out

@@ -201,6 +201,34 @@ Not validated against a measured coin board: the side wall's default
 (0.5 K·cm²/W) is a PCB maker's coin-to-heatsink planning figure, not a
 measured press-fit value.
 
+## Pedestals and partial-depth coins
+
+A pedestal is a metal-base board's base rising through the dielectric to the
+circuit layer: a coin from the circuit layer to the base, of the base's metal.
+The board: a 35 µm circuit layer on 0.1 mm of IMS dielectric (Ventec VT-4B1,
+1.0 W/(m·K)) over a 1.5 mm copper base (C1100, 386 W/(m·K)), faces and edges
+shut. 10 W into the circuit layer over a 4 × 4 mm pedestal, the base held
+under it: the rise is `P t / (k A)`, `t` from the circuit layer's middle to
+the base's (0.8675 mm). `tests/test_pedestals.py` runs it.
+
+| Largest triangle | FYTA | Reference | Error |
+|---|---|---|---|
+| 2 mm² | 1.3802 K | 1.4046 K | −1.74 % |
+| 0.5 mm² | 1.3919 K | 1.4046 K | −0.91 % |
+| 0.1 mm² | 1.3992 K | 1.4046 K | −0.38 % |
+| 0.02 mm² | 1.4014 K | 1.4046 K | −0.23 % |
+
+The error falls with the mesh: the dielectric under the pedestal's edge nodes
+conducts over each node's whole area, part of which lies outside the
+pedestal, and a thin dielectric of 1 W/(m·K) makes that path count. What is
+left at the finest mesh is the real path through the dielectric beside the
+pedestal. A part's pads draw the fine mesh round them, so on a real board the
+pedestal's edge is meshed finely. The same heat with no pedestal, through the
+dielectric, rises 37 K: 26 times the pedestal's 1.40 K.
+
+A coin through the top two layers of a four-layer board only (the top 0.1 mm
+ply), 10 W through it: 0.0349362 K against 0.0349741 K (−0.11 %).
+
 ## JEDEC θJA
 
 (December 2026: these moved by 0.5 to 5 % when the mesh was made fine near the
@@ -621,8 +649,9 @@ for soldermask, so green mask is an assumption (0.85).
   round a tall part), and the channel's walls take no heat.
 * **The enclosure** against a measured box: its air is one temperature, and
   heat through mounts and cables is left out.
-* **Copper coins** against a measured coin board, and a press-fit coin's
-  side wall against a measured interface.
+* **Copper coins and pedestals** against a measured board, and a
+  press-fit coin's side wall against a measured interface. The IMS
+  dielectrics are the makers' figures (KW-ALS from a board maker's table).
 * **Against a JEDEC θJA measurement.** The θJA comparison above is against
   the vendors' simulations, with approximate land patterns; the JESD51-3
   (1s) board has not been tried.

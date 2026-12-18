@@ -207,6 +207,12 @@ class ThermalSettings:
     #: Copper coins: solid metal blocks through the board's thickness
     #: (:class:`fyta.coins.Coin` dicts).
     coins: list = field(default_factory=list)
+    #: The copper layer that is the board's metal base (an insulated metal
+    #: substrate board): solid over the whole board, of ``base_metal`` (a
+    #: :func:`fyta.thermal.materials.coin_materials` name); "" for none. Its
+    #: thickness is the stackup's (set on the Stackup tab).
+    base_layer: str = ""
+    base_metal: str = mt.DEFAULT_COIN
     radiation: bool = True
     emissivity: float = field(
         default_factory=lambda: mt.emissivities()[mt.DEFAULT_EMISSIVITY].value)
@@ -332,6 +338,9 @@ class ThermalSettings:
         out.fan_curve = sorted(curve)
         out.contacts = [dict(c) for c in out.contacts if isinstance(c, dict)]
         out.coins = [dict(c) for c in out.coins if isinstance(c, dict)]
+        out.base_layer = str(out.base_layer or "")
+        if out.base_metal not in mt.coin_materials():
+            out.base_metal = mt.DEFAULT_COIN
         if not isinstance(out.chassis, dict):
             out.chassis = {}
         if not isinstance(out.air_region, dict):
@@ -649,13 +658,20 @@ class ThermalSettings:
         if self.contacts:
             out.append(f"{len(self.contacts)} chassis contact region(s) on the board faces "
                        "(see the Conditions tab).")
+        if self.base_layer:
+            k = mt.coin_materials()[self.base_metal].k
+            out.append(f"Metal base: {self.base_layer} is {self.base_metal} ({k:g} W/(m K)), "
+                       "solid over the whole board, as thick as the stackup gives it.")
         if self.coins:
-            from fyta.coins import PRESS_FIT, load_coins
+            from fyta.coins import KIND_PEDESTAL, PRESS_FIT, load_coins
             coins = load_coins(self)
             press = sum(c.bond == PRESS_FIT for c in coins)
-            out.append(f"{len(coins)} copper coin(s) through the board's whole thickness: inside "
-                       "each, every copper layer is solid metal and the laminate is the "
-                       "coin's metal, in plane and through the thickness"
+            peds = sum(c.kind == KIND_PEDESTAL for c in coins)
+            out.append(f"{len(coins) - peds} copper coin(s)"
+                       + (f" and {peds} pedestal(s) (the metal base rising through the "
+                          "dielectric under a part)" if peds else "")
+                       + ": inside each, every copper layer it spans is solid metal and the "
+                       "laminate between them is its metal, in plane and through the thickness"
                        + (f"; {press} press-fit, joined to the board's layers through an "
                           "area resistance on the side wall" if press else "")
                        + " (see the Conditions tab).")

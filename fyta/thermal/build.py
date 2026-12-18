@@ -192,7 +192,11 @@ class BuildInfo:
     #: modelled: ``(name, region, bond)``; the barrels left out because
     #: they are inside a coin (its metal is there instead).
     coins_missing: list[str] = field(default_factory=list)
-    coin_regions: list[tuple[str, BaseGeometry, str]] = field(default_factory=list)
+    #: ``(name, region, bond, top, bottom, kind)``: top .. bottom its span.
+    coin_regions: list[tuple[str, BaseGeometry, str, int, int, str]] = field(
+        default_factory=list)
+    #: Pedestals left out because the board has no metal base.
+    pedestals_no_base: list[str] = field(default_factory=list)
     n_coin_barrels: int = 0
     #: The flow's direction (deg), the board's length along it (mm).
     flow_angle_deg: float = 0.0
@@ -607,6 +611,10 @@ class _Stack:
     #: Each copper layer's share of the board's thickness at its edge (mm).
     edge_height_mm: list[float]
     thickness_mm: float
+    #: The laminate's thickness between layers k and k + 1 (mm).
+    gap_mm: list[float] = field(default_factory=list)
+    #: The metal base's stack index (None: no metal base).
+    base: int | None = None
 
 
 def laminate_sheets(gap_mm: float) -> int:
@@ -623,6 +631,13 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
     plies = list(st.plies)
     cu_idx = [i for i, p in enumerate(plies) if p.kind == STACK_PLY_COPPER]
     n = len(cu_idx)
+    # An insulated metal substrate's base: one copper layer of its own metal.
+    names = [c.name for c in st.copper]
+    base = names.index(settings.base_layer) if settings.base_layer in names else None
+    base_k = mt.coin_materials()[settings.base_metal].k if base is not None else cu.k
+
+    def k_of(k: int) -> float:
+        return base_k if k == base else cu.k
     kt = [0.0] * n
     edge = [plies[ci].thickness_mm for ci in cu_idx]
     r_between = [0.0] * max(n - 1, 0)
@@ -668,14 +683,21 @@ def _stack(board, settings: ThermalSettings, ply_materials: Mapping[str, str],
         p = plies[ci]
         layers.append(SheetLayer(name=st.copper[k].name, layer_id=p.layer_id,
                                  copper_t_mm=p.thickness_mm,
-                                 k_copper=cu.k * float(share.get(p.layer_id, 1.0)),
+                                 k_copper=(base_k if k == base else
+                                           cu.k * float(share.get(p.layer_id, 1.0))),
                                  laminate_kt=kt[k]))
     pitch = []
     for k in range(n - 1):
         a, b = plies[cu_idx[k]], plies[cu_idx[k + 1]]
-        r_between[k] += 0.5 * (a.thickness_mm + b.thickness_mm) * 1e-3 / cu.k
+        r_between[k] += 0.5e-3 * (a.thickness_mm / k_of(k) + b.thickness_mm / k_of(k + 1))
         pitch.append((b.z_top_mm + 0.5 * b.thickness_mm) - (a.z_top_mm + 0.5 * a.thickness_mm))
-    return _Stack(layers, r_between, pitch, inner, inner_kt, edge, float(sum(edge)))
+    if base is not None:
+        info.notes.append(
+            f"Metal base: {layers[base].name}, {settings.base_metal} "
+            f"({base_k:g} W/(m K)), {layers[base].copper_t_mm:g} mm, solid over the whole "
+            "board.")
+    return _Stack(layers, r_between, pitch, inner, inner_kt, edge, float(sum(edge)),
+                  gap_mm=gap_t, base=base)
 
 
 def _mount_index(side: str, n_layers: int) -> int:
@@ -1425,7 +1447,9 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     n_l = len(layers)
     outline = board_outline(board)
     by, identity = _copper_by_layer(shapes, layer_ids)
-    filled = edits.filled_layer_ids if edits is not None else set()
+    filled = set(edits.filled_layer_ids) if edits is not None else set()
+    if stack.base is not None:
+        filled.add(layer_ids[stack.base])
     barrels = br.board_barrels(board, layer_ids, settings)
     if edits is not None:
         for li, lid in enumerate(layer_ids):
@@ -1437,13 +1461,19 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                                               fill=str(rest[0]) if rest else ""))
         info.n_scenario_vias = len(edits.vias)
     placed_coins = place_coins(board, settings, edits, outline, info)
-    coin_union = (shapely.union_all([g for _c, g in placed_coins]) if placed_coins
-                  else None)
-    if coin_union is not None and barrels:
-        inside = shapely.contains_xy(coin_union, [b.x_mm for b in barrels],
-                                     [b.y_mm for b in barrels])
-        info.n_coin_barrels = int(inside.sum())
-        barrels = [b for b, x in zip(barrels, inside, strict=True) if not x]
+    # Each layer's coins: their metal is solid copper on the layers they span.
+    coin_layers = [[g for _c, g, (a, b) in placed_coins if a <= li <= b] for li in range(n_l)]
+    coin_union = [shapely.union_all(gs) if gs else None for gs in coin_layers]
+    if placed_coins and barrels:
+        # A barrel inside a coin's span is the coin's metal already.
+        drop = np.zeros(len(barrels), bool)
+        bx, by_ = [b.x_mm for b in barrels], [b.y_mm for b in barrels]
+        tops = np.array([b.top for b in barrels])
+        bottoms = np.array([b.bottom for b in barrels])
+        for _c, g, (a, b) in placed_coins:
+            drop |= shapely.contains_xy(g, bx, by_) & (tops >= a) & (bottoms <= b)
+        info.n_coin_barrels = int(drop.sum())
+        barrels = [b for b, x in zip(barrels, drop, strict=True) if not x]
     info.n_barrels = len(barrels)
 
     # Part geometry first: pad edges and bodies are already in the copper,
@@ -1482,7 +1512,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
     # followed by every mesh; added after the zone near the heat is worked
     # out, which they would otherwise widen.
     coin_edges = []
-    for coin, region in placed_coins:
+    for coin, region, _span in placed_coins:
         keep.append(region)
         if coin.bond == PRESS_FIT:
             coin_edges.append(interface_band(region))
@@ -1500,10 +1530,9 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
         def make_mesh(layers, confirm=None):
             copper = [outline if lid in filled else g
                       for lid, g in zip(layer_ids, layers, strict=True)]
-            if coin_union is not None:
-                # A coin is solid metal through every layer.
-                copper = [c if lid in filled else shapely.union(c, coin_union)
-                          for lid, c in zip(layer_ids, copper, strict=True)]
+            # A coin is solid metal through the layers it spans.
+            copper = [c if lid in filled or u is None else shapely.union(c, u)
+                      for lid, c, u in zip(layer_ids, copper, coin_union, strict=True)]
             pending = []
 
             def release(wait=True):
@@ -1714,7 +1743,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                                           settings.flow_angle_deg, settings.wake_factor,
                                           settings.wake_peak)
         faces.append(f)
-    coin_blocks = coin_blocks_on(mesh, placed_coins, stack)
+    coin_blocks = coin_blocks_on(mesh, placed_coins, stack, settings)
     model = ThermalModel(mesh=mesh, layers=layers, r_between=r_between, top=faces[0],
                          bottom=faces[1], barrels=model_barrels, parts=model_parts,
                          bodies=list(model_bodies.values()),
@@ -2031,73 +2060,99 @@ def _sinks(board, parts: list[ResolvedPart], mesh, layer_ids: list[int],
 
 
 def place_coins(board, settings: ThermalSettings, edits: ModelEdits | None,
-                outline: BaseGeometry, info: BuildInfo) -> list[tuple[Coin, BaseGeometry]]:
-    """The copper coins (the settings' and the scenario's) with their
-    regions on the board: clipped to the outline, and none overlapping (a
-    coin loses what an earlier one covers). Those with no region are named
-    in *info*."""
-    from fyta.coins import Coin, coin_region, load_coins
+                outline: BaseGeometry, info: BuildInfo
+                ) -> list[tuple[Coin, BaseGeometry, tuple[int, int]]]:
+    """The copper coins and pedestals (the settings' and the scenario's) with
+    their regions on the board and their spans (stack indices): clipped to
+    the outline, and none overlapping another whose span it shares (a coin
+    loses what an earlier one covers; coins on different layers may stack,
+    as a stepped coin). Those with no region or span are named in *info*."""
+    from fyta.coins import KIND_PEDESTAL, Coin, coin_region, coin_span, load_coins
     coins = load_coins(settings)
     if edits is not None:
         coins += [Coin.from_dict(d) for d in edits.coins]
-    out: list[tuple[Coin, BaseGeometry]] = []
-    taken: BaseGeometry | None = None
+    out: list[tuple[Coin, BaseGeometry, tuple[int, int]]] = []
     for c in coins:
         try:
             region = coin_region(board, c)
         except Exception:  # noqa: BLE001 - a bad region is reported, not raised
             log.warning("Coin %s: its region could not be made.", c.name, exc_info=True)
             region = None
-        if region is not None:
+        span = coin_span(board, c, settings)
+        if region is not None and span is not None:
             region = shapely.intersection(region, outline)
-            if taken is not None:
-                region = shapely.difference(region, taken)
-        if region is None or region.is_empty or region.area <= 1e-6:
+            for _o, g, (a, b) in out:
+                if a <= span[1] and span[0] <= b:
+                    region = shapely.difference(region, g)
+        if region is None or span is None or region.is_empty or region.area <= 1e-6:
             info.coins_missing.append(c.name)
+            if c.kind == KIND_PEDESTAL and span is None:
+                info.pedestals_no_base.append(c.name)
             continue
-        taken = region if taken is None else shapely.union(taken, region)
-        out.append((c, region))
-        info.coin_regions.append((c.name, region, c.bond))
+        out.append((c, region, span))
+        info.coin_regions.append((c.name, region, c.bond, span[0], span[1], c.kind))
     if out:
         info.notes.append(
-            "Copper coins: " + "; ".join(c.describe() for c, _g in out)
+            "Copper coins and pedestals: " + "; ".join(c.describe() for c, _g, _s in out)
             + (f" ({info.n_coin_barrels} via(s) and plated hole(s) inside them left out: "
-               "the coin's metal is there instead)." if info.n_coin_barrels else "."))
+               "the metal is there instead)." if info.n_coin_barrels else "."))
     return out
 
 
-def coin_blocks_on(mesh, placed: list[tuple[Coin, BaseGeometry]], stack: _Stack
-                   ) -> list[CoinBlock]:
-    """Each placed coin on *mesh* (:class:`fyta.thermal.fem.CoinBlock`):
-    its metal over each layer's share of the board's thickness, in plane
+def _span_heights(stack: _Stack, a: int, b: int) -> np.ndarray:
+    """(L,) the thickness (mm) of each layer's share of the board that lies
+    inside the span a .. b: all of it for the layers inside, the copper and
+    the half of the laminate towards the span for its ends (all of it for an
+    end on a face), none outside."""
+    edge = np.asarray(stack.edge_height_mm, dtype=np.float64)
+    n = len(edge)
+    out = np.zeros(n)
+    out[a:b + 1] = edge[a:b + 1]
+    if a > 0:
+        out[a] = stack.layers[a].copper_t_mm + 0.5 * stack.gap_mm[a]
+    if b < n - 1:
+        out[b] = stack.layers[b].copper_t_mm + 0.5 * stack.gap_mm[b - 1]
+    return np.minimum(out, edge)
+
+
+def coin_blocks_on(mesh, placed: list[tuple[Coin, BaseGeometry, tuple[int, int]]],
+                   stack: _Stack, settings: ThermalSettings | None = None) -> list[CoinBlock]:
+    """Each placed coin on *mesh* (:class:`fyta.thermal.fem.CoinBlock`): its
+    metal over each spanned layer's share of the board's thickness, in plane
     and through it, and a press-fit coin's side wall."""
     out = []
     edge = np.asarray(stack.edge_height_mm, dtype=np.float64)       # mm, each layer
     n = len(edge)
-    for coin, region in placed:
+    for coin, region, (a, b) in placed:
         share = mesh.tri_share(region)
         tris = np.nonzero(share > 0)[0]
         if not len(tris):
             continue
-        k = coin.k
-        sheet = k * edge * 1e-3
+        k = coin.metal(settings).k
+        rows = np.arange(a, b + 1)
+        h = _span_heights(stack, a, b)[rows]
+        # The metal over the span's share, the laminate over the rest (a
+        # span's end layer keeps the laminate on its far side).
+        lam = np.array([stack.layers[li].laminate_kt for li in rows])
+        sheet = k * h * 1e-3 + lam * np.clip(1.0 - h / np.maximum(edge[rows], 1e-12), 0, 1)
         band = band_sheet = None
         if coin.bond == PRESS_FIT:
             band = np.minimum(mesh.tri_share(interface_band(region))[tris], share[tris])
             # Across the band: the interface over the layer's share of the
             # side wall's height (w h / R''), in series with the band's metal.
             w_m = interface_band_mm(region) * 1e-3
-            s_if = w_m * edge * 1e-3 / max(coin.r_k_cm2_w * 1e-4, 1e-12)
+            s_if = w_m * h * 1e-3 / max(coin.r_k_cm2_w * 1e-4, 1e-12)
             band_sheet = 1.0 / (1.0 / np.maximum(s_if, 1e-30) + 1.0 / np.maximum(sheet, 1e-30))
         area = mesh.node_area(share)
         nodes = np.nonzero(area > 0)[0]
-        # The metal between neighbouring layers, less the laminate already
-        # joining them there.
-        g_gap = np.array([max(k / max(stack.pitch[li] * 1e-3, 1e-9)
-                              - 1.0 / max(stack.r_between[li], 1e-12), 0.0)
-                          for li in range(n - 1)])
+        # The metal between neighbouring layers in the span, less the
+        # laminate already joining them there.
+        g_gap = np.zeros(max(n - 1, 0))
+        for li in range(a, b):
+            g_gap[li] = max(k / max(stack.pitch[li] * 1e-3, 1e-9)
+                            - 1.0 / max(stack.r_between[li], 1e-12), 0.0)
         out.append(CoinBlock(coin.name, tris, share[tris], sheet, nodes, area[nodes], g_gap,
-                             band=band, band_sheet=band_sheet, k=k))
+                             band=band, band_sheet=band_sheet, k=k, layers=rows))
     return out
 
 

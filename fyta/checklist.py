@@ -53,6 +53,12 @@ CONDITIONS_PAGES = {
     "coin-near-square": "coins",
     "coin-spacing": "coins",
     "coin-count": "coins",
+    "pedestal-no-base": "materials",
+    "pedestal-dielectric": "coins",
+    "pedestal-pad-gap": "coins",
+    "pedestal-copper": "coins",
+    "pedestal-base": "materials",
+    "pedestal-size": "coins",
     "no-fan-curve": "convection",
     "enclosure-mixed": "enclosure",
     "air-not-warming": "convection",
@@ -584,8 +590,8 @@ def _coin_gaps(board, settings: ThermalSettings) -> list[Gap]:
         return []
     import shapely
 
-    from fyta.coins import PRESS_FIT, PRESS_FIT_R_K_CM2_W, coin_region, design_findings, \
-        load_coins
+    from fyta.coins import KIND_COIN, KIND_PEDESTAL, PRESS_FIT, PRESS_FIT_R_K_CM2_W, \
+        base_index, coin_region, coin_span, design_findings, load_coins, pedestal_findings
     from fyta.thermal.build import board_outline
     out: list[Gap] = []
     coins = load_coins(settings)
@@ -593,24 +599,35 @@ def _coin_gaps(board, settings: ThermalSettings) -> list[Gap]:
         outline = board_outline(board)
     except Exception:  # noqa: BLE001 - no outline is its own gap
         outline = None
-    missing, placed = [], []
+    missing, no_base, placed = [], [], []
     for c in coins:
         try:
             g = coin_region(board, c)
         except Exception:  # noqa: BLE001 - a bad region is reported, not raised
             g = None
+        span = coin_span(board, c, settings)
         if g is not None and outline is not None:
             g = shapely.intersection(g, outline)
-        if g is None or g.is_empty or g.area <= 1e-6:
+        if c.kind == KIND_PEDESTAL and base_index(board, settings) is None:
+            no_base.append(c.name)
+        elif g is None or g.is_empty or g.area <= 1e-6 or span is None:
             missing.append(c.name)
         else:
-            placed.append((c, g))
+            placed.append((c, g, span))
     if missing:
         out.append(Gap("coin-no-region", MEDIUM, "Copper coins with no region",
-                       "Their rectangle or outline is empty or off the board, or their part "
-                       "is not on the board, so they are left out.", (BOARD, JUNCTIONS),
-                       TAB_CONDITIONS, "Give each a rectangle, an outline or a part on the "
-                       "Conditions tab.", _few(missing)))
+                       "Their rectangle or outline is empty or off the board, their part is "
+                       "not on the board, or their layers are not in the stackup, so they "
+                       "are left out.", (BOARD, JUNCTIONS),
+                       TAB_CONDITIONS, "Give each a rectangle, an outline or a part, and "
+                       "layers the stackup has, on the Conditions tab.", _few(missing)))
+    if no_base:
+        out.append(Gap("pedestal-no-base", MEDIUM, "Pedestals on a board with no metal base",
+                       "A pedestal is the metal base rising through the dielectric; with no "
+                       "copper layer set as the metal base, they are left out.",
+                       (BOARD, JUNCTIONS), TAB_CONDITIONS, "Set the metal base layer on "
+                       "Conditions > Materials and vias, and its thickness on the Stackup "
+                       "tab.", _few(no_base)))
     assumed = [c.name for c in coins if c.bond == PRESS_FIT
                and c.r_k_cm2_w == PRESS_FIT_R_K_CM2_W]
     if assumed:
@@ -620,10 +637,11 @@ def _coin_gaps(board, settings: ThermalSettings) -> list[Gap]:
                        "maker's coin-to-heatsink range), which errs towards a hotter part.",
                        (JUNCTIONS,), TAB_CONDITIONS, "Enter the board maker's figure if it "
                        "has one.", _few(assumed)))
-    for f in design_findings(board, placed):
+    coin_only = [(c, g) for c, g, _sp in placed if c.kind == KIND_COIN]
+    for f in [*design_findings(board, coin_only), *pedestal_findings(board, placed, settings)]:
         out.append(Gap(f.id, LOW, f.title, f.detail, (BOARD,), TAB_CONDITIONS,
-                       "Check the coins with the board maker; NCAB Group's PCB design "
-                       "guidelines give these as design tips.", _few(f.coins)))
+                       "Check them with the board maker; NCAB Group's PCB design guidelines "
+                       "give these as design rules.", _few(f.coins)))
     return out
 
 

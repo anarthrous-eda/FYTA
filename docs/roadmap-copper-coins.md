@@ -1,7 +1,7 @@
 # Copper coins and pedestals
 
-Status of copper coin support on `feature/copper-coins`, the decisions taken
-along the way that want a review, and a plan for pedestals (metal-base boards).
+Status of copper coin and pedestal support on `feature/copper-coins`, and the
+decisions taken along the way that want a review.
 
 ## What is in
 
@@ -16,13 +16,20 @@ along the way that want a review, and a plan for pedestals (metal-base boards).
 | Checklist | Coins with no region; press-fit wall on the assumed value; NCAB Group's coin design tips | `fyta/checklist.py` |
 | UI | Conditions › Copper coins page; *Place Copper Coin* in editor mode; coins outlined on every layer, walls in 3D, named on hover | `viewer/setup_tabs.py`, `part_editor.py`, `board_view.py` |
 | From the design | *Coins From Layer…*: an Altium mechanical layer, a KiCad user layer, or a Gerber file | `fyta/coin_layers.py`, `viewer/coin_layer_dialog.py` |
+| Spans | A coin through some of the layers (recessed or blind); coins on different layers may overlap (a stepped coin) | `coins.coin_span`, `build._span_heights` |
+| Metal base | One copper layer is the board's metal base: its own metal, solid over the whole board, its thickness from the Stackup tab | Conditions › Materials and vias, `build._stack` |
+| Pedestals | The base rising through the dielectric under a part (Kind: Pedestal), of the base's metal | Copper coins page, Scenarios tab |
+| IMS dielectrics | Ventec VT-4B7 and Kinwong KW-ALS added beside Bergquist HT-04503 and Ventec VT-4B1 | `fyta/data/materials.json` |
+| Pedestal rules | NCAB Group's pedestal design rules A, B, D, E, F in the Checklist | `coins.pedestal_findings` |
 | Docs | Help tab, developer guide, validation | `docs/` |
 
 Validation (docs/validation.md, Copper coins): a bonded coin against
 `P t / (k A)` to 0.04 % on both kinds of mesh; a press-fit side wall against
 `P R'' / (perimeter × thickness)` to 1–1.6 %; a dense copper-filled via array
-converges on the coin over its copper share. Not compared with a measured
-coin board.
+converges on the coin over its copper share. Pedestals (docs/validation.md,
+Pedestals and partial-depth coins): a pedestal against `P t / (k A)` to
+−1.7 % on a 2 mm² mesh, falling to −0.2 % as the mesh is refined; a coin
+through two of four layers to −0.11 %. Not compared with a measured board.
 
 ## Decisions to review
 
@@ -31,10 +38,11 @@ change.
 
 ### The model
 
-1. **Full-thickness coins only**, as agreed. A coin runs from the top copper to
-   the bottom copper, soldermask plies included (its metal takes each layer's
-   whole share of the board's thickness, `_Stack.edge_height_mm`). A coin
-   recessed below a face or standing proud of it is not modelled.
+1. **Spans.** A coin runs from the top copper to the bottom copper,
+   soldermask plies included, unless it is given layers. A span's end layer
+   inside the board takes the metal over its copper and the half of the
+   laminate towards the span; the laminate on its far side stays laminate. A
+   coin standing proud of a face is not modelled.
 2. **The laminate's chain is kept in parallel inside a coin.** The coin's
    through-thickness link is added as `A (k/pitch − 1/R'')`, so the two
    together are the metal. Where thick laminate has hidden sheets, their chain
@@ -130,101 +138,59 @@ change.
     metal and bond) rather than override the design's list. To compare
     without a design coin, remove it from the design and add it in a
     scenario.
-15. **The results table gains a "Coin (W)" column** after "Vias (W)"; it is
-    blank for parts with no coin under them. Saved column layouts are not
+15. **The results table gains a "Coin / pedestal (W)" column** after "Vias
+    (W)"; it is blank for parts with no coin under them. Saved column layouts are not
     affected (the table keeps none).
+
+### Pedestals and the metal base
+
+16. **The base is a copper layer you choose**, not found by itself. Altium
+    and KiCad draw an IMS base in different ways (a thick bottom copper
+    layer, or a metal "core" ply), so FYTA asks. A base drawn as a dielectric
+    ply is not handled: make the stackup's bottom copper layer the base and
+    give it the base's thickness on the Stackup tab.
+17. **The base's thickness is the stackup's.** There is no separate base
+    thickness setting: the Stackup tab already keeps a per-ply thickness in
+    the project.
+18. **The base is solid over the whole board**, as a scenario's "filled
+    layer" is, whatever copper the design draws on it.
+19. **A pedestal takes the base's metal**, whatever metal its own row names,
+    and **is left out with no metal base** (a MEDIUM Checklist item says so)
+    rather than becoming a coin to the far side.
+20. **A pedestal's circuit layer** is its *From layer*, else its part's side,
+    else the top. Its far end is always the base.
+21. **NCAB's pedestal rules**, LOW and dismissable:
+    - A: the plies between the circuit layer and the base add up to
+      0.08–0.12 mm.
+    - B: no pad on the circuit layer (or through-hole pad) within 0.25 mm of
+      the pedestal. Pads that touch the pedestal are its own thermal pad and
+      are not counted. This checks pads only, not traces or pours. NCAB's
+      wording is "pedestal to circuit pad", so pads are what it asks about.
+    - D: circuit copper over 3 oz (0.105 mm).
+    - E: a base other than 0.8 / 1.0 / 1.2 / 1.5 / 2.0 mm (±0.01 mm).
+    - F: a pedestal whose short side is under 0.6 mm.
+    - C (the bump) has no geometry in the design: it is in the Help tab only.
+    - The coin tips are not applied to pedestals, nor the pedestal rules to
+      coins.
+22. **IMS dielectrics.** Ventec VT-4B7 (7.0 W/(m·K)) is from Ventec's own data
+    sheet. **Kinwong KW-ALS (2.0 W/(m·K)) is from a board maker's materials
+    table, not Kinwong's data sheet**, which was not found. Its assumption
+    says so. Please confirm the figure with NCAB or Kinwong for the boards
+    you build.
+23. **Accuracy at the pedestal's edge.** A thin dielectric of 1 W/(m·K) or
+    more conducts at the pedestal's edge over the edge nodes' whole area. On
+    a coarse mesh that runs the pedestal up to ~2 % cool, falling to 0.2 % on
+    a fine one. A part's pads draw the fine mesh round them, so on a real
+    board the error is at the small end.
+24. **The heat route is still keyed `coin`** in the saved results, with
+    "Coin / pedestal" as its column heading.
 
 ## Not done
 
-- Coins recessed below a face or standing proud of it, and partial-depth
-  coins (see pedestals below, which need the same thing).
+- Coins standing proud of a face.
 - Per-coin face finish (emissivity).
 - A coin's own holes removing metal.
+- A metal base drawn as a dielectric ply, and finding the base by itself.
 - Allegro drawing layers.
-- Comparison with a measured coin board.
+- Comparison with a measured coin or pedestal board.
 
-## Pedestals (metal-base boards): plan
-
-A pedestal board is an insulated metal substrate (IMS) board: one circuit
-copper layer on a thin coated dielectric over a thick metal base. Under a hot
-part the base rises through the dielectric as a **pedestal**, so the part's
-thermal pad solders straight onto the base's metal. NCAB Group's pedestal
-design rules give the geometry:
-
-| | Item | Preferred |
-|---|---|---|
-| A | Dielectric thickness | 0.1 ± 0.02 mm |
-| B | Pedestal to circuit pad | ≥ 0.25 mm |
-| C | Bump of pedestal | ≤ 0.03 mm |
-| D | Copper thickness | ≤ 3 oz |
-| E | Copper base | 0.8 / 1.0 / 1.2 / 1.5 / 2.0 mm |
-| F | Smallest pedestal | 0.6 × 0.6 mm |
-
-Copper bases are recommended. An aluminium base without plating is possible.
-The dielectric is usually a coating, not an adhesive film.
-
-### What FYTA already has
-
-- A thick bottom "copper" layer behaves as a metal base: a sheet with
-  `k t` in plane and half its thickness in the link to the layer above.
-- The coin machinery: replacing the dielectric under an outline with metal,
-  node by node.
-
-### What it needs
-
-1. **A metal-base layer.** Let one copper layer (the bottom one, normally)
-   be marked as the board's base, with its own metal: copper C1100 or
-   aluminium 5052 / 6061, from the same sourced list as the coins. Today
-   every copper layer uses the one conductor on Conditions › Materials. The
-   Stackup tab would show the base and its metal. Altium and KiCad stackups
-   for IMS boards name the base differently, so a manual "this layer is the
-   base" switch comes first, with detection later.
-   - **Hidden sheets in the base**: a 1.5 mm copper base is near-isothermal
-     through its thickness (Biot number tiny), so one sheet is enough. An
-     aluminium base under a small hot part may want one hidden sheet; the
-     same `laminate_sheets` rule can cut it.
-2. **Partial-depth coins (spans).** A pedestal is a coin from the circuit
-   layer down to the base, not through the whole board. `Coin` gains a span
-   (top and bottom copper layer), `CoinBlock.sheet` touches only the layers
-   in the span, and `g_gap` only the gaps inside it. The same change gives
-   recessed and blind coins in ordinary boards. In the model it is a small
-   change; the UI needs a span picker and the 3D walls need the span's depth.
-3. **A pedestal from a part.** As a coin from a part: the thermal pad, as
-   drawn (the pad is the pedestal's top). `fit = pad`, span = circuit layer
-   to base, metal = the base's.
-4. **Dielectric.** IMS dielectrics are 1–10 W/(m·K), far above FR-4, so the
-   area *around* the pedestal matters too. Add the coated dielectrics to the
-   dielectric library with their sources (NCAB suggests a "KW-ALS"
-   dielectric; its data sheet needs reading before it goes in).
-5. **Checklist rules (NCAB's table)**, LOW, as the coin tips:
-   - A: the dielectric between the circuit layer and the base is 0.08–0.12 mm.
-   - B: no copper of another net on the circuit layer within 0.25 mm of the
-     pedestal's outline (the pad's own clearance ring). This needs the copper
-     shapes by net, which the board already has.
-   - D: the circuit copper is at most 3 oz (0.105 mm).
-   - E: the base is 0.8, 1.0, 1.2, 1.5 or 2.0 mm.
-   - F: no pedestal smaller than 0.6 × 0.6 mm.
-   - C (the bump) is a process tolerance with no geometry in the design;
-     leave it to the Help tab.
-6. **Heat routes.** The part's "coin" route covers a pedestal as well; label
-   it "Coin / pedestal".
-7. **Validation.** The pedestal column against `P t / (k A)` (as the coin);
-   a pedestal against the same part on the plain dielectric (the expected
-   drop is the dielectric's `t / (k A)`); and a published LED module on a
-   pedestal (thermoelectric-separation) board for an end-to-end check,
-   if one with enough detail is found.
-
-### Order and size
-
-| Step | Work | Size |
-|---|---|---|
-| 1 | Coin spans (also gives recessed and blind coins) | small |
-| 2 | Metal-base layer and its metal; Stackup tab | medium |
-| 3 | Pedestal from a part; scenario "pedestal under a part" | small |
-| 4 | IMS dielectrics, sourced | small (reading) |
-| 5 | NCAB pedestal rules in the Checklist | small–medium (rule B) |
-| 6 | Validation cases and docs | small |
-
-Steps 1 and 3 reuse the coin code almost as it is; step 2 touches the
-stackup and the conductor setting, which every board uses, so it needs the
-most testing.

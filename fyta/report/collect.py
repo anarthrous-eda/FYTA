@@ -279,11 +279,11 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
         conditions.append(("Chassis contact", c.describe(ts.ambient_c)))
     from fyta.coins import PRESS_FIT, PRESS_FIT_R_K_CM2_W, PRESS_FIT_SOURCE, load_coins
     for c in load_coins(ts):
-        metal = mt.coin_materials().get(c.material) or mt.coin_materials()[mt.DEFAULT_COIN]
+        metal = c.metal(ts)
         text = f"{c.describe()}; k {metal.k:g} W/(m K) ({metal.source})"
         if c.bond == PRESS_FIT and c.r_k_cm2_w == PRESS_FIT_R_K_CM2_W:
             text += f"; side wall assumed ({PRESS_FIT_SOURCE})"
-        conditions.append(("Copper coin", text))
+        conditions.append(("Pedestal" if c.kind == "pedestal" else "Copper coin", text))
     ch = getattr(a, "chassis", None)
     cres = r.extras.get("chassis") if hasattr(r, "extras") else None
     if ch is not None and cres is not None:

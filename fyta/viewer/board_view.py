@@ -952,11 +952,14 @@ class BoardView(QWidget):
         (positions, RGBA colours)."""
         empty = np.zeros((0, 3), np.float32), np.zeros((0, 4), np.float32)
         layers = [k for k in range(len(self.layers)) if self.layer_shown(k)]
-        if LEGEND_COIN in self.hidden_legend or len(layers) < 2:
+        if LEGEND_COIN in self.hidden_legend or not layers:
             return empty
         pos, col = [], []
-        for _name, region, _bond in self._coin_regions():
-            p, c = walls(region, -layers[0] * dz, -layers[-1] * dz, _rgb(COIN_RGB))
+        for _name, region, _bond, top, bottom, _kind in self._coin_regions():
+            shown = [k for k in layers if top <= k <= bottom]
+            if not shown:
+                continue
+            p, c = walls(region, -top * dz, -bottom * dz, _rgb(COIN_RGB))
             if len(p):
                 pos.append(p)
                 col.append(np.column_stack([c, np.ones(len(c), np.float32)]))
@@ -2755,8 +2758,9 @@ class BoardView(QWidget):
                                   label="Chassis contact",
                                   hidden=LEGEND_CONTACT in self.hidden_legend))
         if self._coin_regions():
+            peds = any(r[5] == "pedestal" for r in self._coin_regions())
             rows.append(LegendRow(key=LEGEND_COIN, glyph="■", color=COIN_RGB,
-                                  label="Copper coin",
+                                  label="Copper coin / pedestal" if peds else "Copper coin",
                                   hidden=LEGEND_COIN in self.hidden_legend))
         pl = self.parts_layer()
         used = ({status for li, _body, status in self.part_bodies.values() if li == pl}
@@ -2995,9 +2999,10 @@ class BoardView(QWidget):
                 if cli == self.layer_index:
                     flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
         if LEGEND_COIN not in self.hidden_legend:
-            # A coin runs through every layer: its outline on whichever is shown.
-            for _name, region, _bond in self._coin_regions():
-                flat.append((ring_segments(region), _rgb(COIN_RGB), z))
+            # A coin's outline on each layer it spans.
+            for _name, region, _bond, top, bottom, _kind in self._coin_regions():
+                if top <= self.layer_index <= bottom:
+                    flat.append((ring_segments(region), _rgb(COIN_RGB), z))
         self._push_outlines([(*g[:2], z, *g[2:]) for g in parts], flat, relief_on)
 
     # --- the air's direction ----------------------------------------------------------
@@ -3020,7 +3025,8 @@ class BoardView(QWidget):
         return list(getattr(getattr(a, "info", None), "contact_regions", None) or [])
 
     def _coin_regions(self) -> list:
-        """``(name, region, bond)`` of the shown run's copper coins."""
+        """``(name, region, bond, top, bottom, kind)`` of the shown run's copper
+        coins and pedestals (top .. bottom: the layers they span)."""
         a = self.analysis
         return list(getattr(getattr(a, "info", None), "coin_regions", None) or [])
 
@@ -3030,9 +3036,10 @@ class BoardView(QWidget):
             return []
         import shapely
         pt = shapely.Point(x, y)
-        for name, region, bond in self._coin_regions():
-            if region.covers(pt):
-                return [f"copper coin {name} ({bond})"]
+        for name, region, bond, top, bottom, kind in self._coin_regions():
+            if top <= self.layer_index <= bottom and region.covers(pt):
+                what = "pedestal" if kind == "pedestal" else "copper coin"
+                return [f"{what} {name} ({bond})"]
         return []
 
     def _flow_frame(self):

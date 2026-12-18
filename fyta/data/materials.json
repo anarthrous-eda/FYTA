@@ -76,6 +76,18 @@
       "source": "Ventec VT-4B1 data sheet, 1.0 W/(m K), ISO 22007-2, https://www.mclpcb.com/wp-content/uploads/2021/05/Ventec-200616VT-4B1.pdf",
       "assumption": "Isotropic."
     },
+    "IMS dielectric (Ventec VT-4B7)": {
+      "k_xy": 7.0,
+      "k_z": 7.0,
+      "source": "Ventec VT-4B7 data sheet, thermal conductivity 7.0 W/(m K), ISO 22007-2, https://www.mclpcb.com/wp-content/uploads/2021/05/Ventec-200518VT-4B7.pdf (search snippet read 18 Dec 2026)",
+      "assumption": "Isotropic."
+    },
+    "IMS dielectric (Kinwong KW-ALS)": {
+      "k_xy": 2.0,
+      "k_z": 2.0,
+      "source": "Hemeixin PCB metal-core materials table: Kinwong KW-ALS 2 W/(m K) (copper, aluminium or stainless base; 1.5 for the single-sided aluminium base), dielectric 80 - 200 um, https://www.hemeixinpcb.com/rigid-pcb/metal-core-thermal-pcb.html (search snippet read 18 Dec 2026)",
+      "assumption": "A board maker's table, not Kinwong's own data sheet (none found); Kinwong's company presentation gives 1 - 3 W/(m K) by ASTM D5470 for its metal-base dielectrics. Isotropic. The coated dielectric NCAB Group suggests for pedestal boards."
+    },
     "Soldermask (LPI)": {
       "k_xy": 0.3,
       "k_z": 0.3,
@@ -167,6 +179,11 @@
       "k": 167.0,
       "source": "Protolabs material data sheet, aluminium 6061-T651/T6, 'Thermal Conductivity' row, https://www.protolabs.com/media/h54d0gnp/2026-026-cnc-material-data-sheet_aluminum-6061-t651_t6.pdf",
       "assumption": "Isotropic."
+    },
+    "Aluminium 5052-H32": {
+      "k": 138.0,
+      "source": "Aluminum Association typical value at 77 F, as listed by Aerospace Metals, https://www.aerospacemetals.com/wp-content/uploads/2023/06/Aluminum-5052-H32.pdf",
+      "assumption": "The usual aluminium metal-base stock. Isotropic."
     }
   },
   "solar_absorptivity": {

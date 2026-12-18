@@ -93,7 +93,7 @@ def test_coins_in_the_window(window):
     w.run()
     assert w.wait_solved(120000)
     a = w.analysis
-    assert [n for n, _g, _b in a.info.coin_regions] == ["Coin 1", "Coin 2"]
+    assert [r[0] for r in a.info.coin_regions] == ["Coin 1", "Coin 2"]
     v = w.view
     assert any(row.key == LEGEND_COIN for row in v.legend_rows())
     region = coin_region(w.board, Coin.from_dict(coins[1]))
@@ -119,3 +119,41 @@ def test_coins_in_the_window(window):
     tab.coin_list.setCurrentRow(0)
     tab._remove_coin()
     assert not s.coins
+
+
+def test_a_metal_base_and_a_pedestal_in_the_window(window):
+    from fyta.coins import KIND_PEDESTAL
+    w = window
+    saved = dict(w.project.thermal_settings)
+    w.project.parts.setdefault("U1", {})["power_w"] = 0.5
+    w.project.thermal_settings = {**saved, "coins": [], "mesh_max_area_mm2": 4.0}
+    c = w.conditions_tab
+    c.fill()
+    names = [layer.name for layer in w.board.stackup.copper]
+    assert [c.base_layer.itemData(i) for i in range(c.base_layer.count())] == ["", *names]
+    c.base_layer.setCurrentIndex(c.base_layer.findData(names[-1]))
+    c.base_metal.setCurrentIndex(c.base_metal.findData("Aluminium 5052-H32"))
+    s = w.project.thermal_settings
+    assert s["base_layer"] == names[-1] and s["base_metal"] == "Aluminium 5052-H32"
+
+    x0, y0, _x1, _y1 = w.outline.bounds
+    c._add_coin()
+    c.coins.item(0, 4).setText(f"{x0 + 2:g} {y0 + 2:g} {x0 + 5:g} {y0 + 4:g}")
+    c.coins.item(0, 8).setText("Pedestal")
+    c.coins.item(0, 9).setText(names[0])
+    coin = w.project.thermal_settings["coins"][0]
+    assert coin["kind"] == KIND_PEDESTAL and coin["top"] == names[0]
+    c.fill()
+    assert c.coins.item(0, 8).text() == "Pedestal" and c.coins.item(0, 9).text() == names[0]
+    assert c.base_layer.currentData() == names[-1]
+
+    w._on_parts_changed()
+    w.run()
+    assert w.wait_solved(120000)
+    regions = w.analysis.info.coin_regions
+    assert [(r[0], r[3], r[4], r[5]) for r in regions] == [
+        ("Coin 1", 0, len(names) - 1, KIND_PEDESTAL)]
+    assert any(row.label == "Copper coin / pedestal" for row in w.view.legend_rows())
+    assert any("Metal base:" in n for n in w.analysis.info.notes)
+    w.project.thermal_settings = saved
+    c.fill()

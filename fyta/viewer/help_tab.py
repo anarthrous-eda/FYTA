@@ -934,6 +934,22 @@ inside it are left out (the metal is there instead). In editor mode the copper-c
 against NCAB Group's coin design tips: one hole size in a coin, sizes at least 1 mm apart,
 long and short sides at least 1 mm apart, coins more than 1 mm apart and at most 32 of one
 size. Each part's heat routes include what goes down a coin.</p>
+<p>A coin need not run through the whole board: give it a <i>From layer</i> and a <i>To
+layer</i> for a recessed or blind coin. Two coins on different layers may overlap, which makes a
+stepped coin.</p>
+<p><b>Metal-base boards and pedestals.</b> On an insulated metal substrate board the circuit
+layer sits on a thin dielectric over a thick metal base. Choose the copper layer that is the
+base under <i>Materials and vias &gt; Metal base</i> and its metal (copper or aluminium);
+it is solid over the whole board, as thick as the Stackup tab gives it (set its thickness
+there). A <b>pedestal</b> (Kind: Pedestal on the Copper coins page, or in a scenario) is the
+base rising through the dielectric under a part, so its thermal pad sits on the base's metal:
+it runs from the circuit layer (its part's side, unless <i>From layer</i> says otherwise) to the
+base, of the base's metal. Without a metal base a pedestal is left out. The IMS dielectrics
+(Bergquist HT-04503, Ventec VT-4B1 and VT-4B7, Kinwong KW-ALS) are on the Stackup tab's
+material list. The Checklist checks pedestals against NCAB Group's pedestal design rules: a
+0.1 ± 0.02 mm dielectric, at least 0.25 mm from a circuit pad, at most 3 oz of circuit
+copper, a base of 0.8, 1.0, 1.2, 1.5 or 2.0 mm and no pedestal under 0.6 × 0.6 mm (the
+pedestal's bump, at most 0.03 mm, is the board maker's to hold).</p>
 <p><b>3D models</b> (<i>File &gt; Import 3D Model…</i>, or the 3D models panel): a STEP model
 of what is around the board, an enclosure, brackets, a lid, a heat spreader. FYTA reads it
 part by part and looks for the design's board in it: a plate as thick as the stackup whose
@@ -1020,8 +1036,8 @@ as it is. A scenario changes only what it lists: conditions you tick (ambient, a
 radiation, via plating ...), every part's power by a factor or single parts' power and
 package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
 layers made solid over the whole board, arrays of thermal vias through the board
-under a part's largest pad, and copper coins under a part (its exposed pad or body, grown
-by a margin), to compare a coin with a via array.</p>
+under a part's largest pad, and copper coins or pedestals under a part (its exposed pad or
+body, grown by a margin), to compare a coin with a via array.</p>
 <p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
 date) and lists each part's temperature before and after. When vias are the only change,
 the summary gives the change per via. <b>Show on Board</b> colours the board by the

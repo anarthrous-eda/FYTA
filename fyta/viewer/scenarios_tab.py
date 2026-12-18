@@ -399,11 +399,17 @@ class ScenariosTab(QWidget):
         return g
 
     def _build_coins(self) -> QGroupBox:
-        from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS
-        g = QGroupBox("Copper coins: solid metal through the board under a part")
+        from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS, KIND_LABELS, KINDS
+        g = QGroupBox("Copper coins and pedestals: solid metal through the board under a part")
         v = QVBoxLayout(g)
         row = QHBoxLayout()
         self.coin_part = QComboBox()
+        self.coin_kind = QComboBox()
+        for k in KINDS:
+            self.coin_kind.addItem(KIND_LABELS[k], k)
+        self.coin_kind.setToolTip("Coin: through the whole board. Pedestal: the metal base "
+                                  "rising to the part's layer, of the base's metal (set the "
+                                  "metal base on the Conditions tab)")
         self.coin_fit = QComboBox()
         for f in FITS:
             self.coin_fit.addItem(FIT_LABELS[f], f)
@@ -424,7 +430,8 @@ class ScenariosTab(QWidget):
                                   "for the design's own coins)")
         add = QPushButton("Add")
         add.clicked.connect(self._add_coin)
-        for w in (QLabel("part"), self.coin_part, QLabel("outline"), self.coin_fit,
+        for w in (self.coin_kind, QLabel("part"), self.coin_part, QLabel("outline"),
+                  self.coin_fit,
                   QLabel("margin"), self.coin_margin, QLabel("metal"), self.coin_material,
                   self.coin_bond, add):
             row.addWidget(w)
@@ -831,7 +838,9 @@ class ScenariosTab(QWidget):
         if not des:
             self.notify("Give a part a power first: a coin goes under a part.")
             return
-        coin = Coin(name=f"Coin under {des}", designator=des,
+        kind = str(self.coin_kind.currentData())
+        coin = Coin(name=f"{'Pedestal' if kind == 'pedestal' else 'Coin'} under {des}",
+                    designator=des, kind=kind,
                     fit=str(self.coin_fit.currentData()),
                     margin_mm=float(self.coin_margin.value()),
                     material=str(self.coin_material.currentData()),

@@ -197,7 +197,7 @@ def test_a_coin_under_a_part_takes_its_heat_down():
     # reaches it in the top copper first (the "sideways" route).
     assert routes["coin"] > 0.05
     assert m0.part_routes(r0, m0.parts[0])["coin"] == 0.0
-    assert any("Copper coins: C1" in n for n in info.notes)
+    assert any("Copper coins and pedestals: C1" in n for n in info.notes)
 
 
 def test_vias_inside_a_coin_and_overlaps_and_misses():
@@ -211,7 +211,7 @@ def test_vias_inside_a_coin_and_overlaps_and_misses():
                       {"name": "Who", "designator": "U9"}])          # no such part
     model, info = _build(board, s)
     assert info.n_coin_barrels == 2 and len(model.barrels) == 1
-    assert [n for n, _g, _b in info.coin_regions] == ["A", "B"]
+    assert [r[0] for r in info.coin_regions] == ["A", "B"]
     a, bb = info.coin_regions[0][1], info.coin_regions[1][1]
     assert a.intersection(bb).area == pytest.approx(0.0, abs=1e-6)
     assert bb.area == pytest.approx(24.0)
@@ -243,7 +243,7 @@ def test_a_scenario_adds_a_coin_under_a_part():
     edits = scenario_edits(board, sc)
     assert edits.coins == sc.coins
     _model, info = _build(board, _still(), edits=edits)
-    assert [n for n, _g, _b in info.coin_regions] == ["Coin under U1"]
+    assert [r[0] for r in info.coin_regions] == ["Coin under U1"]
 
 
 # --- design tips (NCAB) ---------------------------------------------------------------

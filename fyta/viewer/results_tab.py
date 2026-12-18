@@ -107,7 +107,8 @@ class TemperaturesTab(QWidget):
     PART_COLS = ["Part", "Status", "Budget used", ("Tj", du.TEMP), ("Tj max", du.TEMP),
                  ("T case", du.TEMP), ("T sink", du.TEMP), ("T board", du.TEMP),
                  ("ΨJT", du.TRES), ("ΨJB", du.TRES), "Power (W)",
-                 "Case to air (W)", "Heatsink (W)", "Vias (W)", "Coin (W)", "Laminate (W)",
+                 "Case to air (W)", "Heatsink (W)", "Vias (W)", "Coin / pedestal (W)",
+                 "Laminate (W)",
                  "Board face (W)", "Sideways (W)", "Via share", "Model", "Footprint", "Side"]
     NUMERIC = tuple(range(2, 19))
     #: The characterisation parameters' columns.
@@ -121,7 +122,8 @@ class TemperaturesTab(QWidget):
             "a heatsink",
         12: "Through the part's heatsink to the air",
         13: "Down the plated vias inside the part's footprint to the next copper layer",
-        14: "Down the copper coins' metal inside the part's footprint to the next copper layer",
+        14: "Down the copper coins' or pedestal's metal inside the part's footprint to the "
+            "next copper layer",
         15: "Through the laminate under the footprint to the next copper layer",
         16: "Off the board's own face inside the footprint",
         17: "Out of the footprint sideways in the mounting layer's copper (the rest)",

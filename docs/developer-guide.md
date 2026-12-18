@@ -239,9 +239,11 @@ fyta/
                         own (Custom) sinks kept beside the library
   heatsink_shape.py     a sink's solid shape: the triangles drawn, and its STEP export
                         (one closed B-rep written directly, no geometry kernel)
-  coins.py              copper coins: solid metal through the board's thickness (a
-                        rectangle, an outline or a part's pad or body), bonded or
-                        press-fit; NCAB Group's coin design tips (design_findings)
+  coins.py              copper coins and pedestals: solid metal through the board
+                        (a rectangle, an outline or a part's pad or body; all of
+                        it or a span of layers), bonded or press-fit; NCAB Group's
+                        coin tips and pedestal rules (design_findings,
+                        pedestal_findings)
   coin_layers.py        coins read from a drawing layer: an Altium mechanical layer,
                         a KiCad user layer, a Gerber file
   contacts.py           chassis contacts: board-face regions held at a temperature
@@ -847,6 +849,25 @@ them. Every solver (CPU, GPU, solved air) takes the assembled matrix, so none
 needs anything of its own. `BuildInfo.coin_regions` is what the board view
 draws (an outline on every layer, and walls in 3D from `board_view.walls`);
 the Checklist's `coin-*` gaps come from `checklist._coin_gaps`.
+
+**Spans, metal bases and pedestals.** A coin's `top` / `bottom` (copper layer
+names) give its span; `coins.coin_span` turns them into stack indices (None:
+an unknown layer, a span of one layer, a pedestal with no base). Only coins
+whose spans share a layer are kept from overlapping, so two may stack as a
+stepped coin; a barrel is dropped only when its own span lies inside a coin's.
+`build._span_heights` gives each layer's share of the board's thickness inside
+the span (a span's end layer keeps the laminate on its far side), and a
+`CoinBlock` touches only its `layers` and the gaps between them;
+`ThermalModel.inner_scale(li)` cuts a press-fit wall's hidden sheets gap by
+gap. `ThermalSettings.base_layer` / `base_metal` make one copper layer the
+board's metal base: `build._stack` gives it the metal's k (in plane and in
+the half-thickness terms of `r_between`), and `_build_model` makes it solid over
+the whole board (as a filled layer). Its thickness is the stackup's, so the
+Stackup tab's ply-thickness override sets it. A pedestal is a `Coin` with
+`kind == "pedestal"`: its span runs from its circuit layer (`top`, else its
+part's side) to the base, and `Coin.metal(settings)` is the base's metal.
+`coins.pedestal_findings` checks NCAB's pedestal rules (A, B, D, E, F), and the
+Checklist keeps coin tips and pedestal rules apart by kind.
 
 `fyta/coin_layers.py` reads coins from a drawing layer without changing the
 importers (which are kept close to FYPA's): Altium's mechanical-layer

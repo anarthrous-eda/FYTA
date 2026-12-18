@@ -20,10 +20,11 @@ layer's thickness over k_Cu. Plated barrels (vias, through-hole pads) add
 ``A`` the wall's copper plus the bore's fill as the copper that conducts the
 same (:mod:`fyta.thermal.barrels`).
 
-Copper coins (:class:`CoinBlock`, :mod:`fyta.coins`): inside a coin's outline
-each layer's sheet conducts as the coin's metal over its share of the board's
-thickness, ``s = k_coin h_l`` (the copper and the laminate it carries alike),
-and each pair of neighbouring layers is joined, node to node, by the metal
+Copper coins and pedestals (:class:`CoinBlock`, :mod:`fyta.coins`): inside a
+coin's outline each layer it spans conducts as the coin's metal over its share
+of the board's thickness inside the span, ``s = k_coin h_l`` (the copper and
+the laminate it carries alike), and each pair of neighbouring layers in the
+span is joined, node to node, by the metal
 between them, ``A_i (1 / R''_coin - 1 / R'')`` on top of the laminate's own
 ``A_i / R''`` (so the two together are the metal's ``A_i / R''_coin``, with
 ``R''_coin`` the layers' pitch over ``k_coin``). Where the board's laminate is
@@ -452,13 +453,15 @@ class CoinBlock:
     layers' sheets and between them.
 
     ``tris`` / ``share``: the triangles it covers and each one's share
-    inside its outline (0..1, its side-wall band included); ``sheet`` (L,):
-    each layer's in-plane conductance per square (W/K) where it is the
-    coin's metal. ``band`` / ``band_sheet``: a press-fit coin's side-wall
-    band, each of ``tris``' share in it and each layer's conductance per
-    square there (None: a bonded coin). ``nodes`` / ``node_area_mm2``: the
-    coin's area lumped onto the mesh's nodes; ``g_gap`` (L - 1,): the
-    conductance per area (W/(m^2 K)) it adds between layers l and l + 1."""
+    inside its outline (0..1, its side-wall band included); ``sheet``: each
+    spanned layer's in-plane conductance per square (W/K) where it is the
+    coin's metal (``layers``, their stack indices; None: every layer).
+    ``band`` / ``band_sheet``: a press-fit coin's side-wall band, each of
+    ``tris``' share in it and each spanned layer's conductance per square
+    there (None: a bonded coin). ``nodes`` / ``node_area_mm2``: the coin's
+    area lumped onto the mesh's nodes; ``g_gap`` (L - 1,): the conductance
+    per area (W/(m^2 K)) it adds between layers l and l + 1 (0 outside its
+    span)."""
     name: str
     tris: np.ndarray
     share: np.ndarray
@@ -469,6 +472,16 @@ class CoinBlock:
     band: np.ndarray | None = None
     band_sheet: np.ndarray | None = None
     k: float = 0.0
+    layers: np.ndarray | None = None
+
+    def rows(self, n_layers: int) -> np.ndarray:
+        """The stack indices of the layers it spans."""
+        return np.arange(n_layers) if self.layers is None else np.asarray(self.layers)
+
+    def in_gap(self, li: int) -> bool:
+        """Whether it spans the laminate between layers li and li + 1."""
+        rows = self.rows(len(self.g_gap) + 1)
+        return bool(np.isin(li, rows) and np.isin(li + 1, rows))
 
     def joins(self, li: int) -> np.ndarray:
         """Each of :attr:`nodes`' conductance (W/K) between layers li, li + 1."""
@@ -2619,20 +2632,22 @@ class ThermalModel:
             # the coin (and the side wall's band by its share in that).
             band = c.band if c.band is not None else np.zeros(len(c.tris))
             metal = np.clip(c.share - band, 0.0, 1.0)
-            out = s[:, c.tris] * (1.0 - c.share) + c.sheet[:, None] * metal
+            at = np.ix_(c.rows(self.n_layers), c.tris)
+            out = s[at] * (1.0 - c.share) + c.sheet[:, None] * metal
             if c.band is not None and c.band_sheet is not None:
                 out += c.band_sheet[:, None] * band
-            s[:, c.tris] = out
+            s[at] = out
         return s
 
-    def inner_scale(self) -> np.ndarray | None:
-        """(M,) factor on the hidden sheets' in-plane conductance: 0 across a
-        press-fit coin's side-wall band, whose layers already carry the wall's
-        whole height through the interface (the laminate cannot go round it);
-        None when no coin has a band."""
+    def inner_scale(self, li: int) -> np.ndarray | None:
+        """(M,) factor on the in-plane conductance of the hidden sheets
+        between layers li and li + 1: 0 across the side-wall band of a
+        press-fit coin spanning that laminate, whose layers already carry the
+        wall's whole height through the interface (the laminate cannot go
+        round it); None when no such coin has a band there."""
         out = None
         for c in self.coins:
-            if c.band is None or not len(c.tris):
+            if c.band is None or not len(c.tris) or not c.in_gap(li):
                 continue
             if out is None:
                 out = np.ones(self.mesh.n_tris)
@@ -2656,7 +2671,16 @@ class ThermalModel:
         nn = m.n_nodes
         s = self.sheet_conductance()
         single, chains, inner_sheets = self._joins()
-        scale = self.inner_scale() if inner_sheets else None
+        # Each hidden sheet's gap, and the gaps a press-fit wall cuts.
+        gap_of: dict[int, int] = {}
+        scales: dict[int, np.ndarray] = {}
+        if inner_sheets and self.coins:
+            for li in range(self.n_layers - 1):
+                for u in self.inner_uids(li):
+                    gap_of[int(u[0])] = li
+                sc = self.inner_scale(li)
+                if sc is not None:
+                    scales[li] = sc
 
         key = None
         if REUSE_CONDUCTION:
@@ -2666,7 +2690,7 @@ class ThermalModel:
             import hashlib
             h = hashlib.sha256()
             h.update(repr((n, nn, self.n_layers, chains, inner_sheets, s.shape)).encode())
-            for arr in (s, *single, *(() if scale is None else (scale,))):
+            for arr in (s, *single, *(scales[li] for li in sorted(scales))):
                 h.update(np.ascontiguousarray(arr))
             key = h.digest()
             hit = m._cache.get("conduction")
@@ -2695,12 +2719,15 @@ class ThermalModel:
             blocks.append((li * nn, sheet.values(local * s[li][:, None])))
         # Hidden sheets within the same slab have identical k t. Keep
         # their reduced values once, local to this assembly.
-        inner_values: dict[float, np.ndarray] = {}
+        inner_values: dict[tuple[float, int], np.ndarray] = {}
         for start, kt in inner_sheets:
-            if kt not in inner_values:
-                inner_values[kt] = sheet.values(
-                    local * (kt if scale is None else (kt * scale)[:, None]))
-            blocks.append((start, inner_values[kt]))
+            gap = gap_of.get(start, -1)
+            sc = scales.get(gap)
+            which = (kt, gap if sc is not None else -1)
+            if which not in inner_values:
+                inner_values[which] = sheet.values(
+                    local * (kt if sc is None else (kt * sc)[:, None]))
+            blocks.append((start, inner_values[which]))
         blocks.sort(key=lambda bl: bl[0])
         node_a = m.node_area() * 1e-6       # m^2
         diag = np.zeros(n)

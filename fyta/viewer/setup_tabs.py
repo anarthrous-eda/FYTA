@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
-from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS
+from fyta.coins import BOND_LABELS, BONDS, FIT_LABELS, FITS, KIND_LABELS, KINDS
 from fyta.importers import part_data as pd
 from fyta.importers.altium.extract import STACK_PLY_COPPER
 from fyta.importers.tables import WORKBOOK_SUFFIXES, parse_text
@@ -1184,8 +1184,13 @@ class StackupTab(QWidget):
             log.debug("design stackup for the reset tooltip", exc_info=True)
             self._design_mm = {}
         mats = []
+        base = (mt.coin_materials()[settings.base_metal] if settings.base_layer
+                else None)
         for p in plies:
-            if p.kind == STACK_PLY_COPPER:
+            if p.kind == STACK_PLY_COPPER and base is not None and p.name == settings.base_layer:
+                mats.append((f"{base.name} (metal base)", base.k, base.k, base.source,
+                             base.assumption, False))
+            elif p.kind == STACK_PLY_COPPER:
                 mats.append((cu.name, cu.k, cu.k, cu.source, cu.assumption, False))
             else:
                 m, assumed = ply_material(p, settings, w.project.ply_materials)
@@ -1827,6 +1832,17 @@ class ConditionsTab(PagedTab):
                                 for n, c in mt.conductors().items()],
                                "Conductivity of the copper layers and via barrels")
         f.addRow("Copper", self.conductor)
+        self.base_layer = combo([("None", "")],
+                                "An insulated metal substrate board: the copper layer that is "
+                                "the board's metal base, solid over the whole board. Set its "
+                                "thickness on the Stackup tab. Pedestals rise from it")
+        f.addRow("Metal base", self.base_layer)
+        self.base_metal = combo([(f"{n} ({c.k:g} W/m·K)", n)
+                                 for n, c in mt.coin_materials().items()],
+                                "The metal base's metal: copper is NCAB's recommendation for "
+                                "pedestals; an aluminium base is possible without plating",
+                                default=mt.DEFAULT_COIN)
+        f.addRow("Base metal", self.base_metal)
         self.include_vias = QCheckBox("Model vias and plated holes as copper barrels")
         self.include_vias.toggled.connect(self._on_change)
         f.addRow(self.include_vias)
@@ -1896,16 +1912,23 @@ class ConditionsTab(PagedTab):
         self.coins.setHorizontalHeaderLabels(headers(self.COIN_COLS))
         self.coins.verticalHeader().setVisible(False)
         self.coins.setToolTip(
-            "Solid metal blocks through the board's whole thickness: a rectangle, an outline "
-            "read from a drawing layer, or a part's exposed pad or body grown by a margin. "
-            "Bonded: plated over or soldered in. Press-fit: joined to the layers through its "
-            "side wall's area resistance")
+            "Solid metal blocks through the board (blank layers: its whole thickness): a "
+            "rectangle, an outline read from a drawing layer, or a part's exposed pad or body "
+            "grown by a margin. Bonded: plated over or soldered in. Press-fit: joined to the "
+            "layers through its side wall's area resistance. A pedestal is the metal base "
+            "rising to the circuit layer (From layer; blank: its part's side), of the base's "
+            "metal")
         self.coins.setItemDelegateForColumn(
             2, _ComboDelegate(lambda _r: [FIT_LABELS[f] for f in FITS], self.coins))
         self.coins.setItemDelegateForColumn(
             5, _ComboDelegate(lambda _r: list(mt.coin_materials()), self.coins))
         self.coins.setItemDelegateForColumn(
             6, _ComboDelegate(lambda _r: [BOND_LABELS[b] for b in BONDS], self.coins))
+        self.coins.setItemDelegateForColumn(
+            8, _ComboDelegate(lambda _r: [KIND_LABELS[k] for k in KINDS], self.coins))
+        for col in (9, 10):
+            self.coins.setItemDelegateForColumn(
+                col, _ComboDelegate(lambda _r: ["", *self._copper_names()], self.coins))
         self.coins.itemChanged.connect(self._on_contact_edit)
         self.coins.setMinimumHeight(110)
         v.addWidget(self.coins, 1)
@@ -1957,7 +1980,7 @@ class ConditionsTab(PagedTab):
     FAN_COLS = [("Flow", du.FLOW), ("Pressure", du.PRESSURE)]
     COIN_COLS = ["Name", "Part (or blank)", "Outline", ("Margin", du.LENGTH),
                  ("Rectangle x0 y0 x1 y1", du.LENGTH), "Metal", "Bond",
-                 ("Side wall", du.CONTACT_RES)]
+                 ("Side wall", du.CONTACT_RES), "Kind", "From layer", "To layer"]
 
     def _show_status(self) -> None:
         """A word beside each page's name on how it is set, so a page need not
@@ -2067,6 +2090,8 @@ class ConditionsTab(PagedTab):
         self.emissivity.setValue(s.emissivity)
         self.dielectric.setCurrentIndex(max(self.dielectric.findData(s.dielectric), 0))
         self.conductor.setCurrentIndex(max(self.conductor.findData(s.conductor), 0))
+        self._fill_base_layers(s)
+        self.base_metal.setCurrentIndex(max(self.base_metal.findData(s.base_metal), 0))
         self.include_vias.setChecked(s.include_vias)
         self.plating.setValue(s.via_plating_mm)
         self.plating_blind.setValue(s.plating_blind_mm)
@@ -2231,6 +2256,8 @@ class ConditionsTab(PagedTab):
         s.emissivity = self.emissivity.value()
         s.dielectric = str(self.dielectric.currentData())
         s.conductor = str(self.conductor.currentData())
+        s.base_layer = str(self.base_layer.currentData() or "")
+        s.base_metal = str(self.base_metal.currentData())
         s.include_vias = self.include_vias.isChecked()
         s.via_plating_mm = self.plating.value()
         s.plating_blind_mm = self.plating_blind.value()
@@ -2348,6 +2375,26 @@ class ConditionsTab(PagedTab):
             self.contacts.removeRow(r)
             self._on_change()
 
+    def _copper_names(self) -> list[str]:
+        board = getattr(self.main, "board", None)
+        try:
+            return [c.name for c in board.stackup.copper] if board is not None else []
+        except Exception:  # noqa: BLE001 - no stackup: no names to offer
+            return []
+
+    def _fill_base_layers(self, s: ThermalSettings) -> None:
+        c = self.base_layer
+        c.blockSignals(True)
+        c.clear()
+        c.addItem("None", "")
+        names = self._copper_names()
+        for n in names:
+            c.addItem(n, n)
+        if s.base_layer and s.base_layer not in names:
+            c.addItem(f"{s.base_layer} (not in the stackup)", s.base_layer)
+        c.setCurrentIndex(max(c.findData(s.base_layer), 0))
+        c.blockSignals(False)
+
     # --- copper coins -----------------------------------------------------------------
 
     #: The coin's full dict on its name cell, so an outline read from a layer
@@ -2376,7 +2423,8 @@ class ConditionsTab(PagedTab):
                 rect.setData(UNIT_ROLE, (shown, list(c.rect)))
             vals = [name, c.designator, FIT_LABELS.get(c.fit, c.fit),
                     unit_item(c.margin_mm, du.LENGTH), rect, c.material,
-                    BOND_LABELS.get(c.bond, c.bond), unit_item(c.r_k_cm2_w, du.CONTACT_RES)]
+                    BOND_LABELS.get(c.bond, c.bond), unit_item(c.r_k_cm2_w, du.CONTACT_RES),
+                    KIND_LABELS.get(c.kind, c.kind), c.top, c.bottom]
             for col, v in enumerate(vals):
                 t.setItem(r, col, v if isinstance(v, QTableWidgetItem) else QTableWidgetItem(v))
         t.blockSignals(False)
@@ -2388,6 +2436,7 @@ class ConditionsTab(PagedTab):
         t = self.coins
         fits = {v: k for k, v in FIT_LABELS.items()}
         bonds = {v: k for k, v in BOND_LABELS.items()}
+        kinds = {v: k for k, v in KIND_LABELS.items()}
         for r in range(t.rowCount()):
             def cell(col: int, r: int = r) -> str:
                 it = t.item(r, col)
@@ -2397,7 +2446,9 @@ class ConditionsTab(PagedTab):
             d: dict = dict(held) if isinstance(held, dict) else {}
             d.update({"name": cell(0) or f"Coin {r + 1}", "designator": cell(1),
                       "fit": fits.get(cell(2), cell(2)), "material": cell(5),
-                      "bond": bonds.get(cell(6), cell(6))})
+                      "bond": bonds.get(cell(6), cell(6)),
+                      "kind": kinds.get(cell(8), cell(8)), "top": cell(9),
+                      "bottom": cell(10)})
             if not d.get("polygon"):
                 d.pop("rect", None)
                 rect_item = t.item(r, 4)
