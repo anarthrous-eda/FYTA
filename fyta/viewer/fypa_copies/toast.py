@@ -1,6 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/toast.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
-# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/toast.py at commit 9a991e6.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/toast.py at commit 9a991e6;
+# its progress cards (ToastBar.progress / end_progress) brought over at d48cd93.
 # Changes: import paths, swiping a card off to the right, and help tip cards
 # (ToastBar.tip). AGPL-3.0-or-later; see NOTICE.
 """Toast notifications for the main window, in place of a status bar.
@@ -14,7 +15,9 @@ clicked, or when it is swiped off to the right, and takes no room in the layout.
 
 Cards stack upward from that corner: the status message keeps the bottom slot
 (a new one replaces it, as on a status bar) and :meth:`ToastBar.notify` adds
-further cards above it.
+further cards above it. :meth:`ToastBar.progress` shows a card with a progress
+bar for a long job, updated in place, and :meth:`ToastBar.end_progress`
+turns it into a closing message.
 
 :meth:`ToastBar.tip` adds a help tip: a card of the same width under a TIP
 strip, with "Don't show again", "Hide all tips" and "Got it". What hiding
@@ -29,7 +32,7 @@ import html
 from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QEvent, QObject, QPoint,
                             QPointF, QRectF, Qt, QTimer, QVariantAnimation)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from fyta.viewer.fypa_copies.theme import _T
@@ -42,6 +45,9 @@ _CLOSE_PX = 22
 _STRIPE_PX = 4         # the stripe down a card's left edge
 _MARGIN_L, _MARGIN_R, _MARGIN_V = 12, 6, 8   # a card's contents margins
 _SPACING_PX = 8        # between a card's text and its x
+_PROGRESS_WIDTH_PX = 240  # a progress card's text width: fixed, so the card
+                          # does not change size as its count goes up
+_BAR_PX = 4            # a progress card's bar height
 _SWIPE_FRACTION = 0.35  # dragged this share of its width, a card is swiped off
 _SWIPE_MIN_PX = 60      # ... or at least this far, for a narrow card
 _FLICK_PX_PER_MS = 0.8  # let go moving right this fast, it goes regardless
@@ -262,14 +268,21 @@ class _SwipeCard(QFrame):
 
 
 class _Toast(_SwipeCard):
-    """One status card: wrapped text and a × button."""
+    """One status card: wrapped text, an optional progress bar under it and
+    a × button."""
 
     def __init__(self, window, on_close) -> None:
         super().__init__(window, on_close)
         self.setObjectName("fypaToast")
+        #: The :meth:`ToastBar.progress` key of a progress card, else None.
+        self.key: str | None = None
         row = QHBoxLayout(self)
         row.setContentsMargins(_MARGIN_L, _MARGIN_V, _MARGIN_R, _MARGIN_V)
         row.setSpacing(_SPACING_PX)
+        # Its own size is cached apart from the row's: see _resize.
+        column = self._column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
         self.label = QLabel(self)
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
@@ -277,7 +290,13 @@ class _Toast(_SwipeCard):
         self.label.installEventFilter(self)
         self._drag_sources = (self.label,)
         self._on_link = None
-        row.addWidget(self.label, 1)
+        column.addWidget(self.label)
+        self.bar = QProgressBar(self)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(_BAR_PX)
+        self.bar.hide()
+        column.addWidget(self.bar)
+        row.addLayout(column, 1)
         row.addWidget(_close_button(self, lambda: on_close(self)), 0,
                       Qt.AlignmentFlag.AlignTop)
 
@@ -287,12 +306,7 @@ class _Toast(_SwipeCard):
         if on_link is not None:
             on_link()
 
-    def set_message(self, text: str, timeout_ms: int, *,
-                    link: str = "", on_link=None) -> None:
-        """``link``: a part of ``text`` to show as an underlined link;
-        clicking it closes the card and calls ``on_link``."""
-        self.reset_swipe()
-        t = _T()
+    def _restyle(self) -> None:
         themed_style(self, lambda t: (      # FYTA: follows a theme switch
             f"QFrame#fypaToast {{ background: {t['toast_bg']}; "
             f"border: 1px solid {t['toast_border']}; "
@@ -304,7 +318,46 @@ class _Toast(_SwipeCard):
             f"border: none; border-radius: 4px; color: {t['toast_close']}; }}"
             "QFrame#fypaToast QToolButton:hover { "
             f"background: {t['toast_hover']}; color: {t['toast_fg']}; }}"
+            f"QFrame#fypaToast QProgressBar {{ background: {t['toast_hover']}; "
+            "border: none; border-radius: 2px; }"
+            "QFrame#fypaToast QProgressBar::chunk { "
+            f"background: {t['toast_stripe']}; border-radius: 2px; }}"
         ))
+
+    def _resize(self) -> None:
+        """Fit the card to its text: the text's column is a layout of its
+        own, whose cached size a change of the text's width does not clear,
+        so a short message after a long one would keep the long one's width."""
+        self._column.invalidate()
+        self.adjustSize()
+
+    def set_progress(self, text: str, value: int | None, maximum: int | None) -> None:
+        """Show ``text`` over a bar ``value`` of ``maximum`` full, or a busy
+        bar when either is None. No timeout: the card stays until it is
+        ended or closed. A card being swiped is left where it is."""
+        if not self.bar.isVisibleTo(self):  # becoming a progress card: not each update
+            self._restyle()
+            self._on_link = None
+            self.label.setTextFormat(Qt.TextFormat.PlainText)
+            self.label.setFixedWidth(_PROGRESS_WIDTH_PX)
+        self.label.setText(text)
+        if value is None or maximum is None or maximum <= 0:
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setRange(0, int(maximum))
+            self.bar.setValue(max(0, min(int(value), int(maximum))))
+        self.bar.show()
+        self.timer.stop()
+        self._resize()
+
+    def set_message(self, text: str, timeout_ms: int, *,
+                    link: str = "", on_link=None) -> None:
+        """``link``: a part of ``text`` to show as an underlined link;
+        clicking it closes the card and calls ``on_link``."""
+        self.reset_swipe()
+        t = _T()
+        self._restyle()
+        self.bar.hide()
         before, found, after = text.partition(link) if link else (text, "", "")
         if found and on_link is not None:
             self._on_link = on_link
@@ -319,7 +372,7 @@ class _Toast(_SwipeCard):
             self.label.setText(text)
         # A short message keeps its own width; a long one wraps into a card.
         self.label.setFixedWidth(text_width(self.label.fontMetrics(), text))
-        self.adjustSize()
+        self._resize()
         if timeout_ms and timeout_ms > 0:
             self.timer.start(int(timeout_ms))
         else:
@@ -542,6 +595,8 @@ class ToastBar(QObject):
         self._window = window
         self._status: _Toast | None = None
         self._extra: list[_Toast] = []     # oldest first; stacked above
+        self._progress: dict[str, _Toast] = {}  # progress cards, by key
+        self._dismissed: set[str] = set()       # progress cards closed by x or swipe
         window.installEventFilter(self)
 
     # --- QStatusBar look-alikes ---------------------------------------------
@@ -579,6 +634,70 @@ class ToastBar(QObject):
         toast.set_message(text, timeout_ms, link=link, on_link=on_link)
         toast.show()
         self._place()
+
+    # --- progress cards -----------------------------------------------------
+
+    def progress(self, key: str, text: str, value: int | None = None,
+                 maximum: int | None = None, *, delay_ms: int = 0) -> None:
+        """Show or update the progress card for ``key``: ``text`` over a bar
+        ``value`` of ``maximum`` full (a busy bar without them). A new card
+        appears only after ``delay_ms``, so a job that ends sooner shows
+        nothing. A card closed with its x (or swiped off) stays closed until
+        :meth:`end_progress` is called for its key."""
+        if key in self._dismissed:
+            return
+        toast = self._progress.get(key)
+        if toast is None:
+            toast = _Toast(self._window, self._close)
+            toast.key = key
+            self._progress[key] = toast
+            self._extra.append(toast)
+            toast.set_progress(text, value, maximum)
+            if delay_ms > 0:
+                QTimer.singleShot(int(delay_ms), toast, lambda: self._reveal(toast))
+                return
+            toast.show()
+        else:
+            toast.set_progress(text, value, maximum)
+        if toast.isVisible():
+            self._place()
+
+    def end_progress(self, key: str, text: str = "", timeout_ms: int = 6000, *,
+                     always: bool = False) -> None:
+        """End the progress card for ``key``: show ``text`` on it for
+        ``timeout_ms`` instead, or close it when ``text`` is empty. When the
+        card never appeared (it was still within its delay) the text is
+        shown only if ``always``; when it was closed by the user, never."""
+        dismissed = key in self._dismissed
+        self._dismissed.discard(key)
+        toast = self._progress.pop(key, None)
+        if toast is not None and not toast.isVisible():
+            self._extra.remove(toast)
+            toast.deleteLater()
+            toast = None
+            shown = False
+        else:
+            shown = toast is not None
+        if not text or dismissed or not (shown or always):
+            if toast is not None:
+                self._close(toast)
+            return
+        if toast is None:
+            self.notify(text, timeout_ms)
+            return
+        toast.key = None
+        toast.set_message(text, timeout_ms)
+        self._place()
+
+    def progress_text(self, key: str) -> str:
+        """The text on the progress card for ``key``, "" without one."""
+        toast = self._progress.get(key)
+        return toast.label.text() if toast is not None else ""
+
+    def _reveal(self, toast: _Toast) -> None:
+        if toast.key is not None and self._progress.get(toast.key) is toast:
+            toast.show()
+            self._place()
 
     # --- help tips ----------------------------------------------------------
 
@@ -624,6 +743,11 @@ class ToastBar(QObject):
         toast.timer.stop()
         toast.hide()
         toast.reset_swipe()
+        key = toast.key if isinstance(toast, _Toast) else None
+        if key is not None and self._progress.get(key) is toast:
+            # Closed by the user: the job goes on, its card stays away.
+            del self._progress[key]
+            self._dismissed.add(key)
         if toast in self._extra:
             self._extra.remove(toast)
             toast.deleteLater()

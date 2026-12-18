@@ -230,6 +230,7 @@ def test_part_bodies_read_in_the_background(window, monkeypatch):
         assert w._bodies_reading and "U1" not in w.view.preview_bodies
         assert w.wait_part_bodies()
         assert "U1" in w.view.preview_bodies
+        assert w.statusBar().progress_text(w._BODIES_TOAST) == ""   # the card has ended
         assert ("body", "U1") in w.view.drawn_solids()
         assert "body:U1" in w.chassis.panel._items
         w._on_bodies_read(w._bodies_generation - 1, {("stale",): None})
@@ -857,9 +858,8 @@ def test_standard_views_and_projection(window):
 
 
 def test_view_cube(window):
-    """The view cube: 3D only, just above the readout box at the bottom
-    right; it turns with the camera, and a click on a face, edge, corner or
-    the house turns the view."""
+    """The view cube: 3D only, in the bottom-right corner; it turns with the
+    camera, and a click on a face, edge, corner or the house turns the view."""
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtTest import QTest
 
@@ -874,10 +874,10 @@ def test_view_cube(window):
     assert not cube.isVisible()
     w.view3d_act.setChecked(True)
     assert cube.isVisible()
-    chip = gl.bottom_right_chip_rect()
-    assert chip is not None
+    assert gl.bottom_right_chip_rect() is None     # no readout box
     g = cube.geometry()
-    assert g.bottom() < chip.top() and abs((g.x() + g.width()) - chip.right()) <= 1
+    assert g.y() + g.height() == gl.height() - vc._MARGIN
+    assert g.x() + g.width() == gl.width() - vc._MARGIN - gl._legend_right_inset
 
     gl.set_standard_view("top", animate=False)
     faces = {f[0][0] for f in cube.visible_faces()}
@@ -1714,10 +1714,8 @@ def test_editor_mode_places_parts_and_models(window, design, tmp_path):
     assert len(gl._editor_selection_bboxes) == 1
     # A placed part offers the heat margin, with its ⓘ help.
     assert ed.panel.heat_margin.isVisible() and ed.panel.heat_margin_help.isVisible()
-    # The editor buttons sit in the corner; the text chip is bottom right, and
-    # it and the legend move clear of the panel.
+    # The editor buttons sit in the corner, and the legend moves clear of the panel.
     assert ed.toggle_btn.pos().y() == 8
-    assert gl._overlay_text_right
     assert gl._legend_right_inset > 0
     ed.panel.power.setText("500mW")
     ed.panel.body_h.setText("1.5")

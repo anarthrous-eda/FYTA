@@ -371,6 +371,8 @@ class FytaWindow(TitledWindow):
     solved = Signal()
     #: A background read of the parts' bodies done: (board generation, cache entries).
     _bodiesRead = Signal(int, object)
+    #: How far that read is: (board generation, stage, done, total).
+    _bodiesProgress = Signal(int, str, int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -409,6 +411,10 @@ class FytaWindow(TitledWindow):
         #: A read of many parts' bodies is running in the background.
         self._bodies_reading = False
         self._bodiesRead.connect(self._on_bodies_read, Qt.ConnectionType.QueuedConnection)
+        self._bodiesProgress.connect(self._on_bodies_progress,
+                                     Qt.ConnectionType.QueuedConnection)
+        #: The window is closing: a body read stops at its next progress report.
+        self._bodies_closing = False
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
         #: fyta.analysis.part_outlines' cache: a part's outline kept while it
@@ -434,7 +440,6 @@ class FytaWindow(TitledWindow):
         self._build_ui()
         self.view_toolbar = ViewToolbar(self)
         self._install_hotkeys()
-        self._show_empty_state()
         # A weak hook: a closed window must not hold itself alive through it.
         ref = weakref.ref(self)
 
@@ -1881,13 +1886,6 @@ class FytaWindow(TitledWindow):
     # Opening a design
     # ======================================================================
 
-    def _show_empty_state(self) -> None:
-        self.view.viewer.set_overlay_top_left(
-            "No design open. File &gt; Open Design… (Ctrl+O) opens an Altium .PrjPcb / "
-            ".PcbDoc, a KiCad .kicad_pcb or an Allegro .brd; File &gt; Open Gerber "
-            "Design… makes a design "
-            "from Gerber and drill files; File &gt; New Sandbox Board… makes a board here.")
-
     def _on_open(self, clean: bool = False) -> None:
         start = str(self._project_file().parent) if self.design else ""
         path, _ = QFileDialog.getOpenFileName(self, "Open Design", start, DESIGN_FILTER)
@@ -3184,7 +3182,12 @@ class FytaWindow(TitledWindow):
     #: a model assigned), so the body follows the change; more (a design's
     #: first 3D view) are read in the background.
     _BODIES_AT_ONCE = 16
-    _BODIES_READING = "Reading the parts' 3D bodies…"
+    #: The toast key of a background body read's progress card.
+    _BODIES_TOAST = "bodies"
+    #: A background body read that lands sooner than this shows no card.
+    _BODIES_TOAST_DELAY_MS = 400
+    #: Fewest seconds between progress reports sent from the read.
+    _BODIES_PROGRESS_S = 0.1
 
     def _read_preview_bodies(self) -> dict:
         """The bodies to draw now: those read before, and those of a few
@@ -3212,19 +3215,43 @@ class FytaWindow(TitledWindow):
             return {}
 
     def _start_bodies_read(self, parts: list, keys: dict, project_dir: Path | None) -> None:
-        """Read *parts*' bodies on a worker thread. One read at a time: a
-        change made meanwhile is read when this one lands."""
+        """Read *parts*' bodies on a worker thread, with a progress card. One
+        read at a time: a change made meanwhile is read when this one lands.
+        A read for a design no longer open, or with the window closing,
+        stops at its next progress report (closing then does not wait for
+        every model to convert)."""
         if self._bodies_reading:
             return
         import threading
+        import time
 
-        from fyta.bodies import preview_read
+        from fyta.bodies import Cancelled, preview_read, progress_text
         self._bodies_reading = True
         board, generation, relay = self.board, self._bodies_generation, self._bodiesRead
+        told = self._bodiesProgress
+        last = [0.0]
+
+        def report(stage: str, done: int, total: int) -> None:
+            try:
+                stale = self._bodies_closing or generation != self._bodies_generation
+            except RuntimeError:            # the window has gone
+                stale = True
+            if stale:
+                raise Cancelled
+            now = time.monotonic()
+            if done in (0, total) or now - last[0] >= self._BODIES_PROGRESS_S:
+                last[0] = now
+                try:
+                    told.emit(generation, stage, done, total)
+                except RuntimeError:        # the window has gone
+                    raise Cancelled from None
 
         def work() -> None:
             try:
-                got = preview_read(board, parts, keys, project_dir=project_dir)
+                got = preview_read(board, parts, keys, project_dir=project_dir,
+                                   progress=report)
+            except Cancelled:
+                got = {}                    # not wanted: the landing drops it
             except Exception:  # noqa: BLE001 - a picture, not a result
                 log.exception("Part bodies for the 3D view")
                 # Kept as bodiless, so the landing does not start the read again.
@@ -3235,22 +3262,28 @@ class FytaWindow(TitledWindow):
                 pass
 
         threading.Thread(target=work, name="fyta-part-bodies", daemon=True).start()
+        self.statusBar().progress(self._BODIES_TOAST, progress_text("", 0, 0),
+                                  delay_ms=self._BODIES_TOAST_DELAY_MS)
 
-        def tell() -> None:
-            if self._bodies_reading:
-                self.statusBar().showMessage(self._BODIES_READING)
-        QTimer.singleShot(400, self, tell)
+    def _on_bodies_progress(self, generation: int, stage: str, done: int, total: int) -> None:
+        if not self._bodies_reading or generation != self._bodies_generation:
+            return
+        from fyta.bodies import progress_text
+        self.statusBar().progress(self._BODIES_TOAST, progress_text(stage, done, total),
+                                  done, total, delay_ms=self._BODIES_TOAST_DELAY_MS)
 
     def _on_bodies_read(self, generation: int, got: dict) -> None:
         """A background read landed: keep its bodies (unless another design
         has been opened since) and draw what the parts are now."""
+        from fyta.bodies import done_text
         self._bodies_reading = False
-        if self.statusBar().currentMessage() == self._BODIES_READING:
-            self.statusBar().clearMessage()
         if generation == self._bodies_generation:
             # Entries are keyed by all a body is made from, so those of parts
             # changed meanwhile are simply not used (and dropped next time).
             self._preview_body_cache.update(got)
+            self.statusBar().end_progress(self._BODIES_TOAST, done_text(got))
+        else:
+            self.statusBar().end_progress(self._BODIES_TOAST)
         if self.board is not None:
             self._update_preview_bodies()
             if self.view.three_d:
@@ -3874,6 +3907,7 @@ class FytaWindow(TitledWindow):
             return
         if self.spacemouse is not None:
             self.spacemouse.shutdown()
+        self._bodies_closing = True
         self.stop()
         self._flush_layers_save()
         if self._report_job is not None:

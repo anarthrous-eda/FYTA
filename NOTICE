@@ -109,7 +109,8 @@ most at a2c931c):
   fyta/viewer/fypa_copies/spacemouse_nav.py <- fypa/spacemouse_nav.py
   fyta/viewer/fypa_copies/navlib_camera.py  <- fypa/navlib_camera.py
   fyta/viewer/fypa_copies/tab_strip.py <- fypa/viewer/tab_strip.py
-  fyta/viewer/fypa_copies/toast.py     <- fypa/viewer/toast.py (9a991e6)
+  fyta/viewer/fypa_copies/toast.py     <- fypa/viewer/toast.py (9a991e6;
+                                          progress cards at d48cd93)
   fyta/viewer/prefs.py                 <- fypa/viewer/prefs.py (part, adapted)
   fyta/viewer/recent_panel.py          <- fypa/viewer/recent_panel.py (adapted)
   fyta/viewer/messages_tab.py          <- fypa/viewer/tabs/messages.py (adapted)

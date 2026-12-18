@@ -322,7 +322,7 @@ Click a row to highlight the part. Double-click to frame it in 2D.</p>
 the top, bottom, front, back, left or right, or from the front right at an isometric
 angle, and frame it (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd>; from 2D they switch to 3D
 first). The bottom view turns the board over left to right, as Altium and KiCad do.
-The <b>view cube</b> above the readout box in 3D turns with the board: click a face for
+The <b>view cube</b> at the bottom right in 3D turns with the board: click a face for
 that view, near an edge to look along it, near a corner to look from it (top front right
 is the isometric view), or the house for the default view (as <kbd>0</kbd>). Its edges
 show the board's axes, X red, Y green and Z blue: the three thick ones leave the ringed

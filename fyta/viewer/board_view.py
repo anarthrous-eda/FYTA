@@ -125,8 +125,6 @@ MODES = ((MODE_TEMPERATURE, "Temperature", "Board temperature", "°C"),
          (MODE_AIR, "Air temperature", "Air temperature", "°C"),
          (MODE_HTC, "Convection coefficient", "Convection coefficient", "W/m²K"),
          (MODE_COPPER, "Copper", "Copper", ""))
-#: The 3D view's note while the realistic board is drawn.
-_REALISTIC_NOTE_3D = "<br><i>3D: the board as made, to scale</i>"
 #: Offered only while a scenario is shown (BoardView.base is set).
 MODE_CHANGE = "change"
 CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
@@ -442,9 +440,6 @@ class BoardView(QWidget):
         # FYPA's viewer exaggerates z tenfold for real stackups; FYTA's 3D
         # spacing is already chosen for legibility.
         self.viewer.set_vertical_exaggeration(1.0)
-        # The text chip goes bottom right (the legend has the top right);
-        # the top-left corner is the editor buttons'.
-        self.viewer.set_overlay_text_right(True)
         # FYPA's viewer starts 3D looking straight down (pitch 89 deg), which
         # hides the stack; FYTA's 3D view exists to show the stack, so its
         # default pose (also what 0 resets to) is tilted and turned.
@@ -467,7 +462,7 @@ class BoardView(QWidget):
         self.shapes = None
         self.analysis = None
         #: The design's analysis while a scenario is shown (else None), and
-        #: what is shown, for the overlay ("Scenario: ...").
+        #: what is shown ("Scenario: ...").
         self.base = None
         self.source_label = ""
         #: The Physical layers panel's active layer (stackup index), or None
@@ -1170,18 +1165,6 @@ class BoardView(QWidget):
             time.sleep(0.01)
         return self._rl_building is None
 
-    def _stack_note(self) -> str:
-        """Only call out a departure from the board's normal thickness."""
-        if not self.three_d:
-            return ""
-        if self.realistic_shown():
-            return _REALISTIC_NOTE_3D
-        if self.relief_active() and self.relief_mode == RELIEF_IGNORE_LAYERS:
-            return ""
-        if self.layer_spacing > 1 and len(self.layers) > 1:
-            return f"<br><i>Layer spacing {self.layer_spacing}×</i>"
-        return ""
-
     def set_realistic(self, on: bool) -> None:
         """View > Realistic Board."""
         if bool(on) == self.realistic:
@@ -1531,7 +1514,6 @@ class BoardView(QWidget):
         if self.outline is None:
             v.clear_mesh()
             v.clear_outlines()
-            v.set_overlay_top_left("")
             v.set_overlay_top_right_legend([])
             v.set_relief_height(0.0)
             v.clear_relief_axis()
@@ -1571,7 +1553,6 @@ class BoardView(QWidget):
             v.set_relief_height(0.0)
             v.clear_relief_axis()
             v.set_overlay_top_right_legend(self.legend_rows())
-            v.set_overlay_top_left(f"<b>{name}</b><br>Copper." + self._stack_note())
             self._draw_outlines(self._realistic_z() if realistic and self.three_d
                                 else -li * dz if self.three_d else 0.0)
             self._draw_bodies(dz)
@@ -1663,7 +1644,6 @@ class BoardView(QWidget):
             lo, hi = self.levels if self.levels is not None else self.data_range()
             v.set_levels(lo, hi if hi > lo else lo + 1e-9)
         self.apply_relief()
-        title, unit = _MODE_LABEL[self.mode]
         change = self.mode == MODE_CHANGE
         def score(arr: np.ndarray) -> np.ndarray:
             return np.abs(arr) if change else arr
@@ -1681,35 +1661,6 @@ class BoardView(QWidget):
                 pk_li = max(shown_ks, key=lambda j: float(score(values[j]).max()))
         self._peak_layer = (pk_li, a.model.layers[pk_li].name
                             if pk_li < len(a.model.layers) else name)
-        txt = f"<b>{name}</b> - {title}" + (f" ({unit})" if unit else "")
-        if self.mode == MODE_HTC:
-            face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1 \
-                else "bottom"
-            txt += (f"<br>convection off the {face} face (radiation not included); "
-                    f"highest {peak:.4g} at {du.fmt_xy(hx, hy)}; 0 where covered")
-        elif self.mode == MODE_AIR:
-            face = "top" if li < max(len(a.model.layers), 1) / 2 or len(a.model.layers) == 1                 else "bottom"
-            if face in a.result.air_c:
-                txt += (f"<br>the air over the {face} face; warmest "
-                        f"{peak:.4g} {unit} at {du.fmt_xy(hx, hy)}")
-            else:
-                txt += ("<br>the air does not warm in this run: ambient everywhere "
-                        "(Conditions: moving air that warms along the board)")
-        elif change:
-            txt += f"<br>largest {peak:+.3g} {unit} at {du.fmt_xy(hx, hy)}"
-        elif self.mode != MODE_COPPER:
-            txt += f"<br>max {peak:.4g} at {du.fmt_xy(hx, hy)}"
-        if pk_li != li and self.mode != MODE_COPPER:
-            kp = int(np.argmax(score(values[pk_li])))
-            txt += (f"<br>peak of the layers shown: {values[pk_li][kp]:.4g} on "
-                    f"{self._peak_layer[1]}")
-        if self.source_label:
-            txt = f"<b>{self.source_label}</b><br>" + txt
-        txt += self._stack_note()
-        if self.relief_active():
-            txt += (f"<br><i>Relief, {RELIEF_NAMES[self.relief_mode]}: height is the "
-                    "value on the colour scale</i>")
-        v.set_overlay_top_left(txt)
         self._draw_outlines(z_here)
         self._draw_bodies(dz)
         self._draw_barrels(dz)

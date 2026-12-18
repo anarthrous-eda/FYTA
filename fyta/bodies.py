@@ -53,6 +53,29 @@ SOURCE_ENTERED = "height entered"
 SOURCE_PACKAGE = "package size, no height"
 
 
+class Cancelled(Exception):
+    """Raised by a :func:`part_bodies` progress callback to stop the read."""
+
+
+def progress_text(stage: str, done: int, total: int) -> str:
+    """A body read's progress, for its toast: stage ``"convert"`` (models
+    not cached yet, converted several at once), then ``"read"`` per part."""
+    if stage == "convert":
+        return f"Converting new 3D models: {done} / {total}"
+    if stage == "read":
+        return f"Reading 3D bodies: {done} / {total}"
+    return "Reading the parts' 3D bodies…"
+
+
+def done_text(got: Mapping) -> str:
+    """The message once a read lands: *got* as :func:`preview_read` gives it."""
+    n = sum(1 for v in got.values() if v is not None)
+    text = f"Loaded {n} 3D {'body' if n == 1 else 'bodies'}"
+    if none := len(got) - n:
+        text += f" ({none} {'part has' if none == 1 else 'parts have'} none)"
+    return text + "."
+
+
 @dataclass
 class BodyShape:
     """A part's body in board millimetres. Heights are above its mounting
@@ -379,12 +402,16 @@ def _apply(m: np.ndarray, xyz: np.ndarray) -> np.ndarray:
 # --- resolution ---------------------------------------------------------------
 
 def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
-                project_dir: Path | None = None, need: set[str] | None = None
-                ) -> tuple[dict[str, BodyShape], list[str]]:
+                project_dir: Path | None = None, need: set[str] | None = None,
+                progress=None) -> tuple[dict[str, BodyShape], list[str]]:
     """``({designator: body}, notes)`` for *parts* (resolved parts). Only
     designators in *need* are resolved when it is given (the model asks for
     the parts it uses). Model paths entered by the user are relative to
-    *project_dir*; the design's to *design_dir*."""
+    *project_dir*; the design's to *design_dir*.
+
+    ``progress(stage, done, total)``, when given, is called as the read
+    goes (see :func:`progress_text`); it may raise :class:`Cancelled`."""
+    report = progress or (lambda *_: None)
     x = board.extract
     design_dir = design_dir or Path(x.pcbdoc_path).parent
     project_dir = project_dir or design_dir
@@ -396,8 +423,9 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
     notes: list[str] = []
     parts = [rp for rp in parts
              if (need is None or rp.designator in need) and rp.designator in index]
-    _prefetch_models(board, parts, index, records, design_dir, project_dir)
-    for rp in parts:
+    _prefetch_models(board, parts, index, records, design_dir, project_dir, report)
+    for i, rp in enumerate(parts):
+        report("read", i, len(parts))
         ci = index[rp.designator]
         try:
             body = _one_body(board, rp, ci, records.get(ci, []), design_dir, project_dir)
@@ -409,11 +437,12 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
             body.bottom = str(x.pcb_components[ci].layer_name).upper().startswith("B")
             out[rp.designator] = body
             notes.extend(body.notes)
+    report("read", len(parts), len(parts))
     return out, notes
 
 
 def _prefetch_models(board, parts: list, index: dict[str, int], records: dict[int, list],
-                     design_dir: Path, project_dir: Path) -> None:
+                     design_dir: Path, project_dir: Path, report) -> None:
     """Convert the STEP models *parts* use that are not cached yet, several
     at once (:func:`fyta.geometry.step_model.prefetch`), before they are
     read one part at a time. Each part's model is the one :func:`_one_body`
@@ -439,7 +468,9 @@ def _prefetch_models(board, parts: list, index: dict[str, int], records: dict[in
                 src = resolve_model_path(rec.model, design_dir)
             if src is not None:
                 sources.append(src)
-        prefetch(sources)
+        prefetch(sources, on_progress=lambda done, total: report("convert", done, total))
+    except Cancelled:
+        raise
     except Exception:  # noqa: BLE001 - each model is still read on its own
         log.warning("Could not convert the 3D models ahead", exc_info=True)
 
@@ -494,11 +525,13 @@ def preview_plan(board, parts: Iterable, cache: dict, *,
 
 
 def preview_read(board, parts: Iterable, keys: dict[str, tuple], *,
-                 project_dir: Path | None = None) -> dict[tuple, tuple[BodyShape, bool] | None]:
+                 project_dir: Path | None = None, progress=None
+                 ) -> dict[tuple, tuple[BodyShape, bool] | None]:
     """The cache entries of *parts* (key -> ``(body, on the bottom)``, or
-    None for a part without a body), keyed as :func:`preview_plan` gave."""
+    None for a part without a body), keyed as :func:`preview_plan` gave.
+    ``progress``: as for :func:`part_bodies`."""
     parts = list(parts)
-    got, _notes = part_bodies(board, parts, project_dir=project_dir)
+    got, _notes = part_bodies(board, parts, project_dir=project_dir, progress=progress)
     out: dict[tuple, tuple[BodyShape, bool] | None] = {}
     for rp in parts:
         b = got.get(rp.designator)

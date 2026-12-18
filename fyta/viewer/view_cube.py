@@ -1,5 +1,5 @@
-"""The view cube: a labelled cube in the board view's bottom-right corner,
-above the readout box, that turns with the 3D camera.
+"""The view cube: a labelled cube in the board view's bottom-right corner
+that turns with the 3D camera.
 
 Clicking a face turns the camera to look at that face (the standard views:
 Top, Bottom, Front, Back, Left, Right). Clicking near an edge looks along
@@ -24,10 +24,8 @@ from PySide6.QtWidgets import QWidget
 
 from fyta.viewer.fypa_copies.theme import _T
 
-#: The widget's size, px, and the gap above the readout box: room round
-#: the cube for the X, Y and Z letters.
+#: The widget's size, px: room round the cube for the X, Y and Z letters.
 SIZE = 136
-_GAP = 6
 _MARGIN = 8
 #: The cube's half-size on screen, px: its corner-to-corner span is at
 #: most 2 * sqrt(3) * this.
@@ -217,15 +215,10 @@ class ViewCube(QWidget):
         self.position()
 
     def position(self) -> None:
-        """Bottom right of the board view, right-aligned with the readout
-        box and just above it."""
+        """Bottom right of the board view, clear of the right inset."""
         v = self.viewer
-        chip = v.bottom_right_chip_rect()
-        if chip is not None:
-            right, bottom = chip.right(), chip.top() - _GAP
-        else:
-            right = v.width() - _MARGIN - v._legend_right_inset
-            bottom = v.height() - _MARGIN
+        right = v.width() - _MARGIN - v._legend_right_inset
+        bottom = v.height() - _MARGIN
         self.move(int(round(right - SIZE)), max(0, int(round(bottom - SIZE))))
         self.raise_()
 
