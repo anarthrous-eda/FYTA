@@ -21,6 +21,8 @@
 # The host draws an editor grid in both projections and part callouts after the labels.
 # Overlay chips keep light text in both themes.
 # In 3D the per-layer copper draws far side first, from below as from above.
+# In 3D, pan, orbit and zoom act on the board point under the cursor
+# (_pick_point_3d); the same change is in FYPA.
 # AGPL-3.0-or-later; see NOTICE.
 """Custom QOpenGLWidget that renders a 2D FEM mesh natively on the GPU.
 
@@ -573,6 +575,23 @@ def _marker_drop_cursor(color: str, up: bool, dpr: float,
     cur = QCursor(pm, round(hot_x / dpr), round(hot_y / dpr))
     _MARKER_DROP_CURSOR_CACHE[key] = cur
     return cur
+
+
+_Vec3 = tuple[float, float, float]
+
+
+def _v3_combine(base: _Vec3, *terms: tuple[float, _Vec3]) -> _Vec3:
+    """``base + sum(k * v for k, v in terms)`` for 3-vectors."""
+    x, y, z = base
+    for k, v in terms:
+        x += k * v[0]
+        y += k * v[1]
+        z += k * v[2]
+    return x, y, z
+
+
+def _v3_dot(a: _Vec3, b: _Vec3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 @dataclass
@@ -1320,15 +1339,17 @@ class GLMeshViewer(OffscreenGLWidget):
         self._right_press_pitch: float = 0.0
         self._right_press_shift: bool = False
         self._right_is_dragging: bool = False
-        # Middle-button press: drag up = zoom in, drag down = zoom out.
-        # In 2D this scales mm/pixel around the world point under the
-        # press cursor. In 3D this dollies the camera in/out (pivots
-        # around the camera target, which is the simplest sensible
-        # behaviour without doing per-frame ray-casts).
+        # 3D: the board point under the press cursor - orbit pivots on it.
+        self._right_press_pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        # Middle-button press: drag up = zoom in, drag down = zoom out,
+        # about the point under the press cursor (2D: scales mm/pixel;
+        # 3D: moves the camera toward / away from the board point there).
         self._middle_press_origin: QPointF | None = None
         self._middle_press_world: tuple[float, float] = (0.0, 0.0)
         self._middle_press_mpp: float = 1.0
         self._middle_press_distance: float = 1.0
+        self._middle_press_target: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._middle_press_pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
         # Last hover position in widget-logical pixels - kept so the host
         # can re-unproject the cursor against an arbitrary z-plane (used
         # by the 3D-mode probe to pick the layer under the cursor without
@@ -2764,7 +2785,8 @@ class GLMeshViewer(OffscreenGLWidget):
 
     def _dolly_cam_distance(self, base_distance: float,
                               factor: float) -> float:
-        """New camera distance for a wheel/middle-drag zoom step.
+        """New camera distance for a SpaceMouse zoom step (the mouse wheel
+        and middle drag zoom about the cursor: :meth:`_zoom_3d_about`).
 
         Naive ``base_distance * factor`` is what the old code did, and it
         feels like the zoom slows down as the camera gets close - because
@@ -2919,6 +2941,146 @@ class GLMeshViewer(OffscreenGLWidget):
         return (-math.sin(pitch) * math.sin(yaw),
                 math.sin(pitch) * math.cos(yaw),
                 math.cos(pitch))
+
+    def _camera_basis(
+        self, yaw_deg: float | None = None, pitch_deg: float | None = None,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float],
+               tuple[float, float, float]]:
+        """(right, up, back) unit vectors of the orbit camera at (yaw,
+        pitch), the current ones by default. ``back`` points from the
+        target to the camera, so the view direction is ``-back``; right x
+        up = back."""
+        yaw = math.radians(self._cam_yaw_deg if yaw_deg is None else yaw_deg)
+        pitch = math.radians(self._cam_pitch_deg if pitch_deg is None
+                             else pitch_deg)
+        sy, cy = math.sin(yaw), math.cos(yaw)
+        sp, cp = math.sin(pitch), math.cos(pitch)
+        return ((cy, sy, 0.0),
+                (-sp * sy, sp * cy, cp),
+                (cp * sy, -cp * cy, sp))
+
+    def _pick_ray_3d(
+        self, x_px: float, y_px: float,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """Camera ray through a widget pixel, in the camera's (exaggerated)
+        world space: ``(origin, direction)``. The direction is scaled so
+        its component along the view direction is 1, so ``origin + t *
+        direction`` lies at eye depth ``t`` (perspective) or ``t`` in
+        front of the camera plane (orthographic)."""
+        right, up, back = self._camera_basis()
+        w_px = max(1, self.width())
+        h_px = max(1, self.height())
+        ndc_x = 2.0 * float(x_px) / w_px - 1.0
+        ndc_y = 1.0 - 2.0 * float(y_px) / h_px
+        tan_h = math.tan(math.radians(self._cam_fov_deg) * 0.5)
+        sx = ndc_x * tan_h * (w_px / h_px)
+        sy = ndc_y * tan_h
+        cam = self._camera_position()
+        fwd = (-back[0], -back[1], -back[2])
+        if self._cam_projection == "orthographic":
+            d = self._cam_distance
+            return _v3_combine(cam, (d * sx, right), (d * sy, up)), fwd
+        return cam, _v3_combine(fwd, (sx, right), (sy, up))
+
+    def _pick_point_3d(self, x_px: float, y_px: float) -> tuple[float, float, float]:
+        """The board point under a widget pixel, in the camera's
+        (exaggerated) world space: where the cursor's ray enters the
+        board's box (outline by the drawn stack height), so the copper top
+        seen from above, the bottom seen from below, an edge seen side on.
+
+        It is the box, not the depth buffer: a part body or heatsink
+        standing above the copper is picked at the copper under it. When
+        the ray misses the board the point at the camera target's depth
+        is returned instead, so a gesture started off the board behaves
+        as it did before."""
+        origin, d = self._pick_ray_3d(x_px, y_px)
+        bounds = self._frame_bounds()
+        if bounds is not None:
+            x_min, x_max, y_min, y_max = bounds
+            lo = (x_min, y_min, 0.0)
+            hi = (x_max, y_max, max(self._scene_z_top_scaled(), 1e-6))
+            t_near, t_far = -math.inf, math.inf
+            for i in range(3):
+                if abs(d[i]) < 1e-12:
+                    if not lo[i] <= origin[i] <= hi[i]:
+                        t_near = math.inf
+                        break
+                    continue
+                t0 = (lo[i] - origin[i]) / d[i]
+                t1 = (hi[i] - origin[i]) / d[i]
+                if t0 > t1:
+                    t0, t1 = t1, t0
+                t_near = max(t_near, t0)
+                t_far = min(t_far, t1)
+            # An orthographic camera sees behind its own plane, so a hit
+            # there counts; a perspective one only sees ahead.
+            ortho = self._cam_projection == "orthographic"
+            if t_near <= t_far and math.isfinite(t_near) and (ortho or t_near > 0.0):
+                return _v3_combine(origin, (t_near, d))
+        return _v3_combine(origin, (self._cam_distance, d))
+
+    def _rebase_target_to(self, point: tuple[float, float, float]) -> None:
+        """Move the camera target along the view axis to ``point``'s
+        depth, without changing the picture.
+
+        Pan speed, wheel zoom and orbit all work at the target's depth,
+        so a target left floating in front of or behind the board (by
+        panning a tilted view, or zooming the camera down to the copper)
+        made them misbehave: panning crawled when the target ended up
+        just in front of the camera. Each mouse gesture first re-bases
+        the target to the board point under the cursor."""
+        _right, _up, back = self._camera_basis()
+        cam = self._camera_position()
+        depth = -_v3_dot(_v3_combine(point, (-1.0, cam)), back)
+        if self._cam_projection == "orthographic":
+            # The distance sets the orthographic scale: keep it, and slide
+            # target and camera together along the view axis.
+            shift = depth - self._cam_distance
+            self._cam_target = _v3_combine(self._cam_target, (-shift, back))
+            return
+        if depth <= 1e-6:
+            return
+        self._cam_target = _v3_combine(cam, (-depth, back))
+        self._cam_distance = depth
+
+    def _zoom_3d_about(self, pivot: tuple[float, float, float],
+                       base_target: tuple[float, float, float],
+                       base_distance: float, factor: float) -> None:
+        """Zoom the 3D camera by ``factor`` (< 1 zooms in) from the pose
+        (``base_target``, ``base_distance``), keeping ``pivot`` where it
+        is on screen. The base pose must already be re-based to the
+        pivot's depth (:meth:`_rebase_target_to`).
+
+        Perspective moves the camera toward the pivot, a constant
+        magnification step per wheel click, and stops
+        :attr:`_CAM_MIN_COPPER_CLEARANCE` from it. Orthographic scales
+        the view about it."""
+        new_distance = base_distance * factor
+        min_distance = self._CAM_MIN_COPPER_CLEARANCE
+        if factor < 1.0:
+            # Zooming in never pushes the camera back out, even if it
+            # already sits closer than the stop.
+            new_distance = max(new_distance, min(base_distance, min_distance))
+        new_distance = max(min(new_distance, 1e7), 0.01)
+        s = new_distance / max(base_distance, 1e-12)
+        self._cam_target = _v3_combine(pivot, (s, base_target), (-s, pivot))
+        self._cam_distance = new_distance
+
+    def _orbit_about(self, pivot: tuple[float, float, float],
+                     base_target: tuple[float, float, float],
+                     base_yaw: float, base_pitch: float,
+                     yaw: float, pitch: float) -> None:
+        """Turn the camera from (``base_yaw``, ``base_pitch``) to (``yaw``,
+        ``pitch``) around ``pivot``, which stays where it is on screen:
+        the whole camera rig (target and camera) is rotated about it."""
+        r0, u0, b0 = self._camera_basis(base_yaw, base_pitch)
+        r1, u1, b1 = self._camera_basis(yaw, pitch)
+        v = _v3_combine(base_target, (-1.0, pivot))
+        self._cam_target = _v3_combine(
+            pivot, (_v3_dot(v, r0), r1), (_v3_dot(v, u0), u1),
+            (_v3_dot(v, b0), b1))
+        self._cam_yaw_deg = yaw
+        self._cam_pitch_deg = pitch
 
     def _scene_z_top_scaled(self) -> float:
         """Top of the drawn stack in 3D world units (exaggerated z plus
@@ -6708,7 +6870,9 @@ class GLMeshViewer(OffscreenGLWidget):
     # Mouse interaction (matches Altium's PCB view conventions)
     #   Both modes: RightDrag = pan, Wheel = zoom, LeftClick = clicked,
     #               MiddleDrag vertical = exponential zoom
-    #   3D mode also: Shift+RightDrag = rotate (orbit around target)
+    #   3D mode also: Shift+RightDrag = rotate (orbit around the board
+    #               point under the cursor). In 3D, pan, wheel and middle
+    #               zoom also act on that point (see _pick_point_3d).
     #   Left-drag (any mode) is just drag-detection so the click-clears-
     #   highlight handler can ignore accidental tiny drags.
     # ------------------------------------------------------------------
@@ -6779,6 +6943,14 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         if ev.button() == Qt.RightButton:
             # Right-button pans (both modes); Shift+Right rotates in 3D.
+            # 3D: both act on the board point under the cursor - the pan
+            # keeps it under the cursor, the orbit pivots on it - so
+            # re-base the target to its depth first (no visible change).
+            if self._view_mode == "3d":
+                pivot = self._pick_point_3d(ev.position().x(),
+                                            ev.position().y())
+                self._rebase_target_to(pivot)
+                self._right_press_pivot = pivot
             self._right_press_origin = QPointF(ev.position())
             self._right_press_center = (
                 self._view_center_x, self._view_center_y,
@@ -6801,8 +6973,12 @@ class GLMeshViewer(OffscreenGLWidget):
                 self._middle_press_world = self.screen_to_world(pos.x(), pos.y())
                 self._middle_press_mpp = self._mm_per_pixel
             else:
-                # 3D: dolly the camera in/out (pivots around the camera
-                # target - simplest sensible behaviour without ray-casts).
+                # 3D: move the camera toward / away from the board point
+                # under the press cursor.
+                pivot = self._pick_point_3d(pos.x(), pos.y())
+                self._rebase_target_to(pivot)
+                self._middle_press_pivot = pivot
+                self._middle_press_target = self._cam_target
                 self._middle_press_distance = self._cam_distance
             ev.accept()
             return
@@ -6895,38 +7071,36 @@ class GLMeshViewer(OffscreenGLWidget):
                     # camera, matching Altium / SolidWorks convention).
                     # Pitch follows the drag direction directly: drag
                     # down → camera tilts to look more top-down.
-                    self._cam_yaw_deg = (self._right_press_yaw
-                                          - dx_px / self._ROTATE_PIXELS_PER_DEG)
+                    new_yaw = (self._right_press_yaw
+                               - dx_px / self._ROTATE_PIXELS_PER_DEG)
                     new_pitch = (self._right_press_pitch
                                   + dy_px / self._ROTATE_PIXELS_PER_DEG)
                     # Clamp so we never flip past straight-up or straight-
                     # down (avoids gimbal-style camera roll surprises).
                     # Exactly +/-90 is fine: _orbit_up_vector keeps the
                     # camera's up defined there.
-                    self._cam_pitch_deg = max(-90.0, min(90.0, new_pitch))
+                    new_pitch = max(-90.0, min(90.0, new_pitch))
+                    # Orbit the board point under the press cursor, which
+                    # stays put on screen (as CAD tools do).
+                    self._orbit_about(self._right_press_pivot,
+                                      self._right_press_target,
+                                      self._right_press_yaw,
+                                      self._right_press_pitch,
+                                      new_yaw, new_pitch)
                 else:
                     # Pan: shift the camera target in the view plane.
-                    # mm per screen pixel at the target depth ≈
-                    # 2 * dist * tan(fov/2) / widget_height
+                    # The press re-based the target to the depth of the
+                    # board point under the cursor, so mm per pixel at
+                    # the target depth (2 * dist * tan(fov/2) / height)
+                    # keeps that point under the cursor, however far in
+                    # the view is zoomed.
                     h_px = max(1, self.height())
                     mm_per_px = (2.0 * self._cam_distance * math.tan(
                         math.radians(self._cam_fov_deg) * 0.5)) / h_px
-                    yaw = math.radians(self._cam_yaw_deg)
-                    pitch = math.radians(self._cam_pitch_deg)
-                    # Right and up basis vectors in world space.
-                    right = (math.cos(yaw), math.sin(yaw), 0.0)
-                    up = (-math.sin(pitch) * math.sin(yaw),
-                           math.sin(pitch) * math.cos(yaw),
-                           math.cos(pitch))
-                    tx0, ty0, tz0 = self._right_press_target
-                    self._cam_target = (
-                        tx0 - dx_px * mm_per_px * right[0]
-                            + dy_px * mm_per_px * up[0],
-                        ty0 - dx_px * mm_per_px * right[1]
-                            + dy_px * mm_per_px * up[1],
-                        tz0 - dx_px * mm_per_px * right[2]
-                            + dy_px * mm_per_px * up[2],
-                    )
+                    right, up, _back = self._camera_basis()
+                    self._cam_target = _v3_combine(
+                        self._right_press_target,
+                        (-dx_px * mm_per_px, right), (dy_px * mm_per_px, up))
                 self.viewChanged.emit()
                 self.update()
 
@@ -6948,8 +7122,9 @@ class GLMeshViewer(OffscreenGLWidget):
                 new_cy = wy0 + (anchor_py - self.height() * 0.5) * new_mpp
                 self.set_view_center_scale(new_cx, new_cy, new_mpp)
             else:  # 3D
-                self._cam_distance = self._dolly_cam_distance(
-                    self._middle_press_distance, factor)
+                self._zoom_3d_about(self._middle_press_pivot,
+                                    self._middle_press_target,
+                                    self._middle_press_distance, factor)
                 self.viewChanged.emit()
                 self.update()
 
@@ -7033,10 +7208,13 @@ class GLMeshViewer(OffscreenGLWidget):
         # 120 = one wheel click; 1.2x zoom factor per click.
         factor = pow(1.0 / 1.2, delta / 120.0)
         if self._view_mode == "3d":
-            # 3D: dolly the camera in/out. See _dolly_cam_distance for
-            # why we don't just multiply cam_distance directly.
-            self._cam_distance = self._dolly_cam_distance(
-                self._cam_distance, factor)
+            # 3D: zoom toward / away from the board point under the
+            # cursor, which stays put on screen (as 2D does).
+            pos = ev.position()
+            pivot = self._pick_point_3d(pos.x(), pos.y())
+            self._rebase_target_to(pivot)
+            self._zoom_3d_about(pivot, self._cam_target,
+                                self._cam_distance, factor)
             self.viewChanged.emit()
             self.update()
             ev.accept()
