@@ -10,7 +10,13 @@ VARIANTS = ("board-pass", "cadence", "relaxation", "settling", "larger-grid-cell
             "smaller-grid-cells", "tighter-tests", "double", "no-nesting", "long-run",
             "draft-cadence", "draft-settling", "thin-pressure", "acceleration",
             "iteration-budget", "extra-fine", "early-tolerance", "growing-interval",
-            "estimated-drift", "mesh-transfer", "fine-double")
+            "estimated-drift", "mesh-transfer", "fine-double", "reference", "nudge")
+#: A reference run goes on until the board moves this little per exchange,
+#: or for this many air iterations where a plume or wake never lets it.
+REFERENCE_TOL_K = 0.001
+REFERENCE_ITERATIONS = 4000
+#: Far below any tolerance, and enough to move an unsteady wake.
+NUDGE_K = 1e-12
 
 
 def estimated_settle(track, ambient_c, *, window, share, floor_k):
@@ -84,13 +90,22 @@ def configure(name: str) -> list[str]:
         # Disable the early stop by temperature means. Continue to test
         # full convergence, including mass, velocities and temperatures.
         "long-run": {"settle_iters": 100001},
+        # The settled answer a faster Standard is judged against
+        # (studies/solve_times/budget.py reads the recorded exchanges).
+        "reference": {"settle_iters": 10**7, "couple_tol_k": REFERENCE_TOL_K},
+        "nudge": {},
     }
     trial = f"trial-{name}"
     base = FINE if name in ("extra-fine", "fine-double") else STANDARD
     AIR_QUALITIES[trial] = replace(base, name=trial, **choices[name])
     settings = [f"air_quality={trial}"]
+    if name == "nudge":
+        # The same solve as Standard, under Standard's own name.
+        return ["air_quality=standard"]
     if name == "long-run":
         settings.append("air_max_iterations=3000")
+    if name == "reference":
+        settings.append(f"air_max_iterations={REFERENCE_ITERATIONS}")
     if name == "iteration-budget":
         settings.append("air_max_iterations=300")
     if name == "fine-double":
@@ -107,6 +122,19 @@ def main() -> None:
     for setting in configure(name):
         sys.argv += ["--set", setting]
     profile = Path(__file__).resolve().parents[2] / "tools/profile_solve.py"
+    if name == "nudge":
+        from unittest.mock import patch
+
+        from fyta.cfd import coupling
+
+        original_solve = coupling._solve_coupled
+
+        def nudged(*args, ambient_c, **kwargs):
+            return original_solve(*args, ambient_c=ambient_c + NUDGE_K, **kwargs)
+
+        with patch.object(coupling, "_solve_coupled", nudged):
+            runpy.run_path(str(profile), run_name="__main__")
+        return
     if name == "estimated-drift":
         from unittest.mock import patch
 

@@ -145,6 +145,12 @@ class AirSolution:
     _factor_token: tuple[str, object] | None = field(default=None, repr=False, compare=False)
     #: When two means agree a wake can still move from one part to the next.
     settling: SettlingRange | None = None
+    #: A record of every exchange, for studying where a run should stop:
+    #: the names of :func:`readings`, then one row per exchange of
+    #: ``(seconds from the start, air iterations so far, whether the air
+    #: converged in its stretch, the readings)``.
+    reading_names: list[str] = field(default_factory=list)
+    trace: list[tuple[float, int, bool, np.ndarray]] = field(default_factory=list)
 
     @property
     def t_air_c(self) -> np.ndarray:
@@ -237,6 +243,31 @@ def watched(result) -> np.ndarray:
     node, each part's junction, each heatsink."""
     vals = [float(result.t_nodes.max())]
     vals += [float(result.parts[d].t_junction_c) for d in sorted(result.parts)]
+    vals += [float(result.sinks[d].t_c) for d in sorted(result.sinks)]
+    return np.asarray(vals)
+
+
+def reading_names(result, layers: int) -> list[str]:
+    """The names of :func:`readings`, in its order."""
+    names = ["peak", *(f"layer {i}" for i in range(layers))]
+    for d in sorted(result.parts):
+        part = result.parts[d]
+        names += [f"{d} junction", f"{d} board"]
+        if part.t_case_c is not None:
+            names.append(f"{d} case")
+    return names + [f"heatsink {d}" for d in sorted(result.sinks)]
+
+
+def readings(result) -> np.ndarray:
+    """The temperatures (C) a report shows, at one exchange: the board's
+    hottest node, each layer's, each part's junction, board and case, each
+    heatsink. Wider than :func:`watched`, which decides the stop."""
+    vals = [float(result.t_nodes.max()), *result.t_nodes.max(axis=1).tolist()]
+    for d in sorted(result.parts):
+        part = result.parts[d]
+        vals += [float(part.t_junction_c), float(part.t_board_c)]
+        if part.t_case_c is not None:
+            vals.append(float(part.t_case_c))
     vals += [float(result.sinks[d].t_c) for d in sorted(result.sinks)]
     return np.asarray(vals)
 
@@ -1046,6 +1077,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
         say("Starting from the last run's air")
     history: list[float] = []
     track: list[np.ndarray] = []
+    trace: list[tuple[float, int, bool, np.ndarray]] = []
     stopped = "limit"
     air_its = 0
     exchanges = 0
@@ -1315,6 +1347,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             board_tol = tol_k
         result = new
         history.append(change)
+        trace.append((time.perf_counter() - t0, air_its, bool(air_res.converged), readings(new)))
         say(f"exchange {exchanges}: largest change {change:.3g} K ({air_res.iterations} air "
             f"iterations, mass {air_res.history[-1][0]:.1e})")
         if on_step is not None:
@@ -1351,7 +1384,8 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
     sol = AirSolution(grid, region, case, air_res, exchanges, history, air_its,
                       time.perf_counter() - t0, flow, sink_g, stopped, nested,
                       nest.outer if nest is not None else None, air_out, quality.name, device,
-                      weights, board_cells=len(board_cells))
+                      weights, board_cells=len(board_cells),
+                      reading_names=reading_names(result, n_layers), trace=trace)
     if strict and stopped != "limit":
         sol._factor_token = (precision, workspace.factor_token)
     if stopped == "settled":

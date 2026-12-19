@@ -197,6 +197,26 @@ def test_board_comparison_requires_two_actual_devices(tmp_path):
         compare(cpu, card, original, board_gpu=True)
 
 
+def test_sensitivity_cases_and_edits_reuse_a_design_under_their_own_label(tmp_path):
+    from studies.solve_times.matrix import CASES, command
+
+    def run(name, **kw):
+        options = {"quality": "standard", "profile": False, "trial": None, **kw}
+        return command(name, "gpu", tmp_path, **options)
+
+    label, cmd = run("vented_flat_half")
+    assert label == "vented_flat_half_solved_gpu" and str(CASES["vented"]) in cmd
+    assert cmd[cmd.index("--power-scale") + 1] == "0.5" and "orientation=horizontal" in cmd
+    label, cmd = run("semi_wind_4")
+    assert "air_speed_m_s=4" in cmd and cmd[cmd.index("--project") + 1].endswith("tunnel.fyta")
+    # An edit is a second solve in one process. Its reference starts from rest.
+    label, cmd = run("semi", edit="power")
+    assert label == "semi-power_solved_gpu" and cmd[cmd.index("--then-power-scale") + 1] == "1.2"
+    label, cmd = run("semi", edit="ambient", trial="reference")
+    assert label == "semi-ambient_solved_gpu" and cmd[cmd.index("--ambient-rise") + 1] == "10"
+    assert "--then-ambient-rise" not in cmd
+
+
 def test_device_timings_describe_every_equation_and_cannot_rank_solves(tmp_path):
     from studies.solve_times.device import rows
     from studies.solve_times.results import _times
