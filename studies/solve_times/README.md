@@ -46,6 +46,9 @@ The air axes are unavailable when no displayed pair has matching samples.
 
 The original profile imports NumPy before FYTA. Use `--app-start` in
 **both** checkouts to repeat the comparison in desktop launch order.
+Add `--warm-start` to finish the air warm-up before the timer starts, as
+the application does while a solved-air project is open. Without it a
+fresh process also times loading the card's kernels.
 FYTA sets `OPENBLAS_NUM_THREADS` to one if unset. Starting NumPy first
 can leave a different reduction order in effect. Keep the thread setting
 identical between runs, particularly for an unsteady wake.

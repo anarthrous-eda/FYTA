@@ -652,8 +652,14 @@ it waits until the mean over 16 to 48 exchanges can be trusted
 (`mean_doubt`) and solves the board once more against the mean air of
 those exchanges (`AirSolution.averaged`). Where the air beside the board
 moves as one slow mode, as between stacked boards, `coupling.Trend`
-extrapolates it. Draft and Fine stop when the board's temperatures settle
-(`coupling.settled`). Every level stops at `air_max_iterations`. Each
+extrapolates it. Draft and Standard read the board's temperatures into the
+air on the board model's own elements (`NodeWeights` with a `MeshLocator`);
+Fine triangulates the nodes afresh. When the board is solved on the card
+(`thermal.gpu_board`), its multigrid levels are kept after the run
+(`thermal._board_cache.keep`), and a rerun on the identical conduction
+matrix, after an edit to a power or a condition, takes them
+(`_board_cache.take_same`). Draft and Fine stop when the board's
+temperatures settle (`coupling.settled`). Every level stops at `air_max_iterations`. Each
 exchange's readings are kept (`AirSolution.trace`), and
 `studies/solve_times/budget.py` judges a change to any of this against
 settled reference runs. Generated and STEP heatsinks conduct in the grid; the

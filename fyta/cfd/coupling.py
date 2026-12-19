@@ -318,6 +318,8 @@ ONE_WAY_SHARE = 0.8
 #: The ratio assumed for a slow fall hidden under a plume's wander, until
 #: the run has shown its own.
 SLOW_RATIO = 0.9
+#: The exchanges a wandering reading is judged on (:func:`remaining_change`).
+WANDER_JUDGED = 12
 #: Changes under this (K) say nothing of how a run falls: late on, the air
 #: beside a few cells creeps by nearly equal small steps. A slow mode that
 #: matters has shown its ratio while its changes were larger.
@@ -358,7 +360,7 @@ def _left_over(drift: np.ndarray, ratio: float, exchanges: int) -> np.ndarray:
 def remaining_change(track, ratio: float = SLOW_RATIO, least: int = 8,
                      slow: float = 0.0) -> np.ndarray:
     """How far each watched temperature may still be from where it is
-    heading (K), from its last eight exchanges at most.
+    heading (K), from its last twelve exchanges at most.
 
     Every step the same way: a fall. With a ratio r between a step and the
     one before, the steps still to come add up to the last one times
@@ -370,10 +372,11 @@ def remaining_change(track, ratio: float = SLOW_RATIO, least: int = 8,
     A reversal among them: the reading is wandering. The last may be
     twice the standard deviation of the last eight readings from their
     mean. Fewer, or their range, can look quiet by chance in a wake that
-    ranges much further.
-    A slow fall can also hide under the wander, so the drift between the
-    last four exchanges and the four before is taken as a fall by *ratio*
-    (:func:`slowest_ratio`).
+    ranges much further. A plume can also leave its level for a dozen
+    exchanges and come back, quiet all the while, so a wander is judged on
+    twelve exchanges: the drift between their two halves is taken as a
+    fall by *ratio* (:func:`slowest_ratio`), and what that fall has left is
+    counted too.
 
     *least*: the fewest exchanges to judge a fall on. A wake's jitter can
     stay hidden under the first few steps of a fall, so the default is the
@@ -381,7 +384,8 @@ def remaining_change(track, ratio: float = SLOW_RATIO, least: int = 8,
     *slow*: a ratio the run is known to fall by however fast its last steps
     shrank (:attr:`Trend.slow`): the air catching up after an extrapolation
     settles quickly and hides the slow fall under it."""
-    x = np.asarray(track[-8:], float)
+    long = np.asarray(track[-WANDER_JUDGED:], float)
+    x = long[-8:]
     if len(x) < max(5, least):
         return np.full(x.shape[1:], np.inf)
     step = np.diff(x[-5:], axis=0)
@@ -400,9 +404,10 @@ def remaining_change(track, ratio: float = SLOW_RATIO, least: int = 8,
     falling = one_way & (late < early)
     level = 0.5 * late * ratio / (1.0 - ratio)
     wander = 2.0 * x.std(axis=0, ddof=1)
-    if len(x) == 8:
-        drift = np.abs(x[4:].mean(axis=0) - x[:4].mean(axis=0))
-        wander = np.maximum(wander, _left_over(drift, ratio, 4))
+    if len(long) == WANDER_JUDGED:
+        half = WANDER_JUDGED // 2
+        drift = np.abs(long[half:].mean(axis=0) - long[:half].mean(axis=0))
+        wander = np.maximum(wander, _left_over(drift, ratio, half))
     else:
         wander = np.where(wander > 0, np.inf, 0.0)
     return np.where(still, 0.0, np.where(falling, tail, np.where(one_way, level, wander)))
@@ -449,7 +454,7 @@ def mean_doubt(rows, ratio: float = SLOW_RATIO) -> np.ndarray:
 
 
 def stop_test(track, history, ambient_c: float, share: float, floor_k: float, *,
-              least: int = 8, slow: float = 0.0) -> int | None:
+              least: int = 8, slow: float = 0.0, means: bool = True) -> int | None:
     """Whether a run may stop on what remains, and what it then reports.
 
     0: every watched temperature is within its allowance (*share* of its
@@ -458,8 +463,11 @@ def stop_test(track, history, ambient_c: float, share: float, floor_k: float, *,
     that, and the mean over that many exchanges is known to within the
     allowance; report the board against the mean air of those exchanges.
     None: go on. *history*: the largest change at every exchange so far.
-    *least*, *slow*: see :func:`remaining_change`."""
-    if len(track) < 5 or len({len(t) for t in track[-8:]}) != 1:
+    *least*, *slow*: see :func:`remaining_change`. *means*: whether the run
+    has been judged a wake (:func:`wandering`). A plume that leaves its
+    level once and comes back is no wake, and a mean taken across its
+    excursion is no answer, so only a wake may stop on a mean."""
+    if len(track) < 5 or len({len(t) for t in track[-WANDER_JUDGED:]}) != 1:
         return None
     last = np.asarray(track[-1], float)
     allowed = np.maximum(floor_k, share * np.abs(last - ambient_c))
@@ -467,6 +475,8 @@ def stop_test(track, history, ambient_c: float, share: float, floor_k: float, *,
     slow = max(slow, slowest_seen(history))
     if np.all(remaining_change(track, ratio, least, slow) <= allowed):
         return 0
+    if not means:
+        return None
     for n in MEAN_WINDOWS:
         if len(track) < n:
             break
@@ -1128,6 +1138,22 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
     weights = getattr(start, "_weights", None)
     if weights is None and (saved := cache.get("air_weights")) is not None and saved[0] == hint:
         weights = saved[1]
+    from fyta.thermal import _board_cache
+    kept_board: list[object] = []
+
+    def board_on_card(device=None) -> None:
+        """The last run's levels on the identical conduction matrix (an edit
+        to a power or a condition), else a solver that builds its own."""
+        from fyta.thermal.gpu_board import BoardSolver
+        model.conduction_matrix()
+        solver = _board_cache.take_same(model, mixed)
+        if solver is None:
+            solver = BoardSolver(device, mixed=mixed)
+        workspace.board_gpu = solver
+        cleanup.callback(lambda: None if kept_board else solver.disable())
+
+    if not use_card:
+        _board_cache.release()
     result = triangulation = None
     if start is None or not stable:
         # Import the card runtime and triangulate alongside the initial
@@ -1136,9 +1162,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             card_choice = pool.submit(air_device, settings)
             future = pool.submit(node_triangles) if weights is None else None
             if use_card:
-                from fyta.thermal.gpu_board import BoardSolver
-                workspace.board_gpu = BoardSolver(card_choice, mixed=mixed)
-                cleanup.callback(workspace.board_gpu.disable)
+                board_on_card(card_choice)
             result = model.solve(ambient_c, workspace=workspace, tol_k=tol_k,
                                  t_surround_c=t_surround_c)
             device = card_choice.result()
@@ -1148,9 +1172,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
     else:
         device = air_device(settings)
         if use_card and device == "gpu":
-            from fyta.thermal.gpu_board import BoardSolver
-            workspace.board_gpu = BoardSolver(mixed=mixed)
-            cleanup.callback(workspace.board_gpu.disable)
+            board_on_card()
     lo, hi = region.bounds(env)
     t = env.thickness
     solids = board_solids(outline, t, bodies, sinks)
@@ -1679,7 +1701,8 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             if estimate:
                 how = (stop_test([*track, temperatures], [*history, change], ambient_c,
                                  quality.remaining_share, quality.remaining_floor_k,
-                                 least=least, slow=trend.slow if trend is not None else 0.0)
+                                 least=least, slow=trend.slow if trend is not None else 0.0,
+                                 means=wander)
                        if ready else None)
                 steady = how is not None
                 converged = converged and how == 0
@@ -1751,6 +1774,11 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                       averaged=averaged)
     if stopped == "settled" and (averaged or not estimate):
         sol.settling = _settling_range(result, track, averaged // 2 if averaged else window)
+    solver = workspace.board_gpu
+    # Keep the levels for a rerun after an edit (board_on_card).
+    if (solver is not None and not solver.disabled and result.method == "gpu-pcg"
+            and _board_cache.keep(model, solver)):
+        kept_board.append(solver)
     if stopped == "limit":
         log.warning("The solved air had not settled after %d air iterations (last change "
                     "%.3g K).", air_its, history[-1] if history else float("nan"))

@@ -633,7 +633,10 @@ def run_analysis(board, shapes: Mapping, project=None, *,
           and not settings.enclosure and not settings.chassis):
         from fyta.cfd import warmup
         card = warmup.prepare_board()
-    if card is None or board_start is None:
+    # Solved air takes or releases a kept hierarchy itself
+    # (fyta.cfd.coupling.solve_coupled).
+    coupled = settings.air_model == "solved" and not settings.chassis
+    if not coupled and (card is None or board_start is None):
         _board_cache.release()
     with _copper_ahead(board, shapes, settings):
         bodies: dict[str, Any] = {}

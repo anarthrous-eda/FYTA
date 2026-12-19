@@ -12,7 +12,7 @@ convergence speed only. Check the answer on the host at every solve.
 from __future__ import annotations
 
 import numpy as np
-from scipy import sparse
+from scipy import linalg, sparse
 
 from fyta._jit import cpu_kernels
 from fyta.thermal._native import board_setup as _extension
@@ -310,7 +310,10 @@ def hierarchy(matrix: sparse.csr_matrix):
             ci, cj, cv = coarse_matrix(_arrays(r), _arrays(matrix), _arrays(p), limit, workers)
             matrix = sparse.csr_matrix((cv, cj, ci), shape=(m, m))
     coarse = matrix.toarray()
-    inverse = np.linalg.inv(coarse)
+    # SciPy's own LAPACK. NumPy's spreads this small inverse over every
+    # core when NumPy is loaded before FYTA limits it, and takes 20 times
+    # as long.
+    inverse = linalg.inv(coarse, check_finite=False)
     if not np.isfinite(inverse).all():
         raise ValueError("Nonfinite coarse solve")
     return levels, inverse

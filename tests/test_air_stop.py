@@ -49,11 +49,21 @@ def test_steps_that_do_not_shrink_are_only_small_when_they_are_rounding():
 
 
 def test_a_wandering_reading_is_as_far_out_as_it_ranges():
-    wander = [np.array([50.0 + 0.01 * (-1) ** e + (0.04 if e == 0 else 0.0)]) for e in range(8)]
-    assert remaining_change(wander)[0] == pytest.approx(2 * np.std(wander, ddof=1))
+    wander = [np.array([50.0 + 0.01 * (-1) ** e + (0.04 if e == 4 else 0.0)]) for e in range(12)]
+    assert remaining_change(wander)[0] == pytest.approx(2 * np.std(wander[-8:], ddof=1))
     assert remaining_change(wander)[0] > np.ptp(np.asarray(wander[-5:]))
-    # Too few exchanges to tell a wander from a slow fall under it.
-    assert np.isinf(remaining_change(wander[:6])[0])
+    # Too few exchanges to tell a wander from a slow fall or an excursion.
+    assert np.isinf(remaining_change(wander[:11])[0])
+
+
+def test_a_quiet_excursion_is_not_taken_for_a_settled_reading():
+    """A plume leaves its level by 0.3 K, sits there quietly, and will come
+    back. Eight quiet exchanges are not enough to tell."""
+    level = [0.0, 0.0, 0.0, -0.1, -0.2, -0.3, -0.31, -0.3, -0.31, -0.3, -0.31, -0.3]
+    track = [np.array([60.0 + v + 0.002 * (-1) ** e]) for e, v in enumerate(level)]
+    assert 2 * np.std(np.asarray(track[-8:])[:, 0], ddof=1) < 0.15
+    assert remaining_change(track)[0] > 0.2
+    assert stop_test(track, [], 25.0, 0.0, 0.1) is None
 
 
 def test_a_slow_fall_hidden_under_the_wander_is_still_counted():
@@ -198,6 +208,9 @@ def test_a_wake_that_never_settles_stops_on_a_trustworthy_mean():
         # Never on one exchange of a wake that ranges over half a kelvin.
         assert window in MEAN_WINDOWS and stop >= MEAN_WINDOWS[0]
         assert abs(np.mean(track[stop - window:stop], axis=0)[0] - 52.0) < 0.15
+    # A run not judged a wake never stops on a mean.
+    assert all(stop_test(track[max(0, e - MEAN_WINDOWS[-1]):e], history[:e], 25.0, 0.0, 0.1,
+                         means=False) in (None, 0) for e in range(1, len(track) + 1))
     # A quiet plume needs no mean.
     quiet = _fall(8, 0.5, start=4.0, level=52.0) + [np.array([52.0 + 0.01 * (-1) ** e, 60.0])
                                                     for e in range(20)]

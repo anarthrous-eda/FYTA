@@ -97,6 +97,9 @@ def main() -> None:
                    help="Time the equations on the GPU. Use separate runs for wall times.")
     p.add_argument("--app-start", action="store_true",
                    help="Import FYTA before NumPy as the desktop launcher does")
+    p.add_argument("--warm-start", action="store_true",
+                   help="Finish the air warm-up before timing, as the application does while "
+                        "a solved-air project is open")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--quality", choices=("draft", "standard", "fine"), default="standard")
     group.add_argument("--trial", choices=VARIANTS, help="Change a single setting for this study")
@@ -123,6 +126,8 @@ def main() -> None:
             cmd[1:2] = ["-m", "studies.solve_times.device"]
         if args.app_start:
             cmd.append("--app-start")
+        if args.warm_start:
+            cmd.append("--warm-start")
         if args.air_fields:
             cmd.append("--air-fields")
         subprocess.run(cmd, cwd=ROOT, check=True)

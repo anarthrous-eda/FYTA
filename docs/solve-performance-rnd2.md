@@ -1,9 +1,10 @@
 # FYTA solve performance: plan for a second round
 
-**19 December 2026.** Proposals 1, 2, 4 and 5 and the first part of 7 are
+**19 December 2026.** Proposals 1 to 5 and the first part of 7 are
 implemented on the branch `perf/solve-rnd2`.
-[Results so far](#results-so-far) gives what was measured. The rest is
-still a plan.
+[Results so far](#results-so-far) and
+[Shorter start-up](#shorter-start-up-proposal-3) give what was measured.
+The rest is still a plan.
 
 The first round is described in [solve-performance.md](solve-performance.md)
 and reviewed in [the study review](../studies/solve_times/review.md). This
@@ -164,6 +165,94 @@ over a range of 0.5 K and is itself known only to 0.1 K.
   review measured 70 s.
 - The first three decisions at the end of this document are built into
   the branch as proposed. The fourth, the C++ library, is untouched.
+
+## Shorter start-up (proposal 3)
+
+Start-up runs from the end of the model build to the end of the first
+exchange. The code before and after this proposal was timed alternately
+in fresh processes, three times each, then twice each in the
+application's conditions: FYTA imported before NumPy, and the air
+warm-up finished before Run, as it is while a solved-air project is open
+(`--app-start --warm-start` in the study).
+
+| Ten designs on the card | Before, s | After, s |
+|---|---:|---:|
+| Start-up, fresh process | 14.6 | 10.8 |
+| Start-up, application's conditions | 13.4 | 9.0 |
+| Whole runs, fresh process | 45.3 | 39.0 |
+| Whole runs, application's conditions | 42.9 | 35.5 |
+
+| Start-up per design, application's conditions | Before, s | After, s |
+|---|---:|---:|
+| SEMI | 2.96 | 1.68 |
+| SEMI wind tunnel | 2.89 | 1.75 |
+| Internal Altium | 1.21 | 0.87 |
+| Populated 15 | 1.06 | 0.84 |
+| Vented module | 1.10 | 0.87 |
+| QFN Altium | 1.05 | 0.74 |
+| QFN KiCad | 0.95 | 0.71 |
+| Sandbox | 0.96 | 0.71 |
+| JEDEC | 0.71 | 0.51 |
+| Internal KiCad | 0.56 | 0.34 |
+
+SEMI is under 2 s and the small designs are under 1 s, as the plan asked.
+Every reading of every run, sensitivity case and edit is inside the
+budget against new settled references (below).
+
+About 3.8 s of the drop in whole runs is the wind tunnel settling in 25
+exchanges instead of 34. Its wake took a different path with the new
+interpolation. That is not a start-up saving and should not be counted
+on.
+
+**What was done**
+
+- **No triangulation of the board's nodes.** Standard now reads the
+  board's temperatures into the air on the board model's own elements,
+  as Draft did. A Delaunay triangulation of SEMI's 249,000 nodes and its
+  barycentric transforms took over 2 s and was the longest path in
+  start-up. Locating the 1,862 sample points in the elements takes
+  0.15 s. The settled answers moved by 0.064 K at most (Populated 15),
+  inside that reference's own doubt, and by 0.05 K or less elsewhere.
+- **SciPy's inverse for the coarsest multigrid level.** NumPy's spread
+  a 512 by 512 inverse over every core when NumPy was loaded before FYTA
+  and took 0.15 to 0.3 s. SciPy's takes 9 ms either way.
+- **Board kernels loaded during the warm-up.** The first Numba kernel
+  loaded in a process costs about 0.35 s. The warm-up thread now loads
+  the board's exchange kernels while the project opens. It does nothing
+  where the compiled board library is in use.
+- **The card's multigrid levels kept for a rerun.** After an edit to a
+  power or a condition the conduction matrix is the same object, and the
+  last run's levels precondition the new one. A SEMI edit's first board
+  solve went from 0.56 s to 0.22 s. If the matrix pattern has changed
+  after all, the card builds new levels instead of handing the board to
+  the processor, as it did before.
+
+**What was not done**
+
+- **A looser first board solve** (item 1). On the card, the iterations
+  after the first now cost about 20 ms each. The first solve's time is
+  building the matrix and the multigrid levels, which the exchanges
+  need anyway.
+- **Starting the air alongside the first board solve** (item 3). It
+  would save at most the first 25 air iterations, 0.07 to 0.3 s, and
+  needs the board and the air to share the card at the same time.
+- **The wait for the card** (item 5) is 0.45 s in a fresh process and
+  hidden in the application, where the warm-up runs while the project
+  is open.
+
+**The stop was made stricter.** In one repeat of Populated 15 a plume
+left its level by 0.35 K for about ten exchanges and came back. The
+stop took eight quiet exchanges of that excursion as settled, and once
+took a mean across it. A wandering reading is now judged on twelve
+exchanges, with the drift between their halves counted, and a run may
+stop on a mean only once it has been judged a wake. This costs
+Populated 15 about 6 exchanges (0.6 s) and Internal Altium 4 (0.25 s).
+Edits pay too: the three power edits went from 7.4 s to 8.2 s together,
+although their start-up fell from 1.5 s to 1.0 s.
+
+**New references.** Because the interpolation changed, every reference
+in the study was run again. The new references are the ones the budget
+was checked against.
 
 ## Where the time goes now
 

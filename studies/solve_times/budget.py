@@ -266,9 +266,13 @@ def standard_stop(t: Trace, e: int, *, window: int = 10) -> str | None:
 def estimate_stop(t: Trace, e: int, *, share: float = 0.00125, floor_k: float = 0.1):
     """The estimate of what remains: 0 for the last exchange, or the window
     of exchanges whose mean is the answer."""
-    from fyta.cfd.coupling import MEAN_WINDOWS, stop_test
-    track = list(t.readings[max(0, e + 1 - MEAN_WINDOWS[-1]):e + 1][:, t.watched])
-    return stop_test(track, t.change_k[:e + 1], t.ambient_c, share, floor_k)
+    from fyta.cfd.coupling import MEAN_WINDOWS, stop_test, wandering
+    watched = t.readings[:, t.watched]
+    track = list(watched[max(0, e + 1 - MEAN_WINDOWS[-1]):e + 1])
+    # A mean is allowed once any earlier eight exchanges looked like a wake.
+    wake = any(wandering(list(watched[k - 8:k]), t.ambient_c, share, floor_k)
+               for k in range(8, e + 1))
+    return stop_test(track, t.change_k[:e + 1], t.ambient_c, share, floor_k, means=wake)
 
 
 RULES = {"standard": standard_stop, "estimate": estimate_stop}

@@ -111,9 +111,28 @@ def _prepare_gpu(precision: str) -> None:
         stream.synchronize()
 
 
+def _board_kernels() -> None:
+    """Load the board's compiled exchange kernels from Numba's cache. The
+    first load in a process sets Numba up, which takes about a third of a
+    second; doing it here keeps it out of the first board solve. With the
+    compiled board library those kernels are not used, and Numba stays
+    unloaded until something needs it."""
+    import numpy as np
+
+    from fyta import _jit
+    if _jit.board_setup() is not None:
+        return
+    from fyta.thermal import _exchange
+
+    values = np.linspace(300.0, 400.0, 8)
+    _exchange.cube(values, np.empty_like(values))
+    _exchange.maximum(values, values)
+
+
 def _load(key: str) -> None:
     try:
         from fyta.cfd import coupling  # noqa: F401 - shared air solver
+        _board_kernels()
         if key == "cpu":
             from fyta.cfd import linsolve  # noqa: F401 - load Numba alongside the board
         else:

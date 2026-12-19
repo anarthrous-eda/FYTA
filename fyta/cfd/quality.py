@@ -134,9 +134,12 @@ class AirQuality:
 # Where the air converges before an exchange is due, as between stacked
 # boards, the iterations left over go to further exchanges.
 # The shorter pressure calculation on thin grids moves a stacked board's
-# answer by about 0.01 K against its settled run.
+# answer by about 0.01 K against its settled run. Sampling the board on its
+# own elements interpolates the finite-element field as the board model
+# has it, and needs no triangulation of every node (2 s on a large board).
 STANDARD = AirQuality("standard", remaining_share=0.00125, remaining_floor_k=0.1,
-                      follow_trend=True, count_air_steps=True, thin_pressure=True)
+                      follow_trend=True, count_air_steps=True, thin_pressure=True,
+                      mesh_transfer=True)
 DRAFT = AirQuality("draft", every=12, relax=1.0, couple_tol_k=0.1, settle_iters=36, min_window=3,
                    settle_share=0.0125, settle_floor_k=0.3, single_board_pass=True,
                    thin_pressure=True, accelerate_stack=True, mesh_transfer=True)

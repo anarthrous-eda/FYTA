@@ -64,6 +64,9 @@ def main() -> int:
     ap.add_argument("--air-fields", action="store_true",
                     help="Save air cell temperatures and velocities after timing")
     ap.add_argument("--project", type=Path, help="A .fyta to use instead of the one beside")
+    ap.add_argument("--warm-start", action="store_true",
+                    help="Finish the air warm-up before timing, as the application does "
+                         "while a solved-air project is open")
     ap.add_argument("--interval", type=float, default=0.001)
     ap.add_argument("--min-pct", type=float, default=0.25)
     ap.add_argument("--no-profile", action="store_true",
@@ -135,6 +138,11 @@ def main() -> int:
         s.power_w = float(w)
         setups[des] = s.to_dict()
 
+    if args.warm_start and settings.air_model == "solved":
+        from fyta.cfd import warmup
+        job = warmup.start(settings)
+        if job is not None:
+            job.result()
     t_run0[0] = time.perf_counter()
     an = run_analysis(board, copper.shapes, project, settings=settings, part_setups=setups,
                       power_scale=args.power_scale, progress=say("stage"), detail=say("detail"))
@@ -167,7 +175,7 @@ def main() -> int:
               and loader.board_setup() is not None)
     doc = {
         "label": args.label, "design": str(args.design), "air": args.air,
-        "app_start": args.app_start, "physics": physics,
+        "app_start": args.app_start, "warm_start": args.warm_start, "physics": physics,
         "device": args.device, "settings_overrides": args.set, "powers": args.power,
         "power_scale": args.power_scale, "before_edit": before_edit,
         "seconds": {"imports": t_imp, "load": t_load, "run_analysis": t_run,
