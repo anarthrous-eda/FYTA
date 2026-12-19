@@ -109,10 +109,12 @@ runs that differ by rounding can report readings a few tenths of a kelvin
 apart. Neither is the more correct. Compare each with a settled reference
 instead.
 
-The `reference` trial runs Standard with the settling test off until the
-board moves under 0.001 K per exchange, or for 4,000 air iterations.
-Every run records its readings at each exchange in its JSON, and
-`budget.py` works from those records.
+The `reference` trial runs plain exchanges, with no extrapolation and no
+early stop, until the board moves under 0.001 K per exchange or for 4,000
+air iterations. `long-reference` allows 20,000 and gives the iterations
+left over from a stretch that converged early to further exchanges. A
+stack of boards that warms slowly needs it. Every run records its readings
+at each exchange in its JSON, and `budget.py` works from those records.
 
 ```powershell
 python -m studies.solve_times.matrix --out runs/ref --mode gpu --trial reference
@@ -128,11 +130,12 @@ larger of the drift between the two halves of those exchanges and twice
 the standard error of the mean. A reference whose doubt is over half the
 budget is marked and cannot judge anything.
 
-`check` compares each run's last exchange with its reference. The budget
-is 0.2 K or 0.25 % of the reading's rise over ambient, whichever is
-larger, at every part and layer reading. With `--today`, a run that is
-over the budget passes as "no worse" if the present version is at least
-as far out at that reading.
+`check` compares the board each run reports with its reference: the last
+exchange's, or one solved against the mean air of several where the run
+says so. The budget is 0.2 K or 0.25 % of the reading's rise over
+ambient, whichever is larger, at every part and layer reading. With
+`--today`, a run that is over the budget passes as "no worse" if the
+present version is at least as far out at that reading.
 
 Three more commands use the same records:
 
@@ -170,6 +173,12 @@ python -m studies.solve_times.matrix --out runs/ref --mode gpu --trial reference
 python -m studies.solve_times.matrix --out runs/edit --mode gpu --edit power --case semi sandbox vented
 python -m studies.solve_times.budget check runs/ref runs/edit
 ```
+
+Four trials separate the parts of Standard's exchange. `plain-exchange`
+turns off the stop on the change still to come and the trend, leaving the
+tests Draft and Fine use. `plain-nudge` is the same with the ambient
+raised by 10⁻¹² K. `no-trend` turns off only the extrapolation, and
+`full-pressure` only the shorter pressure calculation on thin grids.
 
 ## Vary one setting
 

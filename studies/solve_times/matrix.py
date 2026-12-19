@@ -63,7 +63,8 @@ def command(name: str, mode: str, out: Path, *, quality: str, profile: bool, tri
     name, conditions = SENSITIVITY.get(name, (name, []))
     if edit is not None:
         warm, cold, amount = EDITS[edit]
-        conditions = [*conditions, cold if trial == "reference" else warm, amount]
+        conditions = [*conditions, cold if trial in ("reference", "long-reference") else warm,
+                      amount]
     tool = (["-m", "studies.solve_times.trial", trial] if trial else
             [str(ROOT / "tools/profile_solve.py")])
     args = [sys.executable, *tool, str(CASES[name]), "--label", label, "--out", str(out),

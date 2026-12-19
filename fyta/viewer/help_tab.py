@@ -929,8 +929,12 @@ Run time depends strongly on the <i>Smallest cell</i> (at the solids' faces).
 Halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of
-the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A run stops once the board's temperatures have settled (averaged over the
-last few exchanges, as a hot board's plume wanders). A rerun can start from the
+the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A Standard run stops once the change still to come in each
+watched temperature, estimated from how fast the board is settling, is under 0.1 K or
+0.125% of its rise. Where a plume or wake keeps the temperatures wandering, the board is
+solved against the mean air of the last 16 to 48 exchanges, and the results say so.
+Draft and Fine stop once the temperatures, averaged over the last few exchanges, stop
+moving. A rerun can start from the
 last run's air if the quality and kind of flow match. Changing quality starts the
 air from rest. The air under a part that sits
 within 1 mm of the board is left to the board model (the gap's own link, or the part's

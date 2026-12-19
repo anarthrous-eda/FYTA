@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -141,8 +142,6 @@ class AirSolution:
     _weights: _Weights | None = field(default=None, repr=False, compare=False)
     #: Zero means the cell centres missed the board. Unknown on older runs.
     board_cells: int | None = None
-    #: Precision and identity of a live board preconditioner. No handle is saved.
-    _factor_token: tuple[str, object] | None = field(default=None, repr=False, compare=False)
     #: When two means agree a wake can still move from one part to the next.
     settling: SettlingRange | None = None
     #: A record of every exchange, for studying where a run should stop:
@@ -151,6 +150,9 @@ class AirSolution:
     #: converged in its stretch, the readings)``.
     reading_names: list[str] = field(default_factory=list)
     trace: list[tuple[float, int, bool, np.ndarray]] = field(default_factory=list)
+    #: The board is solved against the mean air of this many exchanges,
+    #: because its temperatures never stopped wandering. 0: against the last.
+    averaged: int = 0
 
     @property
     def t_air_c(self) -> np.ndarray:
@@ -173,6 +175,9 @@ class AirSolution:
         if self.quality == "draft":
             warning += " " + DRAFT_GUIDANCE
         recent = " " + settling_note(self.settling) if self.settling else ""
+        if averaged := getattr(self, "averaged", 0):
+            recent = (f" The board's temperatures wander, so it is solved against the mean air "
+                      f"of the last {averaged} exchanges.{recent}")
         return (f"Solved air, {AIR_QUALITIES[self.quality].label}{where} with {how}, {self.exchanges} "
                 f"exchanges with the board model ({self.air_iterations} air iterations, "
                 f"{self.seconds:.0f} s, {_STOPPED.get(self.stopped, self.stopped)}). Air "
@@ -303,6 +308,174 @@ def settled(track: list[np.ndarray], ambient_c: float, window: int = SETTLE_WIND
     return bool(np.all(np.abs(last - before) < tol))
 
 
+#: The windows of exchanges tried for a mean, shortest first. A wake can
+#: sit on a level for a dozen exchanges and then leave it, so no shorter
+#: window can be trusted.
+MEAN_WINDOWS = (16, 24, 32, 48)
+#: A reading whose steps go the same way this often is drifting, not
+#: wandering, and its mean lags behind it.
+ONE_WAY_SHARE = 0.8
+#: The ratio assumed for a slow fall hidden under a plume's wander, until
+#: the run has shown its own.
+SLOW_RATIO = 0.9
+#: Changes under this (K) say nothing of how a run falls: late on, the air
+#: beside a few cells creeps by nearly equal small steps. A slow mode that
+#: matters has shown its ratio while its changes were larger.
+RATIO_FLOOR_K = 0.01
+#: A wake's readings drift for a dozen exchanges at a time. Once a run is
+#: seen to wander, this many times the air iterations pass between two
+#: exchanges, so a mean over as many board solves covers more of the wake.
+WANDER_STRETCH = 3
+
+
+def slowest_seen(history) -> float:
+    """The slowest ratio by which the largest change per exchange has been
+    seen to fall, over any three exchanges in a row that all fell. 0: none.
+    A run goes on falling at least this slowly: its quick modes die first."""
+    c = np.asarray(history, float)
+    slow = 0.0
+    for e in range(3, len(c)):
+        four = c[e - 3:e + 1]
+        if four[-1] >= RATIO_FLOOR_K and np.all(np.diff(four) < 0):
+            slow = max(slow, float((four[-1] / four[0]) ** (1.0 / 3.0)))
+    return min(slow, 0.999)
+
+
+def slowest_ratio(history) -> float:
+    """:func:`slowest_seen`, and at least :data:`SLOW_RATIO`: for a fall
+    hidden under a wander, where a slower mode can outlast the one seen."""
+    return max(SLOW_RATIO, slowest_seen(history))
+
+
+def _left_over(drift: np.ndarray, ratio: float, exchanges: int) -> np.ndarray:
+    """What a fall by *ratio* per exchange still has to give, when the mean
+    of *exchanges* of them differs by *drift* from the mean of as many
+    before. Never less than the drift itself."""
+    block = ratio ** exchanges
+    return drift * max(1.0, block / (1.0 - block))
+
+
+def remaining_change(track, ratio: float = SLOW_RATIO, least: int = 8,
+                     slow: float = 0.0) -> np.ndarray:
+    """How far each watched temperature may still be from where it is
+    heading (K), from its last eight exchanges at most.
+
+    Every step the same way: a fall. With a ratio r between a step and the
+    one before, the steps still to come add up to the last one times
+    r / (1 - r). The ratio is taken from the last two steps over the two
+    before, which a little noise does not upset. Steps that are not
+    shrinking are taken to fall by *ratio* from here on: small ones are
+    rounding, large ones fail any allowance.
+
+    A reversal among them: the reading is wandering. The last may be
+    twice the standard deviation of the last eight readings from their
+    mean. Fewer, or their range, can look quiet by chance in a wake that
+    ranges much further.
+    A slow fall can also hide under the wander, so the drift between the
+    last four exchanges and the four before is taken as a fall by *ratio*
+    (:func:`slowest_ratio`).
+
+    *least*: the fewest exchanges to judge a fall on. A wake's jitter can
+    stay hidden under the first few steps of a fall, so the default is the
+    eight a wander needs. Five do where the run is known to be steady.
+    *slow*: a ratio the run is known to fall by however fast its last steps
+    shrank (:attr:`Trend.slow`): the air catching up after an extrapolation
+    settles quickly and hides the slow fall under it."""
+    x = np.asarray(track[-8:], float)
+    if len(x) < max(5, least):
+        return np.full(x.shape[1:], np.inf)
+    step = np.diff(x[-5:], axis=0)
+    size = np.abs(step)
+    still = np.all(step == 0, axis=0)
+    # Five readings of a wake are in order one time in sixty. Eight are not.
+    every = np.diff(x, axis=0)
+    one_way = (np.all(every >= 0, axis=0) | np.all(every <= 0, axis=0)) & ~still
+    early, late = size[:2].sum(axis=0), size[2:].sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.sqrt(late / early)
+        tail = late * r * r / ((1.0 + r) * (1.0 - r))
+    if slow > 0:
+        tail = np.maximum(tail, size[-1] * slow / (1.0 - slow))
+        ratio = max(ratio, slow)
+    falling = one_way & (late < early)
+    level = 0.5 * late * ratio / (1.0 - ratio)
+    wander = 2.0 * x.std(axis=0, ddof=1)
+    if len(x) == 8:
+        drift = np.abs(x[4:].mean(axis=0) - x[:4].mean(axis=0))
+        wander = np.maximum(wander, _left_over(drift, ratio, 4))
+    else:
+        wander = np.where(wander > 0, np.inf, 0.0)
+    return np.where(still, 0.0, np.where(falling, tail, np.where(one_way, level, wander)))
+
+
+def wandering(track, ambient_c: float, share: float, floor_k: float) -> bool:
+    """Whether a watched temperature has turned back three times within
+    the last eight exchanges and its standard deviation about its own
+    trend is more than its allowance: a wake that no single exchange can
+    stand for. A fall that turns back once is not one, however far it
+    falls, and a plume that wanders by less settles on a single exchange
+    sooner than on a mean."""
+    x = np.asarray(track[-8:], float)
+    if len(x) < 8 or x.ndim != 2:
+        return False
+    step = np.diff(x, axis=0)
+    turns = (step[1:] * step[:-1] < 0).sum(axis=0)
+    at = np.arange(len(x)) - 0.5 * (len(x) - 1)
+    slope = (at @ (x - x.mean(axis=0))) / float(at @ at)
+    scatter = (x - x.mean(axis=0) - np.outer(at, slope)).std(axis=0, ddof=2)
+    allowed = np.maximum(floor_k, share * np.abs(x[-1] - ambient_c))
+    return bool(np.any((turns >= 3) & (scatter > allowed)))
+
+
+def mean_doubt(rows, ratio: float = SLOW_RATIO) -> np.ndarray:
+    """How far the mean of each column of *rows* (exchanges) may be from
+    the mean of many more (K): the larger of what the drift between its two
+    halves says is left of a fall by *ratio*, and twice its standard error.
+    The error is the larger of two estimates: from four batches, because
+    neighbouring exchanges are not independent, and from every exchange,
+    because four batches can agree by chance. Infinite where the column is
+    drifting one way (:data:`ONE_WAY_SHARE`)."""
+    x = np.asarray(rows, float)
+    half = len(x) // 2
+    drift = np.abs(x[half:].mean(axis=0) - x[:half].mean(axis=0))
+    batches = np.array([b.mean(axis=0) for b in np.array_split(x, 4)])
+    error = np.maximum(batches.std(axis=0, ddof=1) / 2.0,
+                       x.std(axis=0, ddof=1) / np.sqrt(len(x)))
+    doubt = np.maximum(_left_over(drift, ratio, half), 2.0 * error)
+    step = np.diff(x, axis=0)
+    up, down = (step > 0).sum(axis=0), (step < 0).sum(axis=0)
+    one_way = np.maximum(up, down) > ONE_WAY_SHARE * np.maximum(up + down, 1)
+    return np.where(one_way & (up + down > 0), np.inf, doubt)
+
+
+def stop_test(track, history, ambient_c: float, share: float, floor_k: float, *,
+              least: int = 8, slow: float = 0.0) -> int | None:
+    """Whether a run may stop on what remains, and what it then reports.
+
+    0: every watched temperature is within its allowance (*share* of its
+    rise, or *floor_k*) of where it is heading; report the last board.
+    A window of :data:`MEAN_WINDOWS`: the temperatures wander by more than
+    that, and the mean over that many exchanges is known to within the
+    allowance; report the board against the mean air of those exchanges.
+    None: go on. *history*: the largest change at every exchange so far.
+    *least*, *slow*: see :func:`remaining_change`."""
+    if len(track) < 5 or len({len(t) for t in track[-8:]}) != 1:
+        return None
+    last = np.asarray(track[-1], float)
+    allowed = np.maximum(floor_k, share * np.abs(last - ambient_c))
+    ratio = slowest_ratio(history)
+    slow = max(slow, slowest_seen(history))
+    if np.all(remaining_change(track, ratio, least, slow) <= allowed):
+        return 0
+    for n in MEAN_WINDOWS:
+        if len(track) < n:
+            break
+        rows = track[-n:]
+        if len({len(t) for t in rows}) == 1 and np.all(mean_doubt(rows, ratio) <= allowed):
+            return n
+    return None
+
+
 def sink_field(sol: AirSolution, designator: str, points_mm: np.ndarray) -> np.ndarray | None:
     """A solved sink's temperature (C) at *points_mm* (k, 3) on its surface
     (the board's frame): the sink's own cell beside each point. None when
@@ -351,15 +524,6 @@ def flow_key(region: AirRegion, settings) -> tuple:
     # accuracy result, even if the two modes happen to share a grid.
     quality = quality_for(settings)
     return flow if quality == STANDARD else (*flow, quality.name)
-
-
-def _live_factor(prev: AirSolution, flow: tuple, precision: str, device: str) -> object | None:
-    """Repeat a sensitive Standard calculation with its own preconditioner."""
-    token = getattr(prev, "_factor_token", None)
-    if (token is None or token[0] != precision or prev.device != device or prev.flow != flow
-            or prev.quality != STANDARD.name):
-        return None
-    return token[1]
 
 
 def start_from(prev: AirSolution | None, case: fv3d.Case3D, flow: tuple,
@@ -513,6 +677,8 @@ class _FaceColumns:
         self.nodes = nodes
         self.by_node = face.solved_h is not None or face.solved_air_rise is not None
         self.h = self.rise = None
+        #: The last exchange's own values by column, before any relaxation.
+        self.raw: tuple[np.ndarray, np.ndarray] | None = None
         self.at = np.flatnonzero(mask)
         cells = patches.solid[self.at]
         self.columns = cells[:, 0] * shape[1] + cells[:, 1]
@@ -532,7 +698,29 @@ class _FaceColumns:
         air = np.where(kk > 0, ka / np.maximum(kk, 1e-30), ambient)
         self.apply(h, air - ambient, blend)
 
+    def state(self) -> tuple[np.ndarray, np.ndarray]:
+        """The relaxed coefficient and air rise the board model has now."""
+        h, rise = ((self.face.solved_h, self.face.solved_air_rise) if self.by_node
+                   else (self.h, self.rise))
+        if h is None or rise is None:
+            raise ValueError("No exchange has set this face yet")
+        return h, rise
+
+    def restore(self, h, rise) -> None:
+        """Set values in the form :meth:`state` gives them."""
+        if self.by_node:
+            self.face.solved_h, self.face.solved_air_rise = h, rise
+        else:
+            self.put(h, rise)
+
+    def put(self, h, rise) -> None:
+        """Set values by column, with no relaxation."""
+        self.h, self.rise = h, rise
+        self.face.solved_h = h[self.nodes]
+        self.face.solved_air_rise = rise[self.nodes]
+
     def apply(self, h, rise, blend):
+        self.raw = (h, rise)
         face, nodes = self.face, self.nodes
         if self.by_node:
             face.solved_h = blend(face.solved_h, h[nodes])
@@ -542,6 +730,86 @@ class _FaceColumns:
             self.rise = blend(self.rise, rise)
             face.solved_h = self.h[nodes]
             face.solved_air_rise = self.rise[nodes]
+
+
+class Trend:
+    """Follow a steady trend in the air beside the board ahead of the exchanges.
+
+    Where one slow mode is left, each exchange moves the air temperatures
+    the board is given by the last move times a ratio r, and the moves still
+    to come add up to r / (1 - r) of the last. Add that at once (Aitken's
+    extrapolation). The ratio is the projection of the last move on the one
+    before, and nothing is added unless the two point the same way, so a
+    wandering plume or a wake is left alone. After an extrapolation the air
+    has to catch up, so the next two moves are not used.
+    """
+
+    #: Exchanges between two extrapolations.
+    GAP = 3
+    #: The two moves' directions must agree this well (their cosine).
+    ALIGNED = 0.99
+    #: The most moves added at once, and the most kelvin. The moves wanted
+    #: grow without limit as the ratio nears one, and so does their error.
+    MOVES = 40.0
+    JUMP_K = 24.0
+    #: A move under this share of the run's largest cannot show a slower
+    #: ratio than the larger moves did. Late in a run the air beside a few
+    #: cells creeps at nearly the same small step, which is no slow mode.
+    CLEAR_SHARE = 0.05
+
+    def __init__(self, worth_k: float) -> None:
+        #: Below this many kelvin an extrapolation is not worth the
+        #: exchanges the stopping test then needs to see the board settle.
+        self.worth_k = worth_k
+        #: The slowest ratio an extrapolation has used on moves large
+        #: enough to show it (:attr:`CLEAR_SHARE`). The run still falls by
+        #: it under the quicker steps of the air catching up after an
+        #: extrapolation. 0: none yet.
+        self.slow = 0.0
+        self._largest = 0.0
+        self._state: list[np.ndarray] | None = None
+        self._move: np.ndarray | None = None
+        self._last = 0
+        self.off = False
+
+    @staticmethod
+    def _rise(state: list[np.ndarray]) -> np.ndarray:
+        return np.concatenate([state[1].ravel(), state[3].ravel()])
+
+    def next(self, exchange: int, state: list[np.ndarray]) -> list[np.ndarray] | None:
+        """The boundary to use in place of *state* (both faces' coefficient
+        and air rise, then the bodies' and sinks' own), or None to keep it."""
+        before, self._state = self._state, state
+        if before is None or any(a.shape != b.shape for a, b in zip(before, state, strict=True)):
+            self._move = None
+            return None
+        move = self._rise(state) - self._rise(before)
+        earlier, self._move = self._move, move
+        if self.off or earlier is None or not move.size:
+            return None
+        a, b, c = float(earlier @ earlier), float(move @ move), float(earlier @ move)
+        largest = float(np.max(np.abs(move)))
+        if (not np.isfinite([a, b, c]).all() or c < self.ALIGNED * (a * b) ** 0.5
+                or not 0.3 * a < c < a):
+            return None
+        self._largest = max(self._largest, largest)
+        ratio = c / a
+        clear = largest >= self.CLEAR_SHARE * self._largest
+        if not clear and self.slow > 0:
+            ratio = min(ratio, self.slow)
+        wanted = ratio / (1.0 - ratio)
+        if exchange - self._last < self.GAP or wanted * largest < self.worth_k:
+            return None
+        if clear:
+            self.slow = max(self.slow, ratio)
+        moves = min(wanted, self.MOVES, self.JUMP_K / largest)
+        ahead = [new + moves * (new - old) for old, new in zip(before, state, strict=True)]
+        # A film coefficient or a conductance cannot go below nothing.
+        for i in (0, 2):
+            np.maximum(ahead[i], 0.0, out=ahead[i])
+        self._state = ahead
+        self._last = exchange
+        return ahead
 
 
 def _sink_cells(grid: mesh.Grid3D, case: fv3d.Case3D, owner: int,
@@ -753,11 +1021,12 @@ def _exchange_change(new, old, kernels=None) -> float:
 
 
 def _stable_boundary(model, forced: bool, stack: bool) -> bool:
-    """Where changing the board's preconditioner is safe enough to try.
-
-    Rounding the first exchange differently can move an unsteady wake or
-    plume. Keep the original iteration sequence in forced flows, in open
-    multi-source flows, and for more complex board boundaries.
+    """Where a run is steady enough for the shortcuts that change its
+    first exchanges: a preconditioner in single precision, a warm start
+    with no board solve of its own, and predicted walls between stacked
+    boards. Rounding the first exchange differently can move an unsteady
+    wake or plume, so forced flows, open flows with several heat loads and
+    more complex board boundaries go without them.
     """
     if (forced or model.top.stream is not None or model.bottom.stream is not None
             or model.extras or model.fixed or model.contacts or model.sinks
@@ -767,25 +1036,21 @@ def _stable_boundary(model, forced: bool, stack: bool) -> bool:
     return stack or sum(p.power_w > 0 for p in model.parts) == 1
 
 
-def _board_card_wanted(model, settings, stable: bool) -> bool:
-    """Keep the direct solver where tiny changes can move a plume or wake."""
-    if ((not stable and not quality_for(settings).approximate)
-            or getattr(settings, "air_device", "auto") == "cpu" or model.fixed or model.extras
+def _board_card_wanted(model, settings) -> bool:
+    """Whether the card can take the board's equations as well as the air's."""
+    if (getattr(settings, "air_device", "auto") == "cpu" or model.fixed or model.extras
             or model.top.stream is not None or model.bottom.stream is not None):
         return False
     from fyta.thermal.gpu_board import MIN_ROWS
     return model.n_unknowns >= MIN_ROWS
 
 
-def preparing_board_card(model, settings, board, outline) -> bool:
+def preparing_board_card(model, settings) -> bool:
     """Skip speculative CPU reordering only when the card has been detected."""
     from fyta.cfd import gpu
     if gpu._cp is None:
         return False
-    region = region_for(settings, envelope_of(board, outline))
-    inlet, _ = forced_faces(region, settings)
-    stable = _stable_boundary(model, inlet is not None, region.face("above") == NEXT_BOARD)
-    return _board_card_wanted(model, settings, stable)
+    return _board_card_wanted(model, settings)
 
 
 def solve_coupled(model, settings, board, outline, bodies: Mapping, *, ambient_c: float,
@@ -828,15 +1093,17 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
     # A stack's top boundary is the back of the next board at every exchange.
     stack = region.face("above") == NEXT_BOARD
     stable = _stable_boundary(model, inlet is not None, stack)
-    refactor = None if stable or quality.approximate else False
-    workspace = model.exchange_workspace(refactor=refactor)
+    # Every kind of flow renews the board's factor at the first exchange and
+    # may solve the board on the card. A run is judged against its settled
+    # answer (studies/solve_times/budget.py), not against the exchange an
+    # earlier version happened to stop on.
+    workspace = model.exchange_workspace()
     # The air needs temperatures and heatsink power. Complete the surface
     # heat routes and hidden sheets only for the board returned below.
     workspace.defer_reports = True
-    use_card = _board_card_wanted(model, settings, stable)
+    use_card = _board_card_wanted(model, settings)
     precision = str(getattr(settings, "air_precision", "double"))
     flow = flow_key(region, settings)
-    strict = not stable and quality == STANDARD
     # Only the preconditioner may use floats. Keep the tighter checks,
     # stacks and interacting wakes on the full double precision path.
     mixed = stable and not stack and precision == "single" and quality.board_tol_scale >= 1
@@ -872,8 +1139,6 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                 from fyta.thermal.gpu_board import BoardSolver
                 workspace.board_gpu = BoardSolver(card_choice, mixed=mixed)
                 cleanup.callback(workspace.board_gpu.disable)
-            if strict and start is not None and getattr(start, "_factor_token", None) is not None:
-                workspace.start_factor_token = _live_factor(start, flow, precision, card_choice.result())
             result = model.solve(ambient_c, workspace=workspace, tol_k=tol_k,
                                  t_surround_c=t_surround_c)
             device = card_choice.result()
@@ -1079,6 +1344,14 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
     track: list[np.ndarray] = []
     trace: list[tuple[float, int, bool, np.ndarray]] = []
     stopped = "limit"
+    # Standard stops on the change still to come. A mean needs the air of
+    # every exchange in its window, and the readings of as many.
+    estimate = quality.estimates
+    kept = max(2 * window, MEAN_WINDOWS[-1]) if estimate else 2 * window
+    samples: deque[list[np.ndarray]] | None = deque(maxlen=MEAN_WINDOWS[-1]) if estimate else None
+    body_row = {des: i for i, des in enumerate(body_of.values())}
+    sink_row = {des: len(body_row) + i for i, des in enumerate(sink_of.values())}
+    averaged = 0
     air_its = 0
     exchanges = 0
 
@@ -1132,11 +1405,16 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                      else np.full(t_img_air.shape, float(case.fluid.k)))
             h_img = np.where(img_fp, k_img / (0.5 * dz_m), 0.0)
             bottom.apply(h_img.ravel(), (t_img_air - ambient_c).ravel(), blend)
+        # This exchange's own values, before relaxation, for a mean over
+        # several (mean_air): NaN where an exchange gave none.
+        seen_faces = []
+        own = np.full((len(body_of) + len(sink_of), 3), np.nan)
         if rad:
             for face, fixed in fixed_faces:
                 face.solved_t_sur = fixed
             for face, sc, view in face_views:
                 seen = view.surroundings(air_res.T, side_c)
+                seen_faces.append(seen)
                 face.solved_t_sur = node_surroundings(face, sc, seen)
             for group, view in body_views:
                 seen_b = view.surroundings(air_res.T, side_c)
@@ -1144,6 +1422,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                     b = fem_bodies.get(des)
                     if b is not None and np.isfinite(tsur):
                         b.solved_t_sur = float(tsur)
+                        own[body_row[des], 2] = float(tsur)
         for k, des in body_of.items():
             b = fem_bodies.get(des)
             if b is None:
@@ -1152,6 +1431,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             g_sum = float(patches.k[sel].sum())
             rise = (float((patches.k[sel] * t_air[sel]).sum()) / g_sum - ambient_c
                     if g_sum > 0 else 0.0)
+            own[body_row[des], :2] = g_sum, rise
             b.solved_g = float(blend(b.solved_g, g_sum))
             b.solved_air_rise = float(blend(b.solved_air_rise, rise))
         for k, des in sink_of.items():
@@ -1165,6 +1445,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                 t_base = float((air_res.T.flat[contact] * wv).sum() / wv.sum())
                 q_in = float((case.q.flat[contact] * wv * 1e-9).sum())
                 if t_base - ambient_c > 0.05 and q_in > 0:
+                    own[sink_row[des], :2] = q_in / (t_base - ambient_c), 0.0
                     sn.solved_g = float(blend(sn.solved_g, q_in / (t_base - ambient_c)))
                     sn.solved_air_rise = 0.0
                     sn.solved_conducting = True
@@ -1173,8 +1454,46 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             g_sum = float(patches.k[sel].sum())
             rise = (float((patches.k[sel] * t_air[sel]).sum()) / g_sum - ambient_c
                     if g_sum > 0 else 0.0)
+            own[sink_row[des], :2] = g_sum, rise
             sn.solved_g = float(blend(sn.solved_g, g_sum))
             sn.solved_air_rise = float(blend(sn.solved_air_rise, rise))
+        if samples is not None and top.raw is not None and bottom.raw is not None:
+            samples.append([*top.raw, *bottom.raw, own, *seen_faces])
+
+    def mean_air(count: int) -> None:
+        """Give the board the mean of the last *count* exchanges' air, where
+        its own answer wanders with a plume or wake that never settles."""
+        assert samples is not None
+        rows = list(samples)[-count:]
+        h_top, rise_top, h_bot, rise_bot, own, *seen_faces = (
+            np.mean([row[i] for row in rows], axis=0) for i in range(len(rows[0])))
+        top.put(h_top, rise_top)
+        bottom.put(h_bot, rise_bot)
+        for (face, sc, _view), seen in zip(face_views, seen_faces, strict=True):
+            face.solved_t_sur = node_surroundings(face, sc, seen)
+        for des, i in (*body_row.items(), *sink_row.items()):
+            node = fem_bodies.get(des) if i < len(body_of) else fem_sinks.get(des)
+            g, rise, t_sur = own[i]
+            if node is None or not np.isfinite(g):
+                continue                # not in every exchange: as it was left
+            node.solved_g, node.solved_air_rise = float(g), float(rise)
+            if np.isfinite(t_sur):
+                node.solved_t_sur = float(t_sur)
+
+    def boundary() -> list[np.ndarray]:
+        """The relaxed boundary the board model has now, for Trend."""
+        own = [getattr(node, name) for node in (*fem_bodies.values(), *fem_sinks.values())
+               for name in ("solved_g", "solved_air_rise")]
+        return [*(np.array(a, float) for a in (*top.state(), *bottom.state())),
+                np.array([np.nan if v is None else v for v in own], float)]
+
+    def set_boundary(state: list[np.ndarray]) -> None:
+        top.restore(state[0], state[1])
+        bottom.restore(state[2], state[3])
+        for i, node in enumerate((*fem_bodies.values(), *fem_sinks.values())):
+            g, rise = state[4][2 * i:2 * i + 2]
+            if np.isfinite(g) and np.isfinite(rise):
+                node.solved_g, node.solved_air_rise = max(float(g), 0.0), float(rise)
 
     if warm:
         # The board model starts from the last run's air too (not from
@@ -1200,14 +1519,24 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             # returned air temperatures obscures the rate of warming.
             relax = 1.0
         say(f"{quality.label}: estimating intermediate wall temperatures between stacked boards")
+    trend = (Trend(max(quality.remaining_floor_k, 0.05))
+             if quality.follow_trend and predictor is None else None)
+    # The trend is only followed where the air beside the board moves as
+    # one, which no wake does: five exchanges then show a fall.
+    least = 8
+    wander = False
+    jumped = 0
     for exchanges in range(1, max_exchanges + 1):
         remaining = air_iter_max - air_its
         if remaining <= 0:
+            # Out of air iterations before this exchange began.
+            exchanges -= 1
             break
         if card_session is not None and exchanges == max_exchanges:
             # The last possible answer needs ordinary host arrays anyway.
             card_session.pin_snapshots = False
-        allowance, board_tol = quality.exchange(every, remaining, tol_k,
+        allowance, board_tol = quality.exchange(every * (WANDER_STRETCH if wander else 1),
+                                                remaining, tol_k,
                                                 history[-1] if history else None)
         # 2. The solids held at the board model's temperatures.
         tfix = np.full(grid.shape, np.nan)
@@ -1302,6 +1631,8 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             new_air, new_out = run_air(None, None, alpha_u)
         if bad(new_air, new_out):
             # Diverged: back to the last good state, gentler from now on.
+            if trend is not None:
+                trend.off = True
             alpha_u *= 0.6
             say(f"The air diverged; again from the last good state with momentum relaxed to "
                 f"{alpha_u:.2f}")
@@ -1324,6 +1655,12 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                 fan_q = _fan_step(case, grid, air_res, inlet, settings, fan_q, say)
         air_its += air_res.iterations
         give_back(air_res)
+        if trend is not None and (ahead := trend.next(exchanges, boundary())) is not None:
+            set_boundary(ahead)
+            # The readings jump with it. Judge the stop on those that follow.
+            track.clear()
+            least, wander, jumped = 5, False, exchanges
+            say(f"Following the trend in the air beside the board after exchange {exchanges}")
         # 5. Start from the last exchange. Draft takes one nonlinear pass
         # while the board is still moving. Before accepting a stop, finish
         # the board solve and recheck with its actual temperatures.
@@ -1339,8 +1676,18 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
             change = _exchange_change(new, result, workspace.kernels)
             converged = ready and change < couple_tol_k and air_res.converged
             temperatures = watched(new)
-            steady = ready and settled([*track, temperatures], ambient_c, window=window,
-                                       share=quality.settle_share, floor_k=quality.settle_floor_k)
+            if estimate:
+                how = (stop_test([*track, temperatures], [*history, change], ambient_c,
+                                 quality.remaining_share, quality.remaining_floor_k,
+                                 least=least, slow=trend.slow if trend is not None else 0.0)
+                       if ready else None)
+                steady = how is not None
+                converged = converged and how == 0
+                averaged = how or 0
+            else:
+                steady = ready and settled([*track, temperatures], ambient_c, window=window,
+                                           share=quality.settle_share,
+                                           floor_k=quality.settle_floor_k)
             if not (converged or steady) or (board_tol == tol_k and (not preview or new.converged)):
                 break
             preview = False
@@ -1363,12 +1710,27 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
         # Only the last two windows enter any stopping or reporting test.
         # Bound storage and copying on long checks of slowly warming stacks.
         track.append(temperatures)
-        if len(track) > 2 * window:
-            del track[:-2 * window]
+        if len(track) > kept:
+            del track[:-kept]
         if steady:
             stopped = "settled"
             say(f"The board settled after {air_its} air iterations")
             break
+        averaged = 0
+        # The readings turn back after an extrapolation while the air
+        # catches up. That is no wake.
+        if (estimate and not wander and (not jumped or exchanges - jumped >= 16)
+                and wandering(track, ambient_c, quality.remaining_share,
+                              quality.remaining_floor_k)):
+            wander = True
+            say(f"The board's temperatures wander. Exchanging every "
+                f"{WANDER_STRETCH * every} air iterations to follow their mean")
+    if averaged:
+        say(f"The board's temperatures wander. Solving it against the mean air of the last "
+            f"{averaged} exchanges")
+        mean_air(averaged)
+        result = model.solve(ambient_c, workspace=workspace, tol_k=tol_k,
+                             t_surround_c=t_surround_c, start=getattr(model, "last_rise", None))
     assert air_res is not None
     if card_session is not None:
         card_session.finish(air_res)
@@ -1385,11 +1747,10 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
                       time.perf_counter() - t0, flow, sink_g, stopped, nested,
                       nest.outer if nest is not None else None, air_out, quality.name, device,
                       weights, board_cells=len(board_cells),
-                      reading_names=reading_names(result, n_layers), trace=trace)
-    if strict and stopped != "limit":
-        sol._factor_token = (precision, workspace.factor_token)
-    if stopped == "settled":
-        sol.settling = _settling_range(result, track, window)
+                      reading_names=reading_names(result, n_layers), trace=trace,
+                      averaged=averaged)
+    if stopped == "settled" and (averaged or not estimate):
+        sol.settling = _settling_range(result, track, averaged // 2 if averaged else window)
     if stopped == "limit":
         log.warning("The solved air had not settled after %d air iterations (last change "
                     "%.3g K).", air_its, history[-1] if history else float("nan"))

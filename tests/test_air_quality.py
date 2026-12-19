@@ -40,27 +40,6 @@ def test_draft_allows_turns_between_nested_grids_in_forced_flow():
     assert "nested grids" in DRAFT.describe(1e-3)
 
 
-def test_only_a_matching_live_air_result_can_identify_a_previous_board_factor():
-    from fyta.cfd.coupling import AirSolution, _live_factor
-    from fyta.solve_cache import _lean
-
-    token = object()
-    flow = ("vertical", "left", "right", "laminar")
-    air = AirSolution(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(),
-                      SimpleNamespace(), 20, flow=flow, quality="standard", device="gpu",
-                      stopped="settled", _factor_token=("single", token))
-    assert _live_factor(air, flow, "single", "gpu") is token
-    assert _live_factor(air, flow, "double", "gpu") is None
-    assert _live_factor(air, flow, "single", "cpu") is None
-    assert _live_factor(air, ("other",), "single", "gpu") is None
-    for name in ("fine", "draft"):
-        assert _live_factor(dataclasses.replace(air, quality=name), flow, "single", "gpu") is None
-    mesh = SimpleNamespace(sparse_weights=dict)
-    saved = _lean(SimpleNamespace(model=SimpleNamespace(mesh=mesh), air=air))
-    assert saved.air._factor_token is None and saved.air.result is air.result
-    assert _live_factor(air, flow, "single", "gpu") is token
-
-
 @pytest.fixture(scope="module")
 def board_case():
     from fyta.copper import build_copper

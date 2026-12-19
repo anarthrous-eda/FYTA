@@ -58,6 +58,18 @@ class AirQuality:
     resolve_board: bool = False
     check_stack: bool = False
     count_air_steps: bool = False
+    #: Stop on the change still to come (:func:`fyta.cfd.coupling.stop_test`):
+    #: every watched temperature within this share of its rise, or this many
+    #: kelvin, of where it is heading. Both zero: the two tests above.
+    remaining_share: float = 0.0
+    remaining_floor_k: float = 0.0
+    #: Follow a steady trend in the air beside the board ahead of the
+    #: exchanges (:class:`fyta.cfd.coupling.Trend`).
+    follow_trend: bool = False
+
+    @property
+    def estimates(self) -> bool:
+        return self.remaining_share > 0 or self.remaining_floor_k > 0
 
     @property
     def approximate(self) -> bool:
@@ -102,14 +114,29 @@ class AirQuality:
         cadence = str(self.every)
         if self == DRAFT:
             cadence += " (25 for forced flow on nested grids)"
+        if self.estimates:
+            stop = (f"The change still to come in each monitored temperature must be within "
+                    f"{self.remaining_share:.3%} of its rise or {self.remaining_floor_k:g} K, "
+                    f"whichever is larger. Where the temperatures wander, the board is solved "
+                    f"against the mean air of several exchanges.")
+        else:
+            stop = (f"The air must converge and the board move less than {self.couple_tol_k:g} K, "
+                    f"or the mean temperatures must settle within {self.settle_share:.2%} of "
+                    f"their rise or {self.settle_floor_k:g} K, whichever is larger.")
+        if self.follow_trend:
+            detail += " A steady trend in the air beside the board may be followed ahead."
         return (f"{self.label}. Up to {cadence} air iterations per exchange, "
-                f"{steps}board tolerance {tol_k * self.board_tol_scale:g} K. "
-                f"The air must converge and the board move less than {self.couple_tol_k:g} K, "
-                f"or the mean temperatures must settle within {self.settle_share:.2%} of "
-                f"their rise or {self.settle_floor_k:g} K, whichever is larger.{detail}")
+                f"{steps}board tolerance {tol_k * self.board_tol_scale:g} K. {stop}{detail}")
 
 
-STANDARD = AirQuality("standard")
+# Half of the 0.2 K or 0.25 % that Standard may differ from a settled run
+# (studies/solve_times/budget.py). The other half is for a plume's wander.
+# Where the air converges before an exchange is due, as between stacked
+# boards, the iterations left over go to further exchanges.
+# The shorter pressure calculation on thin grids moves a stacked board's
+# answer by about 0.01 K against its settled run.
+STANDARD = AirQuality("standard", remaining_share=0.00125, remaining_floor_k=0.1,
+                      follow_trend=True, count_air_steps=True, thin_pressure=True)
 DRAFT = AirQuality("draft", every=12, relax=1.0, couple_tol_k=0.1, settle_iters=36, min_window=3,
                    settle_share=0.0125, settle_floor_k=0.3, single_board_pass=True,
                    thin_pressure=True, accelerate_stack=True, mesh_transfer=True)

@@ -103,7 +103,7 @@ def main() -> int:
     from fyta.project_file import ProjectFile, load_beside
     from fyta.settings import ThermalSettings
     if args.air == "solved":
-        import fyta.cfd.coupling  # noqa: F401 - numba / CuPy load: counted as imports
+        from fyta.cfd.coupling import readings as air_readings  # numba / CuPy load: an import
     t_imp = time.perf_counter() - t_imp
 
     t_load = time.perf_counter()
@@ -211,7 +211,11 @@ def main() -> int:
         doc["air_trace"] = {"names": an.air.reading_names, "seconds": seconds,
                             "air_iterations": iterations, "air_converged": converged,
                             "change_k": an.air.history_k,
-                            "readings": [v.tolist() for v in values]}
+                            "readings": [v.tolist() for v in values],
+                            # The board reported: the last exchange's, or one
+                            # solved against the mean air of several.
+                            "averaged": getattr(an.air, "averaged", 0),
+                            "reported": air_readings(r).tolist()}
     (args.out / f"{args.label}.json").write_text(json.dumps(doc, indent=1, default=float),
                                                  encoding="utf-8")
     fields: dict = {}

@@ -1,6 +1,9 @@
 # FYTA solve performance: plan for a second round
 
-**19 December 2026.** This is a plan. Nothing in it is implemented.
+**19 December 2026.** Proposals 1, 2, 4 and 5 and the first part of 7 are
+implemented on the branch `perf/solve-rnd2`.
+[Results so far](#results-so-far) gives what was measured. The rest is
+still a plan.
 
 The first round is described in [solve-performance.md](solve-performance.md)
 and reviewed in [the study review](../studies/solve_times/review.md). This
@@ -43,6 +46,124 @@ ordered by seconds saved per unit of effort:
 **Target to test:** the ten Standard solved-air runs on the card in 30 to
 35 s instead of 76 s, with the vented and wind tunnel answers better settled
 than today. These are estimates from the measurements below, not results.
+
+## Results so far
+
+Measured on the same machine with the commands in the
+[study README](../studies/solve_times/README.md). Times are the median of
+four runs of each design on the graphics card. "Off settled" is the worst
+part or layer reading against a settled reference run of the same design.
+The budget is 0.2 K or 0.25 % of the reading's rise, whichever is larger.
+
+| Design | Before, s | After, s | Exchanges | Off settled before, K | Off settled after, K |
+|---|---:|---:|---|---:|---:|
+| SEMI wind tunnel | 20.2 | 12.9 | 23 to 34 | +0.15 | −0.10 |
+| Populated 15 | 13.7 | 8.0 | 27 to 26 | −0.10 | +0.08 |
+| Vented module | 10.4 | 4.9 | 80 to 47 | **−0.85** | −0.01 |
+| Sandbox | 7.3 | 3.6 | 36 to 31 | +0.03 | +0.08 |
+| SEMI | 6.4 | 5.4 | 26 to 12 | +0.02 | +0.03 |
+| Internal Altium | 3.4 | 2.5 | 20 to 8 | 0.00 | 0.00 |
+| QFN Altium | 2.8 | 2.2 | 23 to 11 | +0.03 | +0.03 |
+| QFN KiCad | 2.7 | 2.3 | 23 to 12 | +0.02 | −0.10 |
+| JEDEC | 1.8 | 1.5 | 21 to 9 | 0.00 | −0.01 |
+| Internal KiCad | 1.8 | 1.0 | 14 to 7 | −0.01 | −0.01 |
+| **All ten** | **70.4** | **44.2** | | | |
+
+Every design is inside the budget in every repeat. Before, the vented
+module was four times over it.
+
+By phase, the ten runs went from 8.1 s of build, 15.8 s of start-up and
+46.6 s of exchanges to 8.4, 14.0 and 21.7 s. Start-up and build are now
+half of the total, which makes proposal 3 the next thing to do.
+
+**The cases that were sensitive in the first round**
+
+| Case | Before, s | After, s | Off settled before, K | Off settled after, K |
+|---|---:|---:|---:|---:|
+| Vented module at 35 % load | 13.3 | 6.4 | −0.56 | +0.03 |
+| Vented module at 52 °C | 12.9 | 7.0 | −0.94 | +0.02 |
+| Vented module, horizontal, half power | 10.2 | 10.4 | **−26.0** | +0.03 |
+| Wind tunnel at 1 m/s | 20.7 | 5.9 | −0.02 | −0.11 |
+| Wind tunnel at 4 m/s | 19.0 | 8.4 | −0.07 | +0.12 |
+
+The horizontal stack used to reach its iteration limit 26 K short and say
+so. It now settles. Its reference needed 683 plain exchanges.
+
+**Edits, solved again in the same process from the first run's air**
+
+| Edit | Before, s | After, s | Off settled before, K | Off settled after, K |
+|---|---:|---:|---:|---:|
+| SEMI, power up 20 % | 3.6 | 2.5 | −0.02 | +0.01 |
+| SEMI, ambient up 10 K | 2.7 | 1.5 | +0.02 | +0.01 |
+| Sandbox, power up 20 % | 5.8 | 2.4 | −0.15 | +0.32 |
+| Sandbox, ambient up 10 K | 4.8 | 2.3 | +0.09 | +0.02 |
+| Vented module, power up 20 % | 6.0 | 2.6 | −0.80 | +0.08 |
+| Vented module, ambient up 10 K | 5.5 | 2.3 | −0.95 | −0.03 |
+
+The Sandbox power edit is the nearest to its limit: 0.32 K at the
+heatsink, where 0.25 % of the rise allows 0.38 K. Its reference wanders
+over a range of 0.5 K and is itself known only to 0.1 K.
+
+### What changed in Standard
+
+- **Every flow uses the fast board solvers** (proposal 2). On its own
+  this took the ten runs from 70.4 s to 48.1 s with the same number of
+  exchanges. The steady designs moved by 0.002 K or less. Populated 15
+  and the wind tunnel moved by up to 0.19 K, from one side of their
+  settled answer to the other, and stayed inside the budget.
+- **A run stops on the change still to come** (proposal 4). Each watched
+  temperature's last steps give the ratio it is falling by, and so what
+  is left. The stop needs that inside 0.1 K or 0.125 % of the rise, half
+  the budget. A change per exchange under 0.05 K no longer ends a run.
+- **A steady trend is followed ahead** (proposal 4). Where the air beside
+  the board moves as one slow mode, as between stacked boards, it is
+  extrapolated. Nothing is extrapolated unless two successive moves point
+  the same way, so a plume or wake is left alone.
+- **A wake is averaged** (proposal 5). Where the temperatures turn back
+  repeatedly and scatter by more than the allowance, three times the air
+  iterations pass between exchanges, and the run stops once the mean over
+  16 to 48 exchanges can be trusted. The board is solved once more
+  against the mean air of those exchanges, and the results say so.
+- **Thin grids use the shorter pressure calculation** (proposal 7, first
+  part). Against settled runs it moved the vented module by 0.01 K and
+  saved about 1 s a run.
+- Draft and Fine are unchanged.
+
+### What did not go as planned
+
+- **The trend helps less widely than hoped.** It fires on the vented
+  module, JEDEC, SEMI, QFN Altium and Internal KiCad. On Sandbox and
+  Populated 15 the air beside the board jitters cell by cell and there is
+  no single mode to follow, so they keep 31 and 26 exchanges.
+- **The wind tunnel takes more exchanges, not fewer.** A wake holds a
+  level for a dozen exchanges and then leaves it, so no short mean can be
+  trusted. The run is faster only because each exchange is cheaper.
+- **The wind tunnel is not repeatable to 0.05 K.** Two runs that differ
+  by 10⁻¹² K in ambient report board peaks 0.18 K apart. Each is within
+  0.10 K of the long mean, where single exchanges after the fall range
+  up to 0.38 K from it. On the reference run, means over 48 exchanges
+  stay within 0.05 K. That would take the run to about 15 s.
+- **Line relaxation for thin grids was not tried** (proposal 7, second
+  part). After the changes above the vented module spends about 3 s in
+  its exchanges, so the gain left is small.
+- **The total is 44 s, not the 30 to 35 s aimed at.** Proposal 3 was not
+  part of this work, and the wind tunnel's mean costs more than the
+  snapshot it replaces.
+
+### What else moved
+
+- The vented module's validation figures rise by 0.5 to 0.9 K, because
+  the runs no longer stop while the stack is still warming. The
+  [validation report](validation-report.md) has the new table.
+- The other validation figures were not run again. Their example
+  designs are within 0.15 K of settled runs before and after.
+- Processor-only runs use the same exchange logic. Four designs were
+  spot-checked there with other work running, so they give no timing. On
+  the vented module, which uses the same grid on both, the processor
+  matched the card to 0.001 K in 43 exchanges and took 33 s, where the
+  review measured 70 s.
+- The first three decisions at the end of this document are built into
+  the branch as proposed. The fourth, the C++ library, is untouched.
 
 ## Where the time goes now
 
@@ -344,7 +465,8 @@ exchanges each solve the board again against air that jitters by 0.5 to
 
 **Pass when** two runs with different perturbations agree within 0.05 K
 on the wind tunnel at every speed, and the answer agrees with the long
-mean reference within the budget.
+mean reference within the budget. (Only the second half was met. See
+[Results so far](#results-so-far).)
 
 **Expected.** Repeatable wind tunnel answers. Perhaps 4 board solves in
 place of 17 after the fall, which is about 2 s more off the wind tunnel

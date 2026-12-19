@@ -34,7 +34,7 @@ BUDGET_SHARE = 0.0025
 #: A reference is a mean over at least this many exchanges where the board
 #: never stops moving.
 MEAN_EXCHANGES = 60
-#: The change still to come in a reference that did stop must be under this.
+#: A reference whose readings range by less than this is taken as still.
 SETTLED_K = 0.02
 
 
@@ -51,6 +51,10 @@ class Trace:
     air_converged: np.ndarray
     stopped: str
     run: dict
+    #: The readings of the board reported: the last exchange's, or those of
+    #: a board solved against the mean air of *averaged* exchanges.
+    reported: np.ndarray
+    averaged: int = 0
 
     @property
     def watched(self) -> np.ndarray:
@@ -72,7 +76,8 @@ def load(path: Path) -> Trace:
     return Trace(run["label"], float(run["results"]["ambient_c"]), list(rec["names"]), readings,
                  np.asarray(rec["change_k"], float), np.asarray(rec["seconds"], float),
                  np.asarray(rec["air_iterations"], int), np.asarray(rec["air_converged"], bool),
-                 str(run["model"].get("air_stopped")), run)
+                 str(run["model"].get("air_stopped")), run,
+                 np.asarray(rec.get("reported", readings[-1]), float), int(rec.get("averaged", 0)))
 
 
 def labels(folder: Path) -> list[str]:
@@ -162,8 +167,7 @@ def cmd_reference(args) -> int:
         t = load(args.reference / f"{label}.json")
         s = settle(t)
         i = int(np.argmax(s.doubt))
-        ok = float(s.doubt[i]) <= SETTLED_K or (s.kind == "mean" and
-                                               float(s.doubt[i]) <= 0.5 * BUDGET_K)
+        ok = float(s.doubt[i]) <= 0.5 * BUDGET_K
         bad += not ok
         print(f"| {label} | {s.kind} | {s.exchanges} of {len(t.readings)} | "
               f"{float(s.doubt[i]):.3f}{'' if ok else ' (!)'} | {t.names[i]} | "
@@ -177,7 +181,7 @@ def cmd_reference(args) -> int:
 def _final(t: Trace, names: list[str]) -> np.ndarray:
     if t.names != names:
         raise ValueError(f"{t.label} reports different readings from its reference")
-    return t.readings[-1]
+    return t.reported
 
 
 def compare(ref: Trace, run: Trace) -> dict:
@@ -193,7 +197,8 @@ def compare(ref: Trace, run: Trace) -> dict:
             "within": bool(np.all(np.abs(error) <= limit)),
             "doubt_k": float(s.doubt[i]), "kind": s.kind,
             "exchanges": len(run.readings), "air_iterations": int(run.air_iterations[-1]),
-            "seconds": float(run.run["seconds"]["run_analysis"]), "stopped": run.stopped,
+            "seconds": float(run.run["seconds"]["run_analysis"]),
+            "stopped": run.stopped + (f", mean of {run.averaged}" if run.averaged else ""),
             "errors": error, "limits": limit}
 
 
@@ -258,7 +263,15 @@ def standard_stop(t: Trace, e: int, *, window: int = 10) -> str | None:
     return None
 
 
-RULES = {"standard": standard_stop}
+def estimate_stop(t: Trace, e: int, *, share: float = 0.00125, floor_k: float = 0.1):
+    """The estimate of what remains: 0 for the last exchange, or the window
+    of exchanges whose mean is the answer."""
+    from fyta.cfd.coupling import MEAN_WINDOWS, stop_test
+    track = list(t.readings[max(0, e + 1 - MEAN_WINDOWS[-1]):e + 1][:, t.watched])
+    return stop_test(track, t.change_k[:e + 1], t.ambient_c, share, floor_k)
+
+
+RULES = {"standard": standard_stop, "estimate": estimate_stop}
 
 
 def cmd_replay(args) -> int:
@@ -271,12 +284,17 @@ def cmd_replay(args) -> int:
         limit = allowed(s.values, t.ambient_c)
         for name in args.rule:
             rule = RULES[name]
-            stop = next((e for e in range(len(t.readings)) if rule(t, e)), None)
+            found = ((e, rule(t, e)) for e in range(len(t.readings)))
+            stop, how = next(((e, h) for e, h in found if h is not None), (None, None))
             if stop is None:
                 print(f"| {label} | {name} | never | | | | | | |")
                 continue
-            error = t.readings[stop] - s.values
+            # A window: the mean of its exchanges stands for the board
+            # solved against their mean air.
+            window = how if isinstance(how, int) and how > 0 else 1
+            error = t.readings[stop + 1 - window:stop + 1].mean(axis=0) - s.values
             i = _worst(error, limit)
+            name = name if window == 1 else f"{name}, mean of {window}"
             print(f"| {label} | {name} | {stop + 1} | {int(t.air_iterations[stop])} | "
                   f"{float(t.seconds[stop]):.2f} | {float(error[i]):+.3f} | "
                   f"{float(limit[i]):.3f} | {t.names[i]} | "
