@@ -150,20 +150,33 @@ beside it pointing down: in 3D always, in 2D only for a vertical board (a flat b
 points into the screen). <i>Air slice</i>, after a run with solved air (Conditions: Air
 model), shows in 3D the air's temperature on a level plane at the height you type over the
 board's top face (negative: under the bottom face), on the board's colour scale. <i>Air
-velocity</i>, after a run with solved air, draws arrows on a plane through the region over
-whatever the board view shows: each points the way the air moves there, and its length and
-colour give its speed on the <i>Air speed</i> scale, which shows with them under the colour
-scale (drag its ends to narrow it: slower air then shows longer arrows; still air has none).
-Pick where beside it: <i>Level</i> at the height you type over the top face (the plan view
-shows this one, each arrow the air's level part), <i>Upright X</i> or <i>Upright Y</i>
-at an offset from the board's middle, or <i>3D</i>, filling the whole air region. Click the sliders beside
+velocity</i>, after a run with solved air, shows the velocity across a section or through
+the volume. Click the arrow on the canvas or press <kbd>A</kbd> to toggle it.
+Hover over the arrow and click the cog below it for settings. Click outside or press
+<kbd>Esc</kbd> to close. Right-click the arrow to switch displays. In a narrow view,
+choose <i>Air velocity settings</i> from the canvas menu.</p>
+<p><i>Grid</i> keeps regular spacing. <i>Adaptive</i> favours faster air and bends.
+<i>Streamlines</i> follows the velocity within the selected plane, or all three
+components in the volume. Clear <i>Show paths</i> for arrowheads alone.
+<i>Animate</i> moves them along the paths to show direction. Motion is illustrative.
+<i>Magnitude</i> uses the <i>Air speed</i> colours. Drag the ends of that scale to
+change the range used for colour, length and the minimum speed filter. Choose
+<i>Uniform</i> length for direction, <i>Proportional</i> for speed or <i>Square root</i>
+to bring out slower air. Click a changed slider value to reset it, or <i>Reset</i>
+to restore the panel defaults while keeping the selected display.</p>
+<p>Use the <i>Air velocity</i> row in <i>Surroundings</i> for the section and spacing.
+Choose <i>Level</i> at a height above the top face, <i>Upright X</i> or <i>Upright Y</i>
+at an offset from the board's middle, or <i>3D</i> for the whole air region.
+The plan view always shows the horizontal velocity on the level section. Click the sliders beside
 <i>Air velocity</i> to set the spacing along the axes in use (5 mm by default).
 Click the button again or click outside to close. Press <kbd>Esc</kbd> to cancel.
-FYTA widens very fine spacing over a large region to keep the
-arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn.
-Settings &gt; Appearance &gt; <i>Air velocity arrows</i> chooses how the 3D view draws them:
-<i>Flat</i>, each arrow as lines, or <i>3D</i>, solid, a cylinder for its shaft and a shaded
-cone for its head, easier to read from any angle (the plan view draws them flat). Each row has an eye, a colour, transparency, and
+At density 30, Grid uses the axis spacings directly. Higher density reduces the
+spacing. Adaptive and Streamlines use it as a guide and leave more room in a volume.
+FYTA widens very fine spacing over a large region to limit the number of arrows.
+In Grid, the <i>Air speed</i> scale's title gives the actual spacing.
+For Grid and Adaptive in the 3D view, use Settings &gt; Appearance &gt;
+<i>Air velocity arrows</i> to choose <i>Flat</i> arrows or solid <i>3D</i> arrows
+with a shaded cone for the head. Each row has an eye, a colour, transparency, and
 (the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>

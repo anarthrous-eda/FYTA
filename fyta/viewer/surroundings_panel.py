@@ -20,7 +20,7 @@ and (the air region) wire / solid, as the Board Features rows.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import (
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta.viewer.airflow import GRID, FlowStyle
 from fyta.viewer.fypa_copies.widgets import (
     EyeButton,
     FillToggleButton,
@@ -88,6 +89,7 @@ class SurroundStyle:
     offset_mm: float = 0.0
     #: The velocity arrows' spacing along x, y and z (mm).
     spacing_mm: tuple[float, float, float] = DEFAULT_ARROW_SPACING
+    flow: FlowStyle = FlowStyle()
 
 
 def default_styles() -> dict[str, SurroundStyle]:
@@ -121,6 +123,7 @@ class SurroundingsPanel(QWidget):
                        "plane": "level", "offset_mm": 0.0,
                        "spacing_mm": list(DEFAULT_ARROW_SPACING)}
                    for k, _l, _s in ROWS}
+        self.st[AIR_VELOCITY]["flow"] = asdict(FlowStyle())
         self.rebuild()
 
     # --- persistence -------------------------------------------------------------
@@ -134,6 +137,11 @@ class SurroundingsPanel(QWidget):
             if key not in self.st or not isinstance(entry, dict):
                 continue
             cur = self.st[key]
+            if key == AIR_VELOCITY:
+                if isinstance(entry.get("flow"), dict):
+                    cur["flow"] = asdict(FlowStyle.load(entry["flow"]))
+                else:
+                    cur["flow"] = asdict(GRID)
             if isinstance(entry.get("shown"), bool):
                 cur["shown"] = entry["shown"]
             if isinstance(entry.get("solid"), bool):
@@ -211,7 +219,11 @@ class SurroundingsPanel(QWidget):
         what = label.lower()
         eye = EyeButton(visible=bool(sub["shown"]), tip_show=f"Show the {what}",
                         tip_hide=f"Hide the {what}")
-        eye.toggled_visible.connect(lambda on: self._set(key, "shown", bool(on)))
+        if key == AIR_VELOCITY:
+            self.velocity_eye = eye
+            eye.toggled_visible.connect(self.set_velocity)
+        else:
+            eye.toggled_visible.connect(lambda on: self._set(key, "shown", bool(on)))
         h.addWidget(eye)
         colour = OverlayColorButton(rgb=tuple(sub["rgb"]))
         colour.setToolTip(f"Colour of the {what}")
@@ -316,10 +328,8 @@ class SurroundingsPanel(QWidget):
             box = CompactUnitSpinBox(du.LENGTH, 0.5, 1000.0, 1.0, 1)
             box.setKeyboardTracking(False)
             box.setValue(float(sub.get("spacing_mm", DEFAULT_ARROW_SPACING)[a]))
-            box.setToolTip(f"The arrows' spacing along {name.lower()} (a very fine spacing "
-                           "over a large region is widened to keep the arrows to a number "
-                           "the view can draw: the Air speed scale's title gives the "
-                           "spacing drawn)")
+            box.setToolTip(f"Base spacing along {name.lower()}. The cog under the canvas arrow "
+                           "adjusts density. In Grid the Air speed scale shows actual spacing.")
 
             def on_value(v: float, a: int = a) -> None:
                 sp = list(sub.get("spacing_mm", DEFAULT_ARROW_SPACING))
@@ -351,6 +361,14 @@ class SurroundingsPanel(QWidget):
         self.st[key][k] = v
         self.changed.emit()
 
+    def set_velocity(self, shown: bool, flow: FlowStyle | None = None) -> None:
+        """Both the canvas and the eye edit the same project setting."""
+        sub = self.st[AIR_VELOCITY]
+        if flow is not None:
+            sub["flow"] = asdict(flow)
+        self.velocity_eye.setVisibleState(shown, emit=False)
+        self._set(AIR_VELOCITY, "shown", shown)
+
     # --- what to draw ------------------------------------------------------------
 
     def styles(self) -> dict[str, SurroundStyle]:
@@ -361,5 +379,6 @@ class SurroundingsPanel(QWidget):
                                  float(v.get("height_mm", DEFAULT_SLICE_MM)),
                                  str(v.get("plane", "level")),
                                  float(v.get("offset_mm", 0.0)),
-                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)))
+                                 _spacing(v.get("spacing_mm", DEFAULT_ARROW_SPACING)),
+                                 FlowStyle.load(v.get("flow")))
                 for k, v in self.st.items()}
