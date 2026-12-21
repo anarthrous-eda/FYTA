@@ -176,6 +176,9 @@ class StackupDelegate(QStyledItemDelegate):
         p.setPen(QPen(QColor(t["border"]), 1))
         p.drawLine(r.bottomLeft(), r.bottomRight())
         fg = QColor(t["fg_strong"] if selected else t["fg"])
+        mark = index.data(Qt.ItemDataRole.ForegroundRole)
+        if mark is not None:
+            fg = mark.color()
         dim = QColor(t["fg_dim"] if not selected else t["fg_muted"])
         accent = QColor(t["accent"])
         fm = option.fontMetrics

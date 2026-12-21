@@ -430,10 +430,21 @@ the board view can show either: `BoardView.set_analysis(scenario, base=design)`
 adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
-The title bar and canvas labels (`viewer/scenario_indicator.py`) follow
-`FytaWindow._shown` and the Board mode. Picking a row in Scenarios only
-changes the editor. The Temperatures tab keeps the design result. Returning
-to base goes through the same selector as the sidebar.
+The selector shared by Parts, Stackup and Conditions
+(`viewer/scenario_setup.py`) follows the selected row in Scenarios.
+`FytaWindow.editing_scenario` is empty on load. With a scenario selected,
+the setup controls read its effective settings, part setups and stackup.
+Conditions records the displayed values after a refill and saves changes
+relative to those readings, so rounding an inherited value creates no
+override. Keep the `ConditionsTab.fields` keys in `CONDITION_LABELS` for
+project round trips. Scenario edits invalidate that run alone. Base edits
+clear all comparisons. The selection is independent of the result shown
+on Board, so losing a stale result leaves the user editing the same scenario.
+
+The title bar (`viewer/scenario_indicator.py`) identifies the editing
+target in the three Setup tabs and the selection in Scenarios. On Board,
+both labels follow `FytaWindow._shown` and the Board mode. Selecting a
+Board result also selects its setup. Temperatures keeps the base result.
 
 **Paged tabs.** The Conditions and Settings tabs are `PagedTab`s
 (`viewer/page_list.py`): a list of pages on the left and a stack on the

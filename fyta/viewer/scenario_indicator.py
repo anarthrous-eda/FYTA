@@ -1,6 +1,6 @@
 # The two indicator positions and return to base follow FYPA's fypa/viewer/
 # whatif_chip.py and whatif_panel.py (github.com/anarthrous-eda/FYPA, b06a78f).
-# FYTA labels only the Board and also identifies the base. AGPL-3.0-or-later, see NOTICE.
+# FYTA labels the Board and the Setup target. AGPL-3.0-or-later, see NOTICE.
 """Identify the Board result in the title bar and just below the canvas controls."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
 
 
 class ScenarioIndicator(QFrame):
-    """Both labels follow the Board, independently of the selection in Scenarios."""
+    """Setup has an editing target. The canvas always refers to the displayed result."""
 
     def __init__(self, canvas: QWidget) -> None:
         super().__init__()
@@ -34,14 +34,15 @@ class ScenarioIndicator(QFrame):
         self._state = None
         self.set_result(False, None, False)
 
-    def set_result(self, available: bool, name: str | None, change: bool) -> None:
+    def set_result(self, available: bool, name: str | None, change: bool,
+                   scope: str = "Board") -> None:
         """No extra labels until there's a choice of results."""
-        state = (available, name, change)
+        state = (available, name, change, scope)
         if state == self._state:
             return
         self._state = state
         self.setVisible(available)
-        self.banner.setVisible(available)
+        self.banner.setVisible(available and scope == "Board")
         if not available:
             return
 
@@ -62,7 +63,10 @@ class ScenarioIndicator(QFrame):
         self._name = (" ".join(name.split()) or "Unnamed scenario") if active else "Base design"
         self._prefix = ("ΔT  ·  " if change else "Scenario  ·  ") if active else ""
         self._suffix = " − base design" if active and change else ""
-        title = "Board  ·  " + ("Scenario " if self._suffix else "") + self._prefix
+        back = "Show base design on Board" if scope == "Board" else "Edit base design"
+        self.base_button.setAccessibleName(back)
+        self.base_button.setToolTip(back)
+        title = f"{scope}  ·  " + ("Scenario " if self._suffix else "") + self._prefix
         full = title + self._name + self._suffix
         short = self.open_button.fontMetrics().elidedText(
             self._name, Qt.TextElideMode.ElideRight, 162)
@@ -75,7 +79,7 @@ class ScenarioIndicator(QFrame):
 
     def place_banner(self, left: int, right: int, centre: int, top: int) -> None:
         """Keep the comparison order legible even with a long scenario name."""
-        if not self._state or not self._state[0]:
+        if not self._state or not self._state[0] or self._state[3] != "Board":
             return
         lab = self.banner
         fm = lab.fontMetrics()

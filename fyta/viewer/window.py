@@ -453,8 +453,7 @@ class FytaWindow(TitledWindow):
         self.scenario_indicator = ScenarioIndicator(self.view.viewer)
         self._title_bar.add_status_widget(self.scenario_indicator)
         self.scenario_indicator.open_button.clicked.connect(self._open_board_scenario)
-        self.scenario_indicator.base_button.clicked.connect(
-            lambda: self.source_combo.setCurrentIndex(0))
+        self.scenario_indicator.base_button.clicked.connect(self._return_to_base)
         self.view_toolbar = ViewToolbar(self)
         self._install_hotkeys()
         # A weak hook: a closed window must not hold itself alive through it.
@@ -900,7 +899,7 @@ class FytaWindow(TitledWindow):
         self._tab_strip.set_corner_widget(self._run_corner)
         self._refresh_run_button()
         shell_lay.addWidget(self._tab_strip)
-        shell_lay.addWidget(self.tabs, 1)
+        self.editing_scenario = None
         self.setCentralWidget(shell)
 
         from fyta.viewer.design_watch import DesignWatch
@@ -1043,6 +1042,8 @@ class FytaWindow(TitledWindow):
             TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
                      key="app", tone="neutral"),
         ])
+        from fyta.viewer.scenario_setup import SetupEditor
+        self.setup_editor = SetupEditor(self, shell_lay)
         self._refresh_tab_strip_state()
         self.tabs.currentChanged.connect(lambda _i: self._sync_find_act())
         self._checklist_timer = QTimer(self)
@@ -1700,9 +1701,7 @@ class FytaWindow(TitledWindow):
         self._on_speeds(*self.view.speeds_shown)
         if self.project is None:
             return
-        self.parts_tab.fill(self.parts)
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
+        self.setup_editor.reload()
         self.scenarios_tab.units_changed()
         if self.analysis is not None:
             self.temps_tab.show_analysis(self.analysis)
@@ -1872,7 +1871,6 @@ class FytaWindow(TitledWindow):
         """After a setup change: the results are out of date, unless the
         setup is back to the one they were solved for (an air model chosen
         and then chosen back, say), when they are up to date again."""
-        self.scenarios_tab.clear_results()
         if self.analysis is not None:
             same = False
             if self._results_setup is not None:
@@ -1887,6 +1885,9 @@ class FytaWindow(TitledWindow):
                 else "The setup changed: the results are out of date.")
         else:
             self._refresh_air_chip()        # a 3D model switched on or off
+        self.scenarios_tab.clear_results()
+        if self.editing_scenario is not None:
+            self.setup_editor.reload()
         self._refresh_tab_strip_state()
         self._checklist_timer.start()
 
@@ -2105,6 +2106,7 @@ class FytaWindow(TitledWindow):
             self.last_report_files = []     # another design's reports
             from fyta.thermal.fem import release_kept
             release_kept()                  # and its solve's factorisation
+        self.editing_scenario = None
         self.design = path
         self.project_path = project_path
         board.attach_copper(copper.shapes)
@@ -2178,10 +2180,9 @@ class FytaWindow(TitledWindow):
         self.editor.region.sync_on_open()
         self.temps_tab.clear()
         self._update_scale(reset=True)
-        self._resolve_parts()
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
-        self.scenarios_tab.set_design()
+        # Selecting the new project's base refills all three setup tabs together.
+        self._resolve_parts(fill_table=False)
+        self.scenarios_tab.set_design(select_base=True)
         self._fill_variants()
         self._refresh_tab_strip_state()
         hot = [p for p in self.parts if p.dissipates]
@@ -2593,6 +2594,8 @@ class FytaWindow(TitledWindow):
             if not table.rows:
                 QMessageBox.warning(self, "Import Part Data", f"{path.name} is empty.")
                 return None
+        if self.editing_scenario is not None:
+            self.scenarios_tab.select(None)
         self.tabs.setCurrentWidget(self.parts_tab)
         dlg = PartImportDialog(self, table, path=path, cmap=cmap, review=review)
         dlg.setModal(True)
@@ -2608,12 +2611,13 @@ class FytaWindow(TitledWindow):
         if getattr(self, "editor", None) is not None:
             self.editor.reselect()
 
-    def _resolve_parts(self) -> None:
+    def _resolve_parts(self, *, fill_table: bool = True) -> None:
         if self.board is None or self.project is None:
             self.parts = []
             return
         self.parts = resolve_parts(self.board, self.project.parts)
-        self.parts_tab.fill(self.parts)
+        if fill_table:
+            self.parts_tab.fill(self.parts)
         self.editor.refresh_spread()
         self._update_part_bodies()
         self._fill_part_list()
@@ -2994,9 +2998,7 @@ class FytaWindow(TitledWindow):
         self._refresh_air_chip()        # its icons in the theme's ink
         if self.project is None:
             return
-        self.parts_tab.fill(self.parts)
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
+        self.setup_editor.reload()
         if self.analysis is not None:
             self.temps_tab.show_analysis(self.analysis)
         self._fill_part_list()
@@ -3010,6 +3012,15 @@ class FytaWindow(TitledWindow):
         another run would give the same answer."""
         return self.analysis is not None and not self._stale
 
+    def _run_target(self):
+        if getattr(self, "setup_editor", None) is None:
+            return None
+        if self.setup_editor.active():
+            return self.editing_scenario
+        if self.tabs.currentWidget() is self.board_page and self._shown is not None:
+            return self._shown.scenario
+        return None
+
     def _refresh_run_button(self, note: str | None = None) -> None:
         """Run's state: off with no design or while a run is going, grey while
         the results are up to date (Ctrl+click still runs, and Analysis > Run
@@ -3018,8 +3029,18 @@ class FytaWindow(TitledWindow):
         if note is not None:
             self._run_note = note
         loaded = self.board is not None
-        idle = self._solve_thread is None
-        fresh = loaded and self._results_up_to_date()
+        tab = getattr(self, "scenarios_tab", None)
+        idle = self._solve_thread is None and (tab is None or tab._thread is None)
+        target = self._run_target()
+        if target is not None:
+            fresh = target.id in self.scenarios_tab.results
+        else:
+            fresh = loaded and self._results_up_to_date()
+        title = "Run Scenario" if target else "Run"
+        if self.run_btn.text() != title:
+            self.run_btn.setText(title)
+            self.run_btn.setFixedWidth(max(120, self.run_btn.sizeHint().width() + 16))
+            self.run_act.setText("&" + title)
         self.run_btn.setEnabled(loaded and idle)
         self.run_btn.set_up_to_date(fresh)
         self.run_act.setEnabled(loaded and idle and not fresh)
@@ -3033,6 +3054,10 @@ class FytaWindow(TitledWindow):
                     "tab's air and radiation.")
         else:
             hint = ""
+        if target is not None:
+            self.run_btn.setToolTip(f"Run Scenario · {target.name}\n" +
+                                    (hint if fresh else "Compare with the base design (F5)"))
+            return
         self.run_btn.setToolTip(f"{self._run_note}\n\n{hint}" if hint else self._run_note)
 
     def _refresh_air_chip(self) -> None:
@@ -3041,10 +3066,13 @@ class FytaWindow(TitledWindow):
         going; a warning mark when a 3D model will make the run use the
         correlations instead."""
         loaded = self.board is not None and self.project is not None
-        idle = self._solve_thread is None
+        from fyta.scenarios import scenario_settings
         from fyta.settings import ThermalSettings
-        settings = ThermalSettings.from_dict(
-            self.project.thermal_settings if self.project is not None else None)
+        target = self._run_target()
+        data = self.project.thermal_settings if self.project is not None else None
+        settings = scenario_settings(data, target) if target else ThermalSettings.from_dict(data)
+        tab = getattr(self, "scenarios_tab", None)
+        idle = self._solve_thread is None and (tab is None or tab._thread is None)
         model = settings.air_model
         overridden = False
         if loaded:
@@ -3077,7 +3105,7 @@ class FytaWindow(TitledWindow):
         self.air_settings_act.setEnabled(loaded)
         from fyta.cfd.check import NEXT_LEVEL
         tighter = NEXT_LEVEL.get(settings.air_quality)
-        can_check = bool(tighter and loaded and model == "solved" and not overridden
+        can_check = bool(not target and tighter and loaded and model == "solved" and not overridden
                          and self._results_up_to_date() and self.analysis is not None
                          and self.analysis.air_quality == settings.air_quality)
         self.air_check_act.setVisible(can_check)
@@ -3090,6 +3118,8 @@ class FytaWindow(TitledWindow):
         from fyta.cfd.check import NEXT_LEVEL
         if self.analysis is None or not self.air_check_act.isEnabled():
             return
+        if self.editing_scenario is not None:
+            self.scenarios_tab.select(None)
         level = NEXT_LEVEL.get(self.analysis.air_quality or "")
         combo = self.conditions_tab.air_quality
         if level and combo.findData(level) >= 0:
@@ -3100,6 +3130,9 @@ class FytaWindow(TitledWindow):
         """Choose the air model for the next run (the chip and the Analysis
         menu): set on the Conditions tab, which saves it and marks the
         results out of date."""
+        target = self._run_target()
+        if target is not self.editing_scenario:
+            self.scenarios_tab.select(target.id if target else None)
         combo = self.conditions_tab.air_model
         i = combo.findData(model)
         if i >= 0 and i != combo.currentIndex():
@@ -3116,8 +3149,18 @@ class FytaWindow(TitledWindow):
     def run(self, *, compare_air: bool = False) -> None:
         if self.board is None or self.project is None or self.copper is None:
             return
-        if self._solve_thread is not None:
+        if self._solve_thread is not None or self.scenarios_tab._thread is not None:
             self.statusBar().showMessage("Already running…", 3000)
+            return
+        target = self._run_target()
+        if target and not compare_air:
+            focused = self.focusWidget()
+            if focused is not None:
+                focused.clearFocus()  # F5 must include a pending spin box or table edit.
+            if target is not self.editing_scenario:
+                self.scenarios_tab.select(target.id)
+            self.tabs.setCurrentWidget(self.scenarios_tab)
+            self.scenarios_tab.run()
             return
         if not any(p.dissipates for p in self.parts):
             QMessageBox.information(
@@ -3140,6 +3183,7 @@ class FytaWindow(TitledWindow):
         self._solve_thread, self._solver = thread, worker
         self._stale_at_start = False
         self._refresh_run_button()
+        self.scenarios_tab.run_btn.setEnabled(False)
         self._open_solve_dialog(worker)
         thread.start()
 
@@ -3240,6 +3284,7 @@ class FytaWindow(TitledWindow):
         self._solve_thread = None
         self._solver = None
         self._refresh_run_button()
+        self.scenarios_tab._update_controls()
 
     def _on_solve_failed(self, msg: str) -> None:
         self._close_solve_dialog()
@@ -3348,9 +3393,10 @@ class FytaWindow(TitledWindow):
         self._stale = False
         self._results_setup = setup
         self._results_note = note
-        self._refresh_run_button(note)
         self._shown = None
+        self._refresh_run_button(note)
         self._refresh_sources()
+        self.scenarios_tab.refresh_overview()
         self.view.set_analysis(a)
         self._set_change_mode_offered(False)
         self._set_modes_available(True)
@@ -3539,17 +3585,26 @@ class FytaWindow(TitledWindow):
 
     def _open_board_scenario(self) -> None:
         tab = self.scenarios_tab
-        if self._shown is not None:
-            for row, scenario in enumerate(tab.scenarios):
-                if scenario.id == self._shown.scenario.id:
-                    tab.list.setCurrentRow(row)
-                    break
+        if not self.setup_editor.active():
+            tab.select(self._shown.scenario.id if self._shown else None)
         self.tabs.setCurrentWidget(tab)
 
+    def _return_to_base(self) -> None:
+        if self.setup_editor.active():
+            self.scenarios_tab.select(None)
+        else:
+            self.source_combo.setCurrentIndex(0)
+
     def _update_scenario_indicator(self) -> None:
-        name = self._shown.scenario.name if self._shown is not None else None
-        self.scenario_indicator.set_result(self.source_combo.count() > 1, name,
-                                           self.view.mode == MODE_CHANGE)
+        if self.setup_editor.active():
+            scope = "Editing" if self.setup_editor.in_setup() else "Selected"
+            s = self.editing_scenario
+            self.scenario_indicator.set_result(bool(self.scenarios_tab.scenarios),
+                                               s.name if s else None, False, scope)
+        else:
+            name = self._shown.scenario.name if self._shown is not None else None
+            self.scenario_indicator.set_result(self.source_combo.count() > 1, name,
+                                               self.view.mode == MODE_CHANGE)
         self.view_toolbar.defer()
 
     def _refresh_sources(self) -> None:
@@ -3581,6 +3636,10 @@ class FytaWindow(TitledWindow):
         res = next((r for r in self.scenarios_tab.current_results()
                     if r.scenario.id == sid), None) if sid is not None else None
         self._show_source(res)
+        # A deliberate Board selection also chooses the corresponding setup.
+        # Invalidation goes through _refresh_sources with signals blocked.
+        if sid != (self.editing_scenario.id if self.editing_scenario else None):
+            self.scenarios_tab.select(sid)
 
     def show_scenario_on_board(self, scenario_id: str) -> bool:
         """Show a solved scenario on the board, as its change from the design,

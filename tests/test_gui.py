@@ -1394,9 +1394,7 @@ def test_scenarios_tab(window, design):
     w = window
     tab = w.scenarios_tab
     s = tab.new_scenario("Hot day")
-    box, spin = tab.cond["ambient_c"]
-    box.setChecked(True)
-    spin.setValue(55.0)
+    w.conditions_tab.ambient.setValue(55.0)
     assert s.conditions["ambient_c"] == 55.0
     tab.add_vias(ViaArray("U1", 2, 2, 1.0, 0.3))
     saved = ProjectFile.load(design.with_suffix(".fyta"))
@@ -1415,6 +1413,7 @@ def test_scenarios_tab(window, design):
     assert tab.board_btn.isEnabled() and w.source_combo.count() == 2
     assert not w.source_box.isHidden()
     indicator = w.scenario_indicator
+    w.tabs.setCurrentWidget(w.board_page)
     assert "Base design" in indicator.open_button.text()
     tab.board_btn.click()
     v = w.view
@@ -1447,13 +1446,13 @@ def test_scenarios_tab(window, design):
     assert "Base design" in indicator.open_button.text() and indicator.base_button.isHidden()
     assert w.mode_combo.findData(MODE_CHANGE) < 0 and v.cmap != "RdBu_r"
     w.show_scenario_on_board(s.id)
-    # Untick: the condition goes, and the result with it; the board goes
-    # back to the design.
-    box.setChecked(False)
+    # Reset the condition. The result goes and the board returns to the design.
+    w.setup_editor.reset(next(x for x in w.setup_editor.items if x.key == "ambient_c"))
     assert "ambient_c" not in s.conditions and s.id not in tab.results
     assert w._shown is None and w.source_combo.count() == 1 and v.base is None
     assert w.source_box.isHidden()       # nothing to choose: Showing goes
     assert indicator.isHidden() and indicator.banner.isHidden()
+    tab.select(None)
     # The routes show on the Temperatures tab.
     from fyta.analysis import ROUTE_KEYS
     t = w.temps_tab.parts
@@ -1483,8 +1482,7 @@ def test_board_scenario_indicators(qapp, tmp_path, monkeypatch):
         tab, chip = w.scenarios_tab, w.scenario_indicator
         assert chip.isHidden() and chip.banner.isHidden()
         first = tab.new_scenario("Warmer")
-        tab.cond["ambient_c"][0].setChecked(True)
-        tab.cond["ambient_c"][1].setValue(40)
+        w.conditions_tab.ambient.setValue(40)
         tab.run()
         assert tab.wait(60) and first.id in tab.results
         assert w.show_scenario_on_board(first.id)
@@ -3327,9 +3325,13 @@ def test_spread_power_from_every_entry(window, tmp_path):
         dlg.reject()
     finally:
         prefs.save_spread_names(None)
-    # A scenario may change it, as a condition beside the power multiplier.
-    box, editor = w.scenarios_tab.cond["spread_power_w"]
-    assert box.text() == "Spread power" and editor.parent() is not None
+    # The same control edits a scenario without changing the base.
+    sc = w.scenarios_tab.new_scenario("Spread")
+    tab.spread.power.setText("650mW")
+    tab.spread.power.editingFinished.emit()
+    assert sc.conditions == {"spread_power_w": 0.65} and spread().spread_power_w == 1
+    w.scenarios_tab._delete()
+    assert tab.spread.power.text() == "1"
     # Off again: blank is none.
     tab.spread.power.setText("")
     tab.spread.power.editingFinished.emit()

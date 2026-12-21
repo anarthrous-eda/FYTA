@@ -191,8 +191,8 @@ the design's at the same point (K), on a blue-red scale centred on no change.</t
 board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
 <i>Show on Board</i> there). The heatmap, the part outlines
 and the <i>Parts</i> bar then follow that scenario. The <i>Temperatures</i> tab stays on the
-base design. The menu bar and the label below the canvas controls identify the Board
-result. In <i>Change from design</i>, ΔT is the scenario temperature minus the base
+base design. On Board, the menu bar and the label below the canvas controls identify the
+displayed result. In <i>Change from design</i>, ΔT is the scenario temperature minus the base
 temperature. Click the Board label in the menu bar to open <i>Scenarios</i> or its
 <b>×</b> to return to the base design.</p>
 <p>Where a scenario adds vias or fills a layer its mesh differs from the design's,
@@ -676,8 +676,8 @@ its maker's effective value; <i>Still-air factor</i> corrects the still-air coef
 you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
 temperature; the Temperatures tab gives its temperature and the heat through it, and the
-part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink (the
-Scenarios tab's Heatsinks box).</p>
+part's <i>Heatsink</i> heat route. To try a different heatsink in a scenario, choose the
+scenario under <i>Editing</i> in Parts and use the same <b>Heatsink…</b> button.</p>
 """),
     ("Auto Setup", """
 <p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's supply
@@ -1037,20 +1037,31 @@ almost at the junction's temperature, so it is smaller than the data sheet's and
 size is meaningful.</p>
 """),
     ("Scenarios", """
-<p>What-if versions of the setup, each solved and compared part by part with the design
-as it is. A scenario changes only what it lists: conditions you tick (ambient, air,
-radiation, via plating ...), every part's power by a factor or single parts' power and
-package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
-layers made solid over the whole board, and arrays of thermal vias through the board
-under a part's largest pad.</p>
-<p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
-date) and lists each part's temperature before and after. When vias are the only change,
-the summary gives the change per via. <b>Show on Board</b> colours the board by the
-scenario's change from the design (see <i>Board</i>). Scenarios are saved in the project
-file; the design
-is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
-there already); they are empty unless you give them a fill, and are drawn pink on the
-board.</p>
+<p>Use <b>New scenario…</b> to try a change while keeping the original setup. Name it,
+then check <b>Editing</b> at the top of <i>Conditions</i>, <i>Parts</i> or <i>Stackup</i>.
+The same choice applies to all three tabs. Choose <b>Base design</b> to edit the original.
+<b>Duplicate…</b> copies the selected changes into a separate scenario.</p>
+<p>For example, choose <i>Conditions &gt; Convection</i>, set <i>Mode</i> to
+<i>Forced (moving air)</i> and enter the air speed. The changed fields are marked.
+Click an entry in <b>Changes from base</b> to find its control. Use <b>↺</b> to inherit
+that value again, or <b>Reset all</b> to clear the scenario's changes. FYTA saves
+each edit with the project. A later base edit also applies to every scenario
+that inherits the value.</p>
+<p>On <i>Parts</i>, use <b>Power multiplier</b> to scale all part powers and the
+spread power. Imported copper heating scales with the square of this factor. Use
+<i>Base design</i> for Auto Setup and importing spreadsheets. On <i>Scenarios</i>,
+<b>Copper and vias…</b> can make a layer solid or add an array under a part's largest
+pad. Added vias have no pads of their own, are empty unless you choose a fill and
+appear pink on the board.</p>
+<p>Choose <b>Run Scenario</b> or press <b>F5</b> while editing the scenario. FYTA
+solves the base first if needed. In <i>Scenarios</i>, choose a part to compare across
+runs. Tj is the junction temperature and Board is the reading under the part.
+ΔT is the scenario reading minus the base reading. A positive margin means the
+junction is below its limit. The lower table shows every part in the selected run.
+When vias are the only change, the summary gives the change per via.</p>
+<p><b>Show on Board</b> displays the change from the base. Choosing a different row
+in Scenarios changes the editing target. The board keeps showing its previous result
+until you choose a different result or change an input that affects it.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
@@ -1075,7 +1086,7 @@ everyone.</p>
 <tr><th>Distance</th><th>Metric</th><th>Imperial</th></tr>
 <tr><td>Features, coordinates, thicknesses</td><td>mm</td><td>mil</td></tr>
 <tr><td>Boxes, ducts, heatsinks, channels</td><td>mm</td><td>in</td></tr>
-<tr><td>Ply thickness (Scenarios, report)</td><td>µm</td><td>mil</td></tr>
+<tr><td>Ply thickness (report)</td><td>µm</td><td>mil</td></tr>
 <tr><td>Air speed, flow, pressure</td><td>m/s, m³/h, Pa</td><td>LFM, CFM, inH2O</td></tr>
 </table>
 <p>Temperature is °C, °F or K. A rise or a change follows it without the offset (K with

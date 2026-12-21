@@ -685,21 +685,35 @@ def part_size(window, designator: str) -> tuple[float, float] | None:
     return (max(a, b), min(a, b)) if a > 0 and b > 0 else None
 
 
-def edit_heatsink(window, designator: str) -> bool:
+def edit_heatsink(window, designator: str, *, scenario=None) -> bool:
     """Open the editor for *designator*'s heatsink in *window* (the main
     window) and store the result. True when something changed."""
     from fyta.parts import PartSetup
     if window.project is None:
         return False
-    setup = PartSetup.from_dict(window.project.parts.get(designator))
+    from fyta.scenarios import scenario_settings
+    base = window.project.parts.get(designator, {})
+    setup = PartSetup.from_dict({**base, **scenario.parts.get(designator, {})}
+                                if scenario else base)
     current = Heatsink.from_dict(setup.heatsink) if setup.heatsink else None
-    settings = ThermalSettings.from_dict(window.project.thermal_settings)
+    settings = (scenario_settings(window.project.thermal_settings, scenario) if scenario
+                else ThermalSettings.from_dict(window.project.thermal_settings))
     start = str(window.design.parent) if getattr(window, "design", None) else ""
     dlg = HeatsinkDialog(designator, current, settings, window, start,
                          part_size=part_size(window, designator))
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return False
     setup.heatsink = None if dlg.removed else dlg.heatsink().to_dict()
+    if scenario is not None:
+        value = setup.heatsink
+        if value == base.get("heatsink"):
+            value = None
+        elif value is None:
+            value = {"kind": "none"}
+        scenario.set_part(designator, "heatsink", value)
+        window.scenarios_tab._save(scenario)
+        window.parts_tab.fill(window.parts)
+        return True
     parts = window.project.parts
     if setup.is_empty():
         parts.pop(designator, None)
