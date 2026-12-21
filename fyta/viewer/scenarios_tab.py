@@ -801,6 +801,10 @@ class ScenariosTab(QWidget):
             s.name = name.strip()
             self._save()
             self._fill_list(self.list.currentRow())
+            # The worker solved a copy. A rename keeps the result valid.
+            if s.id in self.results:
+                self.results[s.id].scenario.name = s.name
+                self.resultsChanged.emit()
 
     def _delete(self) -> None:
         row = self.list.currentRow()

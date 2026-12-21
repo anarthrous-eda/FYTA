@@ -1414,10 +1414,13 @@ def test_scenarios_tab(window, design):
     from fyta.viewer.board_view import MODE_CHANGE, MODE_TEMPERATURE
     assert tab.board_btn.isEnabled() and w.source_combo.count() == 2
     assert not w.source_box.isHidden()
+    indicator = w.scenario_indicator
+    assert "Base design" in indicator.open_button.text()
     tab.board_btn.click()
     v = w.view
     assert w.tabs.currentWidget() is w.board_page
     assert v.analysis is res.analysis and v.base is res.base and v.mode == MODE_CHANGE
+    assert "Hot day − base design" in indicator.open_button.text()
     d = v.field(MODE_CHANGE)
     assert d is not None and d.shape == res.analysis.result.t_nodes.shape
     # The vias add nodes, so the design is interpolated onto the scenario's
@@ -1441,6 +1444,7 @@ def test_scenarios_tab(window, design):
     # Back to the design: no change view, the absolute scheme again.
     w.source_combo.setCurrentIndex(0)
     assert v.base is None and v.mode == MODE_TEMPERATURE
+    assert "Base design" in indicator.open_button.text() and indicator.base_button.isHidden()
     assert w.mode_combo.findData(MODE_CHANGE) < 0 and v.cmap != "RdBu_r"
     w.show_scenario_on_board(s.id)
     # Untick: the condition goes, and the result with it; the board goes
@@ -1449,11 +1453,81 @@ def test_scenarios_tab(window, design):
     assert "ambient_c" not in s.conditions and s.id not in tab.results
     assert w._shown is None and w.source_combo.count() == 1 and v.base is None
     assert w.source_box.isHidden()       # nothing to choose: Showing goes
+    assert indicator.isHidden() and indicator.banner.isHidden()
     # The routes show on the Temperatures tab.
     from fyta.analysis import ROUTE_KEYS
     t = w.temps_tab.parts
     col = w.temps_tab.C_ROUTES + ROUTE_KEYS.index("vias")
     assert t.item(0, col) is not None and t.item(0, col).text() != ""
+
+
+def test_board_scenario_indicators(qapp, tmp_path, monkeypatch):
+    """The Board can have a result before the first F5 and while editing another row."""
+    from PySide6.QtWidgets import QInputDialog
+
+    from fyta.project_file import ProjectFile
+    from fyta.viewer.board_view import MODE_CHANGE, MODE_COPPER, MODE_TEMPERATURE
+    from fyta.viewer.window import FytaWindow
+
+    for f in KICAD_INTERNAL_TEST_DESIGN.parent.iterdir():
+        if f.suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+            shutil.copy(f, tmp_path / f.name)
+    pcb = tmp_path / KICAD_INTERNAL_TEST_DESIGN.name
+    ProjectFile(design_path=str(pcb), source_kind="kicad", parts={"U1": {"power_w": 1.0}},
+                thermal_settings={"mesh_max_area_mm2": 4.0}).save(pcb.with_suffix(".fyta"))
+    w = FytaWindow()
+    w.show()
+    try:
+        w.open_design(pcb)
+        assert w.wait_loaded(30000) and w.analysis is None
+        tab, chip = w.scenarios_tab, w.scenario_indicator
+        assert chip.isHidden() and chip.banner.isHidden()
+        first = tab.new_scenario("Warmer")
+        tab.cond["ambient_c"][0].setChecked(True)
+        tab.cond["ambient_c"][1].setValue(40)
+        tab.run()
+        assert tab.wait(60) and first.id in tab.results
+        assert w.show_scenario_on_board(first.id)
+        qapp.processEvents()
+        assert chip.isVisible() and chip.banner.isVisible()
+        assert "Warmer − base design" in chip.banner.text()
+        assert chip.banner.y() > w.view_toolbar.geometry().bottom()
+        assert w.view.mode == MODE_CHANGE
+        w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_TEMPERATURE))
+        qapp.processEvents()
+        assert "Scenario" in chip.banner.text() and "−" not in chip.banner.text()
+        w.tabs.setCurrentWidget(w.temps_tab)
+        tab.new_scenario("Another")
+        assert chip.isVisible() and "Warmer" in chip.open_button.text()
+        chip.open_button.click()
+        assert w.tabs.currentWidget() is tab and tab.current() is first
+        name = "Air & heat <1> " + "abc" * 100
+        monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (name, True))
+        tab._rename()
+        assert name in chip.open_button.toolTip() and name in w.source_combo.currentText()
+        assert name in w.view.source_label
+        previous = w._shown
+        tab.run()
+        assert tab.wait(60) and w._shown is tab.results[first.id] and w._shown is not previous
+        assert w.view.analysis is w._shown.analysis
+        w.tabs.setCurrentWidget(w.board_page)
+        w.find_bar.open()
+        qapp.processEvents()
+        assert "Air & heat" in chip.banner.text() and len(chip.banner.text()) < len(name)
+        assert not chip.banner.geometry().intersects(w.find_bar.geometry())
+        title = w._title_bar
+        assert chip.geometry().right() < title.minBtn.x()
+        assert title.title_label.isHidden() or title.title_label.geometry().right() < chip.x()
+        chip.base_button.click()
+        qapp.processEvents()
+        assert w._shown is None and w.view.mode == MODE_COPPER
+        assert chip.banner.text() == "Base design" and chip.base_button.isHidden()
+        assert w.show_scenario_on_board(first.id)
+        tab._delete()
+        assert chip.isHidden() and chip.banner.isHidden() and w._shown is None
+    finally:
+        w.editor._baseline = None
+        w.close()
 
 
 def test_supply_sinks_and_auto_setup(window):

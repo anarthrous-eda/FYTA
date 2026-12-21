@@ -363,6 +363,9 @@ class ViewToolbar(QFrame):
             self.mode.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.mode.setGeometry(mode_x, edit.y(), self.mode.sizeHint().width(), edit.height())
         self.mode.raise_()
+        top = max(edit.bottom(), self.geometry().bottom()) + 1 + 6
+        self.win.scenario_indicator.place_banner(mode_x, int(right), width // 2, top)
+        self.win.find_bar.position()
 
     def apply_theme(self):
         # Retheme the strip after its own apply_theme has restored the standard geometry.

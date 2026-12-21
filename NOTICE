@@ -181,6 +181,10 @@ pin-name join in fyta/autosetup/design.py. The thermal table, junction limit
 and supply-current parsers, the sinks and regulator-loss rules and the
 review dialog are FYTA's.
 
+The menu bar and Board indicators in fyta/viewer/scenario_indicator.py
+follow FYPA's fypa/viewer/whatif_chip.py and whatif_panel.py at b06a78f
+(AGPL-3.0-or-later). FYTA identifies the Board result and its base design.
+
 The colour-scale strip pinned to the board view's corner and the legend
 chip's use in fyta/viewer/window.py and fyta/viewer/board_view.py follow
 FYPA's fypa/viewer/ui_build.py and probes.py (_position_scale_overlay) at

@@ -191,7 +191,11 @@ the design's at the same point (K), on a blue-red scale centred on no change.</t
 board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
 <i>Show on Board</i> there). The heatmap, the part outlines
 and the <i>Parts</i> bar then follow that scenario. The <i>Temperatures</i> tab stays on the
-design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
+base design. The menu bar and the label below the canvas controls identify the Board
+result. In <i>Change from design</i>, ΔT is the scenario temperature minus the base
+temperature. Click the Board label in the menu bar to open <i>Scenarios</i> or its
+<b>×</b> to return to the base design.</p>
+<p>Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to

@@ -446,9 +446,15 @@ class FytaWindow(TitledWindow):
         from fyta import display_units as du
         from fyta.viewer.prefs import load_units
         du.set_units(*load_units())
+        from fyta.viewer.scenario_indicator import ScenarioIndicator
         from fyta.viewer.view_toolbar import ViewToolbar
         self._build_menus()
         self._build_ui()
+        self.scenario_indicator = ScenarioIndicator(self.view.viewer)
+        self._title_bar.add_status_widget(self.scenario_indicator)
+        self.scenario_indicator.open_button.clicked.connect(self._open_board_scenario)
+        self.scenario_indicator.base_button.clicked.connect(
+            lambda: self.source_combo.setCurrentIndex(0))
         self.view_toolbar = ViewToolbar(self)
         self._install_hotkeys()
         # A weak hook: a closed window must not hold itself alive through it.
@@ -1185,7 +1191,7 @@ class FytaWindow(TitledWindow):
         self.source_combo = QComboBox()
         self.source_combo.setToolTip(
             "What the board shows: the design, or a scenario run on the Scenarios tab")
-        self.source_combo.addItem("Showing: design", None)
+        self.source_combo.addItem("Showing: Base design", None)
         self.source_combo.currentIndexChanged.connect(self._on_source)
         box.addWidget(self.source_combo)
         self.source_box.setVisible(False)
@@ -3531,6 +3537,21 @@ class FytaWindow(TitledWindow):
 
     # --- what the board shows: the design or a scenario ---------------------------------
 
+    def _open_board_scenario(self) -> None:
+        tab = self.scenarios_tab
+        if self._shown is not None:
+            for row, scenario in enumerate(tab.scenarios):
+                if scenario.id == self._shown.scenario.id:
+                    tab.list.setCurrentRow(row)
+                    break
+        self.tabs.setCurrentWidget(tab)
+
+    def _update_scenario_indicator(self) -> None:
+        name = self._shown.scenario.name if self._shown is not None else None
+        self.scenario_indicator.set_result(self.source_combo.count() > 1, name,
+                                           self.view.mode == MODE_CHANGE)
+        self.view_toolbar.defer()
+
     def _refresh_sources(self) -> None:
         """Offer the design and every solved scenario; keep the one shown if
         it is still there, else go back to the design."""
@@ -3539,15 +3560,21 @@ class FytaWindow(TitledWindow):
         c = self.source_combo
         c.blockSignals(True)
         c.clear()
-        c.addItem("Showing: design", None)
+        c.addItem("Showing: Base design", None)
         for r in results:
             c.addItem(f"Showing: {r.scenario.name}", r.scenario.id)
         idx = c.findData(keep) if keep is not None else 0
         c.setCurrentIndex(max(idx, 0))
         c.blockSignals(False)
         self.source_box.setVisible(len(results) > 0)
-        if keep is not None and idx < 0:
-            self._show_source(None)
+        # A second solve can replace the result without changing its id.
+        selected = results[idx - 1] if idx > 0 else None
+        if selected is not self._shown:
+            self._show_source(selected)
+        else:
+            if selected is not None:
+                self.view.source_label = f"Scenario: {selected.scenario.name}"
+            self._update_scenario_indicator()
 
     def _on_source(self, _index: int) -> None:
         sid = self.source_combo.currentData()
@@ -3577,7 +3604,11 @@ class FytaWindow(TitledWindow):
             self.view.set_analysis(res.analysis, base=res.base,
                                    label=f"Scenario: {res.scenario.name}")
         self._set_change_mode_offered(res is not None)
+        if self.analysis is None:
+            # Run Scenario can solve its own base before the first design run.
+            self._set_modes_available(res is not None)
         self.view.mode = str(self.mode_combo.currentData())
+        self._update_scenario_indicator()
         self._sync_cmap()
         self._update_scale(reset=True)
         self._update_part_bodies()
@@ -3808,6 +3839,7 @@ class FytaWindow(TitledWindow):
 
     def _on_mode(self, _index: int) -> None:
         self.view.mode = str(self.mode_combo.currentData())
+        self._update_scenario_indicator()
         self.view.levels = None
         self._sync_cmap()
         self.view.redraw()

@@ -430,6 +430,10 @@ the board view can show either: `BoardView.set_analysis(scenario, base=design)`
 adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
+The title bar and canvas labels (`viewer/scenario_indicator.py`) follow
+`FytaWindow._shown` and the Board mode. Picking a row in Scenarios only
+changes the editor. The Temperatures tab keeps the design result. Returning
+to base goes through the same selector as the sidebar.
 
 **Paged tabs.** The Conditions and Settings tabs are `PagedTab`s
 (`viewer/page_list.py`): a list of pages on the left and a stack on the
