@@ -40,27 +40,6 @@ def test_draft_allows_turns_between_nested_grids_in_forced_flow():
     assert "nested grids" in DRAFT.describe(1e-3)
 
 
-def test_only_a_matching_live_air_result_can_identify_a_previous_board_factor():
-    from fyta.cfd.coupling import AirSolution, _live_factor
-    from fyta.solve_cache import _lean
-
-    token = object()
-    flow = ("vertical", "left", "right", "laminar")
-    air = AirSolution(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(),
-                      SimpleNamespace(), 20, flow=flow, quality="standard", device="gpu",
-                      stopped="settled", _factor_token=("single", token))
-    assert _live_factor(air, flow, "single", "gpu") is token
-    assert _live_factor(air, flow, "double", "gpu") is None
-    assert _live_factor(air, flow, "single", "cpu") is None
-    assert _live_factor(air, ("other",), "single", "gpu") is None
-    for name in ("fine", "draft"):
-        assert _live_factor(dataclasses.replace(air, quality=name), flow, "single", "gpu") is None
-    mesh = SimpleNamespace(sparse_weights=dict)
-    saved = _lean(SimpleNamespace(model=SimpleNamespace(mesh=mesh), air=air))
-    assert saved.air._factor_token is None and saved.air.result is air.result
-    assert _live_factor(air, flow, "single", "gpu") is token
-
-
 @pytest.fixture(scope="module")
 def board_case():
     from fyta.copper import build_copper
@@ -156,8 +135,8 @@ def test_thin_board_fine_check_resolves_both_faces(nested):
 
 def test_repeated_solve_reuses_only_matching_interpolation_and_air(board_case, monkeypatch):
     from fyta.analysis import run_analysis
-    from fyta.cfd import coupling
     from fyta.thermal.fem import ThermalModel
+    from fyta.viewer import mesh_locator
 
     board, shapes, project = board_case
     settings = ThermalSettings(air_model="solved", air_device="cpu", air_nest=False,
@@ -165,19 +144,19 @@ def test_repeated_solve_reuses_only_matching_interpolation_and_air(board_case, m
                                air_max_iterations=50)
     solves = []
     triangulations = []
-    solve, triangulate = ThermalModel.solve, coupling._triangulate_nodes
+    solve, locator = ThermalModel.solve, mesh_locator.MeshLocator
 
     def record(model, *args, **kwargs):
         result = solve(model, *args, **kwargs)
         solves.append((model.top.solved_h is not None, result))
         return result
 
-    def count(points):
+    def count(points, elements):
         triangulations.append(len(points))
-        return triangulate(points)
+        return locator(points, elements)
 
     monkeypatch.setattr(ThermalModel, "solve", record)
-    monkeypatch.setattr(coupling, "_triangulate_nodes", count)
+    monkeypatch.setattr(mesh_locator, "MeshLocator", count)
 
     def run(previous=None, **changes):
         solves.clear()
@@ -195,10 +174,10 @@ def test_repeated_solve_reuses_only_matching_interpolation_and_air(board_case, m
     warm = run(cold.air, ambient_c=29.0)
     assert solves[0][0] and len(solves) == warm.air.exchanges + 1
     assert warm.air._weights is cold.air._weights and len(triangulations) == 1
-    # Draft uses the actual elements. Its map and its first board solve
-    # must be independent of the previous Standard solution.
+    # Draft samples on the same elements. On the same grid it reuses the
+    # map, but its first board solve is independent of the Standard air.
     draft = run(warm.air, air_quality="draft")
-    assert not solves[0][0] and draft.air._weights.key != warm.air._weights.key
+    assert not solves[0][0] and draft.air._weights is warm.air._weights
     assert any(r.info.get("preview") for _, r in solves)
     assert all(not r.converged for _, r in solves if r.info.get("preview"))
     assert draft.result is solves[-1][1] and not draft.result.info.get("preview")
@@ -208,15 +187,15 @@ def test_repeated_solve_reuses_only_matching_interpolation_and_air(board_case, m
     assert len(triangulations) == 1
     standard = run(draft.air)
     assert not solves[0][0] and standard.air._weights.key == maps.key
-    assert len(triangulations) == 2
+    assert len(triangulations) == 1
     # A grid change or a legacy result with no saved maps must rebuild.
     finer = run(draft.air, air_fine_mm=2)
     assert not solves[0][0] and finer.air._weights is not draft.air._weights
-    assert len(triangulations) == 3
+    assert len(triangulations) == 2
     cold.air._weights = None
     legacy = run(cold.air)
     assert solves[0][0] and legacy.air._weights is not None
-    assert len(triangulations) == 4
+    assert len(triangulations) == 3
 
 
 def test_draft_weights_use_mesh_connectivity_and_nearest_node_beyond_a_cutout():

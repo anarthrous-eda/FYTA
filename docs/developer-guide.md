@@ -676,9 +676,25 @@ alternates: the air solved for `EXCHANGE_EVERY` iterations with every solid
 held at the board model's temperatures, then the board model solved with
 each face node's, body's and sink's coefficient and local air from the air
 (`Face.solved_h`, `solved_air_rise`, `solved_t_sur`; `PartBody.solved_g`;
-`SinkNode.solved_g`), relaxed by `EXCHANGE_RELAX`. It stops when the
-board's temperatures settle (`coupling.settled`), or at
-`air_max_iterations`. Generated and STEP heatsinks conduct in the grid; the
+`SinkNode.solved_g`), relaxed by `EXCHANGE_RELAX`. Standard stops on the
+change still to come (`coupling.stop_test`): each watched temperature's
+last steps give the ratio it is falling by, and so what is left
+(`remaining_change`). Where the temperatures wander with a plume or wake,
+it waits until the mean over 16 to 48 exchanges can be trusted
+(`mean_doubt`) and solves the board once more against the mean air of
+those exchanges (`AirSolution.averaged`). Where the air beside the board
+moves as one slow mode, as between stacked boards, `coupling.Trend`
+extrapolates it. Draft and Standard read the board's temperatures into the
+air on the board model's own elements (`NodeWeights` with a `MeshLocator`);
+Fine triangulates the nodes afresh. When the board is solved on the card
+(`thermal.gpu_board`), its multigrid levels are kept after the run
+(`thermal._board_cache.keep`), and a rerun on the identical conduction
+matrix, after an edit to a power or a condition, takes them
+(`_board_cache.take_same`). Draft and Fine stop when the board's
+temperatures settle (`coupling.settled`). Every level stops at `air_max_iterations`. Each
+exchange's readings are kept (`AirSolution.trace`), and
+`studies/solve_times/budget.py` judges a change to any of this against
+settled reference runs. Generated and STEP heatsinks conduct in the grid; the
 air under a body the board model shades is filled (`geometry.shaded_underside`),
 as the board model carries that gap. The window passes the last run's air
 in (`run_analysis(air_start=)`) so a rerun starts from it. With CuPy (the

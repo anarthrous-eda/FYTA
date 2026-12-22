@@ -46,6 +46,9 @@ The air axes are unavailable when no displayed pair has matching samples.
 
 The original profile imports NumPy before FYTA. Use `--app-start` in
 **both** checkouts to repeat the comparison in desktop launch order.
+Add `--warm-start` to finish the air warm-up before the timer starts, as
+the application does while a solved-air project is open. Without it a
+fresh process also times loading the card's kernels.
 FYTA sets `OPENBLAS_NUM_THREADS` to one if unset. Starting NumPy first
 can leave a different reduction order in effect. Keep the thread setting
 identical between runs, particularly for an unsteady wake.
@@ -100,6 +103,85 @@ runs to include cell-by-cell changes.
 python -m studies.solve_times.matrix --out runs/fine-double --mode gpu --trial fine-double --air-fields
 python tools/compare_solve.py runs/fine runs/fine-double --subset
 ```
+
+## Judge a change against settled answers
+
+A solved-air run stops on one exchange of many. On a plume or wake that
+never stops moving, the exchange it stops on decides the answer, so two
+runs that differ by rounding can report readings a few tenths of a kelvin
+apart. Neither is the more correct. Compare each with a settled reference
+instead.
+
+The `reference` trial runs plain exchanges, with no extrapolation and no
+early stop, until the board moves under 0.001 K per exchange or for 4,000
+air iterations. `long-reference` allows 20,000 and gives the iterations
+left over from a stretch that converged early to further exchanges. A
+stack of boards that warms slowly needs it. Every run records its readings
+at each exchange in its JSON, and `budget.py` works from those records.
+
+```powershell
+python -m studies.solve_times.matrix --out runs/ref --mode gpu --trial reference
+python -m studies.solve_times.budget reference runs/ref
+python -m studies.solve_times.budget check runs/ref runs/standard --today runs/before
+```
+
+`reference` reports how each reference was formed. Where the board
+stopped, it is the last exchange, with the change still to come estimated
+from the rate of fall. Where the board never stops, it is the mean of each
+reading over the exchanges after the fall ended, with its doubt: the
+larger of the drift between the two halves of those exchanges and twice
+the standard error of the mean. A reference whose doubt is over half the
+budget is marked and cannot judge anything.
+
+`check` compares the board each run reports with its reference: the last
+exchange's, or one solved against the mean air of several where the run
+says so. The budget is 0.2 K or 0.25 % of the reading's rise over
+ambient, whichever is larger, at every part and layer reading. With
+`--today`, a run that is over the budget passes as "no worse" if the
+present version is at least as far out at that reading.
+
+Three more commands use the same records:
+
+```powershell
+python -m studies.solve_times.budget noise runs/standard runs/standard-app runs/nudge
+python -m studies.solve_times.budget replay runs/ref
+python -m studies.solve_times.budget phases runs/a runs/b runs/c
+```
+
+- `noise` gives the spread between runs that should agree. Make them with
+  the two import orders (`--app-start`) and the `nudge` trial, which raises
+  the ambient by 10⁻¹² K. A difference smaller than this spread means
+  nothing on that design.
+- `replay` applies a stopping rule to each reference run and reports the
+  exchange it stops on and the error there. A rule can be tuned this way
+  in seconds, with no solve. Add rules to `RULES` in `budget.py`.
+- `phases` splits each run into model build, start-up (to the end of the
+  first exchange) and the remaining exchanges, and takes the median over
+  the folders given. Use three alternating repeats.
+
+The cases where the first round found small changes moved the answer most
+are not in a plain run of the matrix. Name them with `--case`:
+`vented_35`, `vented_52c`, `vented_flat_half`, `semi_wind_1` and
+`semi_wind_4`.
+
+`--edit power` and `--edit ambient` time what the application does after a
+change: a first solve, then the powers raised by 20 % or the ambient by
+10 K, and a second solve in the same process from the first one's air.
+The second solve is the one reported. With `--trial reference` the same
+option solves the changed conditions from rest, which gives the edit its
+reference under the same label.
+
+```powershell
+python -m studies.solve_times.matrix --out runs/ref --mode gpu --trial reference --edit power --case semi sandbox vented
+python -m studies.solve_times.matrix --out runs/edit --mode gpu --edit power --case semi sandbox vented
+python -m studies.solve_times.budget check runs/ref runs/edit
+```
+
+Four trials separate the parts of Standard's exchange. `plain-exchange`
+turns off the stop on the change still to come and the trend, leaving the
+tests Draft and Fine use. `plain-nudge` is the same with the ambient
+raised by 10⁻¹² K. `no-trend` turns off only the extrapolation, and
+`full-pressure` only the shorter pressure calculation on thin grids.
 
 ## Vary one setting
 

@@ -783,8 +783,9 @@ REFACTOR_CG_STEPS = 8
 #: The correlations' heat transfer coefficients are a poor approximation
 #: to those of the adjacent cells. On the first exchange with solved air
 #: redo the numbers on the existing reordering, then reuse that factor.
-#: The PCG residual and temperature tests stay the same. Forced air
-#: can amplify even a tiny change in iterate (see docs/perf-fem.md).
+#: The PCG residual and temperature tests stay the same. A forced wake can
+#: amplify even a tiny change in iterate (see docs/perf-fem.md), which
+#: moves the exchange a run stops on and not the answer it settles to.
 REFACTOR_AIR = True
 #: When two successive changes in the converged board are nearly aligned,
 #: extrapolate a starting guess for the next full board solve.
@@ -2956,7 +2957,7 @@ class ThermalModel:
         *refactor*: see :data:`REFACTOR_AIR`. False also disables the
         extrapolated starting guess (:data:`PREDICT_AIR`)."""
         if refactor is None:
-            refactor = REFACTOR_AIR and H_FORCED not in (self.top.h_mode, self.bottom.h_mode)
+            refactor = REFACTOR_AIR
         work = _ExchangeWorkspace(self, refactor=refactor)
         if FAST_EXCHANGE and self.n_unknowns >= EXCHANGE_ROWS:
             from fyta.thermal import _compiled_exchange

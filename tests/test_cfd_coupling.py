@@ -92,6 +92,19 @@ def test_solved_air_runs_and_balances(runs):
     assert "Solved air" in " ".join(a.info.notes)
 
 
+def test_every_exchange_is_recorded(runs):
+    """A study can try a stopping test on the readings of a finished run."""
+    from fyta.cfd.coupling import readings
+    air, result = runs["solved"].air, runs["solved"].result
+    assert len(air.trace) == len(air.history_k) > 1
+    seconds, iterations, _converged, values = zip(*air.trace, strict=True)
+    assert all(len(v) == len(air.reading_names) for v in values)
+    assert list(seconds) == sorted(seconds) and iterations[-1] == air.air_iterations
+    assert air.reading_names[0] == "peak" and "U1 junction" in air.reading_names
+    np.testing.assert_array_equal(values[-1], readings(result))
+    assert values[-1][0] == result.t_nodes.max()
+
+
 def test_solved_and_correlations_are_the_same_board(runs):
     """Not a check of either: the same powers, so the parts come out within
     a few tens of kelvin of each other on any grid."""

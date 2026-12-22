@@ -238,10 +238,6 @@ def _lean(analysis):
     lean.model._k = None
     lean.model.mesh = copy.copy(analysis.model.mesh)
     lean.model.mesh._cache = analysis.model.mesh.sparse_weights()
-    if getattr(getattr(analysis, "air", None), "_factor_token", None) is not None:
-        # The numeric factorisation only lives in the current process.
-        lean.air = copy.copy(analysis.air)
-        lean.air._factor_token = None
     return lean
 
 

@@ -22,7 +22,7 @@ the board on a 3D grid (solved air, CFD; tens of seconds to minutes).
 | Heated cube in a channel (Meinders, TU Delft 1998) | measured heat transfer coefficient | **−3 %** (laminar), LVEL turbulence +24 % | **validated** (laminar); LVEL not for parts |
 | One PQFP on the SEMI test board (Eveloy, DCU 2003) | measured junction, still air and 1 - 4 m/s | correlations −0.9 to +6.2 K; solved air −3.9 to −6.5 K (6 - 15 % of the rise) | **validated** to about ±15 % of the rise |
 | Fifteen PQFPs on one board (Eveloy, DCU 2003) | measured junctions, all powered | solved air mean 2.6 - 4.5 K (worst +7.8 K); correlations mean 5.7 K (worst +13.3 K) | **validated** (solved air); correlations miss the board's top-to-bottom pattern |
-| Vented eight-board module (Beckermann et al. 1994) | measured mean board rise at four powers | −3 % (low power) to −18 % (high power) | **partly validated**: good at moderate rises, reads low in a hot, crowded chimney |
+| Vented eight-board module (Beckermann et al. 1994) | measured mean board rise at four powers | +4 % (low power) to −17 % (high power) | **partly validated**: good at moderate rises, reads low in a hot, crowded chimney |
 
 What these show, in short:
 
@@ -37,7 +37,7 @@ What these show, in short:
   reproduces how parts heat one another (the lower row 15 K cooler than
   the rows above) where the correlations cannot.
 * **Where it is weaker**: a hot, crowded chimney (the vented module at its
-  highest power, −18 %); LVEL turbulence over parts (+24 %, so laminar is
+  highest power, −17 %); LVEL turbulence over parts (+24 %, so laminar is
   the default); moving air on coarse grids (the Checklist asks for a finer
   grid); and a part's junction-to-board resistance, which FYTA takes from
   the data sheet and which carries the largest single uncertainty.
@@ -257,15 +257,15 @@ outer two, so FYTA's middle board should read a little above it.
 
 | Per resistor (per board) | Measured mean rise | FYTA, solved air | Paper's 2D model (calibrated) |
 |---|---|---|---|
-| 0.33 W (13.2 W) | 67.2 K | 55.2 K (−18 %) | 67.0 K |
-| 0.18 W (7.2 W) | 43.8 K | 37.7 K (−14 %) | 42.6 K |
-| 0.09 W (3.6 W) | 27.4 K | 25.0 K (−9 %) | 26.6 K |
-| 0.03 W (1.2 W) | 13.1 K | 12.7 K (−3 %) | 13.0 K |
+| 0.33 W (13.2 W) | 67.2 K | 55.7 K (−17 %) | 67.0 K |
+| 0.18 W (7.2 W) | 43.8 K | 38.3 K (−13 %) | 42.6 K |
+| 0.09 W (3.6 W) | 27.4 K | 25.5 K (−7 %) | 26.6 K |
+| 0.03 W (1.2 W) | 13.1 K | 13.6 K (+4 %) | 13.0 K |
 
-**Summary.** Within 3 - 9 % at the two lower powers, 14 - 18 % low at the
+**Summary.** Within 4 - 7 % at the two lower powers, 13 - 17 % low at the
 two higher, where the air leaving the channels is 50 K or more above the
-room. (The lowest power's run stopped at its iteration limit just short of
-settling.)
+room. (These runs stop on the change still to come. Earlier figures, 0.5 to
+0.9 K lower, came from runs that stopped while the stack was still warming.)
 
 **Why the differences.** Nearly all the heat leaves with the air rising
 through the 6.35 mm channels, so the board temperature follows how much air
@@ -286,7 +286,7 @@ follow its temperature: viscosity, conductivity and the buoyancy force),
 parts radiating to the room though shut in a 6 mm slot (a part now radiates
 to what it sees through the air grid), and no way to model a stack of boards
 or an insulated cover (two new air region faces); together they took FYTA
-from −30 % to −18 % at the highest power.
+from −30 % to −17 % at the highest power.
 
 ## 9. What changed in FYTA because of these checks
 
@@ -309,7 +309,7 @@ from −30 % to −18 % at the highest power.
 * **Forced air over a populated board** (the populated board is in still
   air; the single-part board covers 1 - 4 m/s).
 * **Turbulent flow over parts** (LVEL is not to be relied on there).
-* **Very high rises in crowded channels** (the vented module's −18 %).
+* **Very high rises in crowded channels** (the vented module's −17 %).
 
 ## 11. Running the checks yourself
 

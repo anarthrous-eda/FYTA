@@ -1788,7 +1788,7 @@ def _build_model(board, shapes: Mapping[tuple[int, str], BaseGeometry],
                           + ", ".join(info.contacts_missing) + ".")
     if solve_next and settings.air_model == "solved" and settings.air_device != "cpu":
         from fyta.cfd.coupling import preparing_board_card
-        solve_next = not preparing_board_card(model, settings, board, outline)
+        solve_next = not preparing_board_card(model, settings)
     elif (solve_next and settings.air_model == "correlations" and settings.board_device == "gpu"
           and not settings.chassis and not settings.enclosure):
         from fyta.cfd.warmup import preparing_correlation_card
