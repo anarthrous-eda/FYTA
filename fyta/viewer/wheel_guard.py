@@ -11,6 +11,9 @@ the default dielectric). One application-wide filter stops that:
 
 Click a control (or Tab to it) and the wheel steps it as before. Scroll bars
 are not value controls here: they still scroll under the pointer.
+
+Being the one filter that meets every spin box before it is shown, it also has
+:mod:`fyta.viewer.input_limits` watch each for an entry outside its limits.
 """
 from __future__ import annotations
 
@@ -25,6 +28,8 @@ from PySide6.QtWidgets import (
     QScrollBar,
     QWidget,
 )
+
+from fyta.viewer.input_limits import watch
 
 _GUARDED = (QAbstractSpinBox, QComboBox, QAbstractSlider)
 
@@ -53,6 +58,8 @@ class WheelGuard(QObject):
             # Before the widget is first shown, so before any wheel reaches it.
             if _is_guarded(obj):
                 _no_wheel_focus(obj)
+                if isinstance(obj, QAbstractSpinBox):
+                    watch(obj)
         return False
 
 
@@ -73,4 +80,6 @@ def install_wheel_guard(app: QCoreApplication | None = None) -> WheelGuard | Non
     for w in QApplication.allWidgets():
         if _is_guarded(w):
             _no_wheel_focus(w)
+            if isinstance(w, QAbstractSpinBox):
+                watch(w)
     return _guard

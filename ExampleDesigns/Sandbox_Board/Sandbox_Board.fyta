@@ -4,7 +4,7 @@
   "source_kind": "sandbox",
   "variant": null,
   "thermal_settings": {
-    "ambient_c": 25.0,
+    "ambient_c": 85.0,
     "orientation": "horizontal",
     "h_mode": "natural",
     "h_top": 10.0,
@@ -39,6 +39,7 @@
     "box_standoff_mm": 0.0,
     "air_region": {},
     "air_model": "solved",
+    "air_quality": "standard",
     "air_fine_mm": 2.0,
     "air_max_mm": 8.0,
     "air_turbulence": "laminar",
@@ -47,6 +48,7 @@
     "air_nest": true,
     "air_precision": "single",
     "air_device": "auto",
+    "board_device": "cpu",
     "surround_same": true,
     "surround_c": 25.0,
     "surround_split": false,
@@ -64,6 +66,9 @@
     "box_absorptivity": 0.14,
     "altitude_m": 0.0,
     "contacts": [],
+    "coins": [],
+    "base_layer": "",
+    "base_metal": "Copper C1100 (ETP)",
     "radiation": true,
     "emissivity": 0.9,
     "dielectric": "FR-4 (generic)",
@@ -88,6 +93,7 @@
     "spread_power_w": 0.0,
     "spread_region": "board",
     "spread_sides": "by_area",
+    "spread_parts": {},
     "chassis": {}
   },
   "parts": {

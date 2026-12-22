@@ -303,9 +303,15 @@ def test_selection_across_all_tabs_and_run_from_board(win, app):
     assert v.part_power["U1"] == 0.65
     assert w.run_act.isEnabled() and not w.editor_act.isEnabled()
     w.run_act.trigger()
-    assert w.stop_scenario.isVisible() and "Running" in chip.banner.text()
+    # The base run's dialog, naming the scenario.
+    from PySide6.QtWidgets import QPushButton
+    dlg = w._solve_dialog
+    assert dlg is not None and dlg.isVisible() and dlg.isModal()
+    assert dlg.windowTitle() == "Solving Air test - Correlations"
+    assert [b.text() for b in dlg.findChildren(QPushButton)] == ["Stop"]
+    assert not w.run_btn.isEnabled() and "Running" in chip.banner.text()
     assert tab.wait(60) and w.tabs.currentWidget() is w.board_page
-    assert not w.stop_scenario.isVisible() and w.run_btn.isVisible()
+    assert w._solve_dialog is None and w.run_btn.isVisible()
     r = tab.results[s.id]
     assert v.analysis is r.analysis and v.mode == MODE_TEMPERATURE
     assert w.temps_tab.analysis is r.analysis and w.analysis is r.base

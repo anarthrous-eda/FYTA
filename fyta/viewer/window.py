@@ -901,12 +901,6 @@ class FytaWindow(TitledWindow):
         corner_lay.setSpacing(6)
         corner_lay.addWidget(self.air_chip)
         corner_lay.addWidget(self.run_btn)
-        # Scenario solves can start on Board or Temperatures and don't open a dialog.
-        from fyta.viewer.logo import stop_icon
-        self.stop_scenario = QPushButton(stop_icon(), "Stop Scenario")
-        self.stop_scenario.setFixedHeight(self.run_btn.sizeHint().height())
-        self.stop_scenario.clicked.connect(lambda: self.scenarios_tab.stop())
-        corner_lay.addWidget(self.stop_scenario)
         self._tab_strip.set_corner_widget(self._run_corner)
         self._refresh_run_button()
         shell_lay.addWidget(self._tab_strip)
@@ -1058,6 +1052,9 @@ class FytaWindow(TitledWindow):
         self.scenarios_tab.targetChanged.connect(self._refresh_active_result)
         self.scenarios_tab.edited.connect(self._refresh_active_result)
         self.scenarios_tab.computed.connect(self._accept_scenario_base)
+        self.scenarios_tab.runningChanged.connect(self._on_scenario_running)
+        self.scenarios_tab.stopping.connect(self._solve_dialog_stopping)
+        self.scenarios_tab.runEnded.connect(self._on_scenario_ended)
         self._refresh_tab_strip_state()
         self.tabs.currentChanged.connect(lambda _i: self._sync_find_act())
         self._checklist_timer = QTimer(self)
@@ -3038,11 +3035,6 @@ class FytaWindow(TitledWindow):
             self.run_btn.setText(title)
             self.run_btn.setFixedWidth(max(120, self.run_btn.sizeHint().width() + 16))
             self.run_act.setText("&" + title)
-        running = tab._worker if tab is not None else None
-        self.run_btn.setVisible(running is None)
-        self.stop_scenario.setVisible(running is not None)
-        if running is not None:
-            self.stop_scenario.setToolTip(f"Stop the run of {running.scenario.name}")
         self.run_btn.setEnabled(loaded and idle)
         self.run_btn.set_up_to_date(fresh)
         self.run_act.setEnabled(loaded and idle and not fresh)
@@ -3185,11 +3177,12 @@ class FytaWindow(TitledWindow):
         self._open_solve_dialog(worker)
         thread.start()
 
-    def _open_solve_dialog(self, worker: _SolveWorker) -> None:
+    def _open_solve_dialog(self, worker, scenario: str = "") -> None:
         """FYPA's solve dialog (fypa/viewer/file_menu.py, 'Solving'): modal,
         the stage with its time and a "Currently:" line, the total elapsed
         time, a bar that fills stage by stage, and Stop (the window's only
-        one: the run stops after the step it is on)."""
+        one: the run stops after the step it is on). *scenario*: the name of
+        the scenario *worker* solves, empty for the base design."""
         from fyta.viewer.fypa_copies.solve_progress import _SolveProgressUpdater
         name = self.design.name if self.design is not None else "the board"
         from fyta.settings import AIR_MODEL_LABELS
@@ -3200,9 +3193,12 @@ class FytaWindow(TitledWindow):
         if model == "solved":
             label += f" · {self.conditions_tab.air_quality.currentText()}"
         from fyta.viewer.logo import stop_icon
-        dlg = self._progress_dialog(f"Solving - {label}",
-                                    f"Starting the thermal solve of {name}…",
-                                    self.stop, button="Stop",
+        what = f"scenario {scenario}" if scenario else name
+        dlg = self._progress_dialog(f"Solving {scenario} - {label}" if scenario
+                                    else f"Solving - {label}",
+                                    f"Starting the thermal solve of {what}…",
+                                    self.scenarios_tab.stop if scenario else self.stop,
+                                    button="Stop",
                                     icon=stop_icon())   # the red square, as the old Stop
         self._solve_dialog = dlg
         self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
@@ -3253,19 +3249,37 @@ class FytaWindow(TitledWindow):
             upd.stop()
             upd.deleteLater()
         if dlg is not None:
-            dlg.canceled.disconnect(self.stop)
+            dlg.canceled.disconnect()
             dlg.hide()
             dlg.deleteLater()
 
     def stop(self) -> None:
         if self._solver is not None:
             self._solver.cancel = True
-            dlg = getattr(self, "_solve_dialog", None)
-            if dlg is not None:
-                self._progress_stopping(dlg)
-                upd = getattr(self, "_solve_updater", None)
-                if upd is not None:
-                    upd.stopping("Stopping…")
+            self._solve_dialog_stopping()
+
+    def _solve_dialog_stopping(self) -> None:
+        dlg = getattr(self, "_solve_dialog", None)
+        if dlg is not None:
+            self._progress_stopping(dlg)
+            upd = getattr(self, "_solve_updater", None)
+            if upd is not None:
+                upd.stopping("Stopping…")
+
+    def _on_scenario_running(self) -> None:
+        """A scenario's run shows the base run's dialog."""
+        worker = self.scenarios_tab._worker
+        if worker is None:
+            self._close_solve_dialog()
+        else:
+            self._open_solve_dialog(worker, worker.scenario.name or "scenario")
+
+    def _on_scenario_ended(self, outcome: str, msg: str) -> None:
+        self._close_solve_dialog()
+        if outcome == "failed":
+            self._show_run_failed(msg)
+        elif outcome == "stopped":
+            self.statusBar().showMessage("Run stopped.", 8000)
 
     @staticmethod
     def _progress_stopping(dlg: QProgressDialog) -> None:
@@ -3291,6 +3305,9 @@ class FytaWindow(TitledWindow):
     def _on_solve_failed(self, msg: str) -> None:
         self._close_solve_dialog()
         self._refresh_run_button(f"The last run failed: {msg}")
+        self._show_run_failed(msg)
+
+    def _show_run_failed(self, msg: str) -> None:
         box = QMessageBox(QMessageBox.Icon.Warning, "Solving",
                           f"The run failed.\n\n{msg}\n\nMessages has the details.",
                           QMessageBox.StandardButton.Ok, self)

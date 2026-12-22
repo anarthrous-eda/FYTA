@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -135,7 +136,6 @@ def test_closing_stops_the_scenario_before_releasing_the_solver(design, monkeypa
     order = []
 
     def solve(*args, cancelled, **kwargs):
-        import time
         entered.set()
         end = time.monotonic() + WAIT_S
         while not cancelled() and time.monotonic() < end:
@@ -156,6 +156,71 @@ def test_closing_stops_the_scenario_before_releasing_the_solver(design, monkeypa
         assert window.close()
         assert tab._thread is None and order == ["stopped", "released"]
     finally:
+        tab.stop()
+        assert tab.wait(WAIT_S)
+        window.close()
+
+
+@pytest.mark.parametrize("with_base", [True, False])
+def test_progress_counts_every_stage_of_both_solves(design, with_base):
+    w = _owner(design)
+    sc = scenarios.Scenario.from_dict(w.project.what_ifs[0])
+    said, details, totals = [], [], []
+    scenarios.run_scenario(w.board, w.copper.shapes, w.project, sc,
+                           base=w.analysis if with_base else None, progress=said.append,
+                           detail=details.append, stages=totals.append)
+    assert totals == [len(said)]
+    assert any("iteration" in d for d in details)
+    first = [m for m in said if m.startswith("Base design: ")]
+    assert bool(first) is not with_base
+
+
+@pytest.mark.parametrize("ending", ["stopped", "failed"])
+def test_the_dialog_follows_a_scenario_run(design, monkeypatch, ending):
+    from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+
+    from fyta.viewer import scenarios_tab as tab_ui
+    from fyta.viewer.window import FytaWindow
+    release = threading.Event()
+
+    def solve(*args, progress, detail, stages, cancelled, **kwargs):
+        stages(4)
+        progress("Reading the parts…")
+        progress("Meshing the board…")
+        detail("iteration 3")
+        assert release.wait(WAIT_S)
+        if cancelled():
+            raise analysis.Cancelled()
+        raise ValueError("no mesh")
+
+    monkeypatch.setattr(tab_ui, "run_scenario", solve)
+    window = FytaWindow()
+    tab = window.scenarios_tab
+    tab.main = _owner(design)
+    tab.set_design()
+    try:
+        tab.run()
+        dlg = window._solve_dialog
+        assert dlg is not None and "Warmer" in dlg.windowTitle()
+        end = time.monotonic() + WAIT_S
+        while "iteration 3" not in dlg.labelText() and time.monotonic() < end:
+            QApplication.processEvents()
+        assert dlg.labelText().startswith("Meshing the board…")
+        assert dlg.maximum() == 4 and dlg.value() == 1
+        if ending == "stopped":
+            btn = dlg.findChild(QPushButton)
+            btn.click()
+            assert tab._worker.cancel and not btn.isEnabled()
+            assert dlg.isVisible() and dlg.labelText().startswith("Stopping…")
+        release.set()
+        assert tab.wait(WAIT_S)
+        assert window._solve_dialog is None and not tab.results
+        boxes = window.findChildren(QMessageBox)
+        assert [("no mesh" in b.text()) for b in boxes] == ([True] if ending == "failed" else [])
+        for b in boxes:
+            b.close()
+    finally:
+        release.set()
         tab.stop()
         assert tab.wait(WAIT_S)
         window.close()

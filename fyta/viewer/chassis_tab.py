@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -250,12 +250,21 @@ class ChassisTab(QWidget):
         except ValueError:
             val = None
 
+        power = item.column() == 3
+        if val is not None and (val < 0 or (not power and val > 1)):
+            limit = ("Minimum power is 0 W" if power else
+                     "Maximum emissivity is 1" if val > 1 else "Minimum emissivity is 0")
+            self.c.main.statusBar().showMessage(f"{path}: {limit}. The old value is kept.", 7000)
+            # After the edit is over: this refills the table it came from.
+            QTimer.singleShot(0, self.fill)
+            return
+
         def apply(s):
             ss = s.solid(path)
-            if item.column() == 3:
-                ss.power_w = max(val or 0.0, 0.0)
+            if power:
+                ss.power_w = val or 0.0
             else:
-                ss.emissivity = None if val is None else min(max(val, 0.0), 1.0)
+                ss.emissivity = val
         self.c._change(apply)
 
     def _on_contact_item(self, item: QTableWidgetItem) -> None:

@@ -567,6 +567,11 @@ def project_copper_heat(project) -> tuple[Any, list[str]]:
         return None, [f"Copper heating left out: {e}"]
 
 
+def stage_count(settings: ThermalSettings) -> int:
+    """How many stages :func:`run_analysis` declares for *settings*."""
+    return 6 if settings.part_bodies else 5
+
+
 def run_analysis(board, shapes: Mapping, project=None, *,
                  settings: ThermalSettings | None = None,
                  part_setups: Mapping | None = None,
@@ -608,7 +613,7 @@ def run_analysis(board, shapes: Mapping, project=None, *,
     if ply_materials is None:
         ply_materials = project.ply_materials if project else {}
     if stages is not None:
-        stages(6 if settings.part_bodies else 5)
+        stages(stage_count(settings))
     if progress is not None:
         progress("Reading the parts…")
     if board.copper_shapes is None and shapes:

@@ -565,17 +565,35 @@ def _scenario_start(board, project, scenario: Scenario, base: an.Analysis) -> an
 def run_scenario(board, shapes, project, scenario: Scenario, *,
                  base: an.Analysis | None = None,
                  progress: Callable[[str], None] | None = None,
-                 cancelled: Callable[[], bool] | None = None) -> ScenarioResult:
-    """Solve *scenario* (and the design as it is, unless *base* is given)."""
+                 cancelled: Callable[[], bool] | None = None,
+                 detail: Callable[[str], None] | None = None,
+                 stages: Callable[[int], None] | None = None) -> ScenarioResult:
+    """Solve *scenario* (and the design as it is, unless *base* is given).
+
+    *progress*, *detail*, *stages* and *cancelled* are
+    :func:`fyta.analysis.run_analysis`'s. *stages* hears one total for both
+    solves, so a progress bar doesn't start again at the second."""
+    settings = scenario_settings(project.thermal_settings if project else None, scenario)
+    if stages is not None:
+        # One more for each solve: the line that names it.
+        total = 1 + an.stage_count(settings)
+        if base is None:
+            total += 1 + an.stage_count(
+                ThermalSettings.from_dict(project.thermal_settings if project else None))
+        stages(total)
     if base is None:
+        base_progress = None
         if progress is not None:
-            progress("Solving the design as it is…")
-        base = an.run_analysis(board, shapes, project, progress=progress,
-                               cancelled=cancelled)
+            say = progress
+            say("Solving the base design first…")
+
+            def base_progress(msg: str) -> None:
+                say(f"Base design: {msg}")
+        base = an.run_analysis(board, shapes, project, progress=base_progress,
+                               cancelled=cancelled, detail=detail)
     if progress is not None:
         progress(f"Solving scenario {scenario.name}…")
     sboard = scenario_board(board, scenario)
-    settings = scenario_settings(project.thermal_settings if project else None, scenario)
     setups = scenario_part_setups(project.parts if project else None, scenario)
     mats = {**(project.ply_materials if project else {}), **scenario.ply_materials}
     start = _scenario_start(board, project, scenario, base)
@@ -588,7 +606,7 @@ def run_scenario(board, shapes, project, scenario: Scenario, *,
     a = an.run_analysis(sboard, shapes, project, settings=settings, part_setups=setups,
                         ply_materials=mats, edits=scenario_edits(sboard, scenario),
                         power_scale=scenario.power_scale, progress=progress,
-                        cancelled=cancelled, board_start=start)
+                        cancelled=cancelled, detail=detail, board_start=start)
     res = compare(scenario, base, a)
     log.info("Scenario %s: %s", scenario.name, res.summary())
     return res

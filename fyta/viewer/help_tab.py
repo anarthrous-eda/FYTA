@@ -65,7 +65,7 @@ Use the same setup tabs to change a value. Press <b>Run Scenario</b>, select its
 and click <b>Compare on Board</b>. Drag the <a href="help:Board">Swipe divider</a>
 across a hot part to compare the base on the left with your change on the right.</li>
 </ol>
-<p>The progress window shows the stage, elapsed time and solver progress.
+<p>For the base design and scenarios alike, the progress window shows the stage, elapsed time and solver progress.
 <b>Stop</b> takes effect after the current step. Hover over <b>Run</b> for the last run’s
 time, hottest point and margins. When the active result is current, the run button turns
 grey and <kbd>F5</kbd> is disabled. Hold <kbd>Ctrl</kbd> and click the button to run again.</p>

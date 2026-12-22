@@ -432,7 +432,8 @@ one into the same inputs `run_analysis` already takes: merged
 copper) that `build_model` applies. So a scenario is solved by the same core
 as the design, and `compare` lines the two results up part by part. The
 Scenarios tab (`viewer/scenarios_tab.py`) solves on a deep copy of the
-project in a worker thread. A `ScenarioResult` keeps both full analyses, so
+project in a worker thread, behind the base run's progress dialog
+(`FytaWindow._open_solve_dialog`). A `ScenarioResult` keeps both full analyses, so
 the board view can show either: `BoardView.set_analysis(scenario, base=design)`
 adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
@@ -471,6 +472,14 @@ Settings words are looked at again each time the tab is shown, as another
 window may have changed a setting). A setting's widget stays an attribute of
 the window (`theme_combo`, `distance_units`, `ic_designators_editor`, ...)
 whatever page holds it.
+
+**Input limits.** Every `QSpinBox` and `QDoubleSpinBox` (`UnitSpinBox`
+included) says so when an entry is outside its range: the old value comes back
+and a notice under the box names the limit (`viewer/input_limits.py`). The
+application's one event filter (`viewer/wheel_guard.py`) sets this up before a
+box is first shown, so a new form gets it by calling `setRange` alone. A limit
+checked by hand, as in a table cell or a text field, needs its own message:
+`show_notice`, or the window's status toast.
 
 **Toasts and help tips.** `window.statusBar()` is a `ToastBar`
 (`viewer/fypa_copies/toast.py`): status messages and `notify` cards stack in

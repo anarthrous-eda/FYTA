@@ -618,7 +618,12 @@ class PartsTab(QWidget):
                 kind = self._KIND.get(c)
                 v = (du.try_parse(text, kind) if kind is not None
                      else parse_quantity(text, unit))
-                if v is None or (c == self.C_P and v < 0):
+                if c == self.C_P and v is not None and v < 0:
+                    self.main.statusBar().showMessage(
+                        f"{des}: Minimum power is 0 W. The old value is kept.", 6000)
+                    self.fill(self.main.parts)
+                    return
+                if v is None:
                     self.main.statusBar().showMessage(
                         f"{des}: '{text}' is not a value in "
                         f"{du.unit(kind) if kind is not None else unit}", 6000)

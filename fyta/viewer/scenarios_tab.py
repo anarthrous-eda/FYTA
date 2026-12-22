@@ -53,7 +53,12 @@ RESULT_COLS = ["Part", ("As designed", du.TEMP), ("Scenario", du.TEMP), ("Change
 
 
 class _Worker(QObject):
-    progress = Signal(str)
+    """Solves a scenario; its signals are what FYPA's progress dialog
+    (:mod:`fyta.viewer.fypa_copies.solve_progress`) listens to."""
+
+    stage_changed = Signal(str)
+    substage_changed = Signal(str)
+    total_stages = Signal(int)
     done = Signal(object)
     failed = Signal(str)
     stopped = Signal()
@@ -70,11 +75,14 @@ class _Worker(QObject):
     def run(self) -> None:
         try:
             res = run_scenario(self.board, self.shapes, self.project, self.scenario,
-                               base=self.base, progress=self.progress.emit,
+                               base=self.base, progress=self.stage_changed.emit,
+                               detail=self.substage_changed.emit,
+                               stages=self.total_stages.emit,
                                cancelled=lambda: self.cancel)
             if self.cancel:
                 raise an.Cancelled()
             # Here, before the first hover over the shown scenario.
+            self.substage_changed.emit("preparing the view")
             prepare_view(res.analysis, res.base)
             if self.cancel:
                 raise an.Cancelled()
@@ -109,7 +117,13 @@ class ScenariosTab(QWidget):
     resultsChanged = Signal()
     targetChanged = Signal()
     edited = Signal()
+    #: A run is about to start (`_worker` is set) or its thread has finished.
     runningChanged = Signal()
+    #: Stop was asked for; the run ends after the step it is on.
+    stopping = Signal()
+    #: How a run ended, before its results are shown: "done", "failed" or
+    #: "stopped", and the error's text.
+    runEnded = Signal(str, str)
 
     def __init__(self, window, notify: Callable[[str], None], parent=None) -> None:
         super().__init__(parent)
@@ -189,10 +203,6 @@ class ScenariosTab(QWidget):
         self.run_btn.setToolTip("Solve this scenario and compare it with the design as it is")
         self.run_btn.clicked.connect(self._run_selected)
         bar.addWidget(self.run_btn)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop)
-        bar.addWidget(self.stop_btn)
         self.board_btn = QPushButton("Show on Board")
         self.board_btn.setToolTip("View the selected design on Board")
         self.board_btn.setEnabled(False)
@@ -381,7 +391,6 @@ class ScenariosTab(QWidget):
                                 and getattr(self.main, "_solve_thread", None) is None)
         self.run_btn.setToolTip("Solve this scenario and compare with the base design"
                                 if active else "Run the base design")
-        self.stop_btn.setEnabled(self._thread is not None)
         self.desc.setText(s.name if s else "Base design")
         self.desc.setToolTip(s.describe() if s else "")
         if s:
@@ -658,8 +667,7 @@ class ScenariosTab(QWidget):
                 or getattr(w, "_solve_thread", None) is not None):
             return
         base = self._base_analysis()
-        self.stop_btn.setEnabled(True)
-        self.status.setText("Solving the design as it is first…" if base is None else
+        self.status.setText("Solving the base design first…" if base is None else
                             "Solving…")
         thread = QThread(self)
         worker = _Worker(w.board, w.copper.shapes, w.project, s, base)
@@ -667,7 +675,7 @@ class ScenariosTab(QWidget):
         thread.started.connect(worker.run)
         # Bound methods of this widget, never lambdas: Qt runs a lambda slot in
         # the worker's thread (FYSA's lesson).
-        worker.progress.connect(self._on_progress)
+        worker.stage_changed.connect(self._on_progress)
         worker.done.connect(self._on_done)
         worker.failed.connect(self._on_failed)
         worker.stopped.connect(self._on_stopped)
@@ -683,6 +691,7 @@ class ScenariosTab(QWidget):
         if self._worker is not None:
             self._worker.cancel = True
             self.status.setText("Stopping…")
+            self.stopping.emit()
 
     def wait(self, timeout_s: float = 600.0) -> bool:
         import time
@@ -700,10 +709,11 @@ class ScenariosTab(QWidget):
 
     def _on_failed(self, msg: str) -> None:
         self.status.setText(f"Scenario failed: {msg}")
-        self.notify(self.status.text())
+        self.runEnded.emit("failed", msg)
 
     def _on_stopped(self) -> None:
         self.status.setText("Stopped.")
+        self.runEnded.emit("stopped", "")
 
     def _on_finished(self) -> None:
         if self._thread is not None:
@@ -711,7 +721,6 @@ class ScenariosTab(QWidget):
         if self._worker is not None:
             self._worker.deleteLater()
         self._thread = self._worker = None
-        self.stop_btn.setEnabled(False)
         self._update_controls()
         self.runningChanged.emit()
 
@@ -726,6 +735,7 @@ class ScenariosTab(QWidget):
                 or saved != res.scenario):
             self._on_stopped()
             return
+        self.runEnded.emit("done", "")
         self.results[res.scenario.id] = res
         self.status.setText("Done.")
         self.refresh_overview()

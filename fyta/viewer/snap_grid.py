@@ -228,6 +228,11 @@ class GridControl(QObject):
                 m.close()
             else:
                 field.setStyleSheet("QLineEdit { border: 1px solid #e05050; }")
+                if v is not None:
+                    from fyta.viewer.input_limits import show_notice
+                    show_notice(field, f"Maximum is {describe_pitch(MAX_PITCH_MM)}."
+                                if v > MAX_PITCH_MM else
+                                f"Minimum is {describe_pitch(MIN_PITCH_MM)}.")
         field.returnPressed.connect(take)
         return m
 
