@@ -315,7 +315,21 @@ class RegionEditor(QObject):
 
     def region(self) -> AirRegion | None:
         env = self.env()
-        return None if env is None else region_for(self._settings(), env)
+        from fyta.viewer.scenario_setup import editing_settings
+        return None if env is None else region_for(editing_settings(self.win), env)
+
+    def follow_selection(self) -> None:
+        """Preview the selected orientation and box without writing back to the base."""
+        from fyta.viewer.scenario_setup import editing_settings
+        env = self.env()
+        if env is None:
+            return
+        settings = editing_settings(self.win)
+        bounds = region_for(settings, env).bounds(env)
+        direction = gravity(settings.orientation)
+        if bounds != self.view.air_region or direction != self.view.gravity_dir:
+            self.view.set_air_region(bounds, direction)
+            self.refresh()
 
     def push(self, region: AirRegion | None = None) -> None:
         """Draw *region* (default: the settings') on the board view."""

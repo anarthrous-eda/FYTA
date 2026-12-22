@@ -58,7 +58,14 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
-from fyta.parts import POWER_SINKS, PartSetup, parse_quantity, part_number_of
+from fyta.parts import (
+    POWER_SINKS,
+    PartSetup,
+    ResolvedPart,
+    parse_quantity,
+    part_number_of,
+    sinks_power,
+)
 from fyta.placed import PlacedPart, is_placed, placed_parts
 from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T, current_colour_scheme, palette_for
@@ -1111,14 +1118,32 @@ def body_size(body, rotation_deg: float) -> tuple[float, float] | None:
     return x1 - x0, y1 - y0
 
 
+def heat_path(rp: ResolvedPart, placed: bool) -> str:
+    """How a run takes *rp*'s heat into the board, as :mod:`fyta.thermal.build`
+    does: its package model, a placed part's heat area, or else the pad tie,
+    named as the fallback it is."""
+    from fyta.thermal.fem import PAD_TIE_K_PER_W
+    if rp.two_resistor:
+        board = ("θJB to its pads (θJC bottom to its exposed pad, if it has one)"
+                 if rp.theta_jc_bot is not None else "θJB to its pads")
+        return f"Package model: {board}, θJC to its case"
+    if placed and rp.heat_margin_mm is not None:
+        return "Spread over its body inset by the heat margin"
+    return (f"Default fallback: its pads tied together by {PAD_TIE_K_PER_W:g} K/W, "
+            "as it has no θJC and θJB")
+
+
 def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
                  design_part_number: str = "", design_body=None,
                  design_notes: list[str] | tuple[str, ...] = (),
                  design_size: tuple[float, float] | None = None,
-                 designator: str = "") -> list[tuple[str, list[tuple[str, str]]]]:
+                 designator: str = "", resolved: ResolvedPart | None = None,
+                 ) -> list[tuple[str, list[tuple[str, str]]]]:
     """What the read-only panel shows for one part, as the editor's form
     has it: ``[(heading, [(label, value), ...]), ...]``, a value ``""``
-    where there is none. The arguments are :meth:`PartPanel.show_part`'s."""
+    where there is none. The arguments are :meth:`PartPanel.show_part`'s;
+    *resolved* (the part as a run takes it) adds how its heat reaches the
+    board."""
     def rot(v: float) -> str:
         return f"{v:g}°"
 
@@ -1138,7 +1163,13 @@ def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
         place.append(("Rotation", rot(comp.rotation_deg)))
 
     if setup.mode == POWER_SINKS:
-        power = "From its supply rails (the Parts tab's sinks)"
+        total, _ = sinks_power(setup.sinks)
+        if not setup.sinks:
+            power = "From its supply rails: none entered"
+        elif total is None:
+            power = "From its supply rails: total not known"
+        else:
+            power = f"{total:.4g} W from its supply rails"
     else:
         power = "" if setup.power_w is None else f"{setup.power_w:g} W"
     thermal = [("Power", power), ("Package", setup.package or ""),
@@ -1149,6 +1180,8 @@ def part_details(placed: PlacedPart | None, comp, setup: PartSetup,
     if placed is not None:
         thermal.append(("Heat margin", du.fmt_g(setup.heat_margin_mm, du.LENGTH)
                         or "None: through its pads"))
+    if resolved is not None:
+        thermal.append(("Heat path", heat_path(resolved, placed is not None)))
 
     assumed = du.fmt(0.1, du.LENGTH, ".1f")
     db = design_body
@@ -1400,7 +1433,7 @@ class PartEditor(QObject):
     # --- mode -----------------------------------------------------------------------
 
     def set_active(self, on: bool) -> None:
-        on = bool(on)
+        on = bool(on) and getattr(self.win, "editing_scenario", None) is None
         # Ask first, then set the button and the menu action together with
         # their signals blocked: letting one set the other re-entered this
         # with the old state after a Cancel, which asked again and again.
@@ -1783,8 +1816,11 @@ class PartEditor(QObject):
                 self.panel.hide_view()
         else:
             data = self._part_data(designator)
+            if w.editing_scenario is not None:
+                data = (*data[:2], w.parts_tab._setup(designator), *data[3:])
+            rp = next((p for p in w._shown_analysis()[1] if p.designator == designator), None)
             self.panel.show_view(designator, data[0] is not None,
-                                 part_details(*data, designator=designator))
+                                 part_details(*data, designator=designator, resolved=rp))
         self.position()
 
     def refresh_view(self) -> None:

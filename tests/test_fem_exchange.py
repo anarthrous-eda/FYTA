@@ -204,15 +204,16 @@ def test_workspace_stops_at_the_end_of_the_run():
         _board().solve(workspace=work)
 
 
-def test_forced_air_keeps_the_original_factorisation_policy(monkeypatch):
+def test_every_flow_renews_the_factor_unless_told_otherwise(monkeypatch):
     m = _board()
     monkeypatch.setattr(fem, "REFACTOR_AIR", True)
     assert m.exchange_workspace().refactor
     m.bottom.h_mode = fem.H_FORCED
     work = m.exchange_workspace()
-    assert not work.refactor and not work.predict
-    assert m.exchange_workspace(refactor=True).refactor
-    m.top.h_mode, m.bottom.h_mode = fem.H_FORCED, fem.H_NATURAL
+    assert work.refactor and work.predict
+    strict = m.exchange_workspace(refactor=False)
+    assert not strict.refactor and not strict.predict
+    monkeypatch.setattr(fem, "REFACTOR_AIR", False)
     assert not m.exchange_workspace().refactor
 
 

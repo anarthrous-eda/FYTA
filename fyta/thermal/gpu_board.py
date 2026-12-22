@@ -588,7 +588,12 @@ class BoardSolver:
                 self.pattern = merged.pattern
             elif self._resume:
                 slots = _slots(merged)
-                self.system.replace(a, slots)
+                try:
+                    self.system.replace(a, slots)
+                except ValueError:
+                    # Another pattern after all: build this matrix's own levels.
+                    self.system = None
+                    self.system = _System(cp, a, slots, mixed=self.mixed)
                 self.pattern = merged.pattern
                 self._resume = False
             elif self.pattern is not merged.pattern:

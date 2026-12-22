@@ -107,10 +107,8 @@ def test_coins_in_the_window(window):
     assert "coin" in a.part_rows[0].routes
 
     # A scenario's coin under a part.
-    from fyta.scenarios import Scenario
     tab = w.scenarios_tab
-    tab.scenarios.append(Scenario(name="Coin"))
-    tab._fill_list(len(tab.scenarios) - 1)
+    tab.new_scenario("Coin")
     tab.coin_part.setCurrentText("U1")
     tab._add_coin()
     s = tab.current()
@@ -119,6 +117,70 @@ def test_coins_in_the_window(window):
     tab.coin_list.setCurrentRow(0)
     tab._remove_coin()
     assert not s.coins
+    tab._delete()
+    tab.select(None)
+
+
+def test_a_scenario_has_its_own_coins(window):
+    from fyta.scenarios import Scenario
+    from fyta.viewer.board_view import COIN_RGB, MODE_SWIPE, _rgb
+    from fyta.viewer.scenario_setup import changes
+    w = window
+    c, tab = w.conditions_tab, w.scenarios_tab
+    saved = dict(w.project.thermal_settings)
+    x0, y0, _x1, _y1 = w.outline.bounds
+    w.project.parts.setdefault("U1", {})["power_w"] = 0.5
+    w.project.thermal_settings = {**saved, "coins": [], "mesh_max_area_mm2": 4.0}
+    c.fill()
+    c._append_coins([{"name": "Design", "rect": [x0 + 2, y0 + 2, x0 + 4, y0 + 4]}])
+    w._on_parts_changed()
+
+    # One added under a part, on top of the design's.
+    s = tab.new_scenario("Coin")
+    assert not changes(w, s) and c.coins.rowCount() == 1
+    tab.coin_part.setCurrentText("U1")
+    tab._add_coin()
+    assert [(i.tab, i.key, i.label) for i in changes(w, s)] == [
+        ("Scenarios", "coins", "Copper coin")]
+
+    # Swipe draws each run's own coins on its own side.
+    tab.run()
+    assert tab.wait(240)
+    tab._compare_on_board()
+    v = w.view
+    assert v.mode == MODE_SWIPE
+    drawn = {base: sum(colour == _rgb(COIN_RGB) for _p, colour, _z in
+                       v._run_outlines(0.0, 0.0, 0.0, base=base)[1]) for base in (True, False)}
+    assert drawn == {True: 1, False: 2}
+
+    # The Conditions page edits the scenario's copy of the list, not the design's.
+    c._add_coin()
+    names = [layer.name for layer in w.board.stackup.copper]
+    c.base_layer.setCurrentIndex(c.base_layer.findData(names[-1]))
+    assert len(s.conditions["coins"]) == 2 and s.conditions["base_layer"] == names[-1]
+    assert len(w.project.thermal_settings["coins"]) == 1
+    assert not w.project.thermal_settings["base_layer"]
+    assert "metal base " + names[-1] in s.changes()
+    back = Scenario.from_dict(s.to_dict())
+    assert back.coins == s.coins and back.conditions == s.conditions
+
+    # The two lists share a name. Resetting one leaves the other.
+    editor = w.setup_editor
+    editor.refresh()
+    editor.reset(next(i for i in editor.items if (i.tab, i.key) == ("Conditions", "coins")))
+    assert "coins" not in s.conditions and len(s.coins) == 1 and c.coins.rowCount() == 1
+    editor.reset(next(i for i in editor.items if (i.tab, i.key) == ("Scenarios", "coins")))
+    assert not s.coins and tab.coin_list.count() == 0
+    assert [i.key for i in changes(w, s)] == ["base_layer"]
+
+    # Back on the design, its own coin and no metal base.
+    tab.select(None)
+    assert c.coins.rowCount() == 1 and c.base_layer.currentData() == ""
+    tab.select(s.id)
+    tab._delete()
+    tab.select(None)
+    w.project.thermal_settings = saved
+    c.fill()
 
 
 def test_a_metal_base_and_a_pedestal_in_the_window(window):

@@ -93,11 +93,45 @@ CONDITION_LABELS: dict[str, str] = {
     "hot_view_bottom": "hot object's view factor, bottom",
     "altitude_m": "altitude (m)",
     "contacts": "chassis contacts",
+    "coins": "copper coins",
+    "base_layer": "metal base",
+    "base_metal": "base metal",
     "air_mixing_mm": "sideways mixing (mm)",
     "wakes": "wakes behind tall parts",
     "enclosure": "in a box",
     "box_vent_m3_h": "air through the box (m³/h)",
     "fan_curve": "fan curve",
+    "system_dp_pa": "system pressure drop (Pa)",
+    "system_flow_m3_h": "system flow (m³/h)",
+    "duct_width_mm": "duct width (mm)",
+    "duct_height_mm": "duct height (mm)",
+    "wake_factor": "wake factor",
+    "wake_peak": "wake peak",
+    "box_l_mm": "box length (mm)",
+    "box_w_mm": "box width (mm)",
+    "box_h_mm": "box height (mm)",
+    "box_wall_mm": "box wall thickness (mm)",
+    "box_wall_k": "box wall conductivity (W/m·K)",
+    "box_emissivity": "box emissivity",
+    "box_standoff_mm": "box standoff (mm)",
+    "air_model": "air model",
+    "air_quality": "air quality",
+    "air_device": "air processor",
+    "board_device": "board processor",
+    "air_precision": "air precision",
+    "air_max_iterations": "air iteration limit",
+    "air_fine_mm": "fine air grid (mm)",
+    "air_max_mm": "largest air cell (mm)",
+    "air_turbulence": "air turbulence",
+    "air_nest": "nested air grid",
+    "conductor": "conductor",
+    "part_bodies": "model part bodies",
+    "board_edges": "heat loss from board edges",
+    "laminate_sheets": "heat spreading in laminate",
+    "mesh_quality": "mesh quality",
+    "mesh_mode": "mesh mode",
+    "mesh_max_area_mm2": "largest triangle (mm²)",
+    "mesh_simplify_mm": "simplify copper (mm)",
     "spread_power_w": "spread power (W)",
     "spread_region": "spread over",
     "spread_sides": "spread side",
@@ -109,6 +143,11 @@ CONDITION_KINDS: dict[str, str] = {
     "hot_object_c": du.TEMP, "air_speed_m_s": du.SPEED,
     "air_speed_bottom_m_s": du.SPEED, "via_plating_mm": du.THIN, "air_volume_m3_h": du.FLOW,
     "plating_blind_mm": du.THIN, "plating_buried_mm": du.THIN, "plating_micro_mm": du.THIN,
+    "system_dp_pa": du.PRESSURE, "system_flow_m3_h": du.FLOW,
+    "duct_width_mm": du.LENGTH_BIG, "duct_height_mm": du.LENGTH_BIG,
+    "box_l_mm": du.LENGTH_BIG, "box_w_mm": du.LENGTH_BIG, "box_h_mm": du.LENGTH_BIG,
+    "box_wall_mm": du.LENGTH_BIG, "box_standoff_mm": du.LENGTH_BIG,
+    "air_fine_mm": du.LENGTH, "air_max_mm": du.LENGTH_BIG, "mesh_simplify_mm": du.LENGTH,
     "box_vent_m3_h": du.FLOW, "channel_top_mm": du.LENGTH_BIG,
     "channel_bottom_mm": du.LENGTH_BIG, "air_mixing_mm": du.LENGTH_BIG,
 }
@@ -221,6 +260,27 @@ class Scenario:
                    if isinstance(c, dict)]
         return s
 
+    def update_conditions(self, base: ThermalSettings, edits: Mapping[str, Any]) -> None:
+        """Store just the controls the user touched, leaving inherited values live."""
+        for key, value in edits.items():
+            if key not in CONDITION_LABELS:
+                raise ValueError(f"Unsupported scenario setting {key}")
+            if value == getattr(base, key):
+                self.conditions.pop(key, None)
+            else:
+                self.conditions[key] = value
+
+    def set_part(self, designator: str, key: str, value: Any) -> None:
+        """A cleared cell goes back to the base, including a base project override."""
+        if value is None:
+            fields = self.parts.get(designator)
+            if fields is not None:
+                fields.pop(key, None)
+                if not fields:
+                    del self.parts[designator]
+        else:
+            self.parts.setdefault(designator, {})[key] = value
+
     # --- words ------------------------------------------------------------------
 
     def changes(self) -> list[str]:
@@ -233,6 +293,8 @@ class Scenario:
                 out.append(f"{label.split(' (')[0]} {du.fmt_g(float(v), kind)}")
             elif k == "spread_power_w" and isinstance(v, (int, float)):
                 out.append(f"spread power {float(v):g} W")
+            elif k == "base_layer":
+                out.append(f"{label} {v or 'none'}")
             elif k == "via_fill_mode":
                 from fyta.settings import FILL_MODE_LABELS
                 out.append(f"{label}: {FILL_MODE_LABELS.get(v, v).lower()}")
@@ -265,6 +327,10 @@ class Scenario:
 
 
 def _part_change(key: str, value: Any) -> str:
+    if key == "power_w" and isinstance(value, (float, int)):
+        return f"power {value:g} W"
+    if key == "sinks":
+        return f"supply rails {_fmt(value)}"
     if key == "heatsink":
         from fyta.heatsinks import Heatsink
         hs = Heatsink.from_dict(value)

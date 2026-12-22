@@ -48,13 +48,18 @@ layers left out. Solved air, 1 mm smallest cell (0.5 mm moves it under 1 K).
 
 | Per resistor | Measured | First run (properties fixed) | Final |
 |---|---|---|---|
-| 0.33 W | 67.2 K | 46.7 K (−30 %) | 55.2 K (−18 %) |
-| 0.18 W | 43.8 K | | 37.7 K (−14 %) |
-| 0.09 W | 27.4 K | | 25.0 K (−9 %) |
-| 0.03 W | 13.1 K | | 12.7 K (−3 %; stopped at the iteration limit just short of settling) |
+| 0.33 W | 67.2 K | 46.7 K (−30 %) | 55.7 K (−17 %) |
+| 0.18 W | 43.8 K | | 38.3 K (−13 %) |
+| 0.09 W | 27.4 K | | 25.5 K (−7 %) |
+| 0.03 W | 13.1 K | | 13.6 K (+4 %) |
 
 Grid: 0.33 W with properties fixed, 46.7 K at 1 mm and 47.4 K at 0.5 mm.
-Each run 2 - 3 minutes on the graphics card.
+Each run 3 - 6 seconds on the graphics card.
+
+The final column was run again when Standard began to stop on the change
+still to come (`docs/solve-performance-rnd2.md`). The earlier runs stopped
+while the stack was still warming and read 0.5 to 0.9 K lower: 55.2, 37.7,
+25.0 and 12.7 K. The first run's figure was not repeated.
 
 ## What was found and fixed
 
@@ -77,7 +82,7 @@ heat went:
 3. **No stack of boards and no insulated cover** in the air region: walls
    were held at the ambient. Two face kinds were added (above).
 
-Together: −30 % to −18 % at the highest power.
+Together: −30 % to −17 % at the highest power.
 
 ## What remains, and why
 
@@ -90,7 +95,7 @@ drawn: smooth resistors in clean channels. The real one resists the flow
 more (leads, thermocouple wiring, mounting); the paper's own 2D model too
 matched only after its drag was calibrated on the highest power (an
 effective component height 2.5 times the geometric one). FYTA is not
-calibrated. The error shrinks with the power (−3 % at 0.03 W), as a weaker
+calibrated. The error shrinks with the power (+4 % at 0.03 W), as a weaker
 chimney is less sensitive to the missing drag.
 
 Also: FYTA's middle board should read a little above the eight-board mean

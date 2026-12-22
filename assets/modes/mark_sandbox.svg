@@ -1,20 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Sandbox mark: a board seen edge-on as its stackup (copper bars on
-       laminate) with a part being placed on top, warm in FYTA's ramp. -->
   <defs>
-    <radialGradient id="g" cx="32" cy="22" r="34" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ff7a1a"/><stop offset="0.35" stop-color="#ffe14d"/>
-      <stop offset="0.7" stop-color="#00a6d6"/><stop offset="1" stop-color="#1b2a8c"/>
+    <radialGradient id="heat" cx="32" cy="29" r="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff7512"/>
+      <stop offset=".38" stop-color="#ffe459"/>
+      <stop offset=".74" stop-color="#00a6d6"/>
+      <stop offset="1" stop-color="#1b2a8c"/>
     </radialGradient>
+    <linearGradient id="red" x2=".8" y2=".7">
+      <stop offset="0" stop-color="#ff9144"/>
+      <stop offset=".54" stop-color="#ff5c31"/>
+      <stop offset="1" stop-color="#d53623"/>
+    </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#g)"/>
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#000" stroke-width="3"/>
-  <g stroke="#000" stroke-width="1.5">
-    <rect x="10" y="34" width="44" height="20" rx="2" fill="#2f6b3a"/>
-    <rect x="10" y="34" width="44" height="3" fill="#d39a4a"/>
-    <rect x="10" y="42" width="44" height="3" fill="#d39a4a"/>
-    <rect x="10" y="51" width="44" height="3" fill="#d39a4a"/>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#heat)"
+          stroke="#030711" stroke-width="3"/>
+    <g transform="translate(2 3) scale(.93)" stroke="#161622" stroke-width="2.6">
+      <path d="M36 28 L47 12" stroke-width="7"/>
+      <path d="M36 28 L47 12" stroke="#ffcf78" stroke-width="4.5"/>
+      <path d="M45 5 L57 12 L54 16 C50 23 37 16 42 9Z" fill="#20d4df"/>
+      <path d="M46 10 L52 13.5 Q50 18 44.5 13Z" fill="#14263a" stroke="none"/>
+      <path d="M12 29 Q13 22 18 22 Q24 13 32 21 Q36 20 39 26 L45 29Z" fill="#ffce75"/>
+      <path d="M11 30 L17 53 Q29 57 42 53 L48 30Z" fill="url(#red)"/>
+      <path d="M14 34 H46" stroke="#aa3825" stroke-width="3"/>
+      <path d="M16 36 Q28 53 43 36" fill="none" stroke-width="5" stroke="#8c3529"/>
+      <path d="M16 35 Q28 51 43 35" fill="none" stroke-width="3.4" stroke="#fff4d7"/>
+      <rect x="8.5" y="26" width="42" height="7" rx="2.3" fill="#ff8d51"/>
+      <path d="M13 28.7 H28" stroke="#ffd69c" stroke-width="1.7"/>
+    </g>
   </g>
-  <rect x="22" y="16" width="20" height="14" rx="2" fill="#2a2e35" stroke="#000" stroke-width="2.5"
-        stroke-dasharray="4 2.5"/>
 </svg>

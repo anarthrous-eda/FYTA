@@ -39,7 +39,7 @@ SPREAD_SIDE_LABELS = {SPREAD_BY_AREA: "By part area on each side", SPREAD_HALF: 
                       SPREAD_TOP: "Top only", SPREAD_BOTTOM: "Bottom only"}
 #: The settings that make up the spread (the Conditions tab does not show
 #: them: they are entered with the parts' power).
-SPREAD_KEYS = ("spread_power_w", "spread_region", "spread_sides")
+SPREAD_KEYS = ("spread_power_w", "spread_region", "spread_sides", "spread_parts")
 
 #: How fine the mesh is (the names :mod:`fyta.thermal.mesh` sizes it by).
 MESH_QUALITIES = ("draft", "standard", "fine")
@@ -276,6 +276,17 @@ class ThermalSettings:
     spread_region: str = SPREAD_BOARD
     #: One of :data:`SPREAD_SIDES`.
     spread_sides: str = SPREAD_BY_AREA
+    #: The parts whose power a part import put into :attr:`spread_power_w`
+    #: because it was under the small-parts figure: designator -> W. An
+    #: import takes out the share of each part it gives a power before
+    #: adding the new one, so importing again replaces a part's heat instead
+    #: of counting it twice.
+    spread_parts: dict = field(default_factory=dict)
+
+    @property
+    def spread_parts_w(self) -> float:
+        """The small parts' share of the spread power (W)."""
+        return float(sum(self.spread_parts.values()))
     #: A 3D model around the board (an enclosure, brackets): its file, where
     #: the board is in it, each part's role and material, the contacts
     #: (:class:`fyta.chassis.setup.ChassisSetup` as a dict; empty: none).
@@ -313,6 +324,15 @@ class ThermalSettings:
             out.mesh_quality = "standard"
         if not 0 < out.spread_power_w < 1e6:    # negative, NaN or inf: none
             out.spread_power_w = 0.0
+        parts: dict[str, float] = {}
+        for des, w in (out.spread_parts.items() if isinstance(out.spread_parts, dict) else ()):
+            try:
+                w = float(w)
+            except (TypeError, ValueError):
+                continue
+            if 0 < w < 1e6:
+                parts[str(des)] = w
+        out.spread_parts = parts
         if not 0 < out.box_standoff_mm < 1e6:   # negative, NaN or inf: not given
             out.box_standoff_mm = 0.0
         for key in ("hot_view_top", "hot_view_bottom", "solar_absorptivity",

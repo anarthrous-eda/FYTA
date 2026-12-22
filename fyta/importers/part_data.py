@@ -705,6 +705,12 @@ def _read(raw: str, param: Param, unit: str) -> Cell:
     return Cell(raw, v)
 
 
+#: Up to this many rails on more than one row are noted one by one; more
+#: are noted in one line naming the first :data:`_DOUBLED_NAMED`.
+_DOUBLED_ONE_BY_ONE = 5
+_DOUBLED_NAMED = 8
+
+
 def extract(table: Table, cmap: ColumnMap,
             spread_names: Iterable[str] = DEFAULT_SPREAD_NAMES) -> Extracted:
     """The parts and rails *table* holds, read by *cmap*. Cells that do not
@@ -725,6 +731,8 @@ def extract(table: Table, cmap: ColumnMap,
     by = {c.param: c for c in cols if c.param in (RAIL, VOLTS, AMPS, RAIL_POWER, OUTPUT)}
     carried: list[PartRow] = []
     doubled: dict[tuple[str, str], list[int]] = {}
+    #: A part's rail given both as drawn from and as fed: (part, rail) -> rows.
+    crossed: dict[tuple[str, str], list[int]] = {}
 
     def cell(row: list[str], c: Column | None) -> Cell:
         if c is None or c.param is None or c.index >= len(row):
@@ -777,7 +785,7 @@ def extract(table: Table, cmap: ColumnMap,
                              power=cell(row, by.get(RAIL_POWER)),
                              output=cell(row, by.get(OUTPUT)))
                 if not (rr.current.blank and rr.power.blank and rr.voltage.blank):
-                    _add_rail(part, rr, doubled)
+                    _add_rail(part, rr, doubled, crossed)
                     rails.setdefault(rr.rail.upper(), rr.rail)
             elif cmap.layout == LAYOUT_COLUMNS:
                 for c in rail_value_cols:
@@ -789,21 +797,66 @@ def extract(table: Table, cmap: ColumnMap,
                         rr.current = got
                     else:
                         rr.power = got
-                    _add_rail(part, rr, doubled)
+                    _add_rail(part, rr, doubled, crossed)
                     rails.setdefault(c.rail.upper(), c.rail)
-    for (name, rail), rows in doubled.items():
-        notes.append(f"{name}: {rail or 'a rail'} is on rows "
-                     f"{', '.join(str(n) for n in rows)}; their values are added.")
+    if len(doubled) > _DOUBLED_ONE_BY_ONE:
+        # Many: one line, or the notes would bury the review.
+        names = [f"{name} ({rail or 'a rail'})" for name, rail in doubled]
+        more = len(names) - _DOUBLED_NAMED
+        notes.append(f"{len(doubled)} rails are on more than one row of their part; their "
+                     f"values are added: {', '.join(names[:_DOUBLED_NAMED])}"
+                     + (f" and {more} more." if more > 0 else "."))
+    else:
+        for (name, rail), rows in doubled.items():
+            notes.append(f"{name}: {rail or 'a rail'} is on rows "
+                         f"{', '.join(str(n) for n in rows)}; their values are added.")
+    if crossed:
+        names = [f"{name} ({rail or 'a rail'})" for name, rail in crossed]
+        more = len(names) - _DOUBLED_NAMED
+        are = "is" if len(crossed) == 1 else "are"
+        notes.append(f"{du.plural(len(crossed), 'rail')} {are} both drawn from and fed by "
+                     "their part; "
+                     f"what it draws less what it feeds is used: "
+                     f"{', '.join(names[:_DOUBLED_NAMED])}"
+                     + (f" and {more} more." if more > 0 else "."))
     return Extracted(list(parts.values()), list(rails.values()), notes)
 
 
-def _add_rail(part: PartRow, rr: RailRow, doubled: dict[tuple[str, str], list[int]]) -> None:
+def _row_power(rr: RailRow) -> float | None:
+    """A rail row's power (W, positive), None when it does not read."""
+    if rr.power.value is not None and not rr.power.error:
+        return abs(float(rr.power.value))
+    if rr.voltage.value is None or rr.current.value is None or rr.voltage.error \
+            or rr.current.error:
+        return None
+    return abs(float(rr.voltage.value)) * abs(float(rr.current.value))
+
+
+def _add_rail(part: PartRow, rr: RailRow, doubled: dict[tuple[str, str], list[int]],
+              crossed: dict[tuple[str, str], list[int]] | None = None) -> None:
     """Add *rr* to *part*; a rail met twice has its currents (or powers)
-    added, and is noted."""
+    added, and is noted. A rail drawn from on one row and fed on another
+    (a driver's output whose load is listed under the driver too) becomes
+    one row of what is drawn less what is fed: adding their currents would
+    count the drawn current as fed."""
     old = next((k for k in part.rails if k.rail.upper() == rr.rail.upper()), None)
     if old is None:
         part.rails.append(rr)
         return
+    if bool(old.output.value) != bool(rr.output.value) and not (
+            old.output.error or rr.output.error):
+        pa, pb = _row_power(old), _row_power(rr)
+        if pa is not None and pb is not None:
+            net = (-pa if old.output.value else pa) + (-pb if rr.output.value else pb)
+            if old.voltage.blank:
+                old.voltage = rr.voltage
+            old.current = Cell()
+            old.power = Cell(f"{abs(net):.6g}", abs(net))
+            old.output = Cell("yes" if net < 0 else "", net < 0)
+            if crossed is not None:
+                rows = crossed.setdefault((part.designator, rr.rail), [old.row])
+                rows.append(rr.row)
+            return
     rows = doubled.setdefault((part.designator, rr.rail), [old.row])
     if rr.row not in rows:
         rows.append(rr.row)
@@ -948,6 +1001,12 @@ class PartPlan:
     #: Not a part: the spread power (:data:`SPREAD_PART`), from these sheet
     #: rows ``(row, text)``.
     spread_rows: list[tuple[int, str]] = field(default_factory=list)
+    #: Under the small-parts figure (:func:`mark_small`): its power goes into
+    #: the spread power and is not given to the part.
+    to_spread: bool = False
+    #: The part has a power of its own now (entered or imported), which
+    #: going into the spread takes away so it is not counted twice.
+    had_power: bool = False
 
     @property
     def spread(self) -> bool:
@@ -964,10 +1023,25 @@ class PartPlan:
         return total if self.sinks else None
 
     def writes(self) -> bool:
-        """Whether applying this part changes anything."""
+        """Whether applying this part changes the part. One going into the
+        spread power changes it only by losing the power it had, and by its
+        other values."""
+        if self.to_spread:
+            return self.had_power or any(c.status in WRITTEN for k, c in self.fields.items()
+                                         if k != POWER_W)
         return (any(c.status in WRITTEN for c in self.fields.values())
                 or any(k.status in (NEW, CHANGED) for k in self.sinks)
                 or (self.to_sinks and any(k.status == SAME for k in self.sinks)))
+
+    def power_after(self) -> float | None:
+        """The part's power once applied, as far as the sheet says (W): its
+        rails' sum, else its power; None when the sheet gives neither."""
+        if self.sinks:
+            return self.rails_power
+        c = self.fields.get(POWER_W)
+        if c is None or c.status in (ERROR, BLANK) or c.new is None:
+            return None
+        return float(c.new)
 
 
 @dataclass
@@ -1051,7 +1125,8 @@ def plan(data: Extracted, parts: Sequence[ResolvedPart],
             out.unmatched.append((row.designator, row.row))
             continue
         setup = PartSetup.from_dict(setups.get(part.designator))
-        pp = PartPlan(part.designator, row.row)
+        pp = PartPlan(part.designator, row.row,
+                      had_power=setup.power_w is not None or bool(setup.sinks))
         use_rails = bool(row.rails) and power_from != POWER_TOTAL
         for key in PART_FIELDS:
             got = row.fields.get(key)
@@ -1075,6 +1150,9 @@ def plan(data: Extracted, parts: Sequence[ResolvedPart],
             pp.to_sinks = setup.mode != POWER_SINKS
             total = row.fields.get(POWER_W)
             summed = pp.rails_power
+            if summed is not None and summed < -1e-12:
+                pp.notes.append(f"Its rails give {format_value(summed, POWER)} W: it feeds "
+                                "out more than it draws. Check its input rails.")
             if total is not None and total.value is not None and summed is not None \
                     and abs(summed - total.value) > max(0.01 * abs(total.value), 1e-3):
                 pp.notes.append(f"The sheet's total is {format_value(total.value, POWER)} W "
@@ -1124,6 +1202,59 @@ def _plan_spread(rows: list[PartRow], rails: Mapping[str, RailNet], power_from: 
                     + " the spread power, spread over the board.")
     pp.ticked = pp.writes() or _has_errors(pp)
     return pp
+
+
+def mark_small(the_plan: Plan, below_w: float | None) -> list[PartPlan]:
+    """The small-parts rule: a part whose power after the import is under
+    *below_w* (W) is not given that power; it goes into the spread power
+    instead (:func:`spread_after`). None or 0: off. Returns those parts."""
+    small: list[PartPlan] = []
+    for pp in the_plan.parts:
+        if pp.spread:
+            continue
+        w = pp.power_after()
+        # Negative is not small: the part feeds out more than it draws,
+        # which the review flags to be put right, not hidden in the spread.
+        pp.to_spread = bool(below_w) and below_w > 0 and w is not None and 0.0 <= w < below_w
+        if pp.to_spread:
+            small.append(pp)
+    return small
+
+
+def spread_after(the_plan: Plan, spread_now: float, shares: Mapping[str, float]
+                 ) -> tuple[float | None, dict[str, float]]:
+    """The spread power applying *the_plan* writes (None: left alone), and
+    the small parts' shares of it after (designator -> W;
+    :attr:`fyta.settings.ThermalSettings.spread_parts`).
+
+    Each ticked part the sheet gives a power has its old share taken out,
+    and its new power put in if it is a small part (:func:`mark_small`), so
+    importing again replaces a part's heat instead of adding it twice. The
+    sheet's own spread rows (:func:`spread_power`) set the rest of the figure;
+    the small parts' shares come on top."""
+    new = {str(k): float(v) for k, v in shares.items()}
+    delta = 0.0
+    touched = False
+    for pp in the_plan.parts:
+        if pp.spread or not pp.ticked:
+            continue
+        w = pp.power_after()
+        if w is None:
+            continue
+        old = new.pop(pp.designator, None)
+        if old is not None:
+            delta -= old
+            touched = True
+        if pp.to_spread and w > 0:
+            new[pp.designator] = w
+            delta += w
+            touched = True
+    sheet = spread_power(the_plan)
+    if sheet is not None:
+        return sheet + sum(new.values()), new
+    if not touched:
+        return None, new
+    return max(spread_now + delta, 0.0), new
 
 
 def spread_power(the_plan: Plan) -> float | None:
@@ -1241,8 +1372,14 @@ def apply(setups: Mapping[str, Mapping[str, Any]], the_plan: Plan, *,
             continue
         before = out.get(pp.designator)
         s = PartSetup.from_dict(before)
+        if pp.to_spread:
+            # Its heat is in the spread power (spread_after): the part gets
+            # none, and loses any it had, so nothing is counted twice.
+            s.power_w, s.sinks, s.power_mode = None, [], None
+            for key in ("power_w", "sinks"):
+                s.auto.pop(key, None)
         for key, c in pp.fields.items():
-            if c.status not in WRITTEN:
+            if c.status not in WRITTEN or (pp.to_spread and key == POWER_W):
                 continue
             value = None if c.status == CLEARED else c.new
             if key == EXCLUDED:
@@ -1252,7 +1389,7 @@ def apply(setups: Mapping[str, Mapping[str, Any]], the_plan: Plan, *,
             s.auto.pop(key, None)                # the user's now
             if key == POWER_W and value is not None and (s.sinks or s.power_mode):
                 s.power_mode = POWER_SIMPLE
-        good = [k for k in pp.sinks if k.status != ERROR]
+        good = [k for k in pp.sinks if k.status != ERROR] if not pp.to_spread else []
         if good and (replace_sinks or s.mode != POWER_SINKS
                      or any(k.status in (NEW, CHANGED) for k in good)):
             had = {m.net.upper(): m for m in s.sinks}

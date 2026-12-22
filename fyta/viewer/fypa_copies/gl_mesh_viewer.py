@@ -1,5 +1,9 @@
+# Adapted from FYPA fypa/gl_mesh_viewer.py on feature/current-flow, based on commit
+# b06a78f (working tree blob 50ccd46). Air velocity glyphs and motion.
+# AGPL-3.0-or-later. See NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
-# e37b443; the navlib_camera import path differs, FYTA can draw the top-left chip
+# e37b443. FYTA clips paired temperature meshes, lines, arrows and markers for Swipe.
+# The navlib_camera import path differs, FYTA can draw the top-left chip
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
 # marker symbol and LegendRow.symbol (both to go back to FYPA); set_outlines takes
 # RGBA as well as RGB and the thick lines blend by it (FYTA's Board Features rows
@@ -1134,6 +1138,10 @@ class GLMeshViewer(OffscreenGLWidget):
         # FYTA: per run of _mesh_ranges, whether it writes depth in 2D
         # (see set_mesh_draw_ranges); None = every run does.
         self._mesh_range_depth: list[bool] | None = None
+        self._swipe_fraction = 0.5
+        self._swipe_runs: int | None = None
+        self._swipe_lines: tuple[int, int] | None = None
+        self._swipe_markers: tuple[list[MarkerGroup], list[MarkerGroup]] | None = None
         self._pending_positions: np.ndarray | None = None
         self._pending_indices: np.ndarray | None = None
         self._pending_values: np.ndarray | None = None
@@ -1161,12 +1169,18 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_cyl_vertices: int = 0
         self._pending_cyl_positions: np.ndarray | None = None
         self._pending_cyl_colors: np.ndarray | None = None
-        # Current-arrow batch (GL_LINES). Vertex pairs (every 2 = 1
-        # segment). One arrow contributes 3 segments (shaft + two head
-        # wings) = 6 vertices.
+        # Grid uses six vertices per arrow. Adaptive and Streamlines use pairs.
         self._n_arrow_vertices: int = 0
+        self._swipe_arrows: int | None = None
         self._pending_arrow_positions: np.ndarray | None = None
         self._pending_arrow_colors: np.ndarray | None = None
+        self._flow_program = None
+        self._flow_markers = False
+        self._flow_lines = False
+        self._flow_clock = QElapsedTimer()
+        self._flow_timer = QTimer(self)
+        self._flow_timer.setInterval(40)
+        self._flow_timer.timeout.connect(self.update)
         # Pole centre-line batch (GL_LINES). Vertex pairs, one per pole.
         self._n_pole_vertices: int = 0
         self._pending_pole_positions: np.ndarray | None = None
@@ -1535,6 +1549,9 @@ class GLMeshViewer(OffscreenGLWidget):
         self._pending_indices = indices
         self._n_vertices = positions.shape[0]
         self._n_indices = indices.size
+        self._swipe_runs = None
+        self._swipe_lines = None
+        self._swipe_markers = None
         # A new mesh draws whole until the host narrows it again.
         self._mesh_ranges = None
         self._mesh_range_depth = None
@@ -1598,6 +1615,38 @@ class GLMeshViewer(OffscreenGLWidget):
             return False
         return self._mesh_ranges is None or bool(self._mesh_ranges[0])
 
+    def set_swipe_position(self, fraction: float) -> None:
+        """Dragging only changes the clipping boundary of already uploaded runs."""
+        self._swipe_fraction = min(1.0, max(0.0, fraction))
+        self.update()
+
+    def set_swipe_runs(self, left: int, fraction: float) -> None:
+        self._swipe_runs = left
+        self.set_swipe_position(fraction)
+
+    def set_swipe_lines(self, shared: int, left: int) -> None:
+        self._swipe_lines = shared, left
+
+    def set_swipe_markers(self, left: list[MarkerGroup], right: list[MarkerGroup]) -> None:
+        self.set_markers([])
+        self._swipe_markers = left, right
+
+    def _swipe_passes(self, split: int, total: int, draw, start: int = 0) -> None:
+        # The active viewport includes both display scaling and any supersampling.
+        # paintGL starts with scissoring off. Leave it off for the common overlays.
+        x, y, w, h = map(int, GL.glGetIntegerv(GL.GL_VIEWPORT))
+        cut = round(w * self._swipe_fraction)
+        GL.glEnable(GL.GL_SCISSOR_TEST)
+        try:
+            if cut and split > start:
+                GL.glScissor(x, y, cut, h)
+                draw(start, split)
+            if cut < w and split < total:
+                GL.glScissor(x + cut, y, w - cut, h)
+                draw(split, total)
+        finally:
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+
     def _draw_mesh_elements(self, *, per_run_depth: bool = False) -> None:
         """Issue the indexed draw for the mesh (the index buffer is bound):
         the whole buffer, or just the runs the host left visible.
@@ -1609,17 +1658,26 @@ class GLMeshViewer(OffscreenGLWidget):
             return
         n = self._n_indices
         writes = self._mesh_range_depth if per_run_depth else None
-        for j, (first, count) in enumerate(zip(*self._mesh_ranges)):
-            if first < 0 or count <= 0 or first + count > n:
-                continue
+        firsts, counts = self._mesh_ranges
+
+        def draw(start: int, end: int) -> None:
+            for j in range(start, end):
+                first, count = firsts[j], counts[j]
+                if first < 0 or count <= 0 or first + count > n:
+                    continue
+                if writes is not None:
+                    GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
+                                   else GL.GL_FALSE)
+                GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
+                                  ctypes.c_void_p(first * 4))
+        try:
+            if self._swipe_runs is None:
+                draw(0, len(firsts))
+            else:
+                self._swipe_passes(self._swipe_runs, len(firsts), draw)
+        finally:
             if writes is not None:
-                GL.glDepthMask(GL.GL_TRUE if j >= len(writes) or writes[j]
-                               else GL.GL_FALSE)
-            # The offset is in bytes into the uint32 index buffer.
-            GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT,
-                              ctypes.c_void_p(first * 4))
-        if writes is not None:
-            GL.glDepthMask(GL.GL_TRUE)
+                GL.glDepthMask(GL.GL_TRUE)
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between ``"2d"`` (orthographic top-down) and ``"3d"``
@@ -2211,6 +2269,7 @@ class GLMeshViewer(OffscreenGLWidget):
         """Drop all mesh data - the canvas paints background only."""
         self._n_indices = 0
         self._n_vertices = 0
+        self._swipe_runs = self._swipe_lines = self._swipe_markers = None
         self._mesh_ranges = None
         self._pending_positions = None
         self._pending_indices = None
@@ -2362,17 +2421,22 @@ class GLMeshViewer(OffscreenGLWidget):
     def set_arrows(self, positions: np.ndarray,
                    color: tuple[float, float, float] = (1.0, 1.0, 1.0),
                    colors: np.ndarray | None = None,
+                   *, markers: np.ndarray | None = None,
+                   lines: bool = False, animate: bool = False,
+                   swipe_split: int | None = None,
                    ) -> None:
         """Push a batch of arrow line segments to the GPU.
 
         ``positions`` is an (N, 2) OR (N, 3) float array of GL_LINES
-        vertices, so N must be even. Each arrow contributes 6 vertices
-        (shaft + two head wings, three segments). A (N, 2) array is
+        vertices, so N must be even. A grid arrow contributes 6 vertices
+        (shaft + two head wings). With (N, 2) marker attributes each
+        pair is a shaft or one segment of a path. A (N, 2) position array is
         broadcast to z=0. ``color`` is a single RGB tuple in [0..1]
         applied to every vertex - arrows are drawn flat-coloured so the
         underlying heatmap colour stays readable. FYTA: ``colors``, an
         (N, 3) RGB array, colours each vertex instead (the solved air's
-        arrows, by speed).
+        arrows, by speed). In Swipe, vertices up to ``swipe_split`` belong
+        to the base and the rest to the scenario, including any moving heads.
         """
         pos2_or_3 = np.ascontiguousarray(positions, dtype=np.float32)
         if pos2_or_3.ndim != 2 or pos2_or_3.shape[1] not in (2, 3):
@@ -2391,13 +2455,31 @@ class GLMeshViewer(OffscreenGLWidget):
             cols = np.broadcast_to(
                 np.asarray(color, dtype=np.float32), (n, 3)
             ).copy()
+        self._flow_markers = markers is not None
+        if markers is not None:
+            cols = np.column_stack((cols, np.asarray(markers, np.float32).reshape(n, 2)))
         self._pending_arrow_positions = pos
         self._pending_arrow_colors = cols
         self._n_arrow_vertices = n
+        self._swipe_arrows = swipe_split
+        self.set_flow_display(lines, animate)
+
+    def set_flow_display(self, lines: bool, animate: bool) -> None:
+        """Change path visibility or motion without touching the mesh or VBOs."""
+        self._flow_lines = lines
+        if animate and self._flow_markers:
+            if not self._flow_timer.isActive():
+                self._flow_clock.start()
+                self._flow_timer.start()
+        else:
+            self._flow_timer.stop()
         self.update()
 
     def clear_arrows(self) -> None:
+        self._flow_timer.stop()
+        self._flow_markers = False
         self._n_arrow_vertices = 0
+        self._swipe_arrows = None
         self._pending_arrow_positions = None
         self._pending_arrow_colors = None
         self.update()
@@ -4083,6 +4165,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cyl_col_vbo.create()
 
         # Current-arrow VAO/VBOs - share the line shader.
+        self._flow_program = None
         self._arrow_vao = QOpenGLVertexArrayObject()
         self._arrow_vao.create()
         self._arrow_pos_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
@@ -4232,6 +4315,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._pending_cyl_positions is None:
             self._n_cyl_vertices = 0
         if self._pending_arrow_positions is None:
+            self._flow_timer.stop()
             self._n_arrow_vertices = 0
         if self._pending_pole_positions is None:
             self._n_pole_vertices = 0
@@ -5418,7 +5502,13 @@ class GLMeshViewer(OffscreenGLWidget):
             GL.glEnable(GL.GL_BLEND)
         GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
                                GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-        GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        if self._swipe_lines is None:
+            GL.glDrawArrays(GL.GL_LINES, 0, self._n_line_vertices)
+        else:
+            shared, left = self._swipe_lines
+            GL.glDrawArrays(GL.GL_LINES, 0, shared)
+            self._swipe_passes(shared + left, self._n_line_vertices,
+                               lambda a, b: GL.glDrawArrays(GL.GL_LINES, a, b - a), shared)
         GL.glBlendFuncSeparate(*saved)
         if not blend_was_on:
             GL.glDisable(GL.GL_BLEND)
@@ -5665,12 +5755,26 @@ class GLMeshViewer(OffscreenGLWidget):
         self._bdrl_vao.release()
         prog.release()
 
-    def _draw_arrows(self) -> None:
-        """Draw the current-arrow batch as GL_LINES via the line shader."""
-        prog = self._line_program
-        prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+    def _flow_shader(self):
+        """Compile lazily so a driver issue can only affect the extra glyphs."""
+        if self._flow_program is None:
+            from fyta.viewer.fypa_copies import flow_shader
 
+            prog = QOpenGLShaderProgram()
+            prog.addShaderFromSourceCode(QOpenGLShader.Vertex, flow_shader.VERTEX)
+            prog.addShaderFromSourceCode(QOpenGLShader.Geometry, flow_shader.GEOMETRY)
+            prog.addShaderFromSourceCode(QOpenGLShader.Fragment, flow_shader.FRAGMENT)
+            if prog.link():
+                self._flow_program = prog
+            else:
+                logging.getLogger(__name__).warning("Flow shader: %s", prog.log())
+                self._flow_program = False
+        return self._flow_program
+
+    def _draw_arrows(self) -> None:
+        """Plain lines, screen-space arrow glyphs, or both in the same batch."""
+        import ctypes
+        flow = self._flow_shader() if self._flow_markers else None
         self._arrow_vao.bind()
         self._arrow_pos_vbo.bind()
         GL.glEnableVertexAttribArray(0)
@@ -5678,16 +5782,48 @@ class GLMeshViewer(OffscreenGLWidget):
         self._arrow_pos_vbo.release()
         self._arrow_col_vbo.bind()
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        stride = 20 if self._flow_markers else 0
+        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, None)
+        if flow:
+            GL.glEnableVertexAttribArray(2)
+            GL.glVertexAttribPointer(2, 2, GL.GL_FLOAT, GL.GL_FALSE, stride, ctypes.c_void_p(12))
         self._arrow_col_vbo.release()
 
-        GL.glLineWidth(1.0)
-        GL.glDrawArrays(GL.GL_LINES, 0, self._n_arrow_vertices)
+        def draw_segments() -> None:
+            if self._swipe_arrows is None:
+                GL.glDrawArrays(GL.GL_LINES, 0, self._n_arrow_vertices)
+            else:
+                self._swipe_passes(self._swipe_arrows, self._n_arrow_vertices,
+                                   lambda a, b: GL.glDrawArrays(GL.GL_LINES, a, b - a))
+
+        if not flow or self._flow_lines:
+            prog = self._line_program
+            prog.bind()
+            prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+            GL.glLineWidth(1.0)
+            # A path must not occlude the heads on it in the depth pass.
+            if flow:
+                GL.glDepthMask(GL.GL_FALSE)
+            draw_segments()
+            if flow:
+                GL.glDepthMask(GL.GL_TRUE)
+            prog.release()
+        if flow:
+            flow.bind()
+            flow.setUniformValue(flow.uniformLocation("u_mvp"), self._current_mvp())
+            GL.glUniform2f(flow.uniformLocation("u_viewport"),
+                           max(1, self.width()), max(1, self.height()))
+            phase = 0.5
+            if self._flow_timer.isActive():
+                phase = (phase + self._flow_clock.elapsed() / 1350.) % 1.
+            GL.glUniform1f(flow.uniformLocation("u_phase"), phase)
+            draw_segments()
+            flow.release()
+            GL.glDisableVertexAttribArray(2)
 
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         self._arrow_vao.release()
-        prog.release()
 
     def _draw_pole_lines(self) -> None:
         """Draw the relief-pole centre lines as 1 px GL_LINES via the line
@@ -5731,7 +5867,18 @@ class GLMeshViewer(OffscreenGLWidget):
         self._draw_overlay_labels(painter, on_top=False)
         if self.draw_callouts is not None:
             self.draw_callouts(painter)
-        if self._marker_program is not None:
+        if self._swipe_markers is not None:
+            # The 2D role and peak symbols are always on top. Clip the glyphs,
+            # not just their centres, so even a peak under the handle stays put.
+            cut = round(self.width() * self._swipe_fraction)
+            for groups, x, width in ((self._swipe_markers[0], 0, cut),
+                                     (self._swipe_markers[1], cut, self.width() - cut)):
+                if width:
+                    painter.save()
+                    painter.setClipRect(x, 0, width, self.height())
+                    self._draw_markers(painter, groups)
+                    painter.restore()
+        elif self._marker_program is not None:
             # Native GL between the painter passes keeps the stacking the
             # QPainter glyphs had (above the labels / links drawn so far,
             # below the on-top labels and chips), while depth-testing the
@@ -6500,13 +6647,10 @@ class GLMeshViewer(OffscreenGLWidget):
                 painter.drawText(QPointF(px + dx, py + dy), text)
         painter.restore()
 
-    def _draw_markers(self, painter: QPainter) -> None:
-        """QPainter glyphs - the fallback when the GL marker program is
-        unavailable (always on top; see :meth:`_draw_markers_gl`)."""
-        if not self._markers:
-            return
+    def _draw_markers(self, painter: QPainter, groups: list[MarkerGroup] | None = None) -> None:
+        """QPainter glyphs for paired 2D views and the GL marker fallback."""
         mpp = max(float(self._mm_per_pixel), 1e-9)
-        for group in self._markers:
+        for group in self._markers if groups is None else groups:
             if group.xs.size == 0:
                 continue
             fill = QBrush(QColor(group.color))

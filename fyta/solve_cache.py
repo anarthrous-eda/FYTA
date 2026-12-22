@@ -17,7 +17,7 @@ Two keys decide what opening does with a saved solve:
   fingerprint), the variant and FYTA's solver code. When it differs the
   saved mesh is not this board's, so the solve is thrown away.
 * the **setup key**: what the ``.fyta`` gives the solve (conditions, part
-  setups, stackup, plies, placed parts) and the parts as resolved from the
+  setups, stackup, plies, placed parts, copper heating) and the parts as resolved from the
   design. When only this differs, or an outside STEP file the solve read
   (part bodies, chassis) has changed, the results are shown marked out of
   date, as if the setup had been edited after the run.
@@ -130,6 +130,8 @@ def setup_key(board, project, normalise: bool = False) -> str:
                "stackup_overrides": project.stackup_overrides,
                "ply_materials": project.ply_materials,
                "placed_parts": project.placed_parts}
+        if getattr(project, "copper_heat", None):
+            doc["copper_heat"] = project.copper_heat
     h = hashlib.sha1(json.dumps(doc, sort_keys=True, default=str).encode("utf-8"))
     parts = resolve_parts(board, project.parts if project is not None else {})
     for p in sorted(parts, key=lambda p: p.designator):
@@ -236,10 +238,6 @@ def _lean(analysis):
     lean.model._k = None
     lean.model.mesh = copy.copy(analysis.model.mesh)
     lean.model.mesh._cache = analysis.model.mesh.sparse_weights()
-    if getattr(getattr(analysis, "air", None), "_factor_token", None) is not None:
-        # The numeric factorisation only lives in the current process.
-        lean.air = copy.copy(analysis.air)
-        lean.air._factor_token = None
     return lean
 
 

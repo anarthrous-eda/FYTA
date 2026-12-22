@@ -353,7 +353,14 @@ result does not depend on how the mesh falls. `thermal/fem.py` assembles
 one sheet per copper layer (copper plus its share of each neighbouring ply in
 the plane), couples neighbouring layers node by node through the plies, adds
 barrels and the two-resistor part nodes, and solves for the rise over
-ambient. Laminate thicker than `build.LAMINATE_SLAB_MM` between two layers
+ambient. A part with no package model whose heat goes in through its pads
+gets one node of its own (`PartThermal.pad_tie_k_per_w`, set by the build to
+the fallback `fem.PAD_TIE_K_PER_W`, 1 K/W), joined to its pads by their
+weights; its power goes in there. These tie nodes come after the bodies' own
+nodes and before the heatsinks' (`ThermalModel._tie_base`). The report keeps
+the pads' weighted temperature as such a part's temperature (the tie's own
+P x 1 K/W rise is not a real one), and `power_density(result)` plots what
+actually crosses each pad's link. Laminate thicker than `build.LAMINATE_SLAB_MM` between two layers
 gets hidden sheets (`ThermalModel.inner_sheets`): unknowns after the
 heatsinks', chained through the gap's resistance in equal steps, each with
 a slab's in-plane conductance; they are not layers, and only
@@ -430,6 +437,29 @@ the board view can show either: `BoardView.set_analysis(scenario, base=design)`
 adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
+The selector shared by Parts, Stackup and Conditions
+(`viewer/scenario_setup.py`) follows the selected row in Scenarios.
+`FytaWindow.editing_scenario` is empty on load. With a scenario selected,
+the setup controls read its effective settings, part setups and stackup.
+Conditions records the displayed values after a refill and saves changes
+relative to those readings, so rounding an inherited value creates no
+override. Keep the `ConditionsTab.fields` keys in `CONDITION_LABELS` for
+project round trips. Scenario edits invalidate that run alone. Base edits
+clear all comparisons. The menu in `viewer/scenario_indicator.py` switches
+the active design by ID without changing tabs. Setup, Board, Temperatures
+and F5 follow this one selection. `FytaWindow.analysis` holds the base. `view.analysis` holds the
+visible result, or nothing if a scenario still needs to run. A scenario
+worker can also supply a missing base. Returning to it then needs no solve.
+
+**Swipe.** With a compatible pair of copper layer stacks, `BoardView`
+uploads both sets of triangles, even when the meshes have different node
+counts. Each half uses its own mesh for point probes. The display bounds,
+transform, temperature scale and isotherms are shared. `SwipeHandle` in
+`viewer/swipe.py` passes a fraction of the canvas width to `GLMeshViewer`.
+The latter clips the mesh, wireframe and per-run lines in the current GL
+viewport, so supersampling and display scaling use the same divider.
+Dragging changes the clip without rebuilding the geometry. The painter
+clips role markers and layer peaks separately. Labels are drawn once.
 
 **Paged tabs.** The Conditions and Settings tabs are `PagedTab`s
 (`viewer/page_list.py`): a list of pages on the left and a stack on the
@@ -550,6 +580,15 @@ The Parts bar uses the analysis currently shown, including a scenario.
 `viewer/bench_widgets.py` also provides the scale marker and arrow spacing
 popover. `viewer/bench_style.py` supplies the icons and widget styles.
 
+The Air velocity eye and the canvas arrow share the project's
+`surroundings.air_velocity` state. The cog edits `flow` through
+`viewer/fypa_copies/flow_controls.py`. Older settings without a mode
+use Grid. `viewer/airflow.py` samples `AirSolution.velocity_at` in board
+millimetres and walks the cell faces of both grids, stopping at solids.
+Plane streamlines use the in-plane components. Volume paths use all three.
+The view caches the samples and sends arc coordinates to the flow shader
+so motion and path visibility can change without another trace.
+
 `viewer/bench_overlay.py` draws the background before the board. In Edit
 the grid is projected onto the board plane in either view. Isotherms use
 the same shader and field range in 2D and 3D, so they follow relief without
@@ -644,9 +683,25 @@ alternates: the air solved for `EXCHANGE_EVERY` iterations with every solid
 held at the board model's temperatures, then the board model solved with
 each face node's, body's and sink's coefficient and local air from the air
 (`Face.solved_h`, `solved_air_rise`, `solved_t_sur`; `PartBody.solved_g`;
-`SinkNode.solved_g`), relaxed by `EXCHANGE_RELAX`. It stops when the
-board's temperatures settle (`coupling.settled`), or at
-`air_max_iterations`. Generated and STEP heatsinks conduct in the grid; the
+`SinkNode.solved_g`), relaxed by `EXCHANGE_RELAX`. Standard stops on the
+change still to come (`coupling.stop_test`): each watched temperature's
+last steps give the ratio it is falling by, and so what is left
+(`remaining_change`). Where the temperatures wander with a plume or wake,
+it waits until the mean over 16 to 48 exchanges can be trusted
+(`mean_doubt`) and solves the board once more against the mean air of
+those exchanges (`AirSolution.averaged`). Where the air beside the board
+moves as one slow mode, as between stacked boards, `coupling.Trend`
+extrapolates it. Draft and Standard read the board's temperatures into the
+air on the board model's own elements (`NodeWeights` with a `MeshLocator`);
+Fine triangulates the nodes afresh. When the board is solved on the card
+(`thermal.gpu_board`), its multigrid levels are kept after the run
+(`thermal._board_cache.keep`), and a rerun on the identical conduction
+matrix, after an edit to a power or a condition, takes them
+(`_board_cache.take_same`). Draft and Fine stop when the board's
+temperatures settle (`coupling.settled`). Every level stops at `air_max_iterations`. Each
+exchange's readings are kept (`AirSolution.trace`), and
+`studies/solve_times/budget.py` judges a change to any of this against
+settled reference runs. Generated and STEP heatsinks conduct in the grid; the
 air under a body the board model shades is filled (`geometry.shaded_underside`),
 as the board model carries that gap. The window passes the last run's air
 in (`run_analysis(air_start=)`) so a rerun starts from it. With CuPy (the
@@ -819,6 +874,86 @@ editor panel's board section are one widget (`viewer/spread_widgets.py`)
 writing through `FytaWindow.set_spread`; the Conditions tab and the
 `conditions-default` gap ignore it. Scenarios change it as conditions and
 `power_scale` multiplies it (`run_analysis`); an enclosure's air counts it.
+Import Part Data's small-parts rule (`part_data.mark_small`, its figure in
+`prefs`) gives a part under the figure no power (and takes away any it had);
+`spread_after` adds its power to `spread_power_w` instead and keeps each such
+part's share in `ThermalSettings.spread_parts`, so the next import takes a
+part's old share out before adding its new one and nothing is counted twice.
+
+**FYPA heat files (`.fyheat`).** FYPA's *File > Export > Heat for FYTA…*
+writes one file holding either or both of two things from a solved run:
+each part's power (as supply rails, the way Import Part Data reads them) and
+the I²R heat in the copper (planes, traces and vias). FYTA reads it with
+*File > Import > FYPA Results…*; neither tool imports the other's code, so this
+format is the whole contract and both developer guides carry it.
+
+A `.fyheat` is a zip (deflate) holding:
+
+* `manifest.json`, always:
+
+  ```json
+  {"format": "fyheat", "version": 1,
+   "producer": "FYPA 1.2.3", "created": "2026-12-18T10:00:00Z",
+   "design": {"name": "Board.PcbDoc", "sha256": "…or null"},
+   "board_bounds_mm": [xmin, ymin, xmax, ymax],
+   "run": "the run's label", "rails": ["+3V3", "GND"],
+   "copper_temperature_c": 25.0,
+   "layers": [{"id": 1, "name": "Top Layer"}, {"id": 32, "name": "Bottom Layer"}],
+   "contents": {"parts": true, "copper": true},
+   "totals_w": {"supplies": 12.0, "parts": 10.9, "copper": 0.9, "vias": 0.1}}
+  ```
+
+  `design.sha256` is of the board document the run read (the `.PcbDoc` or
+  `.kicad_pcb`; null for Gerber designs); `board_bounds_mm` the board
+  outline's bounds (null when unknown). `layers` lists every copper layer, top
+  to bottom, by the importers' layer id (the same in both tools) and name.
+  `copper_temperature_c` is the copper temperature the run's resistance used
+  (null when FYPA's own electro-thermal loop set it per triangle). `totals_w`
+  are for the energy check (supplies = parts + copper + vias, less what FYPA
+  does not model); any may be null.
+* `parts.csv`, when `contents.parts`: UTF-8, comma-separated, one header row,
+  exactly the columns `Designator,Rail,Voltage (V),Current (A),Output,Power (W),Kind,Note`.
+  A part has either rail rows or one total row, one designator per row:
+  * a **rail row** gives `Rail` (the net), `Voltage (V)` (across the part's
+    pins on that rail, as solved, positive), `Current (A)` (positive) and
+    `Output` (`yes` for a rail the part feeds, else blank); `Power (W)` is
+    blank. A load has one row per rail it draws from; a regulator a row for
+    its input and an output row for what it delivers, so the part's power is
+    its loss.
+  * a **total row** gives `Power (W)` only: a series part's I²R or a diode's
+    forward loss.
+
+  `Kind` is `load`, `regulator`, `series` or `diode`; `Note` is free text.
+  FYPA's supplies themselves are not listed (their power leaves the board).
+* `copper.npz`, when `contents.copper` (numpy `savez_compressed`): for the
+  copper layer at index *k* of `layers` (only those with heat),
+  `layer<k>_tri_xy` float32 (M, 3, 2), each solved triangle's corners in mm,
+  and `layer<k>_tri_w` float32 (M,), its heat in W (power density × area,
+  all nets on the layer together). The vias: `via_xy` float32 (V, 2),
+  `via_layers` int32 (V, 2), the indices into `layers` of the via's first and
+  last copper layer, and `via_w` float32 (V,), its I²R in W.
+
+A reader refuses another `format` or a higher `version`. Fields may be added
+to the manifest in a later version 1 file; readers ignore what they do not
+know.
+
+FYTA's side: `fyta/importers/fyheat.py` reads it (no Qt), on a worker thread
+with a progress toast (`FytaWindow.open_fypa_heat`), as is the copy below. The parts go to
+Import Part Data as a table with a fixed `ColumnMap` (row-per-rail layout),
+opened on the review. The copper is copied beside the project
+(`<project>.copper.fyheat`, holding only the manifest and the copper) and
+named in the project's `copper_heat` entry (`ProjectFile.copper_heat`: the
+copy, on or off, and the source's details), so the export file can move.
+`fyta/thermal/copper_heat.py` places it on the mesh, keeping the watts: each
+layer is matched by id, then by name; a FYPA triangle's watts go to the
+three nodes of the FYTA triangle its centre is in, by barycentric weight,
+and a triangle much larger than the mesh's triangles there is split into
+four (repeatedly) first; a point off the mesh goes to the nearest node; a
+via's watts are shared evenly over the copper layers it spans. The result
+is added to `node_heat_w` with the spread power. Watts on a layer FYTA has
+no match for are left out and named in the build's notes. A scenario's
+`power_scale` scales it by its square (I²R at the same resistance), and an
+enclosure's air counts it.
 
 **Heat routes.** `ThermalModel.part_routes` splits a part's power into net
 flows out of its footprint on the mounting layer (case to air, vias, coin,

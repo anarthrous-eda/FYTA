@@ -118,7 +118,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     sandbox = getattr(board, "kind", "") == "sandbox"
     if sandbox:
         out.extend(_sandbox_gaps(board, parts, hot, settings))
-    elif not hot and settings.spread_power_w <= 0:
+    elif not hot and settings.spread_power_w <= 0 and not _copper_heat_on(project):
         out.append(Gap("no-power", HIGH, "No part has a power set",
                        "Every part dissipates nothing, so the board stays at ambient. Enter "
                        "each hot part's power on the Parts tab, or give it a FYTA_POWER "
@@ -137,9 +137,10 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
     no_model = [p.designator for p in hot if not p.two_resistor]
     if no_model:
         out.append(Gap("no-package-model", MEDIUM, "Hot parts without a package model",
-                       "Without theta_JC and theta_JB a part's heat goes straight into the "
-                       "board under its pads: FYTA reports the board temperature there, not "
-                       "a junction temperature.", (JUNCTIONS,), TAB_PARTS,
+                       "Without theta_JC and theta_JB a part's pads are tied together by a "
+                       "default 1 K/W, a fallback rather than a measured value, and its heat "
+                       "goes into the board through them: FYTA reports the board temperature "
+                       "under its pads, not a junction temperature.", (JUNCTIONS,), TAB_PARTS,
                        "Pick the package from the library or enter theta_JC and theta_JB "
                        "from the part's data sheet.", _few(no_model)))
     guessed = [p.designator for p in hot if p.package_from == FROM_GUESS]
@@ -195,6 +196,7 @@ def find_gaps(board, project, parts: list[ResolvedPart] | None = None) -> list[G
                        "W/(m K) in published values).", (BOARD, JUNCTIONS), TAB_STACKUP,
                        "Choose each ply's laminate on the Stackup tab.", _few(assumed)))
     out.extend(_spread_gaps(settings, hot))
+    out.extend(_copper_heat_gaps(board, project))
     # The spread power is entered with the parts: it does not set the conditions.
     ts = {k: v for k, v in (project.thermal_settings if project else {}).items()
           if k not in SPREAD_KEYS}
@@ -441,6 +443,42 @@ def _spread_gaps(settings: ThermalSettings, hot: list[ResolvedPart]) -> list[Gap
                 "hot spots it stands for do not show.", (BOARD, JUNCTIONS), TAB_PARTS,
                 "Enter the power of the warmest of those parts on the Parts tab and take "
                 "it off the spread.")]
+
+
+def _copper_heat_on(project) -> bool:
+    entry = getattr(project, "copper_heat", None) or {}
+    return bool(entry.get("file")) and bool(entry.get("on", True))
+
+
+def _copper_heat_gaps(board, project) -> list[Gap]:
+    """Copper heating from FYPA that is missing, or from another version of
+    the board."""
+    if not _copper_heat_on(project):
+        return []
+    from pathlib import Path
+
+    from fyta.importers.fyheat import board_document, file_sha256
+    entry = project.copper_heat
+    path = Path(entry["file"])
+    if not path.is_file():
+        return [Gap("copper-heat-missing", MEDIUM, "Copper heating file not found",
+                    f"{path.name}, FYTA's copy of the copper heating from FYPA, is not "
+                    "there: the board solves without it.", (BOARD, JUNCTIONS), TAB_PARTS,
+                    "Import the FYPA results again (File > Import > FYPA Results…), or "
+                    "remove the copper heating.")]
+    want = str(entry.get("design_sha256") or "").lower()
+    doc = board_document(board)
+    if want and doc is not None:
+        got = file_sha256(doc)
+        if got is not None and got != want:
+            return [Gap("copper-heat-stale", MEDIUM,
+                        "Copper heating is from another version of the board",
+                        f"The copper heating was exported from FYPA before {doc.name} last "
+                        "changed, so its currents may no longer match the copper.",
+                        (BOARD, JUNCTIONS), TAB_PARTS,
+                        "Run the design again in FYPA, export its heat for FYTA and import "
+                        "it (File > Import > FYPA Results…).")]
+    return []
 
 
 #: A solar absorptivity this low is a clean, light surface: dust, weathering

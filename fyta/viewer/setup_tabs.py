@@ -48,11 +48,12 @@ from fyta.parts import (
     ResolvedPart,
     Sink,
     parse_quantity,
+    resolve_parts,
     sinks_power,
 )
 from fyta.cfd.quality import AIR_QUALITIES, DRAFT_GUIDANCE
+from fyta.scenarios import scenario_board, scenario_part_setups
 from fyta.settings import (
-    FILL_AUTO,
     FILL_MODE_LABELS,
     FILL_MODES,
     FILL_NONE,
@@ -68,7 +69,16 @@ from fyta.viewer.live_theme import themed_style
 from fyta.viewer.page_list import PAGE_ROLE, STATUS_ROLE, PagedTab  # noqa: F401 (re-exported)
 from fyta.viewer.fypa_copies.widgets import HelpBadge
 from fyta.viewer.prefs import add_ic_designators_listener, ic_designator_matcher
+from fyta.viewer.scenario_setup import (
+    editing,
+    editing_settings,
+    mark_cell,
+    mark_field,
+    part_text,
+    part_value,
+)
 from fyta.viewer.sort_item import SortItem
+from fyta.viewer.fypa_heat import CopperHeatRow
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.stackup_view import (
     ASYM_KEY,
@@ -162,13 +172,16 @@ class PartsTab(QWidget):
     _FIELD = {C_P: ("power_w", "W"), C_JC: ("theta_jc", "C/W"), C_JB: ("theta_jb", "C/W"),
               C_JCB: ("theta_jc_bot", "C/W"), C_TJ: ("tj_max_c", "C")}
     _NUMERIC = (C_P, C_JC, C_JB, C_JCB, C_TJ)
+    SCENARIO_COLUMNS = {**{k: c for c, (k, _) in _FIELD.items()}, "package": C_PKG,
+                        "excluded": C_EX, "power_mode": C_SIMPLE, "heatsink": C_HS,
+                        "part_number": C_PN}
     #: The columns shown in the chosen units, and their kind.
     _KIND = {C_JC: du.TRES, C_JB: du.TRES, C_JCB: du.TRES, C_TJ: du.TEMP}
     #: What a block pasted without headings puts in each column it lands on.
     _PASTE = {C_DES: pd.DESIGNATOR, C_PN: pd.PART_NUMBER, C_P: pd.POWER_W, C_PKG: pd.PKG, C_JC: "theta_jc",
               C_JB: "theta_jb", C_JCB: "theta_jc_bot", C_TJ: "tj_max_c", C_EX: pd.EXCLUDED}
     #: Files that can be dropped on the tab.
-    _DROP_SUFFIXES = (".csv", ".tsv", ".txt", *WORKBOOK_SUFFIXES)
+    _DROP_SUFFIXES = (".csv", ".tsv", ".txt", ".fyheat", *WORKBOOK_SUFFIXES)
 
     SINK_COLS = ["Rail (net)", "Pins", "Voltage (V)", "Current (A)", "Output", "Power (W)",
                  "Where from"]
@@ -190,7 +203,7 @@ class PartsTab(QWidget):
         self.import_btn = QPushButton("Import…")
         self.import_btn.setToolTip(
             "Read each part's power, supply rails and package values from a spreadsheet "
-            "or a CSV file (also File > Import Part Data…). You review the values first. "
+            "or a CSV file (also File > Import > Part Data…). You review the values first. "
             "A block copied from a spreadsheet can be pasted straight into the table "
             "(Ctrl+V), and a file dropped on it.")
         self.import_btn.clicked.connect(self.importRequested)
@@ -216,8 +229,13 @@ class PartsTab(QWidget):
         lay.addLayout(bar)
         #: The spread power (the window writes it: FytaWindow.set_spread).
         self.spread = SpreadFields(compact=True)
-        self.spread.edited.connect(lambda vals: self.main.set_spread(vals))
+        self.spread.edited.connect(self._set_spread)
         lay.addWidget(self.spread)
+        #: The copper heating from FYPA (the window writes it).
+        self.copper_heat = CopperHeatRow()
+        self.copper_heat.toggled.connect(lambda on: self.main.set_copper_heat_on(on))
+        self.copper_heat.removeRequested.connect(lambda: self.main.remove_copper_heat())
+        lay.addWidget(self.copper_heat)
         split = QSplitter(Qt.Orientation.Vertical)
         lay.addWidget(split, 1)
         top = QWidget()
@@ -314,7 +332,18 @@ class PartsTab(QWidget):
 
     def fill(self, parts: list[ResolvedPart]) -> None:
         self._filling = True
+        scenario = editing(self.main)
+        selected = self.selected_part()
+        current = self.table.currentColumn()
+        self._base_parts = {p.designator: p for p in parts}
+        if scenario is not None:
+            parts = resolve_parts(self.main.board,
+                                  scenario_part_setups(self.main.project.parts, scenario))
         self._parts = {p.designator: p for p in parts}
+        self.auto_btn.setVisible(scenario is None)
+        self.import_btn.setVisible(scenario is None)
+        self.copper_heat.setEnabled(scenario is None)
+        self.setAcceptDrops(scenario is None)
         t = self.table
         t.setHorizontalHeaderLabels(headers(self.COLS))
         t.setSortingEnabled(False)
@@ -383,7 +412,19 @@ class PartsTab(QWidget):
                                       p.tj_max_from) if o})
             t.setItem(r, self.C_SRC, _ro(", ".join(src)))
             t.setItem(r, self.C_NOTE, _ro("; ".join(p.notes + p.sink_problems)))
+            if scenario is not None:
+                base = self._base_parts.get(p.designator)
+                for key, col in self.SCENARIO_COLUMNS.items():
+                    cell = t.item(r, col)
+                    if cell is None:
+                        continue
+                    if key in scenario.parts.get(p.designator, {}):
+                        mark_cell(cell, part_text(key, part_value(base, key)))
+                    elif cell.toolTip() == _USER_TIP:
+                        cell.setToolTip("Inherited from the base design")
         t.setSortingEnabled(True)
+        if selected:
+            self.focus_part(selected, current)
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(self.C_NOTE, QHeaderView.ResizeMode.Stretch)
         self._filling = False
@@ -391,29 +432,75 @@ class PartsTab(QWidget):
         self._apply_filter()
         self._show_sinks(self._sink_part)
 
+    def focus_part(self, des: str, column: int, *, reveal: bool = False) -> None:
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, self.C_DES)
+            if it is not None and it.text() == des:
+                if reveal and self.table.isRowHidden(r):
+                    self.only_hot.setChecked(False)
+                    self.only_ics.setChecked(False)
+                    self.filter.clear_all()
+                self.table.setCurrentCell(r, max(0, column))
+                return
+
+    def _set_spread(self, values: dict) -> None:
+        scenario = editing(self.main)
+        if scenario is None:
+            self.main.set_spread(values)
+            return
+        base = ThermalSettings.from_dict(self.main.project.thermal_settings)
+        scenario.update_conditions(base, values)
+        self.show_summary()
+        self.main.scenarios_tab._save(scenario)
+
     def show_summary(self, parts: list[ResolvedPart] | None = None) -> None:
-        """The parts' power in all, the spread power and their sum, and the
-        spread fields as the project has them."""
+        """The parts' power in all, the spread power, the copper heating and
+        their sum, and the spread fields and copper heating row as the project
+        has them."""
         if parts is None:
             parts = getattr(self.main, "parts", []) or []
         project = getattr(self.main, "project", None)
-        settings = ThermalSettings.from_dict(project.thermal_settings)             if project is not None else None
+        scenario = editing(self.main)
+        settings = editing_settings(self.main) if project is not None else None
+        if scenario is not None:
+            parts = list(self._parts.values())
+        for key, field in (("spread_power_w", self.spread.power),
+                           ("spread_region", self.spread.region),
+                           ("spread_sides", self.spread.sides)):
+            mark_field(field, scenario is not None and key in scenario.conditions)
         self.spread.set_settings(settings)
         hot = sum(1 for p in parts if p.dissipates)
         total = sum(p.power_w or 0.0 for p in parts if p.dissipates)
         spread = settings.spread_power_w if settings is not None else 0.0
-        text = f"{hot} part(s) dissipate {total:.3g} W"
-        self.summary.setText(f"{text} + {spread:.3g} W spread = {total + spread:.3g} W in all"
-                             if spread > 0 else f"{text} in all")
+        if scenario is not None:
+            total *= scenario.power_scale
+            spread *= scenario.power_scale
+        entry = getattr(project, "copper_heat", None)
+        if scenario and entry and scenario.power_scale != 1:
+            # Copper losses scale as current squared, as in run_analysis.
+            entry = dict(entry)
+            for key in ("planes_w", "vias_w"):
+                entry[key] = (entry.get(key) or 0.0) * scenario.power_scale ** 2
+        self.copper_heat.set_entry(entry)
+        copper = self.copper_heat.total_w(entry)
+        text = f"{du.plural(hot, 'part')} {'dissipates' if hot == 1 else 'dissipate'} " \
+            f"{total:.3g} W"
+        extra = (f" + {spread:.3g} W spread" if spread > 0 else "") \
+            + (f" + {copper:.3g} W copper" if copper > 0 else "")
+        self.summary.setText(f"{text}{extra} = {total + spread + copper:.3g} W in all"
+                             if extra else f"{text} in all")
 
     def _evidence_tips(self, r: int, p: ResolvedPart) -> None:
         """Where auto setup found a value: the data sheet's own words."""
         if self.main.project is None:
             return
-        s = PartSetup.from_dict(self.main.project.parts.get(p.designator))
+        s = self._setup(p.designator)
         for c, (name, _unit) in self._FIELD.items():
             why = s.auto.get(name)
             it = self.table.item(r, c)
+            scenario = editing(self.main)
+            if scenario and name in scenario.parts.get(p.designator, {}):
+                continue
             if why and it is not None:
                 it.setToolTip(f"From the data sheet (Auto Setup): {why}\n\nType a value to "
                               "override it.")
@@ -451,7 +538,7 @@ class PartsTab(QWidget):
                     and (ic or not only_ics))
             self.table.setRowHidden(r, not show)
             shown += int(show)
-        self.count.setText(f"{shown} of {total} part(s)")
+        self.count.setText(f"{shown} of {du.plural(total, 'part')}")
 
     def selected_part(self) -> str | None:
         rows = {i.row() for i in self.table.selectedItems()}
@@ -466,14 +553,14 @@ class PartsTab(QWidget):
             self.main.statusBar().showMessage("Select a part first.", 5000)
             return
         from fyta.viewer.heatsink_dialog import edit_heatsink
-        edit_heatsink(self.main, des)
+        edit_heatsink(self.main, des, scenario=editing(self.main))
 
     def _on_double(self, row: int, col: int) -> None:
         if col == self.C_HS:
             it = self.table.item(row, self.C_DES)
             if it is not None:
                 from fyta.viewer.heatsink_dialog import edit_heatsink
-                edit_heatsink(self.main, it.text())
+                edit_heatsink(self.main, it.text(), scenario=editing(self.main))
             return
         if col in (self.C_DES, self.C_FP, self.C_SIDE, self.C_SRC, self.C_NOTE):
             it = self.table.item(row, self.C_DES)
@@ -482,10 +569,30 @@ class PartsTab(QWidget):
 
     def _setup(self, des: str) -> PartSetup:
         assert self.main.project is not None
-        return PartSetup.from_dict(self.main.project.parts.get(des))
+        base = self.main.project.parts.get(des, {})
+        scenario = editing(self.main)
+        if scenario is not None:
+            base = {**base, **scenario.parts.get(des, {})}
+        return PartSetup.from_dict(base)
 
-    def _store(self, des: str, s: PartSetup) -> None:
+    def _store(self, des: str, s: PartSetup, field: str = "sinks") -> None:
         assert self.main.project is not None
+        scenario = editing(self.main)
+        if scenario is not None:
+            base = self._base_parts.get(des)
+            value = [k.to_dict() for k in s.sinks] if field == "sinks" else getattr(s, field)
+            inherited = part_value(base, field)
+            # The simple figure is independent of the sum from the supply rails.
+            if field == "power_w" and base is not None and base.power_mode == POWER_SINKS:
+                inherited = PartSetup.from_dict(self.main.project.parts.get(des)).power_w
+            if field == "power_mode" and "sinks" in scenario.parts.get(des, {}):
+                inherited = None
+            scenario.set_part(des, field, None if value == inherited else value)
+            if field == "sinks" and s.power_mode != self._setup(des).power_mode:
+                scenario.set_part(des, "power_mode", s.power_mode)
+            self.main.scenarios_tab._save(scenario)
+            self.fill(self.main.parts)
+            return
         setups = self.main.project.parts
         if s.is_empty():
             setups.pop(des, None)
@@ -515,7 +622,7 @@ class PartsTab(QWidget):
                     self.main.statusBar().showMessage(
                         f"{des}: '{text}' is not a value in "
                         f"{du.unit(kind) if kind is not None else unit}", 6000)
-                    self.changed.emit()     # refill: the cell goes back
+                    self.fill(self.main.parts)
                     return
                 setattr(s, name, v)
             else:
@@ -533,7 +640,8 @@ class PartsTab(QWidget):
             self._sink_part = des
         else:
             return
-        self._store(des, s)
+        field = next(k for k, col in self.SCENARIO_COLUMNS.items() if col == c)
+        self._store(des, s, field)
 
     # --- pasting and dropping part data ---------------------------------------------
 
@@ -545,8 +653,12 @@ class PartsTab(QWidget):
                          and bool(QGuiApplication.clipboard().text().strip()))
         paste.triggered.connect(self.paste_clipboard)
         imp = menu.addAction("Import Part Data…")
-        imp.setEnabled(self.main.project is not None)
+        imp.setEnabled(self.main.project is not None and editing(self.main) is None)
         imp.triggered.connect(self.importRequested)
+        fypa = menu.addAction("Import FYPA Results…")
+        fypa.setEnabled(self.main.project is not None and editing(self.main) is None)
+        fypa.triggered.connect(lambda: self.main._on_import_fypa_results())
+        menu.setToolTipsVisible(True)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def paste_clipboard(self) -> None:
@@ -572,6 +684,9 @@ class PartsTab(QWidget):
             return None
         if len(block.rows) == 1 and block.n_cols == 1:
             self._paste_cell(block.rows[0][0])
+            return None
+        if editing(self.main) is not None:
+            self._say("Paste one value at a time in a scenario. Import tables in Base design.")
             return None
         from fyta.viewer.prefs import load_import_headings
         if pd.find_header_row(block, load_import_headings()) is not None:
@@ -634,17 +749,23 @@ class PartsTab(QWidget):
         return None
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        if self.main.project is not None and self._dropped_file(event) is not None:
+        if (editing(self.main) is None and self.main.project is not None
+                and self._dropped_file(event) is not None):
             event.acceptProposedAction()
 
     def dragMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self.dragEnterEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if editing(self.main) is not None:
+            return
         path = self._dropped_file(event)
         if path is not None:
             event.acceptProposedAction()
-            self.main.open_part_import(path)
+            if path.suffix.lower() == ".fyheat":
+                self.main.open_fypa_heat(path)
+            else:
+                self.main.open_part_import(path)
 
     # --- the sinks of one part ------------------------------------------------------
 
@@ -1139,7 +1260,8 @@ class StackupTab(QWidget):
     def _material_choices(self, row: int) -> list[str]:
         if 0 <= row < len(self._plies) and self._plies[row].kind == STACK_PLY_COPPER:
             return []
-        return [self.DEFAULT, *mt.dielectrics()]
+        choice = "(base design)" if editing(self.main) is not None else self.DEFAULT
+        return [choice, *mt.dielectrics()]
 
     def _on_click(self, index) -> None:
         """One click opens a material's drop-down."""
@@ -1172,14 +1294,18 @@ class StackupTab(QWidget):
         cur_name = names[cur] if 0 <= cur < len(names) else None
         self._filling = True
         self.mirror_btn.setChecked(bool(w.project.viewer_settings.get(AUTO_MIRROR_KEY)))
-        settings = ThermalSettings.from_dict(w.project.thermal_settings)
+        scenario = editing(w)
+        settings = editing_settings(w)
+        materials = w.project.ply_materials
+        if scenario is not None:
+            materials = {**materials, **scenario.ply_materials}
         cu = mt.conductors().get(settings.conductor) or mt.conductors()[mt.DEFAULT_CONDUCTOR]
-        stack = w.board.stackup
+        stack = (scenario_board(w.board, scenario) if scenario else w.board).stackup
         plies = list(stack.plies)
         self._plies = plies
         try:
-            self._design_mm = {p.name: p.thickness_mm
-                               for p in build_stackup(w.board.extract).plies}
+            original = w.board.stackup if scenario else build_stackup(w.board.extract)
+            self._design_mm = {p.name: p.thickness_mm for p in original.plies}
         except Exception:      # noqa: BLE001 - only the reset's tooltip needs it
             log.debug("design stackup for the reset tooltip", exc_info=True)
             self._design_mm = {}
@@ -1193,7 +1319,7 @@ class StackupTab(QWidget):
             elif p.kind == STACK_PLY_COPPER:
                 mats.append((cu.name, cu.k, cu.k, cu.source, cu.assumption, False))
             else:
-                m, assumed = ply_material(p, settings, w.project.ply_materials)
+                m, assumed = ply_material(p, settings, materials)
                 mats.append((m.name, m.k_xy, m.k_z, m.source, m.assumption, assumed))
         fig = stackup_figures([(p.kind, p.thickness_mm, m[1], m[2])
                                for p, m in zip(plies, mats, strict=True)])
@@ -1236,7 +1362,8 @@ class StackupTab(QWidget):
             # What is shown stands for the exact value (not the rounded text).
             th.setData(UNIT_ROLE, (shown, p.thickness_mm))
             th.setData(THICK_ROLE, float(p.thickness_mm))
-            edited = "thickness_mm" in p.overridden
+            edited = (p.name in scenario.stackup if scenario is not None
+                      else "thickness_mm" in p.overridden)
             th.setData(EDITED_ROLE, edited)
             th.setData(ASYM_ROLE, what)
             tips = []
@@ -1248,6 +1375,8 @@ class StackupTab(QWidget):
                 tips.append(asym_tip[r])
             if tips:
                 th.setToolTip("\n".join(tips))
+            if scenario and edited and p.name in self._design_mm:
+                mark_cell(th, du.fmt_g(self._design_mm[p.name], du.LENGTH))
             t.setItem(r, self.C_TH, th)
             mat = self._item(name, kind)
             mat.setData(DEFAULT_ROLE, assumed)
@@ -1262,6 +1391,8 @@ class StackupTab(QWidget):
                 mat.setToolTip("Copper conductivity is set on the Conditions tab")
             if "material" in what:
                 mat.setToolTip(f"{asym_tip[r]}\n{mat.toolTip()}")
+            if scenario and p.name in scenario.ply_materials:
+                mark_cell(mat, w.project.ply_materials.get(p.name, "Default material"))
             t.setItem(r, self.C_MAT, mat)
             for c, k in ((self.C_KXY, kxy), (self.C_KZ, kz)):
                 it = self._item(f"{k:g}", kind, k)
@@ -1306,7 +1437,10 @@ class StackupTab(QWidget):
             self.t_symmetry.set("Symmetric")
             self.t_symmetry.setToolTip("Every ply matches its mirror in kind, thickness "
                                        f"(within {SYMMETRY_REL:.0%}) and material.")
-        n_edit = sum(1 for p in plies if "thickness_mm" in p.overridden)
+        n_edit = (len(scenario.stackup) if scenario is not None else
+                  sum(1 for p in plies if "thickness_mm" in p.overridden))
+        self.reset_btn.setToolTip("Inherit all thicknesses from the base design" if scenario
+                                  else "Put the design's thickness back on every ply")
         self.reset_btn.setText(f"Reset thicknesses ({n_edit} edited)" if n_edit
                                else "Reset thicknesses")
         self.reset_btn.setEnabled(bool(n_edit))
@@ -1322,6 +1456,9 @@ class StackupTab(QWidget):
         r = item.row()
         if not 0 <= r < len(self._plies):
             return
+        scenario = editing(w)
+        thicknesses = scenario.stackup if scenario else w.project.stackup_overrides
+        materials = scenario.ply_materials if scenario else w.project.ply_materials
         copper = 0
         if item.column() == self.C_TH:
             raw = item.text().replace("✎", "").strip()
@@ -1342,16 +1479,17 @@ class StackupTab(QWidget):
                        else ply.thickness_mm)
                 if v == was:
                     continue
-                w.project.stackup_overrides.setdefault(ply.name, {})["thickness_mm"] = v
+                if scenario and v == self._design_mm.get(ply.name):
+                    thicknesses.pop(ply.name, None)
+                else:
+                    thicknesses.setdefault(ply.name, {})["thickness_mm"] = v
                 changed += 1
-            if changed:
-                w.board.set_stackup_overrides(w.project.stackup_overrides)
             done = "Thickness set on"
         elif item.column() == self.C_MAT:
             name = item.data(CHOICE_ROLE)
             if not name:
                 return
-            now = None if name == self.DEFAULT else name
+            now = None if name in (self.DEFAULT, "(base design)") else name
             if now is not None and now not in mt.dielectrics():
                 return
             rows, skipped = self._targets(r)
@@ -1361,12 +1499,15 @@ class StackupTab(QWidget):
                 if ply.kind == STACK_PLY_COPPER:
                     copper += 1
                     continue
-                if w.project.ply_materials.get(ply.name) == now:
+                value = now
+                if scenario and now == w.project.ply_materials.get(ply.name):
+                    value = None
+                if materials.get(ply.name) == value:
                     continue
-                if now is None:
-                    w.project.ply_materials.pop(ply.name, None)
+                if value is None:
+                    materials.pop(ply.name, None)
                 else:
-                    w.project.ply_materials[ply.name] = now
+                    materials[ply.name] = value
                 changed += 1
             done = "Material set on"
         else:
@@ -1377,6 +1518,16 @@ class StackupTab(QWidget):
             QTimer.singleShot(0, self.fill)
             return
         self._report(done, changed, skipped, copper)
+        self._commit(item.column() == self.C_TH)
+
+    def _commit(self, thickness: bool = True) -> None:
+        scenario = editing(self.main)
+        if scenario is not None:
+            self.main.scenarios_tab._save(scenario)
+            self.fill()
+            return
+        if thickness:
+            self.main.board.set_stackup_overrides(self.main.project.stackup_overrides)
         self.changed.emit()
 
     def _reset_row(self, row: int) -> None:
@@ -1386,29 +1537,32 @@ class StackupTab(QWidget):
         if w.project is None or w.board is None or not 0 <= row < len(self._plies):
             return
         rows, skipped = self._targets(row)
+        scenario = editing(w)
+        thicknesses = scenario.stackup if scenario else w.project.stackup_overrides
         changed = 0
         for r in rows:
             name = self._plies[r].name
-            ov = w.project.stackup_overrides.get(name)
+            ov = thicknesses.get(name)
             if not ov or "thickness_mm" not in ov:
                 continue
             del ov["thickness_mm"]
             if not ov:
-                del w.project.stackup_overrides[name]
+                del thicknesses[name]
             changed += 1
         if not changed:
             return
-        w.board.set_stackup_overrides(w.project.stackup_overrides)
         self._report("Design thickness put back on", changed, skipped)
-        self.changed.emit()
+        self._commit()
 
     def _on_reset(self) -> None:
         w = self.main
-        if w.project is None or w.board is None or not w.project.stackup_overrides:
+        if w.project is None or w.board is None:
             return
-        w.project.stackup_overrides.clear()
-        w.board.set_stackup_overrides({})
-        self.changed.emit()
+        scenario = editing(w)
+        thicknesses = scenario.stackup if scenario else w.project.stackup_overrides
+        if thicknesses:
+            thicknesses.clear()
+            self._commit()
 
 
 # --- Conditions ----------------------------------------------------------------------
@@ -1973,6 +2127,95 @@ class ConditionsTab(PagedTab):
                              "this much before meshing")
         f.addRow("Simplify copper by", self.simplify)
         lay.addStretch(1)
+        # A single mapping drives loading, saving and finding an overridden field.
+        self.fields: dict[str, QWidget] = {
+            "ambient_c": self.ambient,
+            "orientation": self.orientation,
+            "surround_same": self.surround_same,
+            "surround_c": self.surround,
+            "surround_split": self.surround_split,
+            "surround_bottom_c": self.surround_bottom,
+            "altitude_m": self.altitude,
+            "radiation": self.radiation,
+            "emissivity": self.emissivity,
+            "sun": self.sun,
+            "sun_top_w_m2": self.sun_top,
+            "sun_bottom_w_m2": self.sun_bottom,
+            "solar_absorptivity": self.solar_abs,
+            "box_sun_lid_w_m2": self.box_sun_lid,
+            "box_sun_side_w_m2": self.box_sun_side,
+            "box_absorptivity": self.box_abs,
+            "hot_object": self.hot_object,
+            "hot_object_c": self.hot_c,
+            "hot_view_top": self.hot_top,
+            "hot_view_bottom": self.hot_bottom,
+            "air_model": self.air_model,
+            "air_quality": self.air_quality,
+            "air_device": self.air_device,
+            "board_device": self.board_device,
+            "air_fine_mm": self.air_fine,
+            "air_max_mm": self.air_max,
+            "air_turbulence": self.air_turb,
+            "air_nest": self.air_nest,
+            "air_precision": self.air_precision,
+            "air_max_iterations": self.air_limit,
+            "h_mode": self.h_mode,
+            "air_speed_m_s": self.air_speed,
+            "h_top": self.h_top,
+            "h_bottom": self.h_bottom,
+            "flow_angle_deg": self.flow_angle,
+            "air_input": self.air_input,
+            "air_volume_m3_h": self.air_volume,
+            "duct_width_mm": self.duct_w,
+            "duct_height_mm": self.duct_h,
+            "fan_curve": self.fan,
+            "system_dp_pa": self.sys_dp,
+            "system_flow_m3_h": self.sys_q,
+            "bottom_air_same": self.bottom_same,
+            "air_speed_bottom_m_s": self.bottom_speed,
+            "local_h": self.local_h,
+            "air_heating": self.air_heating,
+            "channel_top_mm": self.ch_top,
+            "channel_bottom_mm": self.ch_bot,
+            "air_mixing_mm": self.mixing,
+            "wakes": self.wakes,
+            "wake_factor": self.wake_factor,
+            "wake_peak": self.wake_peak,
+            "enclosure": self.enclosure,
+            "box_l_mm": self.box_l,
+            "box_w_mm": self.box_w,
+            "box_h_mm": self.box_h,
+            "box_wall_mm": self.box_wall,
+            "box_wall_k": self.box_k,
+            "box_emissivity": self.box_eps,
+            "box_vent_m3_h": self.box_vent,
+            "box_standoff_mm": self.box_standoff,
+            "contacts": self.contacts,
+            "coins": self.coins,
+            "dielectric": self.dielectric,
+            "conductor": self.conductor,
+            "base_layer": self.base_layer,
+            "base_metal": self.base_metal,
+            "include_vias": self.include_vias,
+            "via_plating_mm": self.plating,
+            "plating_blind_mm": self.plating_blind,
+            "plating_buried_mm": self.plating_buried,
+            "plating_micro_mm": self.plating_micro,
+            "via_fill_mode": self.fill_mode,
+            "via_fill": self.via_fill,
+            "pth_solder": self.pth_solder,
+            "part_bodies": self.part_bodies,
+            "board_edges": self.board_edges,
+            "laminate_sheets": self.laminate_sheets,
+            "mesh_quality": self.mesh_quality,
+            "mesh_mode": self.mesh_mode,
+            "mesh_max_area_mm2": self.mesh_area,
+            "mesh_simplify_mm": self.simplify,
+        }
+        self.field_pages = {key: i for i in range(self.stack.count())
+                            for key, field in self.fields.items()
+                            if (page := self.stack.widget(i)) and page.isAncestorOf(field)}
+        self._shown_fields: dict = {}
         self.pages.setCurrentRow(0)
 
     CONTACT_COLS = ["Name", "Face", "Part (or blank)", ("Rectangle x0 y0 x1 y1", du.LENGTH),
@@ -2020,41 +2263,17 @@ class ConditionsTab(PagedTab):
         self.set_status(status)
 
     def fill(self) -> None:
-        w = self.main
-        s = ThermalSettings.from_dict(w.project.thermal_settings if w.project else None)
+        s = editing_settings(self.main)
         self._filling = True
-        self.ambient.setValue(s.ambient_c)
-        self.surround_same.setChecked(s.surround_same)
-        self.surround.setValue(s.surround_c)
-        self.surround_split.setChecked(s.surround_split)
-        self.surround_bottom.setValue(s.surround_bottom_c)
-        self.sun.setChecked(s.sun)
-        self.hot_object.setChecked(s.hot_object)
-        for wdg, v in ((self.sun_top, s.sun_top_w_m2), (self.sun_bottom, s.sun_bottom_w_m2),
-                       (self.solar_abs, s.solar_absorptivity),
-                       (self.box_sun_lid, s.box_sun_lid_w_m2),
-                       (self.box_sun_side, s.box_sun_side_w_m2),
-                       (self.box_abs, s.box_absorptivity), (self.hot_c, s.hot_object_c),
-                       (self.hot_top, s.hot_view_top), (self.hot_bottom, s.hot_view_bottom)):
-            wdg.setValue(v)
-        self.altitude.setValue(s.altitude_m)
-        self.flow_angle.setValue(s.flow_angle_deg)
-        self.air_input.setCurrentIndex(max(self.air_input.findData(s.air_input), 0))
-        self.air_volume.setValue(s.air_volume_m3_h)
-        self.duct_w.setValue(s.duct_width_mm)
-        self.duct_h.setValue(s.duct_height_mm)
-        self.bottom_same.setChecked(s.bottom_air_same)
-        self.bottom_speed.setValue(s.air_speed_bottom_m_s)
-        self.local_h.setChecked(s.local_h)
-        self.air_heating.setChecked(s.air_heating)
-        self.ch_top.setValue(s.channel_top_mm)
-        self.ch_bot.setValue(s.channel_bottom_mm)
-        self.mixing.setValue(s.air_mixing_mm)
-        self.wakes.setChecked(s.wakes)
-        self.wake_factor.setValue(s.wake_factor)
-        self.wake_peak.setValue(s.wake_peak)
-        self.sys_dp.setValue(s.system_dp_pa)
-        self.sys_q.setValue(s.system_flow_m3_h)
+        self._fill_base_layers(s)       # its choices are the design's own layers
+        for key, widget in self.fields.items():
+            value = getattr(s, key)
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(value)
+            elif isinstance(widget, QComboBox):
+                widget.setCurrentIndex(max(widget.findData(value), 0))
+            elif isinstance(widget, QDoubleSpinBox):
+                widget.setValue(value)
         self.fan.blockSignals(True)
         self.fan.setHorizontalHeaderLabels(headers(self.FAN_COLS))
         self.fan.setRowCount(len(s.fan_curve))
@@ -2062,53 +2281,25 @@ class ConditionsTab(PagedTab):
             self.fan.setItem(r, 0, unit_item(q, du.FLOW))
             self.fan.setItem(r, 1, unit_item(pr, du.PRESSURE))
         self.fan.blockSignals(False)
-        self.enclosure.setChecked(s.enclosure)
-        for wdg, v in ((self.box_l, s.box_l_mm), (self.box_w, s.box_w_mm),
-                       (self.box_h, s.box_h_mm), (self.box_wall, s.box_wall_mm),
-                       (self.box_k, s.box_wall_k), (self.box_eps, s.box_emissivity),
-                       (self.box_vent, s.box_vent_m3_h),
-                       (self.box_standoff, s.box_standoff_mm)):
-            wdg.setValue(v)
         self._fill_contacts(s)
         self._fill_coins(s)
-        self.orientation.setCurrentIndex(max(self.orientation.findData(s.orientation), 0))
-        self.air_model.setCurrentIndex(max(self.air_model.findData(s.air_model), 0))
-        self.air_quality.setCurrentIndex(self.air_quality.findData(s.air_quality))
-        self.air_device.setCurrentIndex(self.air_device.findData(s.air_device))
-        self.board_device.setCurrentIndex(self.board_device.findData(s.board_device))
-        self.air_precision.setCurrentIndex(self.air_precision.findData(s.air_precision))
-        self.air_limit.setValue(s.air_max_iterations)
-        self.air_fine.setValue(s.air_fine_mm)
-        self.air_max.setValue(s.air_max_mm)
-        self.air_turb.setCurrentIndex(max(self.air_turb.findData(s.air_turbulence), 0))
-        self.air_nest.setChecked(bool(s.air_nest))
-        self.h_mode.setCurrentIndex(max(self.h_mode.findData(s.h_mode), 0))
-        self.air_speed.setValue(s.air_speed_m_s)
-        self.h_top.setValue(s.h_top)
-        self.h_bottom.setValue(s.h_bottom)
-        self.radiation.setChecked(s.radiation)
-        self.emissivity.setValue(s.emissivity)
-        self.dielectric.setCurrentIndex(max(self.dielectric.findData(s.dielectric), 0))
-        self.conductor.setCurrentIndex(max(self.conductor.findData(s.conductor), 0))
-        self._fill_base_layers(s)
-        self.base_metal.setCurrentIndex(max(self.base_metal.findData(s.base_metal), 0))
-        self.include_vias.setChecked(s.include_vias)
-        self.plating.setValue(s.via_plating_mm)
-        self.plating_blind.setValue(s.plating_blind_mm)
-        self.plating_buried.setValue(s.plating_buried_mm)
-        self.plating_micro.setValue(s.plating_micro_mm)
-        self.fill_mode.setCurrentIndex(max(self.fill_mode.findData(s.via_fill_mode), 0))
-        self.via_fill.setCurrentIndex(max(self.via_fill.findData(s.via_fill), 0))
-        self.pth_solder.setChecked(s.pth_solder)
-        self.part_bodies.setChecked(s.part_bodies)
-        self.board_edges.setChecked(s.board_edges)
-        self.laminate_sheets.setChecked(s.laminate_sheets)
-        self.mesh_quality.setCurrentIndex(max(self.mesh_quality.findData(s.mesh_quality), 0))
-        self.mesh_mode.setCurrentIndex(max(self.mesh_mode.findData(s.mesh_mode), 0))
-        self.mesh_area.setValue(s.mesh_max_area_mm2)
-        self.simplify.setValue(s.mesh_simplify_mm)
         self._filling = False
         self._enable()
+        # Compare displayed values. An inherited value may have more significant
+        # digits than its spin box or a contact's table cell can display.
+        self._shown_fields = self._values()
+        self.mark_changes()
+
+    def mark_changes(self) -> None:
+        s = editing(self.main)
+        keys = set(s.conditions) if s else set()
+        for key, field in self.fields.items():
+            mark_field(field, key in keys)
+        pages = {self.field_pages.get(k) for k in keys}
+        for i in range(self.pages.count()):
+            item = self.pages.item(i)
+            label = item.text().removesuffix("  •")
+            item.setText(label + ("  •" if i in pages else ""))
 
     def _enable(self) -> None:
         self._show_status()
@@ -2193,86 +2384,24 @@ class ConditionsTab(PagedTab):
             wdg.setEnabled(vias)
         self.via_fill.setEnabled(vias and self.fill_mode.currentData() != FILL_NONE)
 
+    def _values(self) -> dict:
+        values: dict = {"fan_curve": self._read_fan(), "contacts": self._read_contacts(),
+                        "coins": self._read_coins()}
+        for key, widget in self.fields.items():
+            if isinstance(widget, QCheckBox):
+                values[key] = widget.isChecked()
+            elif isinstance(widget, QComboBox):
+                values[key] = widget.currentData()
+            elif isinstance(widget, QDoubleSpinBox):
+                values[key] = widget.value()
+        values["air_max_iterations"] = int(self.air_limit.value())
+        values["air_max_mm"] = max(self.air_max.value(), self.air_fine.value())
+        return values
+
     def settings(self) -> ThermalSettings:
-        w = self.main
-        s = ThermalSettings.from_dict(w.project.thermal_settings if w.project else None)
-        s.ambient_c = self.ambient.value()
-        s.surround_same = self.surround_same.isChecked()
-        s.surround_c = self.surround.value()
-        s.surround_split = self.surround_split.isChecked()
-        s.surround_bottom_c = self.surround_bottom.value()
-        s.sun = self.sun.isChecked()
-        s.sun_top_w_m2, s.sun_bottom_w_m2 = self.sun_top.value(), self.sun_bottom.value()
-        s.solar_absorptivity = self.solar_abs.value()
-        s.box_sun_lid_w_m2 = self.box_sun_lid.value()
-        s.box_sun_side_w_m2 = self.box_sun_side.value()
-        s.box_absorptivity = self.box_abs.value()
-        s.hot_object = self.hot_object.isChecked()
-        s.hot_object_c = self.hot_c.value()
-        s.hot_view_top, s.hot_view_bottom = self.hot_top.value(), self.hot_bottom.value()
-        s.altitude_m = self.altitude.value()
-        s.flow_angle_deg = self.flow_angle.value()
-        s.air_input = str(self.air_input.currentData())
-        s.air_volume_m3_h = self.air_volume.value()
-        s.duct_width_mm = self.duct_w.value()
-        s.duct_height_mm = self.duct_h.value()
-        s.bottom_air_same = self.bottom_same.isChecked()
-        s.air_speed_bottom_m_s = self.bottom_speed.value()
-        s.local_h = self.local_h.isChecked()
-        s.air_heating = self.air_heating.isChecked()
-        s.channel_top_mm = self.ch_top.value()
-        s.channel_bottom_mm = self.ch_bot.value()
-        s.contacts = self._read_contacts()
-        s.coins = self._read_coins()
-        s.air_mixing_mm = self.mixing.value()
-        s.wakes = self.wakes.isChecked()
-        s.wake_factor = self.wake_factor.value()
-        s.wake_peak = self.wake_peak.value()
-        s.fan_curve = self._read_fan()
-        s.system_dp_pa = self.sys_dp.value()
-        s.system_flow_m3_h = self.sys_q.value()
-        s.enclosure = self.enclosure.isChecked()
-        s.box_l_mm, s.box_w_mm, s.box_h_mm = (self.box_l.value(), self.box_w.value(),
-                                              self.box_h.value())
-        s.box_wall_mm, s.box_wall_k = self.box_wall.value(), self.box_k.value()
-        s.box_emissivity, s.box_vent_m3_h = self.box_eps.value(), self.box_vent.value()
-        s.box_standoff_mm = self.box_standoff.value()
-        s.orientation = str(self.orientation.currentData())
-        s.air_model = str(self.air_model.currentData() or "correlations")
-        s.air_quality = str(self.air_quality.currentData() or "standard")
-        s.air_device = str(self.air_device.currentData() or "auto")
-        s.board_device = str(self.board_device.currentData() or "cpu")
-        s.air_precision = str(self.air_precision.currentData() or "single")
-        s.air_max_iterations = int(self.air_limit.value())
-        s.air_fine_mm = self.air_fine.value()
-        s.air_max_mm = max(self.air_max.value(), s.air_fine_mm)
-        s.air_turbulence = str(self.air_turb.currentData() or "laminar")
-        s.air_nest = self.air_nest.isChecked()
-        s.h_mode = str(self.h_mode.currentData())
-        s.air_speed_m_s = self.air_speed.value()
-        s.h_top = self.h_top.value()
-        s.h_bottom = self.h_bottom.value()
-        s.radiation = self.radiation.isChecked()
-        s.emissivity = self.emissivity.value()
-        s.dielectric = str(self.dielectric.currentData())
-        s.conductor = str(self.conductor.currentData())
-        s.base_layer = str(self.base_layer.currentData() or "")
-        s.base_metal = str(self.base_metal.currentData())
-        s.include_vias = self.include_vias.isChecked()
-        s.via_plating_mm = self.plating.value()
-        s.plating_blind_mm = self.plating_blind.value()
-        s.plating_buried_mm = self.plating_buried.value()
-        s.plating_micro_mm = self.plating_micro.value()
-        s.via_fill_mode = str(self.fill_mode.currentData() or FILL_AUTO)
-        s.via_fill = str(self.via_fill.currentData() or mt.DEFAULT_VIA_FILL)
-        s.pth_solder = self.pth_solder.isChecked()
-        s.part_bodies = self.part_bodies.isChecked()
-        s.board_edges = self.board_edges.isChecked()
-        s.laminate_sheets = self.laminate_sheets.isChecked()
-        s.mesh_quality = self.mesh_quality.currentData() or "standard"
-        s.mesh_mode = self.mesh_mode.currentData() or "auto"
-        s.mesh_max_area_mm2 = self.mesh_area.value()
-        s.mesh_simplify_mm = self.simplify.value()
+        s = editing_settings(self.main)
+        for key, value in self._values().items():
+            setattr(s, key, value)
         return s
 
     # --- the fan's curve ---------------------------------------------------------------
@@ -2472,8 +2601,7 @@ class ConditionsTab(PagedTab):
         return out
 
     def _append_coins(self, coins: list[dict]) -> None:
-        ts = dict(self.main.project.thermal_settings) if self.main.project else {}
-        s = ThermalSettings.from_dict(ts)
+        s = editing_settings(self.main)
         s.coins = self._read_coins() + [dict(c) for c in coins]
         self._fill_coins(s)
         self._on_change()
@@ -2538,8 +2666,20 @@ class ConditionsTab(PagedTab):
         self.emis_pick.setCurrentIndex(0)
 
     def _on_change(self, *_args) -> None:
-        self._enable()
         if self._filling or self.main.project is None:
             return
-        self.main.project.thermal_settings = self.settings().to_dict()
-        self.changed.emit()
+        self._enable()
+        s = editing(self.main)
+        if s is None:
+            self.main.project.thermal_settings = self.settings().to_dict()
+            self.changed.emit()
+            return
+        values = self._values()
+        changed = {k: v for k, v in values.items() if v != self._shown_fields.get(k)}
+        if changed:
+            self._shown_fields = values
+            s.update_conditions(ThermalSettings.from_dict(self.main.project.thermal_settings),
+                                changed)
+            self.mark_changes()
+            self.main.stackup_tab.fill()
+            self.main.scenarios_tab._save(s)

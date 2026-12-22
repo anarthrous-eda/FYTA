@@ -124,7 +124,9 @@ def _render_pdf(r: Report) -> bytes:
     story.append(Paragraph("2 · Part temperatures and margins", st["h2"]))
     story.append(Paragraph("Budget used = (Tj - ambient) / (Tj max - ambient); over 100 % "
                            "fails, 85 % and over warns. FEM: the board model alone; FEM + 2R: "
-                           "with the two-resistor package model. ΨJT and ΨJB are the JEDEC "
+                           "with the two-resistor package model; FEM + pad tie: no package "
+                           "model, its pads tied together by a default fallback 1 K/W. ΨJT "
+                           "and ΨJB are the JEDEC "
                            "characterisation parameters as mounted on this board: (Tj - T "
                            "case) / power and (Tj - the board at the package's edge) / power.",
                            st["muted"]))

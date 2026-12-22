@@ -386,7 +386,12 @@ def test_air_velocity_arrows_and_their_speed_scale(window, monkeypatch):
     assert w.view.air_arrows()[0].shape == (0, 3)      # before a run: none
     fake = SimpleNamespace(air=SimpleNamespace(velocity_at=velocity_at))
     monkeypatch.setattr(w.view, "analysis", fake)
-    sp.st[AIR_VELOCITY]["shown"] = True
+    # Keep the 5 mm lattice below the volume cap, independent of any
+    # enclosure edits made by earlier tests on this shared window.
+    x0, y0, x1, y1 = w.view.outline.bounds
+    monkeypatch.setattr(w.view, "air_region", ((x0, y0, -10.), (x1, y1, 30.)))
+    # Saved before the display selector, this project should keep Grid.
+    sp.set_state({AIR_VELOCITY: {"shown": True}})
     # (the styles set directly: a whole redraw needs a real run's model)
     w.view.surround_styles = sp.styles()
     segs, col, fastest = w.view.air_arrows()
@@ -466,3 +471,116 @@ def test_arrow_style_is_an_appearance_setting(window, monkeypatch):
     assert w.view.arrows_3d and saved[-1] is True
     w.arrow_style_combo.setCurrentIndex(0)
     assert not w.view.arrows_3d and saved[-1] is False
+
+
+def test_volume_streamlines_respond_to_each_spacing_box(window, monkeypatch):
+    from types import SimpleNamespace
+    from fyta.viewer.airflow import FlowStyle
+    from fyta.viewer.surroundings_panel import AIR_VELOCITY
+
+    view, sp = window.view, window.surroundings_panel
+    sp.reset_state()
+    view.surround_styles = sp.styles()
+    air = SimpleNamespace(velocity_at=lambda pts: np.broadcast_to([1., 0., 0.], pts.shape))
+    try:
+        monkeypatch.setattr(view, "analysis", SimpleNamespace(air=air))
+        monkeypatch.setattr(view, "air_region", ((0., 0., 0.), (240., 120., 120.)))
+        monkeypatch.setattr(view, "three_d", True)
+        sp.velocity_plane.setCurrentIndex(sp.velocity_plane.findData("volume"))
+        sp.set_velocity(True, FlowStyle(mode="Streamlines", density=21))
+        sp.spacing_button.click()
+        before = view.viewer._pending_arrow_positions
+        assert before is not None and len(before)
+        for axis, (_, box) in enumerate(sp.spacing_boxes):
+            assert box.isVisible()
+            box.setValue(2.)
+            assert view.surround_styles[AIR_VELOCITY].spacing_mm[axis] == 2.
+            assert not np.array_equal(view.viewer._pending_arrow_positions, before)
+            sp.spacing_button.popup.reset()
+            np.testing.assert_array_equal(view.viewer._pending_arrow_positions, before)
+    finally:
+        sp.spacing_button.popup.close()
+        monkeypatch.undo()
+        sp.reset_state()
+        sp.changed.emit()
+
+
+def test_velocity_cog_visibility_resets_and_saved_mode(window, qapp, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QToolButton
+    from fyta.viewer.airflow import GRID, FlowStyle
+    from fyta.viewer.surroundings_panel import AIR_VELOCITY
+
+    w = window
+    view, bar, sp = w.view, w.view_toolbar, w.surroundings_panel
+    arrow, cog, panel = bar.arrows, bar.flow_cog, bar.flow_controls
+    sp.reset_state()
+    sp.set_state(sp.state())
+    assert sp.styles()[AIR_VELOCITY].flow == FlowStyle()
+    view.surround_styles = sp.styles()
+    bar.update_bar()
+    assert arrow.isHidden()
+    calls = []
+
+    def velocity_at(points):
+        calls.append(len(points))
+        return np.tile([1., .2, .1], (len(points), 1))
+
+    air = SimpleNamespace(velocity_at=velocity_at)
+    monkeypatch.setattr(view, "analysis", SimpleNamespace(air=air))
+    try:
+        bar.update_bar()
+        assert not arrow.isHidden()
+        pos = QPointF(arrow.rect().center())
+        qapp.sendEvent(arrow, QEnterEvent(pos, pos, QPointF(arrow.mapToGlobal(pos))))
+        assert cog.isVisible() and cog.size() == QSize(24, 20)
+        assert cog.iconSize() == QSize(14, 14)
+        qapp.sendEvent(arrow, QEvent(QEvent.Type.Leave))
+        qapp.sendEvent(cog, QEnterEvent(pos, pos, QPointF(cog.mapToGlobal(pos))))
+        assert not cog._leave.isActive()
+        cog.click()
+        assert sp.velocity_eye.isVisibleState() and arrow.isChecked()
+        assert panel.isVisible() and panel.options() == FlowStyle()
+        panel.mode.setCurrentText("Streamlines")
+        gl = view.viewer
+        assert gl._flow_markers and gl._flow_lines
+        before, n = gl._pending_arrow_positions, len(calls)
+        panel.animate.setChecked(True)
+        panel.lines.setChecked(False)
+        assert gl._flow_timer.isActive() and not gl._flow_lines
+        assert before is gl._pending_arrow_positions and len(calls) == n
+        panel.minimum.setValue(12)
+        panel.density.setValue(19)
+        panel.arrow_size.setValue(130)
+        values = panel.findChildren(QToolButton, "flowValue")
+        values[1].click()
+        assert panel.arrow_size.value() == 100 and panel.minimum.value() == 12
+        panel.reset.click()
+        assert panel.options() == FlowStyle(mode="Streamlines")
+        assert not gl._flow_timer.isActive()
+        panel.colour.setCurrentText("Black")
+        assert np.all(gl._pending_arrow_colors[:, :3] == 0)
+        panel.arrow_size.setValue(115)
+        QTest.mouseClick(panel, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(-5, 10))
+        assert panel.isHidden() and arrow.isChecked()
+        saved = sp.state()
+        sp.velocity_eye.click()
+        assert not arrow.isChecked() and not gl._n_arrow_vertices
+        sp.set_state(saved)
+        sp.changed.emit()
+        bar.open_flow_settings()
+        assert panel.options() == FlowStyle(mode="Streamlines", colour="Black", size=115)
+        QTest.keyClick(panel.mode, Qt.Key.Key_Escape)
+        assert panel.isHidden()
+        sp.reset_state()
+        sp.set_state({AIR_VELOCITY: {"shown": True}})
+        assert sp.styles()[AIR_VELOCITY].flow == GRID
+    finally:
+        panel.hide()
+        monkeypatch.undo()
+        sp.reset_state()
+        sp.changed.emit()

@@ -5,6 +5,11 @@
 checks](#remaining-checks) distinguish measurements on earlier versions
 from the final build.
 
+**19 December 2026.** A second round changed how Standard stops and
+which board solvers it uses. This document describes Standard as the
+first round left it. See [the second round](solve-performance-rnd2.md)
+for the present behaviour and timings.
+
 ## Which setting to use
 
 **Standard** is the default for new and existing projects. It keeps the

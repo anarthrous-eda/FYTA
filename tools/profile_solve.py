@@ -47,6 +47,15 @@ def main() -> int:
     ap.add_argument("--device", choices=("auto", "cpu", "gpu"), default="cpu")
     ap.add_argument("--power", action="append", default=[], metavar="DES=W")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    ap.add_argument("--power-scale", type=float, default=1.0,
+                    help="Multiply every part's power, as the Scenarios tab does")
+    ap.add_argument("--ambient-rise", type=float, default=0.0,
+                    help="Add this many kelvin to the saved ambient")
+    ap.add_argument("--then-power-scale", type=float,
+                    help="Solve, multiply the powers again by this, and solve again in the "
+                         "same process from the first run's air. The second run is reported.")
+    ap.add_argument("--then-ambient-rise", type=float,
+                    help="As --then-power-scale, for a change of ambient")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--label", required=True)
     ap.add_argument("--clean", action="store_true")
@@ -55,6 +64,9 @@ def main() -> int:
     ap.add_argument("--air-fields", action="store_true",
                     help="Save air cell temperatures and velocities after timing")
     ap.add_argument("--project", type=Path, help="A .fyta to use instead of the one beside")
+    ap.add_argument("--warm-start", action="store_true",
+                    help="Finish the air warm-up before timing, as the application does "
+                         "while a solved-air project is open")
     ap.add_argument("--interval", type=float, default=0.001)
     ap.add_argument("--min-pct", type=float, default=0.25)
     ap.add_argument("--no-profile", action="store_true",
@@ -94,7 +106,7 @@ def main() -> int:
     from fyta.project_file import ProjectFile, load_beside
     from fyta.settings import ThermalSettings
     if args.air == "solved":
-        import fyta.cfd.coupling  # noqa: F401 - numba / CuPy load: counted as imports
+        from fyta.cfd.coupling import readings as air_readings  # numba / CuPy load: an import
     t_imp = time.perf_counter() - t_imp
 
     t_load = time.perf_counter()
@@ -117,6 +129,8 @@ def main() -> int:
         k, v = kv.split("=", 1)
         ts[k] = _value(v)
     settings = ThermalSettings.from_dict(ts)
+    if args.ambient_rise:
+        settings.ambient_c += args.ambient_rise
     setups = {k: dict(v) for k, v in project.parts.items()}
     for spec in args.power:
         des, w = spec.split("=")
@@ -124,10 +138,29 @@ def main() -> int:
         s.power_w = float(w)
         setups[des] = s.to_dict()
 
+    if args.warm_start and settings.air_model == "solved":
+        from fyta.cfd import warmup
+        job = warmup.start(settings)
+        if job is not None:
+            job.result()
     t_run0[0] = time.perf_counter()
     an = run_analysis(board, copper.shapes, project, settings=settings, part_setups=setups,
-                      progress=say("stage"), detail=say("detail"))
+                      power_scale=args.power_scale, progress=say("stage"), detail=say("detail"))
     t_run = time.perf_counter() - t_run0[0]
+    before_edit = None
+    if args.then_power_scale is not None or args.then_ambient_rise is not None:
+        # An edit in the application: the model is built again and the air
+        # starts from the last run's.
+        before_edit = {"run_analysis": t_run, "air_exchanges": getattr(an.air, "exchanges", None),
+                       "t_max_c": an.result.t_max_c}
+        settings.ambient_c += args.then_ambient_rise or 0.0
+        args.power_scale *= args.then_power_scale or 1.0
+        events.clear()
+        t_run0[0] = time.perf_counter()
+        an = run_analysis(board, copper.shapes, project, settings=settings, part_setups=setups,
+                          power_scale=args.power_scale, progress=say("stage"),
+                          detail=say("detail"), air_start=an.air)
+        t_run = time.perf_counter() - t_run0[0]
     session = prof.stop() if prof is not None else None
 
     r = an.result
@@ -142,8 +175,9 @@ def main() -> int:
               and loader.board_setup() is not None)
     doc = {
         "label": args.label, "design": str(args.design), "air": args.air,
-        "app_start": args.app_start, "physics": physics,
+        "app_start": args.app_start, "warm_start": args.warm_start, "physics": physics,
         "device": args.device, "settings_overrides": args.set, "powers": args.power,
+        "power_scale": args.power_scale, "before_edit": before_edit,
         "seconds": {"imports": t_imp, "load": t_load, "run_analysis": t_run,
                     "process_to_end": time.perf_counter() - T_START},
         "stages": [[n, dt] for n, dt in an.stage_times],
@@ -178,6 +212,18 @@ def main() -> int:
         doc["tree"] = _tree(session, args.min_pct)
         (args.out / f"{args.label}.html").write_text(
             prof.output_html(), encoding="utf-8")
+    if trace := getattr(an.air, "trace", None):
+        # Every exchange's readings: a stopping test can be tried on these
+        # without another solve (studies/solve_times/budget.py).
+        seconds, iterations, converged, values = zip(*trace, strict=True)
+        doc["air_trace"] = {"names": an.air.reading_names, "seconds": seconds,
+                            "air_iterations": iterations, "air_converged": converged,
+                            "change_k": an.air.history_k,
+                            "readings": [v.tolist() for v in values],
+                            # The board reported: the last exchange's, or one
+                            # solved against the mean air of several.
+                            "averaged": getattr(an.air, "averaged", 0),
+                            "reported": air_readings(r).tolist()}
     (args.out / f"{args.label}.json").write_text(json.dumps(doc, indent=1, default=float),
                                                  encoding="utf-8")
     fields: dict = {}

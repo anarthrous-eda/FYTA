@@ -11,7 +11,8 @@ From the text FYTA pulls out:
 
 * the **thermal information table** (theta_JA, theta_JC(top), theta_JB,
   psi_JT, psi_JB, theta_JC(bottom)), one column per package, with the
-  package names and pin counts from its header (:func:`thermal_tables`);
+  package names and pin counts from its header (:func:`thermal_tables`); a
+  plain theta_JC is read as theta_JC(top);
 * the **junction limit**: the recommended operating maximum when the data
   sheet gives one, else the absolute maximum (:func:`junction_limit`);
 * the **supply-current rows** of the electrical characteristics, each with
@@ -280,7 +281,11 @@ def parse(text: str, path: Path) -> DatasheetFacts:
 _METRIC_RX: tuple[tuple[str, re.Pattern], ...] = (
     ("theta_jc_bot", re.compile(r"R\s?θ\s?JC\s*\(\s*bot(?:tom)?\s*\)|θ\s?JC\s*\(\s*bot(?:tom)?\s*\)"
                                 r"|R\s?θ\s?JC\s*\(\s*bot\w*\)", re.I)),
-    ("theta_jc", re.compile(r"R\s?θ\s?JC\s*\(\s*top\s*\)|θ\s?JC\s*\(\s*top\s*\)", re.I)),
+    # A plain theta_JC (Maxim's tables give only that and theta_JA) is read
+    # as the top: a face named in brackets is left to the patterns for it.
+    # RthJC is not, since power-device sheets use it for the tab.
+    ("theta_jc", re.compile(r"R\s?θ\s?JC\s*\(\s*top\s*\)|θ\s?JC\s*\(\s*top\s*\)"
+                            r"|(?:R\s?)?θ\s?JC\b(?!\s*\(\s*[A-Za-z])", re.I)),
     ("theta_ja", re.compile(r"R\s?θ\s?JA\b|θ\s?JA\b|R\s?th\s?\(?j-?a\)?\b|RthJA\b", re.I)),
     ("theta_jb", re.compile(r"R\s?θ\s?JB\b|θ\s?JB\b|RthJB\b", re.I)),
     ("psi_jt", re.compile(r"[ψΨ]\s?JT\b", re.I)),
@@ -307,6 +312,16 @@ def _row_values(seg: str) -> list[float | None]:
     return out
 
 
+def _is_table(keys) -> bool:
+    """Whether these metrics make a thermal table rather than prose that
+    mentions them: three or more with theta_JA or theta_JB, or the pair
+    theta_JA and theta_JC that Maxim's tables give."""
+    keys = set(keys)
+    if {"theta_ja", "theta_jc"} <= keys:
+        return True
+    return len(keys) >= 3 and bool({"theta_ja", "theta_jb"} & keys)
+
+
 def thermal_tables(text: str) -> list[ThermalColumn]:
     """Every column of every thermal information table in *text*."""
     cols: list[ThermalColumn] = []
@@ -330,7 +345,7 @@ def thermal_tables(text: str) -> list[ThermalColumn]:
                 break
             run.append(h)
         hits = run
-        if len(hits) < 3:
+        if len(hits) < 2:
             continue
         rows: dict[str, list[float | None]] = {}
         last = hits[0][0]
@@ -347,7 +362,7 @@ def thermal_tables(text: str) -> list[ThermalColumn]:
             if key not in rows and any(v is not None for v in vals):
                 rows[key] = vals
                 last = b + (end.end() if end else len(seg))
-        if len(rows) < 3 or ("theta_ja" not in rows and "theta_jb" not in rows):
+        if not _is_table(rows):
             continue
         done_to = head.start() + last
         ncol = max(len(v) for v in rows.values())
@@ -362,7 +377,7 @@ def thermal_tables(text: str) -> list[ThermalColumn]:
                 x = v[c] if c < len(v) else None
                 if x is not None:
                     values[k] = x
-            if len(values) < 3 or not ({"theta_ja", "theta_jb"} & values.keys()):
+            if not _is_table(values):
                 continue
             pkg = names[c] if len(names) == ncol else ""
             npins = pins[c] if len(pins) == ncol else None

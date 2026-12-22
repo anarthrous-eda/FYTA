@@ -203,7 +203,9 @@ class FindBar(_ClickAbsorbingPanel):
             return
         self.adjustSize()
         width = v.width() - int(getattr(v, "_legend_right_inset", 0))
-        self.move(max(_clear_of_left_buttons(self, _TOP), (width - self.width()) // 2), _TOP)
+        banner = self.win.scenario_indicator.banner
+        top = banner.geometry().bottom() + 1 + _GAP if banner.isVisible() else _TOP
+        self.move(max(_clear_of_left_buttons(self, top), (width - self.width()) // 2), top)
         self.raise_()
 
     def apply_theme(self) -> None:

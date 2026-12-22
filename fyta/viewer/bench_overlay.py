@@ -11,7 +11,7 @@ from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
 from fyta.viewer.fypa_copies import theme
 from fyta.viewer.fypa_copies.gl_mesh_viewer import _SS_BLIT_VERTEX_SHADER_SRC
 
-from fyta.viewer.board_view import LEGEND_POWER, MODE_CHANGE, MODE_TEMPERATURE
+from fyta.viewer.board_view import LEGEND_POWER, MODE_CHANGE, MODE_SWIPE, MODE_TEMPERATURE
 
 
 class Annotations:
@@ -33,7 +33,7 @@ class Annotations:
         return (
             v.analysis is not None
             and not v.editing
-            and v.mode in (MODE_TEMPERATURE, MODE_CHANGE)
+            and v.mode in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE)
             and v._layer_filled(v.layer_index)
         )
 
@@ -47,22 +47,23 @@ class Annotations:
         self.iso.setVisible(available or (reserve and not v.realistic_available()))
         if v.editing:
             self.tags.setToolTip("Leave Edit to show callouts")
-        elif v.mode not in (MODE_TEMPERATURE, MODE_CHANGE):
-            self.tags.setToolTip("Callouts are available in Temperature and Change from design")
+        elif v.mode not in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE):
+            self.tags.setToolTip("Callouts are available in Temperature, Swipe and Change from design")
         else:
             self.tags.setToolTip("Label up to twelve visible heat loads")
         limits = None
         values = v._shown_values
         if available and not v.copper_only and values is not None and values.size:
-            lo, hi = float(np.min(values)), float(np.max(values))
+            lo, hi = (v.data_range() if v.mode == MODE_SWIPE else
+                      (float(np.min(values)), float(np.max(values))))
             if np.isfinite(lo) and np.isfinite(hi) and hi - lo >= 0.01:
                 limits = lo, hi
         self.iso.setEnabled(limits is not None)
         tip = "Ten equally spaced contours on the active layer"
         if v.editing:
             tip = "Leave Edit to show isotherms"
-        elif v.mode not in (MODE_TEMPERATURE, MODE_CHANGE):
-            tip = "Isotherms are available in Temperature and Change from design"
+        elif v.mode not in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE):
+            tip = "Isotherms are available in Temperature, Swipe and Change from design"
         elif v.copper_only:
             tip = "Turn off Copper only to show isotherms"
         elif limits is None:

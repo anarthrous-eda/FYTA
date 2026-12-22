@@ -81,7 +81,10 @@ from fyta.viewer.board_view import (
     MODE_COPPER,
     MODE_LABEL,
     MODE_TEMPERATURE,
+    MODE_SWIPE,
+    SWIPE_MODE,
     MODES,
+    comparable_layers,
     RELIEF_DEFAULT_PCT,
     BoardView,
     prepare_view,
@@ -373,6 +376,10 @@ class FytaWindow(TitledWindow):
     _bodiesRead = Signal(int, object)
     #: How far that read is: (board generation, stage, done, total).
     _bodiesProgress = Signal(int, str, int, int)
+    #: A FYPA heat file's read or copy done: (board generation, kind, result, error).
+    _fyheatDone = Signal(int, str, object, str)
+    #: How far it is: (board generation, what, done, total).
+    _fyheatProgress = Signal(int, str, int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -415,6 +422,13 @@ class FytaWindow(TitledWindow):
                                      Qt.ConnectionType.QueuedConnection)
         #: The window is closing: a body read stops at its next progress report.
         self._bodies_closing = False
+        #: A FYPA heat file is being read or its copper copied (one at a time).
+        self._fyheat_busy = False
+        #: The Import FYPA Results window last shown (for tests).
+        self.fypa_heat_dialog = None
+        self._fyheatDone.connect(self._on_fyheat_done, Qt.ConnectionType.QueuedConnection)
+        self._fyheatProgress.connect(self._on_fyheat_progress,
+                                     Qt.ConnectionType.QueuedConnection)
         #: fyta.thermal.build.place_sinks' cache: the heatsinks drawn before a run.
         self._preview_sink_cache: dict = {}
         #: fyta.analysis.part_outlines' cache: a part's outline kept while it
@@ -435,9 +449,16 @@ class FytaWindow(TitledWindow):
         from fyta import display_units as du
         from fyta.viewer.prefs import load_units
         du.set_units(*load_units())
+        from fyta.viewer.scenario_indicator import ScenarioIndicator
         from fyta.viewer.view_toolbar import ViewToolbar
         self._build_menus()
         self._build_ui()
+        self.scenario_indicator = ScenarioIndicator(self.view.viewer)
+        self._title_bar.add_status_widget(self.scenario_indicator)
+        self.scenario_indicator.menu.aboutToShow.connect(self._fill_scenario_menu)
+        self.scenario_indicator.menu.triggered.connect(
+            lambda action: self._select_scenario(action.data()))
+        self.scenario_indicator.base_button.clicked.connect(lambda: self._select_scenario(None))
         self.view_toolbar = ViewToolbar(self)
         self._install_hotkeys()
         # A weak hook: a closed window must not hold itself alive through it.
@@ -542,24 +563,35 @@ class FytaWindow(TitledWindow):
             m.addAction(act)
             self.save_acts.append(act)
         m.addSeparator()
-        self.pnp_act = QAction("Import &Pick-and-Place…", self)
+        imp = m.addMenu("&Import")
+        imp.setToolTipsVisible(True)
+        #: File > Import, for tests and for enabling with a design open.
+        self.import_menu = imp
+        self.pnp_act = QAction("&Pick-and-Place…", self)
         self.pnp_act.setToolTip("Add parts from a pick-and-place file (and its BOM) as placed "
                                 "parts")
         self.pnp_act.triggered.connect(self._on_import_placement)
         self.pnp_act.setEnabled(False)
-        m.addAction(self.pnp_act)
-        self.part_data_act = QAction("Import Part &Data…", self)
+        imp.addAction(self.pnp_act)
+        self.part_data_act = QAction("Part &Data…", self)
         self.part_data_act.setToolTip(
             "Read each part's power, supply rails and package values from a spreadsheet "
             "or a CSV file; you review the values before they are applied")
         self.part_data_act.triggered.connect(self._on_import_part_data)
         self.part_data_act.setEnabled(False)
-        m.addAction(self.part_data_act)
-        act = QAction("Import 3D &Model…", self)
+        imp.addAction(self.part_data_act)
+        self.fypa_heat_act = QAction("&FYPA Results…", self)
+        self.fypa_heat_act.setToolTip(
+            "Read a heat file FYPA wrote (File > Export > Heat for FYTA…): each part's "
+            "power, the heat in the copper, or both")
+        self.fypa_heat_act.triggered.connect(self._on_import_fypa_results)
+        self.fypa_heat_act.setEnabled(False)
+        imp.addAction(self.fypa_heat_act)
+        act = QAction("3D &Model…", self)
         act.setToolTip("Read a STEP model of what is around the board (an enclosure, "
                        "brackets, a lid); FYTA finds the board in it or you place it")
         act.triggered.connect(lambda: self.chassis.import_model())
-        m.addAction(act)
+        imp.addAction(act)
         m.addSeparator()
         self.reload_act = QAction("Re&load Design", self)
         self.reload_act.setToolTip("Read the design again, ignoring the caches and the last run; "
@@ -869,10 +901,16 @@ class FytaWindow(TitledWindow):
         corner_lay.setSpacing(6)
         corner_lay.addWidget(self.air_chip)
         corner_lay.addWidget(self.run_btn)
+        # Scenario solves can start on Board or Temperatures and don't open a dialog.
+        from fyta.viewer.logo import stop_icon
+        self.stop_scenario = QPushButton(stop_icon(), "Stop Scenario")
+        self.stop_scenario.setFixedHeight(self.run_btn.sizeHint().height())
+        self.stop_scenario.clicked.connect(lambda: self.scenarios_tab.stop())
+        corner_lay.addWidget(self.stop_scenario)
         self._tab_strip.set_corner_widget(self._run_corner)
         self._refresh_run_button()
         shell_lay.addWidget(self._tab_strip)
-        shell_lay.addWidget(self.tabs, 1)
+        self.editing_scenario = None
         self.setCentralWidget(shell)
 
         from fyta.viewer.design_watch import DesignWatch
@@ -993,7 +1031,7 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.scenarios_tab import ScenariosTab
         self.scenarios_tab = ScenariosTab(self, lambda m: notify(m, 6000))
         self._tab_scenarios = self.tabs.addTab(self.scenarios_tab, "Scenarios")
-        self.scenarios_tab.resultsChanged.connect(self._refresh_sources)
+        self.scenarios_tab.resultsChanged.connect(self._refresh_active_result)
         from fyta.viewer.messages_tab import MessagesTab
         self.messages = MessagesTab(
             self, live=True, notify=lambda m: notify(m, 6000),
@@ -1015,6 +1053,11 @@ class FytaWindow(TitledWindow):
             TabGroup([self._tab_messages, self._tab_settings, self._tab_help], caption="APP",
                      key="app", tone="neutral"),
         ])
+        from fyta.viewer.scenario_setup import SetupEditor
+        self.setup_editor = SetupEditor(self, shell_lay)
+        self.scenarios_tab.targetChanged.connect(self._refresh_active_result)
+        self.scenarios_tab.edited.connect(self._refresh_active_result)
+        self.scenarios_tab.computed.connect(self._accept_scenario_base)
         self._refresh_tab_strip_state()
         self.tabs.currentChanged.connect(lambda _i: self._sync_find_act())
         self._checklist_timer = QTimer(self)
@@ -1149,26 +1192,9 @@ class FytaWindow(TitledWindow):
         self.view3d_act.toggled.connect(
             lambda _on: QTimer.singleShot(0, self, self.chassis.refresh))
 
-        # Design or scenario: hidden until the Scenarios tab has a solved
-        # scenario to offer (_refresh_sources shows it).
-        self.source_box = QWidget()
-        box = QVBoxLayout(self.source_box)
-        box.setContentsMargins(0, 8, 0, 0)
-        box.setSpacing(side.spacing())
-        box.addLayout(self._section_header(
-            "Showing",
-            "Which result the board shows: the design, or a scenario solved on the "
-            "Scenarios tab. With a scenario shown, the Change from design mode is the "
-            "scenario's temperature less the design's (K)."))
-        self.source_combo = QComboBox()
-        self.source_combo.setToolTip(
-            "What the board shows: the design, or a scenario run on the Scenarios tab")
-        self.source_combo.addItem("Showing: design", None)
-        self.source_combo.currentIndexChanged.connect(self._on_source)
-        box.addWidget(self.source_combo)
-        self.source_box.setVisible(False)
-        side.addWidget(self.source_box)
-        #: The scenario shown on the board (None: the design).
+        #: The selected run. A selected but unsolved scenario has no result yet.
+        self._pending_parts = []
+        self._pending_key = None
         self._shown = None
         #: The colour scheme of the absolute views and of the change view.
         self._cmaps = {"abs": BOARD_CMAP, "change": CHANGE_CMAP}
@@ -1672,12 +1698,11 @@ class FytaWindow(TitledWindow):
         self._on_speeds(*self.view.speeds_shown)
         if self.project is None:
             return
-        self.parts_tab.fill(self.parts)
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
+        self.setup_editor.reload()
         self.scenarios_tab.units_changed()
+        if self.view.analysis is not None:
+            self.temps_tab.show_analysis(self.view.analysis)
         if self.analysis is not None:
-            self.temps_tab.show_analysis(self.analysis)
             self._results_note = self._run_summary(self.analysis)   # in the new units
             if not self._stale:
                 self._refresh_run_button(self._results_note)
@@ -1811,19 +1836,20 @@ class FytaWindow(TitledWindow):
             return
         # The results say which air model made them: from the run, not the
         # setting, so a run that fell back to the correlations says so.
-        if self.analysis is None:
+        analysis = self.view.analysis
+        if analysis is None:
             caption = ("RESULTS - NOT RUN YET", "dim")
         else:
-            quality = self.analysis.air_quality
+            quality = analysis.air_quality
             # The strip spans two tabs. Give warnings room at small widths.
             if not quality:
                 caption = (("RESULTS (CORRELATIONS) - OUT OF DATE", "warn") if self._stale
                            else ("RESULTS (CORRELATIONS)", "ok"))
             elif self._stale:
                 caption = (f"{quality.upper()} AIR · OUT OF DATE", "warn")
-            elif self.analysis.air_unresolved:
+            elif analysis.air_unresolved:
                 caption = (f"{quality.upper()} · NO PCB CELLS", "warn")
-            elif self.analysis.air_unsettled or not self.analysis.result.converged:
+            elif analysis.air_unsettled or not analysis.result.converged:
                 caption = (f"{quality.upper()} AIR · UNSETTLED", "warn")
             elif quality == "draft":
                 caption = ("DRAFT · REDUCED ACCURACY", "warn")
@@ -1831,20 +1857,19 @@ class FytaWindow(TitledWindow):
                 caption = (f"RESULTS ({quality.upper()} AIR)", "ok")
         strip.set_group_caption("results", *caption)
         strip.set_group_caption("views", "VIEWS", "accent", caption[1])
-        strip.set_tab_pending(self._tab_temps, self.analysis is None)
-        if self.analysis is None:
+        strip.set_tab_pending(self._tab_temps, analysis is None)
+        if analysis is None:
             strip.set_tab_state(self._tab_temps, "", "Not run yet: press Run (F5).")
         elif self._stale:
             strip.set_tab_state(self._tab_temps, "stale", "Shows results from before a setup "
                                 "change (parts, stackup or conditions): run again.")
         else:
-            strip.set_tab_state(self._tab_temps, "", "\n".join(self.analysis.air_warnings))
+            strip.set_tab_state(self._tab_temps, "", "\n".join(analysis.air_warnings))
 
     def _mark_stale(self) -> None:
         """After a setup change: the results are out of date, unless the
         setup is back to the one they were solved for (an air model chosen
         and then chosen back, say), when they are up to date again."""
-        self.scenarios_tab.clear_results()
         if self.analysis is not None:
             same = False
             if self._results_setup is not None:
@@ -1859,6 +1884,9 @@ class FytaWindow(TitledWindow):
                 else "The setup changed: the results are out of date.")
         else:
             self._refresh_air_chip()        # a 3D model switched on or off
+        self.scenarios_tab.clear_results()
+        if self.editing_scenario is not None:
+            self.setup_editor.reload()
         self._refresh_tab_strip_state()
         self._checklist_timer.start()
 
@@ -2077,6 +2105,7 @@ class FytaWindow(TitledWindow):
             self.last_report_files = []     # another design's reports
             from fyta.thermal.fem import release_kept
             release_kept()                  # and its solve's factorisation
+        self.editing_scenario = None
         self.design = path
         self.project_path = project_path
         board.attach_copper(copper.shapes)
@@ -2092,8 +2121,11 @@ class FytaWindow(TitledWindow):
         self.features = features
         self.pnp_act.setEnabled(True)
         self.part_data_act.setEnabled(True)
+        self.fypa_heat_act.setEnabled(True)
         self.analysis = None
         self._shown = None
+        self._pending_key = None
+        self._pending_parts = []
         self._preview_body_cache = {}
         self._bodies_generation += 1
         self._preview_sink_cache = {}
@@ -2149,10 +2181,9 @@ class FytaWindow(TitledWindow):
         self.editor.region.sync_on_open()
         self.temps_tab.clear()
         self._update_scale(reset=True)
-        self._resolve_parts()
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
-        self.scenarios_tab.set_design()
+        # Selecting the new project's base refills all three setup tabs together.
+        self._resolve_parts(fill_table=False)
+        self.scenarios_tab.set_design(select_base=True)
         self._fill_variants()
         self._refresh_tab_strip_state()
         hot = [p for p in self.parts if p.dissipates]
@@ -2413,7 +2444,7 @@ class FytaWindow(TitledWindow):
         self.view.set_board(self.board, copper.shapes, self.outline, layers,
                             meshes=copper.layers, barrels=self._design_barrels())
         self.view.active_layer = active
-        if self.analysis is not None:
+        if self.analysis is not None and self.editing_scenario is None:
             self.view.set_analysis(self.analysis)
         self._update_part_bodies()
         sel = getattr(self.editor, "selected", None)
@@ -2533,7 +2564,7 @@ class FytaWindow(TitledWindow):
         return res
 
     def _on_import_part_data(self) -> None:
-        """File > Import Part Data… and the Parts tab's Import…: ask for the
+        """File > Import > Part Data… and the Parts tab's Import…: ask for the
         file."""
         from fyta.importers.tables import FILE_FILTER
         if self.board is None or self.project is None:
@@ -2564,6 +2595,8 @@ class FytaWindow(TitledWindow):
             if not table.rows:
                 QMessageBox.warning(self, "Import Part Data", f"{path.name} is empty.")
                 return None
+        if self.editing_scenario is not None:
+            self.scenarios_tab.select(None)
         self.tabs.setCurrentWidget(self.parts_tab)
         dlg = PartImportDialog(self, table, path=path, cmap=cmap, review=review)
         dlg.setModal(True)
@@ -2579,16 +2612,19 @@ class FytaWindow(TitledWindow):
         if getattr(self, "editor", None) is not None:
             self.editor.reselect()
 
-    def _resolve_parts(self) -> None:
+    def _resolve_parts(self, *, fill_table: bool = True) -> None:
         if self.board is None or self.project is None:
             self.parts = []
             return
         self.parts = resolve_parts(self.board, self.project.parts)
-        self.parts_tab.fill(self.parts)
+        if fill_table:
+            self.parts_tab.fill(self.parts)
         self.editor.refresh_spread()
         self._update_part_bodies()
         self._fill_part_list()
         self.editor.refresh_view()
+        if fill_table and self.view.analysis is None:
+            self.chassis.refresh()
 
     def set_spread(self, values: dict) -> None:
         """Write the spread power's settings (ThermalSettings keys: from the
@@ -2599,6 +2635,214 @@ class FytaWindow(TitledWindow):
         if ts == self.project.thermal_settings:
             return
         self.project.thermal_settings = ts
+        self._save_project()
+        self.refresh_spread()
+        self._mark_stale()
+        self.checklist.refresh()
+
+    # --- FYPA results ----------------------------------------------------------------
+
+    def _on_import_fypa_results(self) -> None:
+        """File > Import > FYPA Results…: ask for the heat file."""
+        from fyta.importers.fyheat import FILE_FILTER
+        if self.board is None or self.project is None:
+            return
+        start = str(self.design.parent) if self.design else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Import FYPA Results", start, FILE_FILTER)
+        if path:
+            self.open_fypa_heat(Path(path))
+
+    #: The toast key of a FYPA heat file's progress card.
+    _FYHEAT_TOAST = "fyheat"
+    #: A read or copy that ends sooner than this shows no card.
+    _FYHEAT_TOAST_DELAY_MS = 300
+    #: Fewest seconds between progress reports sent from the worker.
+    _FYHEAT_PROGRESS_S = 0.1
+
+    def open_fypa_heat(self, path: Path) -> bool:
+        """Read the FYPA heat file at *path* on a worker thread, with a
+        progress card, then show the Import FYPA Results window on it
+        (:meth:`_on_fyheat_done`; its Import takes in what is ticked,
+        :meth:`take_fypa_heat`). False when nothing was started."""
+        if self.board is None or self.project is None:
+            return False
+        from fyta.importers import fyheat
+        board = self.board
+
+        def work(report):
+            heat = fyheat.read(path, report)
+            report("Checking it is this board", 1, 1)
+            return heat, fyheat.design_warnings(heat, board)
+
+        return self._start_fyheat_job("read", work, f"Reading {path.name}")
+
+    def take_fypa_heat(self, heat, parts: bool, copper: bool):
+        """Take in *heat*'s copper heating (copied beside the project on a
+        worker thread, :meth:`set_copper_heat`) and/or open Import Part Data
+        on its part power. Returns that window, if opened."""
+        if self.board is None or self.project is None:
+            return None
+        if copper and heat.copper is not None:
+            self.set_copper_heat(heat)
+        if parts:
+            from fyta.importers.fyheat import parts_table
+            got = parts_table(heat)
+            if got is not None:
+                table, cmap = got
+                return self.open_part_import(table=table, cmap=cmap, review=True)
+        return None
+
+    def set_copper_heat(self, heat) -> bool:
+        """Keep *heat*'s copper heating with the project: a copy beside the
+        project file (else in the design's cache folder), written on a worker
+        thread; when it lands it is named in the project's ``copper_heat``
+        entry, on. False when nothing was started."""
+        if self.project is None or self.design is None or heat.copper is None:
+            return False
+        from fyta.importers import fyheat
+        target = fyheat.copper_copy_path(self._project_file())
+        fallback = project_cache_dir(self.design) / target.name
+
+        def work(report):
+            try:
+                written = fyheat.write_copper(heat, target, report)
+            except OSError:
+                fallback.parent.mkdir(parents=True, exist_ok=True)
+                written = fyheat.write_copper(heat, fallback, report)
+            return heat, written
+
+        return self._start_fyheat_job("keep", work, "Saving the copper heating")
+
+    def _start_fyheat_job(self, kind: str, work, text: str) -> bool:
+        """Run *work(report)* on a worker thread with a progress card; its
+        result lands in :meth:`_on_fyheat_done`. One job at a time."""
+        if self._fyheat_busy:
+            self.notify("A FYPA heat file is still being read; try again when it is done.")
+            return False
+        import threading
+        import time
+
+        from fyta.importers.fyheat import HeatFileError
+        self._fyheat_busy = True
+        generation = self._bodies_generation
+        told, relay = self._fyheatProgress, self._fyheatDone
+        last = [0.0]
+
+        def report(what: str, done: int, total: int) -> None:
+            now = time.monotonic()
+            if done in (0, total) or now - last[0] >= self._FYHEAT_PROGRESS_S:
+                last[0] = now
+                try:
+                    told.emit(generation, what, done, total)
+                except RuntimeError:        # the window has gone
+                    pass
+
+        def run() -> None:
+            result, error = None, ""
+            try:
+                result = work(report)
+            except HeatFileError as e:
+                error = str(e)
+            except OSError as e:
+                error = f"{e.strerror or e}" + (f": {e.filename}" if e.filename else "")
+            except Exception as e:  # noqa: BLE001 - said to the user, logged in full
+                log.exception("FYPA heat file")
+                error = f"Could not read it: {e}"
+            try:
+                relay.emit(generation, kind, result, error)
+            except RuntimeError:            # the window has gone
+                pass
+
+        threading.Thread(target=run, name=f"fyta-fyheat-{kind}", daemon=True).start()
+        self.statusBar().progress(self._FYHEAT_TOAST, text,
+                                  delay_ms=self._FYHEAT_TOAST_DELAY_MS)
+        return True
+
+    def _on_fyheat_progress(self, generation: int, what: str, done: int, total: int) -> None:
+        if not self._fyheat_busy or generation != self._bodies_generation:
+            return
+        self.statusBar().progress(self._FYHEAT_TOAST, what, done if total else None,
+                                  total or None, delay_ms=self._FYHEAT_TOAST_DELAY_MS)
+
+    def _on_fyheat_done(self, generation: int, kind: str, result, error: str) -> None:
+        """A FYPA heat file's read or copy landed: show the window on what
+        was read, or keep the copy. Dropped when another design has been
+        opened since."""
+        self._fyheat_busy = False
+        bar = self.statusBar()
+        if generation != self._bodies_generation or self.project is None:
+            bar.end_progress(self._FYHEAT_TOAST)
+            return
+        title = "Import FYPA Results"
+        if error:
+            bar.end_progress(self._FYHEAT_TOAST)
+            QMessageBox.warning(self, title, error if kind == "read" else
+                                f"Could not keep a copy of the copper heating: {error}")
+            return
+        if kind == "keep":
+            heat, written = result
+            c = heat.copper
+            self.project.copper_heat = {
+                "file": str(written), "on": True,
+                "source": heat.path.name if heat.path is not None else "",
+                "producer": heat.producer, "run": heat.run, "design": heat.design_name,
+                "created": heat.created, "planes_w": c.planes_w, "vias_w": c.vias_w,
+                "copper_temperature_c": heat.copper_temperature_c,
+                "design_sha256": heat.design_sha256 or "",
+            }
+            self._copper_heat_changed()
+            bar.end_progress(self._FYHEAT_TOAST,
+                             f"Copper heating from FYPA taken in: {c.total_w:.3g} W.",
+                             always=True)
+            return
+        bar.end_progress(self._FYHEAT_TOAST)
+        heat, warnings = result
+        if heat.parts_csv is None and heat.copper is None:
+            name = heat.path.name if heat.path is not None else "The file"
+            QMessageBox.warning(self, title,
+                                f"{name} holds neither part power nor copper heating.")
+            return
+        from fyta.viewer.fypa_heat import FypaHeatDialog
+        dlg = FypaHeatDialog(self, heat, warnings)
+        dlg.setModal(True)
+        dlg.accepted.connect(lambda: self.take_fypa_heat(heat, *dlg.choice()))
+        self.fypa_heat_dialog = dlg
+        dlg.show()
+
+    def wait_fypa_heat(self, timeout_ms: int = 60000) -> bool:
+        """Block (processing events) until a FYPA heat file's read or copy
+        lands. For tests."""
+        import time
+        end = time.monotonic() + timeout_ms / 1000
+        while self._fyheat_busy and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+        return not self._fyheat_busy
+
+    def set_copper_heat_on(self, on: bool) -> None:
+        """Switch the project's copper heating on or off."""
+        if self.project is None or not self.project.copper_heat:
+            return
+        if bool(self.project.copper_heat.get("on", True)) == on:
+            return
+        self.project.copper_heat = {**self.project.copper_heat, "on": on}
+        self._copper_heat_changed()
+
+    def remove_copper_heat(self) -> None:
+        """Drop the project's copper heating and FYTA's copy of it."""
+        if self.project is None or not self.project.copper_heat:
+            return
+        copy = self.project.copper_heat.get("file")
+        self.project.copper_heat = {}
+        if copy:
+            try:
+                Path(copy).unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Could not delete %s: %s", copy, e)
+        self._copper_heat_changed()
+
+    def _copper_heat_changed(self) -> None:
         self._save_project()
         self.refresh_spread()
         self._mark_stale()
@@ -2757,11 +3001,9 @@ class FytaWindow(TitledWindow):
         self._refresh_air_chip()        # its icons in the theme's ink
         if self.project is None:
             return
-        self.parts_tab.fill(self.parts)
-        self.stackup_tab.fill()
-        self.conditions_tab.fill()
-        if self.analysis is not None:
-            self.temps_tab.show_analysis(self.analysis)
+        self.setup_editor.reload()
+        if self.view.analysis is not None:
+            self.temps_tab.show_analysis(self.view.analysis)
         self._fill_part_list()
 
     # ======================================================================
@@ -2773,6 +3015,9 @@ class FytaWindow(TitledWindow):
         another run would give the same answer."""
         return self.analysis is not None and not self._stale
 
+    def _run_target(self):
+        return getattr(self, "editing_scenario", None)
+
     def _refresh_run_button(self, note: str | None = None) -> None:
         """Run's state: off with no design or while a run is going, grey while
         the results are up to date (Ctrl+click still runs, and Analysis > Run
@@ -2781,8 +3026,23 @@ class FytaWindow(TitledWindow):
         if note is not None:
             self._run_note = note
         loaded = self.board is not None
-        idle = self._solve_thread is None
-        fresh = loaded and self._results_up_to_date()
+        tab = getattr(self, "scenarios_tab", None)
+        idle = self._solve_thread is None and (tab is None or tab._thread is None)
+        target = self._run_target()
+        if target is not None:
+            fresh = target.id in self.scenarios_tab.results
+        else:
+            fresh = loaded and self._results_up_to_date()
+        title = "Run Scenario" if target else "Run"
+        if self.run_btn.text() != title:
+            self.run_btn.setText(title)
+            self.run_btn.setFixedWidth(max(120, self.run_btn.sizeHint().width() + 16))
+            self.run_act.setText("&" + title)
+        running = tab._worker if tab is not None else None
+        self.run_btn.setVisible(running is None)
+        self.stop_scenario.setVisible(running is not None)
+        if running is not None:
+            self.stop_scenario.setToolTip(f"Stop the run of {running.scenario.name}")
         self.run_btn.setEnabled(loaded and idle)
         self.run_btn.set_up_to_date(fresh)
         self.run_act.setEnabled(loaded and idle and not fresh)
@@ -2796,6 +3056,10 @@ class FytaWindow(TitledWindow):
                     "tab's air and radiation.")
         else:
             hint = ""
+        if target is not None:
+            self.run_btn.setToolTip(f"Run Scenario · {target.name}\n" +
+                                    (hint if fresh else "Compare with the base design (F5)"))
+            return
         self.run_btn.setToolTip(f"{self._run_note}\n\n{hint}" if hint else self._run_note)
 
     def _refresh_air_chip(self) -> None:
@@ -2804,10 +3068,13 @@ class FytaWindow(TitledWindow):
         going; a warning mark when a 3D model will make the run use the
         correlations instead."""
         loaded = self.board is not None and self.project is not None
-        idle = self._solve_thread is None
+        from fyta.scenarios import scenario_settings
         from fyta.settings import ThermalSettings
-        settings = ThermalSettings.from_dict(
-            self.project.thermal_settings if self.project is not None else None)
+        target = self._run_target()
+        data = self.project.thermal_settings if self.project is not None else None
+        settings = scenario_settings(data, target) if target else ThermalSettings.from_dict(data)
+        tab = getattr(self, "scenarios_tab", None)
+        idle = self._solve_thread is None and (tab is None or tab._thread is None)
         model = settings.air_model
         overridden = False
         if loaded:
@@ -2840,7 +3107,7 @@ class FytaWindow(TitledWindow):
         self.air_settings_act.setEnabled(loaded)
         from fyta.cfd.check import NEXT_LEVEL
         tighter = NEXT_LEVEL.get(settings.air_quality)
-        can_check = bool(tighter and loaded and model == "solved" and not overridden
+        can_check = bool(not target and tighter and loaded and model == "solved" and not overridden
                          and self._results_up_to_date() and self.analysis is not None
                          and self.analysis.air_quality == settings.air_quality)
         self.air_check_act.setVisible(can_check)
@@ -2853,6 +3120,8 @@ class FytaWindow(TitledWindow):
         from fyta.cfd.check import NEXT_LEVEL
         if self.analysis is None or not self.air_check_act.isEnabled():
             return
+        if self.editing_scenario is not None:
+            self.scenarios_tab.select(None)
         level = NEXT_LEVEL.get(self.analysis.air_quality or "")
         combo = self.conditions_tab.air_quality
         if level and combo.findData(level) >= 0:
@@ -2879,8 +3148,17 @@ class FytaWindow(TitledWindow):
     def run(self, *, compare_air: bool = False) -> None:
         if self.board is None or self.project is None or self.copper is None:
             return
-        if self._solve_thread is not None:
+        if self._solve_thread is not None or self.scenarios_tab._thread is not None:
             self.statusBar().showMessage("Already running…", 3000)
+            return
+        target = self._run_target()
+        if target and not compare_air:
+            focused = self.focusWidget()
+            if focused is not None:
+                focused.clearFocus()  # F5 must include a pending spin box or table edit.
+            if self.tabs.currentWidget() not in (self.board_page, self.temps_tab):
+                self.tabs.setCurrentWidget(self.scenarios_tab)
+            self.scenarios_tab.run()
             return
         if not any(p.dissipates for p in self.parts):
             QMessageBox.information(
@@ -2903,6 +3181,7 @@ class FytaWindow(TitledWindow):
         self._solve_thread, self._solver = thread, worker
         self._stale_at_start = False
         self._refresh_run_button()
+        self.scenarios_tab.run_btn.setEnabled(False)
         self._open_solve_dialog(worker)
         thread.start()
 
@@ -3003,6 +3282,7 @@ class FytaWindow(TitledWindow):
         self._solve_thread = None
         self._solver = None
         self._refresh_run_button()
+        self.scenarios_tab._update_controls()
 
     def _on_solve_failed(self, msg: str) -> None:
         self._close_solve_dialog()
@@ -3112,16 +3392,8 @@ class FytaWindow(TitledWindow):
         self._results_setup = setup
         self._results_note = note
         self._refresh_run_button(note)
-        self._shown = None
-        self._refresh_sources()
-        self.view.set_analysis(a)
-        self._set_change_mode_offered(False)
-        self._set_modes_available(True)
-        self.mode_combo.setCurrentIndex(max(self.mode_combo.findData(MODE_TEMPERATURE), 0))
-        self._update_scale(reset=True)
-        self.temps_tab.show_analysis(a)
-        self._update_part_bodies()
-        self._fill_part_list()
+        self._refresh_active_result()
+        self.scenarios_tab.refresh_overview()
         self._refresh_tab_strip_state()
         self.checklist.refresh()
         self.solved.emit()
@@ -3134,6 +3406,8 @@ class FytaWindow(TitledWindow):
         """The analysis on the board (a scenario's or the design's) and its parts."""
         if self._shown is not None:
             return self._shown.analysis, self._shown.analysis.parts
+        if self.editing_scenario is not None:
+            return None, self._pending_parts
         return self.analysis, self.parts
 
     def _update_part_bodies(self, parts_only: bool = False) -> None:
@@ -3157,7 +3431,7 @@ class FytaWindow(TitledWindow):
         """Before a run, the parts' bodies for the 3D view (grey): read only
         while they would be drawn, and again only for parts that changed;
         and their heatsinks, placed as a run would place them, in 2D and 3D."""
-        a, _parts = self._shown_analysis()
+        a, parts = self._shown_analysis()
         if self.board is None or a is not None:
             self.view.set_preview_bodies({}, redraw)
             return
@@ -3165,12 +3439,12 @@ class FytaWindow(TitledWindow):
         if self.view.three_d and self.view.show_bodies:
             bodies = self._read_preview_bodies()
         sinks: dict = {}
-        if any(p.heatsink is not None for p in self.parts):
+        if any(p.heatsink is not None for p in parts):
             from fyta.thermal.build import place_sinks
             try:
                 # The bodies' heights set a case-mounted sink's base; without
                 # them (2D) the parts' entered heights do, as in a run without.
-                sinks, _skipped = place_sinks(self.board, self.parts,
+                sinks, _skipped = place_sinks(self.board, parts,
                                               {d: b for d, (b, _bot) in bodies.items()},
                                               self._preview_sink_cache)
             except Exception:  # noqa: BLE001 - a picture, not a result
@@ -3199,7 +3473,8 @@ class FytaWindow(TitledWindow):
                        if self.project is not None and self.project.design_path else None)
         cache = self._preview_body_cache
         try:
-            keys, missing = preview_plan(self.board, self.parts, cache, project_dir=project_dir)
+            _, parts = self._shown_analysis()
+            keys, missing = preview_plan(self.board, parts, cache, project_dir=project_dir)
             if len(missing) > self._BODIES_AT_ONCE:
                 self._start_bodies_read(missing, keys, project_dir)
             elif missing:
@@ -3300,71 +3575,139 @@ class FytaWindow(TitledWindow):
 
     # --- what the board shows: the design or a scenario ---------------------------------
 
-    def _refresh_sources(self) -> None:
-        """Offer the design and every solved scenario; keep the one shown if
-        it is still there, else go back to the design."""
-        results = self.scenarios_tab.current_results()
-        keep = self._shown.scenario.id if self._shown is not None else None
-        c = self.source_combo
-        c.blockSignals(True)
-        c.clear()
-        c.addItem("Showing: design", None)
-        for r in results:
-            c.addItem(f"Showing: {r.scenario.name}", r.scenario.id)
-        idx = c.findData(keep) if keep is not None else 0
-        c.setCurrentIndex(max(idx, 0))
-        c.blockSignals(False)
-        self.source_box.setVisible(len(results) > 0)
-        if keep is not None and idx < 0:
-            self._show_source(None)
+    def _fill_scenario_menu(self) -> None:
+        tab = self.scenarios_tab
+        running = tab._worker.scenario.id if tab._worker else None
+        self.scenario_indicator.fill_menu(tab.scenarios, tab.current(), tab.results, running)
 
-    def _on_source(self, _index: int) -> None:
-        sid = self.source_combo.currentData()
-        res = next((r for r in self.scenarios_tab.current_results()
-                    if r.scenario.id == sid), None) if sid is not None else None
-        self._show_source(res)
+    def _select_scenario(self, scenario_id: str | None) -> None:
+        # Finish editing the old setup before we put another one in its controls.
+        focused = self.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
+        self.scenarios_tab.select(scenario_id)
 
-    def show_scenario_on_board(self, scenario_id: str) -> bool:
-        """Show a solved scenario on the board, as its change from the design,
-        and switch to the Board page. False if it has no result."""
-        self._refresh_sources()
-        idx = self.source_combo.findData(scenario_id)
-        if idx < 0:
+    def _update_scenario_indicator(self) -> None:
+        s = self.editing_scenario
+        tab = self.scenarios_tab
+        board = self.tabs.currentWidget() is self.board_page
+        pending = ""
+        if s and s.id not in tab.results:
+            running = tab._worker and tab._worker.scenario.id == s.id
+            pending = "Running…" if running else "Run Scenario (F5)"
+            self.temps_tab.headline.setText("Running…" if running else
+                                            "Run Scenario (F5) to see temperatures.")
+        self.scenario_indicator.set_result(
+            bool(tab.scenarios), s.name if s else None, on_board=board,
+            change=self.view.mode == MODE_CHANGE, swipe=self.view.mode == MODE_SWIPE,
+            pending=pending)
+        self.view_toolbar.defer()
+
+    def _accept_scenario_base(self) -> None:
+        # Running a scenario can also solve a missing or outdated base. Keep
+        # that actual result available when the user switches back to it.
+        if self._results_up_to_date():
+            return
+        base = self.scenarios_tab._base_analysis()
+        if base is None:
+            return
+        self.analysis = base
+        self._stale = False
+        self._results_note = self._run_summary(base)
+        self._results_setup = None
+        try:
+            self._results_setup = solve_cache.setup_key(self.board, self.project, normalise=True)
+        except Exception as e:  # noqa: BLE001 - mark stale on the next change
+            log.warning("Couldn't identify the scenario's base setup (%s).", e)
+        self._refresh_run_button(self._results_note)
+        self.checklist.refresh()
+
+    def _refresh_active_result(self) -> None:
+        """The selected scenario drives every tab, even before it has a result."""
+        tab = self.scenarios_tab
+        s = self.editing_scenario
+        res = tab.results.get(s.id) if s else None
+        if s or self._shown is not None or self._pending_key is not None:
+            self.editor.region.follow_selection()
+
+        # The copper preview may show power labels before a solve. Only
+        # re-resolve the parts when the selection or its power inputs change.
+        key = None
+        if s and res is None:
+            key = (s.id, id(self.parts), s.power_scale, copy.deepcopy(s.parts))
+            if self._pending_key != key:
+                from fyta.scenarios import scenario_part_setups
+                assert self.project is not None
+                setups = scenario_part_setups(self.project.parts, s)
+                self._pending_parts = resolve_parts(self.board, setups)
+                for part in self._pending_parts:
+                    if part.power_w is not None:
+                        part.power_w *= s.power_scale
+        pending_changed = key != self._pending_key
+        self._pending_key = key
+        if key is None:
+            self._pending_parts = []
+        analysis = res.analysis if res else None if s else self.analysis
+        if (pending_changed or res is not self._shown or self.view.analysis is not analysis):
+            self._show_source(res, analysis)
+        else:
+            self.view.source_label = f"Scenario: {s.name}" if s else ""
+            self._update_scenario_indicator()
+
+    def show_scenario_on_board(self, scenario_id: str, *, compare: bool = False) -> bool:
+        res = self.scenarios_tab.results.get(scenario_id)
+        if res is None or (compare and not comparable_layers(res.analysis, res.base)):
             return False
-        self.source_combo.setCurrentIndex(idx)   # -> _on_source
-        k = self.mode_combo.findData(MODE_CHANGE)
-        if k >= 0:
-            self.mode_combo.setCurrentIndex(k)
+        if self.editing_scenario is None or self.editing_scenario.id != scenario_id:
+            self.scenarios_tab.select(scenario_id)
+        if self._shown is not res:
+            return False
+        mode = MODE_SWIPE if compare else MODE_TEMPERATURE
+        self.mode_combo.setCurrentIndex(self.mode_combo.findData(mode))
         self.tabs.setCurrentWidget(self.board_page)
+        if compare:
+            self.view.swipe.setFocus()
         return True
 
-    def _show_source(self, res) -> None:
+    def _show_source(self, res, analysis) -> None:
         self._shown = res
-        if res is None:
-            self.view.set_analysis(self.analysis)
-        else:
-            self.view.set_analysis(res.analysis, base=res.base,
-                                   label=f"Scenario: {res.scenario.name}")
-        self._set_change_mode_offered(res is not None)
-        self.view.mode = str(self.mode_combo.currentData())
+        self._set_change_mode_offered(res is not None and comparable_layers(analysis, res.base))
+        c = self.mode_combo
+        if analysis is not None and c.currentData() == MODE_COPPER:
+            c.blockSignals(True)
+            c.setCurrentIndex(c.findData(MODE_TEMPERATURE))
+            c.blockSignals(False)
+        self.view.mode = str(c.currentData()) if analysis is not None else MODE_COPPER
+        self.view.readout.clear()
         self._sync_cmap()
-        self._update_scale(reset=True)
+        s = self.editing_scenario
+        self.view.set_analysis(analysis, base=res.base if res else None,
+                               label=f"Scenario: {s.name}" if s else "")
+        self._set_modes_available(analysis is not None)
+        if analysis is None:
+            self.temps_tab.clear()
+        else:
+            self.temps_tab.show_analysis(analysis)
+        self._update_scenario_indicator()
         self._update_part_bodies()
+        self._update_scale(reset=True)
         self._fill_part_list()
+        self.editor.refresh_view()
+        self.chassis.refresh()
+        self._refresh_tab_strip_state()
 
     def _set_change_mode_offered(self, on: bool) -> None:
         c = self.mode_combo
-        k = c.findData(MODE_CHANGE)
-        if on and k < 0:
-            c.addItem(CHANGE_MODE[1], MODE_CHANGE)
-        elif not on and k >= 0:
-            # The caller sets the view's mode from the combo afterwards.
-            was = c.currentIndex() == k
-            c.blockSignals(True)
-            c.removeItem(k)
-            if was:
-                c.setCurrentIndex(max(c.findData(MODE_TEMPERATURE), 0))
-            c.blockSignals(False)
+        c.blockSignals(True)
+        if not on and c.currentData() in (MODE_SWIPE, MODE_CHANGE):
+            c.setCurrentIndex(c.findData(MODE_TEMPERATURE))
+        for pos, (key, label, _title, _unit) in enumerate((SWIPE_MODE, CHANGE_MODE), start=1):
+            k = c.findData(key)
+            if on and k < 0:
+                c.insertItem(pos, label, key)
+            elif not on and k >= 0:
+                c.removeItem(k)
+        c.blockSignals(False)
 
     def _set_modes_available(self, solved: bool) -> None:
         """Before a run only Copper has anything to show: the other modes stay
@@ -3566,6 +3909,7 @@ class FytaWindow(TitledWindow):
     def _on_layer(self, row: int) -> None:
         """The active layer changed; *row* < 0: none is active."""
         self.view.layer_index = row if row >= 0 else None
+        self.view.readout.clear()
         self.view.levels = None
         self.view.redraw()
         self._update_scale(reset=True)
@@ -3576,11 +3920,21 @@ class FytaWindow(TitledWindow):
         self.tabs.setCurrentWidget(self.board_page)
 
     def _on_mode(self, _index: int) -> None:
+        previous = self.view.mode
         self.view.mode = str(self.mode_combo.currentData())
+        self.view.readout.clear()
+        keep_scale = ({previous, self.view.mode} == {MODE_TEMPERATURE, MODE_SWIPE}
+                      and self.view.levels is not None
+                      and self.scale.selectedRange() != self.scale.bar.dataRange())
+        if self.view.mode == MODE_SWIPE and self.view.three_d:
+            self.view3d_act.setChecked(False)
+        self._update_scenario_indicator()
         self.view.levels = None
         self._sync_cmap()
         self.view.redraw()
-        self._update_scale(reset=True)
+        self._update_scale(reset=not keep_scale)
+        if self.view.mode == MODE_SWIPE and self.tabs.currentWidget() is self.board_page:
+            self.view.swipe.setFocus()
         if hasattr(self, "layer_spacing_slider") and hasattr(self, "relief_axis_box"):
             self._sync_relief_controls()      # the realistic board hides the spacing
 
@@ -3589,6 +3943,8 @@ class FytaWindow(TitledWindow):
         self.view.redraw()
 
     def _on_3d(self, on: bool) -> None:
+        if on and self.view.mode == MODE_SWIPE:
+            self.mode_combo.setCurrentIndex(self.mode_combo.findData(MODE_TEMPERATURE))
         self.view.three_d = on
         self.view.levels = None
         # The redraw below draws the new bodies, once and in the new mode.
@@ -3611,7 +3967,7 @@ class FytaWindow(TitledWindow):
         too); the height slider while a relief is on; the axis box in the
         ignoring-layers relief only."""
         in_3d = self.view3d_act.isChecked()
-        solved = self.analysis is not None
+        solved = self.view.analysis is not None
         mode = self.relief_combo.currentIndex() if in_3d and solved else 0
         self.relief_row.setVisible(in_3d and solved)
         self.relief_act.setEnabled(solved)
@@ -3710,7 +4066,7 @@ class FytaWindow(TitledWindow):
         """Z / View menu: cycle Off, Per layer, Ignoring layers. From 2D it
         switches to 3D with per-layer relief (FYPA's). Nothing before a run:
         there is no heatmap to raise."""
-        if self.analysis is None:
+        if self.view.analysis is None:
             self.statusBar().showMessage(
                 "Relief raises the board by its heatmap: run first (F5).", 5000)
             return
@@ -3756,7 +4112,7 @@ class FytaWindow(TitledWindow):
         mode = self.view.mode
         title, unit = MODE_LABEL.get(mode, ("", ""))
         a = self.view.analysis
-        if a is not None and title:
+        if a is not None and title and mode != MODE_SWIPE:
             # The air model that made the colours, so a screenshot keeps it.
             model = "solved air" if a.air_model == "solved" else "correlations"
             if a.air_quality == "draft":
@@ -3774,14 +4130,19 @@ class FytaWindow(TitledWindow):
         lo, hi = self.view.data_range()
         hi = hi if hi > lo else lo + 1e-9
         sel_hi = hi
-        if mode not in (MODE_TEMPERATURE, MODE_CHANGE):
+        if mode not in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE):
             # Heat flow and power density span decades, peaking in a few
             # triangles: start the scale at the 99th percentile (FYPA's
             # outlier window); the slider still reaches the peak.
             sel_hi = min(hi, max(self.view.percentile(99.0), lo + 1e-9))
-        self.scale.setRange(lo, hi, sel_min=lo, sel_max=sel_hi, reset_selection=reset)
-        if reset:
-            self._on_scale_range(*self.scale.selectedRange())
+        sel_lo = lo
+        if not reset:
+            # A manual window in Swipe can lie entirely outside the scenario range.
+            low, high = self.scale.selectedRange()
+            if max(low, lo) < min(high, hi):
+                sel_lo, sel_hi = max(low, lo), min(high, hi)
+        self.scale.setRange(lo, hi, sel_min=sel_lo, sel_max=sel_hi)
+        self._on_scale_range(*self.scale.selectedRange())
 
     def _on_speeds(self, fastest: float, shown: bool, spacing: str = "") -> None:
         """The velocity arrows' speeds changed (a run, the plane moved, the
@@ -3820,6 +4181,9 @@ class FytaWindow(TitledWindow):
         self.view.redraw()
 
     def _on_escape(self) -> None:
+        if self.view_toolbar.flow_controls.isVisible():
+            self.view_toolbar.flow_controls.hide()
+            return
         if self.find_bar.isVisible():
             self.find_bar.close_bar()        # the part it found stays selected
             return

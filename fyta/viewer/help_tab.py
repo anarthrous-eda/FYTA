@@ -150,20 +150,34 @@ beside it pointing down: in 3D always, in 2D only for a vertical board (a flat b
 points into the screen). <i>Air slice</i>, after a run with solved air (Conditions: Air
 model), shows in 3D the air's temperature on a level plane at the height you type over the
 board's top face (negative: under the bottom face), on the board's colour scale. <i>Air
-velocity</i>, after a run with solved air, draws arrows on a plane through the region over
-whatever the board view shows: each points the way the air moves there, and its length and
-colour give its speed on the <i>Air speed</i> scale, which shows with them under the colour
-scale (drag its ends to narrow it: slower air then shows longer arrows; still air has none).
-Pick where beside it: <i>Level</i> at the height you type over the top face (the plan view
-shows this one, each arrow the air's level part), <i>Upright X</i> or <i>Upright Y</i>
-at an offset from the board's middle, or <i>3D</i>, filling the whole air region. Click the sliders beside
+velocity</i>, after a run with solved air, shows the velocity across a section or through
+the volume. Click the arrow on the canvas or press <kbd>A</kbd> to toggle it.
+Hover over the arrow and click the cog below it for settings. Click outside or press
+<kbd>Esc</kbd> to close. Right-click the arrow to switch displays. In a narrow view,
+choose <i>Air velocity settings</i> from the canvas menu.</p>
+<p><i>Grid</i> keeps regular spacing. <i>Adaptive</i> favours faster air and bends.
+<i>Streamlines</i> follows the velocity within the selected plane, or all three
+components in the volume. Clear <i>Show paths</i> for arrowheads alone.
+<i>Animate</i> moves them along the paths to show direction. Motion is illustrative.
+<i>Magnitude</i> uses the <i>Air speed</i> colours. Drag the ends of that scale to
+change the range used for colour, length and the minimum speed filter. Choose
+<i>Uniform</i> length for direction, <i>Proportional</i> for speed or <i>Square root</i>
+to bring out slower air. Click a changed slider value to reset it, or <i>Reset</i>
+to restore the panel defaults while keeping the selected display.</p>
+<p>Use the <i>Air velocity</i> row in <i>Surroundings</i> for the section and spacing.
+Choose <i>Level</i> at a height above the top face, <i>Upright X</i> or <i>Upright Y</i>
+at an offset from the board's middle, or <i>3D</i> for the whole air region.
+The plan view always shows the horizontal velocity on the level section. Click the sliders beside
 <i>Air velocity</i> to set the spacing along the axes in use (5 mm by default).
 Click the button again or click outside to close. Press <kbd>Esc</kbd> to cancel.
-FYTA widens very fine spacing over a large region to keep the
-arrows to what the view can draw, and the Air speed scale's title gives the spacing drawn.
-Settings &gt; Appearance &gt; <i>Air velocity arrows</i> chooses how the 3D view draws them:
-<i>Flat</i>, each arrow as lines, or <i>3D</i>, solid, a cylinder for its shaft and a shaded
-cone for its head, easier to read from any angle (the plan view draws them flat). Each row has an eye, a colour, transparency, and
+Reduce the spacing on an axis to see finer detail along it. The cog's Density control
+adjusts all axes together. Adaptive and Streamlines vary the spacing with the flow
+and spread the arrows out in large regions. Grid uses the specified distances at
+density 30, widening them when necessary to limit the number of arrows. The
+<i>Air speed</i> scale's title gives the actual Grid spacing.
+For Grid and Adaptive in the 3D view, use Settings &gt; Appearance &gt;
+<i>Air velocity arrows</i> to choose <i>Flat</i> arrows or solid <i>3D</i> arrows
+with a shaded cone for the head. Each row has an eye, a colour, transparency, and
 (the region) wire or solid. Edit the region in editor
 mode (below). These settings are kept in the project file.</p>
 <table>
@@ -184,14 +198,29 @@ the leading edge's high values with a local coefficient, the wakes behind tall p
 0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
 <tr><td>Copper</td><td>The board as before a run: every shown layer's copper in its
 Physical layers colour, the active one on top.</td></tr>
+<tr><td>Swipe</td><td>Drag the vertical divider across the 2D board. The base is on the
+left and the scenario is on the right. Both use the same temperature scale.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p><b>Showing</b> appears in the sidebar once a scenario has been solved, and picks what the
-board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
-<i>Show on Board</i> there). The heatmap, the part outlines
-and the <i>Parts</i> bar then follow that scenario. The <i>Temperatures</i> tab stays on the
-design. Where a scenario adds vias or fills a layer its mesh differs from the design's,
+<p>Click the design name in the top menu bar to switch between the base and your
+scenarios without leaving the current tab. The <b>Editing</b> selector and the row in
+<i>Scenarios</i> follow that choice. Click <b>×</b> to return to the base design.
+If the scenario needs a run, Board shows copper
+and <b>Run Scenario (F5)</b>. Press F5 to calculate the temperatures.</p>
+<p>Choose <b>Temperature</b> to see the scenario by itself. For <b>Heat flow</b> and
+the other fields, open the mode menu at the top left of the canvas. The layer readings,
+the <i>Parts</i> bar and <i>Temperatures</i> follow the active design.</p>
+<p>Choose <b>Swipe</b> to compare against the base. Drag the line or the round handle.
+Double-click to centre it. With the handle focused, use Left or Right for 1% steps,
+Shift for 10%, Home for the entire scenario and End for the entire base. Pan and zoom
+elsewhere as usual. Switching to 3D returns to the active temperature field.</p>
+<p>Point to a position to read both temperatures there and <b>ΔT</b> (scenario minus
+base). The peaks beside a layer can occur at different positions. The <i>Parts</i>
+bar compares the selected part’s junction temperature (Tj), or board temperature
+when no junction model is available. Choose <b>Change from design</b> in the mode
+menu to colour the whole layer by its change from the base.</p>
+<p>Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to
@@ -282,11 +311,14 @@ flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
 coloured by the air's temperature. Chassis contacts are outlined in green and copper coins
 in a bright copper (in 3D, a block through the board).</p>
-<p><b>Part bodies</b> stand on the board in 3D (<kbd>Shift+Z</kbd>, View &gt; Part Bodies
-in 3D, or the chip button above the board), coloured by their temperature in the
-Temperature view (grey before a run, or in the other views): a STEP model's own shape,
-else the body extruded to its height. Heatsinks appear after a run. They are hidden in
-the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its file
+<p>Expand <b>3D models</b> &gt; <b>Part bodies</b> to see which fitted parts have
+a body defined for the current design or scenario. You can check this list in 2D
+before a run. The temperature column fills in after the run.</p>
+<p>To see the bodies on the board in 3D, use <kbd>Shift+Z</kbd>, View &gt; Part Bodies
+in 3D, or the chip button above the board. Each body uses its STEP model or its
+outline extruded to its height. Bodies are grey until you run the design and
+select <b>Temperature</b>. Heatsinks are hidden in the relief.
+<b>View &gt; Model Colours</b> draws a STEP model in the colours its file
 gives it (a black package, silver leads) wherever the body is not coloured by its
 temperature; off, bodies are plain grey. A model whose file has no colours stays grey.
 Remembered.</p>
@@ -421,7 +453,7 @@ stackup and the board thickness. Plain Gerbers have copper but no parts: place t
 editor mode, or import a pick-and-place file. The silkscreen (<i>Top Silk</i>, <i>Bottom
 Silk</i>) and solder mask (<i>Top Mask</i>, <i>Bottom Mask</i>) files are read for the
 board's look: the Overlay and Solder mask rows of Board Features and the realistic board.</p>
-<p><b>File &gt; Import Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
+<p><b>File &gt; Import &gt; Pick-and-Place…</b> reads an Altium, KiCad (.pos) or Eagle (.mnt)
 placement file, or any CSV with designator, X, Y, rotation and side columns, and
 optionally a BOM (values, manufacturer part numbers for Auto Setup). Each part the
 design lacks becomes a placed part: its size is its package's when the footprint names
@@ -493,8 +525,13 @@ from the design or the library: hover it for its source; typing over it makes it
 and clearing the cell gives it back.</p>
 <p><b>Package models.</b> A part with θJC and θJB is a two-resistor model (JEDEC
 JESD15-3): a junction node joined to the board under its pads through θJB and to its
-top surface through θJC, which convects and radiates. Without them the part's heat goes
-straight into the board under its pads and only the board temperature is known.</p>
+top surface through θJC, which convects and radiates. Without them FYTA falls back to
+a default: the part's pads are tied to a node of its own by 1 K/W in all (shared by pad
+area), and its heat goes in there. Every part conducts between its own pads (a die and
+its balls, a resistor's ceramic), so the heat leaves by the pads with the best copper
+behind them rather than a fixed share through each. 1 K/W is not a measured value; it
+is low enough that the pads run close to one temperature. Only the board temperature
+under the pads is known, and the Model column says <i>FEM + pad tie</i>.</p>
 <p><b>Validation examples.</b> <i>File > Open Example > Validation: …</i> opens boards
 FYTA was checked against published measurements, each set up as it was measured, with
 a README of the measured values in its folder: a PQFP on the SEMI test board (still air,
@@ -669,8 +706,8 @@ its maker's effective value; <i>Still-air factor</i> corrects the still-air coef
 you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
 temperature; the Temperatures tab gives its temperature and the heat through it, and the
-part's <i>Heatsink</i> heat route. A scenario can add, replace or remove a sink (the
-Scenarios tab's Heatsinks box).</p>
+part's <i>Heatsink</i> heat route. To try a different heatsink in a scenario, choose the
+scenario under <i>Editing</i> in Parts and use the same <b>Heatsink…</b> button.</p>
 """),
     ("Auto Setup", """
 <p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's supply
@@ -695,7 +732,7 @@ set show as <i>from the data sheet</i> and become yours when you edit them. Data
 are laid out for people, so check what it found.</p>
 """),
     ("Import Part Data", """
-<p><b>Import…</b> on the Parts tab (or <b>File &gt; Import Part Data…</b>) reads each
+<p><b>Import…</b> on the Parts tab (or <b>File &gt; Import &gt; Part Data…</b>) reads each
 part's power, supply rails and package values from a spreadsheet: an Excel workbook
 (.xlsx), or a CSV or tab-separated file. You can also copy the cells in the spreadsheet
 and paste them into the Parts table (<kbd>Ctrl+V</kbd>), or drop the file on the tab.
@@ -737,11 +774,41 @@ you changed. Untick a part to leave it alone. Rows whose designator is not in th
 are listed under the table. A blank cell leaves the part's value alone, unless you tick
 <i>Blank cells clear my values</i>. Rails are merged into the rails a part has, by net,
 unless you tick <i>Replace</i>.</p>
+<p><b>Small parts.</b> <i>Parts under 10 mW go into the spread power</i> (the figure is
+yours to change, and the tick to clear): a ferrite bead's or a pull-up's few microwatts
+are not worth a heat load of their own. Such a part is not given its power, and loses any
+it had; its power is added to the spread power instead, and the review says so on its
+row. The spread power's row on the Parts tab says how much of it came from small parts.
+Importing again replaces each part's share rather than adding it twice, and a part that
+is now over the figure takes its power back out of the spread.</p>
 <p><b>Pasting.</b> One copied cell goes into the selected cell as if typed. A block with
 a heading row is read by its headings. A block without one goes where the selected cell
 is, column by column and down the rows shown (so sort and filter first); started in the
 Part column, its first column is the designators. Imported values are yours, the same as
 typed ones. The table's own <i>Export table</i> file reads back unchanged.</p>
+"""),
+    ("Import FYPA Results", """
+<p>FYPA, the power analyser, can hand FYTA two things from a solved run: each part's
+power and the heat the current makes in the copper itself. In FYPA, choose <b>File &gt;
+Export &gt; Heat for FYTA…</b> and tick either or both; it writes one <kbd>.fyheat</kbd>
+file. In FYTA, choose <b>File &gt; Import &gt; FYPA Results…</b> (or drop the file on the Parts
+tab) and tick what to take in.</p>
+<p><b>Part power.</b> Each part's supply rails as FYPA solved them: the voltage across its
+pins and the current on each rail. A regulator gets its input rail and its output rail,
+so its power is its loss; a series part (a resistor, an inductor, a switch) or a diode
+gets a single figure. They open in the Import Part Data review, where you see each value
+against what the part has now and nothing changes until you press Apply.</p>
+<p><b>Copper heating.</b> The I²R heat in the planes, the traces and the vias, placed on
+each copper layer where FYPA found it, on top of the parts' own power. FYTA keeps a copy
+beside the project, so the export file can move. The Parts tab shows it under the spread
+power: untick it to run without it, or Remove it. Importing again replaces it.</p>
+<p><b>Checks.</b> The window says when the file looks like another board (another version
+of the board file, or an outline elsewhere), and when what FYPA's supplies deliver differs
+by more than 1 % from what the parts and the copper take. The Checklist says when the
+board has changed since the export.</p>
+<p><b>Limits.</b> The copper's heat is FYPA's at the copper temperature FYPA used; it does
+not rise as FYTA's board warms. A scenario's power multiplier scales it by its square
+(the current's square, at the same resistance).</p>
 """),
     ("Stackup", """
 <p>Every ply of the stackup with its thermal conductivity in the plane of the board and
@@ -897,8 +964,12 @@ Run time depends strongly on the <i>Smallest cell</i> (at the solids' faces).
 Halving it can make eight
 times the cells. With <i>Fine grid only round the board</i> (on by default) those small
 cells fill only a box round the board and its parts, inside a coarse grid over the rest of
-the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A run stops once the board's temperatures have settled (averaged over the
-last few exchanges, as a hot board's plume wanders). A rerun can start from the
+the region: about half the cells, the same answer to a degree or two (on a graphics card one grid is used: it is faster there). The air's viscosity, conductivity and lift follow its own temperature, which matters where it heats by tens of degrees (a hot chimney), and each part body radiates to what it sees through the grid (in a slot or a box, the warm surfaces round it, not the room). A Standard run stops once the change still to come in each
+watched temperature, estimated from how fast the board is settling, is under 0.1 K or
+0.125% of its rise. Where a plume or wake keeps the temperatures wandering, the board is
+solved against the mean air of the last 16 to 48 exchanges, and the results say so.
+Draft and Fine stop once the temperatures, averaged over the last few exchanges, stop
+moving. A rerun can start from the
 last run's air if the quality and kind of flow match. Changing quality starts the
 air from rest. The air under a part that sits
 within 1 mm of the board is left to the board model (the gap's own link, or the part's
@@ -950,7 +1021,7 @@ material list. The Checklist checks pedestals against NCAB Group's pedestal desi
 0.1 ± 0.02 mm dielectric, at least 0.25 mm from a circuit pad, at most 3 oz of circuit
 copper, a base of 0.8, 1.0, 1.2, 1.5 or 2.0 mm and no pedestal under 0.6 × 0.6 mm (the
 pedestal's bump, at most 0.03 mm, is the board maker's to hold).</p>
-<p><b>3D models</b> (<i>File &gt; Import 3D Model…</i>, or the 3D models panel): a STEP model
+<p><b>3D models</b> (<i>File &gt; Import &gt; 3D Model…</i>, or the 3D models panel): a STEP model
 of what is around the board, an enclosure, brackets, a lid, a heat spreader. FYTA reads it
 part by part and looks for the design's board in it: a plate as thick as the stackup whose
 outline matches the board's, turned or upside down (a second board, a mezzanine card, is not
@@ -992,14 +1063,16 @@ for the figures you keep, Fine to check that they no longer move with the mesh. 
 copper) it follows only the outline, the vias and the hot parts' pads and bodies, and each
 triangle mixes copper and laminate by its exact share of copper on each layer; <i>Copper in
 the mesh</i> chooses. Either way a part's pads, bodies, heatsinks and contacts are laid on
-the board by the area they cover, so each pad gets its own area's share of the heat.
-Messages lists how long each stage of a run took.</p>
+the board by the area they cover, so each pad's link to the part is in proportion to its
+own area, however the mesh falls on it. Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
 <p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
 over the rise its limit allows, (Tj - ambient) / (Tj max - ambient): over 100 % fails,
 85 % and over warns. <b>Model</b> says what produced the number: <i>FEM</i> the board
-model alone, <i>FEM + 2R</i> with the part's two-resistor package model.</p>
+model alone, <i>FEM + 2R</i> with the part's two-resistor package model, <i>FEM + pad
+tie</i> for a part with no package model, its pads tied together by the default fallback
+of 1 K/W (Parts tab, Package models).</p>
 <p><b>Where the heat goes</b> splits the power between convection and radiation from each
 face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
 mesh and solver, and every assumption the numbers rest on.</p>
@@ -1031,21 +1104,36 @@ almost at the junction's temperature, so it is smaller than the data sheet's and
 size is meaningful.</p>
 """),
     ("Scenarios", """
-<p>What-if versions of the setup, each solved and compared part by part with the design
-as it is. A scenario changes only what it lists: conditions you tick (ambient, air,
-radiation, via plating ...), every part's power by a factor or single parts' power and
-package, ply thicknesses (a copper ply's thickness is its weight) and materials, copper
-layers made solid over the whole board, arrays of thermal vias through the board
-under a part's largest pad, and copper coins or pedestals under a part (its exposed pad or
-body, grown by a margin), to compare a coin with a via array.</p>
-<p><b>Run Scenario</b> solves it (and the design as it is, if its results are out of
-date) and lists each part's temperature before and after. When vias are the only change,
-the summary gives the change per via. <b>Show on Board</b> colours the board by the
-scenario's change from the design (see <i>Board</i>). Scenarios are saved in the project
-file; the design
-is never changed. Added vias have no pads of their own (on a pad or a pour the copper is
-there already); they are empty unless you give them a fill, and are drawn pink on the
-board.</p>
+<p>Use <b>New scenario…</b> to try a change while keeping the original setup. Name it,
+then check <b>Editing</b> at the top of <i>Conditions</i>, <i>Parts</i> or <i>Stackup</i>.
+The same choice applies to all three tabs. Choose <b>Base design</b> to edit the original.
+<b>Duplicate…</b> copies the selected changes into a separate scenario.</p>
+<p>For example, choose <i>Conditions &gt; Convection</i>, set <i>Mode</i> to
+<i>Forced (moving air)</i> and enter the air speed. The changed fields are marked.
+Click an entry in <b>Changes from base</b> to find its control. Use <b>↺</b> to inherit
+that value again, or <b>Reset all</b> to clear the scenario's changes. FYTA saves
+each edit with the project. A later base edit also applies to every scenario
+that inherits the value.</p>
+<p>On <i>Parts</i>, use <b>Power multiplier</b> to scale all part powers and the
+spread power. Imported copper heating scales with the square of this factor. Use
+<i>Base design</i> for Auto Setup and importing spreadsheets. On <i>Scenarios</i>,
+<b>Copper, vias and coins…</b> can make a layer solid, add an array under a part's
+largest pad, or add a copper coin or pedestal under a part (its exposed pad or body,
+grown by a margin) to compare with the vias. Added vias have no pads of their own, are
+empty unless you choose a fill and appear pink on the board. These coins are added to
+the ones on <i>Conditions &gt; Copper coins</i>. Changing that page while editing a
+scenario gives the scenario its own copy of the list.</p>
+<p>Choose <b>Run Scenario</b> or press <b>F5</b> while editing the scenario. FYTA
+solves the base first if needed. In <i>Scenarios</i>, choose a part to compare across
+runs. Tj is the junction temperature and Board is the reading under the part.
+ΔT is the scenario reading minus the base reading. A positive margin means the
+junction is below its limit. The lower table shows every part in the selected run.
+When vias are the only change, the summary gives the change per via.</p>
+<p>Selecting a row also selects that setup on <i>Board</i> and <i>Temperatures</i>.
+<b>Show on Board</b> opens its temperature map after a run.
+<b>Compare on Board</b> opens the 2D <i>Swipe</i> view with the base on the left.
+An edit keeps the scenario selected and clears its previous readings until you run it
+again. Switch to <i>Base design</i> for placement edits and design reports.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
@@ -1070,7 +1158,7 @@ everyone.</p>
 <tr><th>Distance</th><th>Metric</th><th>Imperial</th></tr>
 <tr><td>Features, coordinates, thicknesses</td><td>mm</td><td>mil</td></tr>
 <tr><td>Boxes, ducts, heatsinks, channels</td><td>mm</td><td>in</td></tr>
-<tr><td>Ply thickness (Scenarios, report)</td><td>µm</td><td>mil</td></tr>
+<tr><td>Ply thickness (report)</td><td>µm</td><td>mil</td></tr>
 <tr><td>Air speed, flow, pressure</td><td>m/s, m³/h, Pa</td><td>LFM, CFM, inH2O</td></tr>
 </table>
 <p>Temperature is °C, °F or K. A rise or a change follows it without the offset (K with

@@ -94,6 +94,27 @@ def test_replacing_or_closing_the_design_releases_on_the_right_device(desktop):
     assert desktop.device == 1 and _board_cache._held is None
 
 
+def test_a_solved_air_rerun_takes_levels_kept_for_the_same_conduction(desktop):
+    first = _Model()
+    solver = _card(desktop)
+    _board_cache.keep(first, solver)
+    rebuilt = _Model(first._k)
+    assert _board_cache.take_same(rebuilt, False) is solver
+    assert solver._resume and not solver.disabled and _board_cache._held is None
+    _board_cache.keep(rebuilt, solver)
+    other = _Model()
+    assert _board_cache.take_same(other, False) is None
+    assert solver.disabled and _board_cache._held is None
+    # A single precision preconditioner goes only to a run that wants one.
+    single = _card(desktop)
+    single.mixed = True
+    assert _board_cache.keep(first, single)
+    assert _board_cache.take_same(rebuilt, True) is single
+    _board_cache.keep(first, single)
+    assert _board_cache.take_same(rebuilt, False) is None and single.disabled
+    assert _board_cache.take(rebuilt, first) is None
+
+
 @pytest.mark.parametrize("change", [
     "reopen", "model", "replaced", "device", "low_vram", "low_ram", "disabled", "different_mode",
 ])
@@ -182,7 +203,9 @@ def test_rebind_loads_current_coefficients_then_checks_the_host_residual(monkeyp
     assert np.linalg.norm(b - a @ second[0]) <= 1e-9 * np.linalg.norm(b)
     np.testing.assert_array_equal(system.matrix[2].get(), a.data)
     np.testing.assert_array_equal(system.levels[0][0][2].get(), original)
+    # A different pattern builds its own levels and stays on the card.
     solver.resume()
     more = sparse.csr_matrix(([0.1], ([0], [n - 1])), shape=k.shape)
-    _, refused = step(more)
-    assert refused is None and solver.disabled
+    a, rebuilt = step(more)
+    assert rebuilt is not None and not solver.disabled and solver.system is not system
+    assert np.linalg.norm(b - a @ rebuilt[0]) <= 1e-9 * np.linalg.norm(b)
