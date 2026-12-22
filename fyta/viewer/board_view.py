@@ -131,7 +131,7 @@ MODE_SWIPE = "swipe"
 SWIPE_MODE = (MODE_SWIPE, "Swipe", "Board temperature · Shared scale", "°C")
 MODE_CHANGE = "change"
 CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
-#: The diverging scheme the change view opens with (0 K in the middle).
+#: The diverging scheme the change view opens with (zero in the middle).
 CHANGE_CMAP = "RdBu_r"
 #: The quantity kind (fyta.display_units) of the modes shown in the chosen units.
 MODE_KIND = {MODE_TEMPERATURE: du.TEMP, MODE_SWIPE: du.TEMP,
@@ -156,7 +156,6 @@ class _ModeLabels:
 
 
 MODE_LABEL = _ModeLabels()
-_MODE_LABEL = MODE_LABEL
 
 _BOARD_RGB = "#2a2e35"     # the logo's package-body grey
 _COPPER_RGB = "#c87533"
@@ -341,17 +340,14 @@ def _display_field(values: np.ndarray, kind: str) -> np.ndarray:
     return (values - zero) / (du.from_display(1.0, kind) - zero)
 
 
-def change_field(analysis, base) -> np.ndarray | None:
-    """(L, N) scenario temperature less the design's, on *analysis*'s mesh.
+def change_field(analysis, base, values=None, reference=None) -> np.ndarray | None:
+    """Active minus reference on the active mesh, defaulting to board temperature.
 
-    A scenario's mesh is the design's when nothing in it changes the copper
-    or the vias; then the difference is node by node. Otherwise (extra vias,
-    a filled layer) the design's temperatures are interpolated linearly in
-    the design's triangles at the scenario's nodes; a node outside every
-    design triangle takes the nearest design node's value. None when the two
-    have different numbers of layers."""
-    t = analysis.result.t_nodes
-    tb = base.result.t_nodes
+    Interpolate linearly in the reference triangles when the meshes differ.
+    Outside the reference mesh, take the nearest node's value.
+    """
+    t = analysis.result.t_nodes if values is None else values
+    tb = base.result.t_nodes if reference is None else reference
     if t.shape[0] != tb.shape[0]:
         return None
     m, mb = analysis.model.mesh, base.model.mesh
@@ -519,14 +515,16 @@ class BoardView(QWidget):
         self.layers: list[tuple[int, str]] = []
         self.shapes = None
         self.analysis = None
-        #: The design's analysis while a scenario is shown (else None), and
+        #: The reference analysis while a scenario is shown (else None), and
         #: what is shown ("Scenario: ...").
         self.base = None
+        self.reference_name = None
         self.source_label = ""
         #: The Physical layers panel's active layer (stackup index), or None
         #: when its row was clicked again to clear it (see :attr:`layer_index`).
         self.active_layer: int | None = 0
         self.mode = MODE_TEMPERATURE
+        self._comparison_field = MODE_TEMPERATURE
         self.copper_only = False
         #: View > Show Mesh: the thermal mesh's triangles drawn over the
         #: picture as a fine dark wireframe, as FYPA's. Only after a run (the
@@ -715,6 +713,7 @@ class BoardView(QWidget):
         self.layers = layers
         self.analysis = None
         self.base = None
+        self.reference_name = None
         self.source_label = ""
         self._clear_swipe()
         if self.mode in (MODE_SWIPE, MODE_CHANGE):
@@ -1104,15 +1103,43 @@ class BoardView(QWidget):
         self._base_barrels = None
         self._base_rings = {}
 
-    def base_temperatures(self) -> np.ndarray:
+    @property
+    def field_mode(self) -> str:
+        """The physical quantity, independent of the presentation."""
+        return self._comparison_field if self.mode in (MODE_SWIPE, MODE_CHANGE) else self.mode
+
+    @property
+    def temperature_field(self) -> bool:
+        return self.field_mode in (MODE_TEMPERATURE, MODE_AIR)
+
+    def set_comparison_field(self, field: str) -> None:
+        if self._comparison_field != field:
+            self._comparison_field = field
+            self._fields.pop(MODE_CHANGE, None)
+            self._base_values = None
+            self.levels = None
+
+    def mode_label(self) -> tuple[str, str]:
+        title, unit = MODE_LABEL[self.field_mode]
+        if self.mode == MODE_SWIPE:
+            return f"{title} · Shared scale", unit
+        if self.mode == MODE_CHANGE:
+            return f"Δ {title}", du.unit(du.DTEMP) if self.temperature_field else unit
+        return title, unit
+
+    def base_field(self) -> np.ndarray:
+        """Left side of Swipe, on its own mesh and in display units."""
         if self._base_values is None:
             assert self.base is not None
-            self._base_values = _display_field(self.base.result.t_nodes, du.TEMP)
+            values = self._raw_field(self._comparison_field, self.base)
+            assert values is not None
+            kind = MODE_KIND.get(self._comparison_field)
+            self._base_values = _display_field(values, kind) if kind else values
         return self._base_values
 
-    def set_analysis(self, analysis, base=None, label: str = "") -> None:
-        """Show *analysis*: the design's, or a scenario's with the design's
-        as *base* (which offers MODE_CHANGE) and *label* naming it."""
+    def set_analysis(self, analysis, base=None, label: str = "", reference_name: str | None = None) -> None:
+        """Show the design or a scenario with a separate Board reference."""
+        self.reference_name = reference_name
         self._air_sample_key = None
         self._air_samples = []
         self.analysis = analysis
@@ -1129,6 +1156,17 @@ class BoardView(QWidget):
         self.redraw()
         if self.animate_air:
             self.set_animate_air(True)
+
+    def set_reference(self, base, name: str | None) -> None:
+        """Change the left side without disturbing the active run or its single view."""
+        self.base = base
+        self.reference_name = name
+        self._clear_swipe()
+        self._fields.pop(MODE_CHANGE, None)
+        if self.mode in (MODE_SWIPE, MODE_CHANGE):
+            self.levels = None
+            self.readout.clear()
+            self.redraw()
 
     def units_changed(self) -> None:
         """The units changed: temperatures are held as shown, so build them
@@ -1147,21 +1185,28 @@ class BoardView(QWidget):
         if self.analysis is None:
             return None
         if mode == MODE_SWIPE:
-            mode = MODE_TEMPERATURE
+            mode = self._comparison_field
         if mode not in self._fields:
-            raw = self._raw_field(mode)
+            if mode == MODE_CHANGE:
+                if self.base is None:
+                    return None
+                key = self._comparison_field
+                raw = change_field(self.analysis, self.base, self._raw_field(key, self.analysis),
+                                   self._raw_field(key, self.base))
+                kind = du.DTEMP if key in MODE_KIND else None
+            else:
+                raw = self._raw_field(mode, self.analysis)
+                kind = MODE_KIND.get(mode)
             if raw is None:
                 return None
-            kind = MODE_KIND.get(mode)
             if kind is not None:
                 raw = _display_field(raw, kind)
             self._fields[mode] = raw
         return self._fields.get(mode)
 
-    def _raw_field(self, mode: str) -> np.ndarray | None:
-        """(L, N) values of *mode* in SI."""
-        a = self.analysis
-        assert a is not None
+    @staticmethod
+    def _raw_field(mode: str, a) -> np.ndarray | None:
+        """(L, N) values of *mode* in SI for either run."""
         m = a.model
         if mode == MODE_TEMPERATURE:
             return a.result.t_nodes
@@ -1169,8 +1214,6 @@ class BoardView(QWidget):
             return m.heat_flow_density(a.result)
         if mode == MODE_POWER:
             return m.power_density(a.result)
-        if mode == MODE_CHANGE:
-            return change_field(a, self.base) if self.base is not None else None
         if mode == MODE_AIR:
             return air_field(a)
         if mode == MODE_HTC:
@@ -1628,7 +1671,7 @@ class BoardView(QWidget):
         self.preparingFeatures.emit()
         if self.mode == MODE_SWIPE and (self.three_d
                                        or not comparable_layers(self.analysis, self.base)):
-            self.mode = MODE_TEMPERATURE
+            self.mode = self._comparison_field
         swipe = self.mode == MODE_SWIPE
         self.swipe.show_split(swipe)
         self._sync_particle_timer()
@@ -1730,7 +1773,7 @@ class BoardView(QWidget):
             layers = self._drawn_2d()
             runs = [(False, k, values) for k in layers]
             if swipe:
-                runs = [(True, k, self.base_temperatures()) for k in layers] + runs
+                runs = [(True, k, self.base_field()) for k in layers] + runs
             for base, k, field in runs:
                 xy_k, t, val_k = self._layer_surface(k, field, base=base)
                 xs.append(xy_k[:, 0])
@@ -2711,7 +2754,7 @@ class BoardView(QWidget):
         """The peak marker's symbol: a flame where it is the hottest point or
         the warmest air, the star where it is the largest change (which may
         be a cooling) or the highest convection coefficient."""
-        return "star" if self.mode in (MODE_CHANGE, MODE_HTC) else "flame"
+        return "star" if self.mode == MODE_CHANGE or self.field_mode == MODE_HTC else "flame"
 
     def role_markers(self, *, with_hidden: bool = False, base=False,
                      ) -> list[tuple[str, list[str], np.ndarray]]:
@@ -2773,7 +2816,7 @@ class BoardView(QWidget):
         st = self._star
         if base and st is not None:
             assert self.base is not None
-            values = self.base_temperatures()[self.layer_index]
+            values = self.base_field()[self.layer_index]
             peak = int(np.argmax(values))
             x, y = self.base.model.mesh.xy[peak]
             st = (x, y, values[peak], 0.0)
@@ -2858,7 +2901,7 @@ class BoardView(QWidget):
         from fyta.viewer.fypa_copies.relief_axis import relief_axis_ticks
         from fyta.viewer.fypa_copies.scale_controls import _GradientBar
         lo, hi = self._levels_now()
-        unit = MODE_LABEL[self.mode][1]
+        unit = self.mode_label()[1]
         divisor, prefix = _GradientBar._si_scale(lo, hi, unit)
         x0, y0, x1, y1 = self.outline.bounds
         v.set_relief_axis(relief_axis_ticks(lo, hi, divisor=divisor), prefix + unit,
@@ -2904,8 +2947,10 @@ class BoardView(QWidget):
             rows.append(LegendRow(key=LEGEND_STAR, glyph="★", color="#ffffff",
                                   symbol="" if peak == "star" else peak,
                                   label=("Largest change" if self.mode == MODE_CHANGE
-                                         else "Warmest air" if self.mode == MODE_AIR
-                                         else "Highest coefficient" if self.mode == MODE_HTC
+                                         else "Warmest air" if self.field_mode == MODE_AIR
+                                         else "Highest coefficient" if self.field_mode == MODE_HTC
+                                         else "Peak heat flow" if self.field_mode == MODE_HEAT_FLOW
+                                         else "Peak power density" if self.field_mode == MODE_POWER
                                          else "Hottest point" if not on
                                          else "Hottest") + on,
                                   hidden=LEGEND_STAR in self.hidden_legend))
@@ -2952,10 +2997,10 @@ class BoardView(QWidget):
         # shown through it).
         row = values if self.three_d else values[self._drawn_2d()]
         if self.mode == MODE_SWIPE:
-            left = self.base_temperatures()[self._drawn_2d()]
+            left = self.base_field()[self._drawn_2d()]
             return min(float(row.min()), float(left.min())), max(float(row.max()), float(left.max()))
         if self.mode == MODE_CHANGE:
-            # Symmetric about 0 K, so the diverging scheme's middle is "no change".
+            # Symmetric about zero, so the diverging scheme's middle is "no change".
             m = max(float(np.abs(row).max()), 1e-6)
             return -m, m
         return float(row.min()), float(row.max())
@@ -3735,7 +3780,7 @@ class BoardView(QWidget):
             loc = mesh_locator(self.base.model.mesh)
         else:
             loc = self._mesh_locator()
-        values = self.base_temperatures()[self.layer_index] if base else self._shown_values
+        values = self.base_field()[self.layer_index] if base else self._shown_values
         tri, bary = loc.locate_many([x], [y])
         if tri[0] < 0:
             return None
@@ -3812,7 +3857,7 @@ class BoardView(QWidget):
         change view reads each one's change from the design; the other
         views read none."""
         r = getattr(self.analysis, "result", None)
-        if r is None or self.mode not in (MODE_TEMPERATURE, MODE_CHANGE):
+        if r is None or self.field_mode != MODE_TEMPERATURE or self.mode == MODE_SWIPE:
             return []
         change = self.mode == MODE_CHANGE
         b = getattr(self.base, "result", None) if change else None
@@ -3940,8 +3985,7 @@ class BoardView(QWidget):
             return bits + ["Δ n/a"]
         # Temperatures in the chosen temperature unit (°C, °F or K), as the
         # readout's own temperature; others in the mode's unit.
-        unit = (du.unit(du.TEMP) if MODE_KIND.get(self.mode) is not None
-                else _MODE_LABEL[self.mode][1])
+        unit = du.unit(du.TEMP) if self.temperature_field else self.mode_label()[1]
         return bits + [f"Δ {val - a_val:+.4g} {unit}"]
 
     def _on_hover(self, x: float, y: float, inside: bool) -> None:
@@ -3960,11 +4004,18 @@ class BoardView(QWidget):
             bits.append(self.layers[self.layer_index][1])
         if self.mode == MODE_SWIPE:
             left, right = self.swipe_values_at(x, y)
+            unit = self.mode_label()[1]
+            temp = self.temperature_field
+            fmt = ".1f" if temp else ".4g"
+
             def number(val):
-                return "—" if val is None else f"{val:.1f} {du.unit(du.TEMP)}"
-            bits += [f"Base {number(left)}", f"Scenario {number(right)}"]
+                return "—" if val is None else f"{val:{fmt}} {unit}"
+
+            lhs, rhs = ("Left", "Right") if self.reference_name else ("Base", "Scenario")
+            bits += [f"{lhs} {number(left)}", f"{rhs} {number(right)}"]
             if left is not None and right is not None:
-                bits.append(f"ΔT {right - left:+.1f} {du.unit(du.DTEMP)}")
+                delta, diff_unit = ("ΔT", du.unit(du.DTEMP)) if temp else ("Δ", unit)
+                bits.append(f"{delta} {right - left:+{fmt}} {diff_unit}")
             base = self.on_base_side(x, y)
             part = self.part_at(x, y)
             if part:
@@ -3977,7 +4028,7 @@ class BoardView(QWidget):
             return
         val = self.value_at(x, y)
         if val is not None and self.mode != MODE_COPPER:
-            title, unit = _MODE_LABEL[self.mode]
+            title, unit = self.mode_label()
             bits.append(f"{title} {val:+.3g} {unit}" if self.mode == MODE_CHANGE
                         else f"{title} {val:.4g} {unit}")
         # In 3D the body or heatsink the cursor is on, else the part whose

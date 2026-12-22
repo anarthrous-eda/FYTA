@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QMenu, QToolButton
 from fyta import display_units as du
 from fyta.viewer import prefs
 from fyta.viewer.airflow import FlowStyle
-from fyta.viewer.board_view import MODE_SWIPE
+from fyta.viewer.board_mode_menu import ComparisonGrid
+from fyta.viewer.board_view import MODE_CHANGE, MODE_SWIPE
 from fyta.viewer.fypa_copies import theme
 from fyta.viewer.fypa_copies.flow_controls import FlowCog, FlowControls
 from fyta.viewer.surroundings_panel import AIR_VELOCITY
@@ -249,6 +250,10 @@ class ViewToolbar(QFrame):
         menu = self.mode.menu()
         menu.clear()
         combo = self.win.mode_combo
+        if combo.findData(MODE_SWIPE) >= 0:
+            grid = ComparisonGrid(menu, self.win)
+            grid.chosen.connect(self.win._choose_board_mode)
+            return
         accent = theme.current_theme()["accent"]
         for i in range(combo.count()):
             image = icon(MODE_ICONS[combo.itemData(i)], accent)
@@ -355,9 +360,17 @@ class ViewToolbar(QFrame):
         for button in (self.mode, self.more, *self.tools.findChildren(QToolButton, "benchAction")):
             if button.iconSize().width() != size:
                 button.setIconSize(QSize(size, size))
-        self.mode.setText(w.mode_combo.currentText())
-        self.mode.setIcon(icon(MODE_ICONS[w.view.mode], t["accent"]))
-        self.mode.setAccessibleName(w.mode_combo.currentText())
+        field = w.view.field_mode
+        name = w.mode_combo.itemText(w.mode_combo.findData(field))
+        self.mode.setText(name)
+        self.mode.setIcon(icon(MODE_ICONS[field], t["accent"]))
+        comparing = w.view.mode in (MODE_SWIPE, MODE_CHANGE)
+        self.mode.set_comparison_icon(icon(MODE_ICONS[w.view.mode], t["accent"]) if comparing else None)
+        if comparing:
+            how = "Swipe" if w.view.mode == MODE_SWIPE else "Change"
+            name = f"{name} · {how} against {w.view.reference_name or 'Base design'}"
+        self.mode.setAccessibleName(name)
+        self.mode.setToolTip(f"{name}\nChoose what the board colours show (M / Shift+M)")
         self.mode.setEnabled(w.mode_combo.isEnabled())
         self.more.setIcon(icon("more", t["fg_muted"]))
         self.fit.setIcon(icon("fit", t["fg_muted"]))
@@ -492,7 +505,8 @@ class ViewToolbar(QFrame):
                 if w.view.mode == MODE_SWIPE and w.view.base is not None:
                     before = w.view.base.layer_rows[i].t_max_c
                     pair = f"{du.number(before, du.TEMP)} → {peak}"
-                    tip = f"Layer peaks, base → scenario · {pair}"
+                    sides = "left → right" if w.view.reference_name else "base → scenario"
+                    tip = f"Layer peaks, {sides} · {pair}"
                     if w._sidebar_widget.width() >= 310:
                         peak = pair
                 label.setText(peak)
@@ -502,6 +516,9 @@ class ViewToolbar(QFrame):
         w = self.win
         return (
             id(w.view.analysis),
+            id(w.view.base),
+            w.view.reference_name,
+            w.view.field_mode,
             id(w.parts),
             w._stale,
             du.current().temperature,

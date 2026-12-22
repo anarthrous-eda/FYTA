@@ -342,6 +342,135 @@ def test_selection_across_all_tabs_and_run_from_board(win, app):
     assert w.editing_scenario is None and w.run_btn.text() == "Run"
 
 
+def _comparison_grid(w):
+    from fyta.viewer.board_mode_menu import ComparisonGrid
+    w.view_toolbar.mode_menu()
+    action, = w.view_toolbar.mode.menu().actions()
+    grid = action.defaultWidget()
+    assert isinstance(grid, ComparisonGrid)
+    return grid
+
+
+def test_board_scenario_pair_keeps_the_design_and_swaps_both_views(win, app):
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from fyta.viewer.board_view import MODE_CHANGE, MODE_HEAT_FLOW, MODE_SWIPE, MODE_TEMPERATURE
+
+    w, tab, v = win, win.scenarios_tab, win.view
+    tab.new_scenario("Not run")
+    cool = tab.new_scenario("Cool")
+    w.conditions_tab.ambient.setValue(20)
+    tab.run()
+    assert tab.wait(60)
+    warm = tab.new_scenario("Warm")
+    w.conditions_tab.ambient.setValue(47)
+    tab.run()
+    assert tab.wait(60)
+    a, b = tab.results[cool.id], tab.results[warm.id]
+    design = w.analysis
+    tab.compare_btn.click()
+    app.processEvents()
+    menu = w.view_toolbar.mode.menu()
+    menu.popup(QPoint(20, 20))
+    grid = menu.actions()[0].defaultWidget()
+    picker = grid.reference
+    assert [picker.itemText(i) for i in range(picker.count())] == ["Base design", "Cool"]
+    picker.setCurrentIndex(1)
+    assert menu.isVisible() and tab.current() is warm
+    assert v.analysis is b.analysis and v.base is a.analysis
+    assert v.mode == MODE_SWIPE and w.analysis is design and b.base is design
+    assert "Cool" in grid.cells[0, 2].toolTip()
+    grid.cells[0, 1].click()
+    app.processEvents()
+    chip = w.scenario_indicator
+    assert chip.swap_button.isVisible()
+    assert chip.banner.text().startswith("Cool")
+    chip.swap_button.click()
+    assert tab.current() is cool and v.base is b.analysis and v.analysis is a.analysis
+    menu.popup(QPoint(20, 20))
+    grid = menu.actions()[0].defaultWidget()
+    assert grid.reference.currentData() == warm.id
+    QTest.keyClick(menu, Qt.Key.Key_Right)
+    QTest.keyClick(grid.cells[0, 2], Qt.Key.Key_Return)
+    assert not menu.isVisible() and v.mode == MODE_CHANGE
+    before = v.field(MODE_CHANGE).copy()
+    assert before.max() < 0
+    chip.swap_button.click()
+    assert tab.current() is warm and v.mode == MODE_CHANGE
+    assert chip.banner.accessibleName() == "Δ = Warm − Cool"
+    assert "Warm − Cool" in chip.banner.text()
+    np.testing.assert_allclose(v.field(MODE_CHANGE), -before)
+    assert w.analysis is design and b.base is design
+    w._cycle_mode(1)
+    assert v.field_mode == MODE_HEAT_FLOW and v.mode == MODE_CHANGE
+    _comparison_grid(w).cells[1, 1].click()
+    assert v.mode == MODE_SWIPE and v.field_mode == MODE_HEAT_FLOW
+    w.view3d_act.setChecked(True)
+    assert v.mode == MODE_HEAT_FLOW
+    _comparison_grid(w).cells[0, 1].click()
+    assert v.field_mode == MODE_TEMPERATURE and v.base is a.analysis
+    picker = _comparison_grid(w).reference
+    picker.setCurrentIndex(0)
+    assert v.mode == MODE_SWIPE and v.base is design and chip.swap_button.isHidden()
+    picker.setCurrentIndex(1)
+    assert v.base is a.analysis and tab.current() is warm
+    # An invalidated result must immediately stop supplying Board data.
+    del tab.results[cool.id]
+    tab.resultsChanged.emit()
+    assert v.base is design and w._board_reference_id is None
+    assert chip.swap_button.isHidden() and not _comparison_grid(w).reference.isEnabled()
+    w._select_scenario(None)
+    assert v.analysis is design and v.base is None
+
+
+def test_all_board_comparison_fields_use_the_selected_quantity_and_units(win, app):
+    import numpy as np
+    from fyta import display_units as du
+    from fyta.viewer.board_view import MODES, MODE_CHANGE, MODE_SWIPE, air_field, face_field
+
+    w, tab, v = win, win.scenarios_tab, win.view
+    s = tab.new_scenario("More heat")
+    w.conditions_tab.ambient.setValue(42)
+    tab.run()
+    assert tab.wait(60)
+    result = tab.results[s.id]
+    tab.compare_btn.click()
+    xy = v.part_bodies["U1"][1].centroid
+
+    def fields(a):
+        return (a.result.t_nodes, a.model.heat_flow_density(a.result),
+                a.model.power_density(a.result), air_field(a), face_field(a, a.result.h_nodes, 0.0))
+
+    try:
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.FAHRENHEIT))
+        for row, (left, right) in enumerate(zip(fields(result.base), fields(result.analysis), strict=True)):
+            field, title, _, unit = MODES[row]
+            temp = row in (0, 3)
+            factor, offset = (1.8, 32) if temp else (1, 0)
+            _comparison_grid(w).cells[row, 1].click()
+            app.processEvents()
+            assert v.mode == MODE_SWIPE and v.field_mode == field
+            assert w.view_toolbar.mode.text() == title
+            assert v.mode_label()[1] == (du.unit(du.TEMP) if temp else unit)
+            np.testing.assert_allclose(v.base_field(), left * factor + offset)
+            np.testing.assert_allclose(v.field(v.mode), right * factor + offset)
+            v._on_hover(xy.x, xy.y, True)
+            assert v.mode_label()[1] in v.readout.text()
+            _comparison_grid(w).cells[row, 2].click()
+            assert v.mode == MODE_CHANGE and v.field_mode == field
+            assert v.mode_label()[1] == (du.unit(du.DTEMP) if temp else unit)
+            np.testing.assert_allclose(v.field(v.mode), (right - left) * factor, atol=1e-9)
+            lo, hi = v.data_range()
+            assert lo == -hi
+            assert w.view_toolbar.overlay.active() == (row == 0)
+            _comparison_grid(w).cells[row, 0].click()
+            assert v.mode == field and v.swipe.isHidden()
+    finally:
+        w.temperature_units.setCurrentIndex(w.temperature_units.findData(du.CELSIUS))
+
+
 def test_swipe_two_meshes_and_keyboard(win, app, monkeypatch):
     import numpy as np
     from PySide6.QtCore import QPoint, Qt
@@ -368,7 +497,7 @@ def test_swipe_two_meshes_and_keyboard(win, app, monkeypatch):
     assert w.scenario_indicator.open_button.text() == "Scenario  ·  Extra vias"
     assert v.analysis.model.mesh.n_nodes != v.base.model.mesh.n_nodes
     assert gl._swipe_runs and gl._swipe_lines and gl._swipe_markers
-    left, right = v.base_temperatures(), v.field(MODE_TEMPERATURE)
+    left, right = v.base_field(), v.field(MODE_TEMPERATURE)
     layers = v._drawn_2d()
     assert v.data_range() == pytest.approx((min(left[layers].min(), right[layers].min()),
                                             max(left[layers].max(), right[layers].max())))
@@ -399,13 +528,14 @@ def test_swipe_two_meshes_and_keyboard(win, app, monkeypatch):
         assert h.fraction == pytest.approx(0.5 - 40 / gl.width(), abs=1e-4)
         assert gl.view_center_scale() == pose
     fraction = h.fraction
-    w.view_toolbar.mode_menu()
-    items = w.view_toolbar.mode.menu().actions()
-    assert len(items) == w.mode_combo.count()
-    assert all(a.isIconVisibleInMenu() and not a.icon().isNull() for a in items)
-    assert len({a.icon().cacheKey() for a in items}) == len(items)
-    assert [a.text() for a in items if a.isChecked()] == ["Swipe"]
-    items[w.mode_combo.findData(MODE_CHANGE)].trigger()
+    grid = _comparison_grid(w)
+    assert len(grid.cells) == 18
+    assert all(not button.icon().isNull() for button in grid.cells.values())
+    assert len({grid.cells[i, 0].icon().cacheKey() for i in range(6)}) == 6
+    assert [k for k, button in grid.cells.items() if button.isChecked()] == [(0, 1)]
+    assert not grid.reference.isEnabled()
+    assert not grid.cells[5, 1].isEnabled() and not grid.cells[5, 2].isEnabled()
+    grid.cells[0, 2].click()
     assert v.mode == MODE_CHANGE
     assert not v.readout.text()
     assert h.isHidden() and gl._swipe_runs is None and gl._swipe_markers is None
@@ -415,18 +545,18 @@ def test_swipe_two_meshes_and_keyboard(win, app, monkeypatch):
     lo, hi = right[layers].min(), right[layers].max()
     manual = (lo + 0.2 * (hi - lo), hi - 0.2 * (hi - lo))
     w.scale.bar.setSelectedRange(*manual, emit=True)
-    items[w.mode_combo.findData(MODE_TEMPERATURE)].trigger()
+    _comparison_grid(w).cells[0, 0].click()
     assert v.levels == pytest.approx(manual)
-    items[w.mode_combo.findData(MODE_SWIPE)].trigger()
+    _comparison_grid(w).cells[0, 1].click()
     assert v.levels == pytest.approx(manual)
     # The base is cooler here. A window entirely below the scenario range
     # must not collapse the colours when we hide the base.
     cold = left[layers].min()
     assert cold < lo
     w.scale.bar.setSelectedRange(cold, (cold + lo) / 2, emit=True)
-    items[w.mode_combo.findData(MODE_TEMPERATURE)].trigger()
+    _comparison_grid(w).cells[0, 0].click()
     assert v.levels == pytest.approx((lo, hi))
-    items[w.mode_combo.findData(MODE_SWIPE)].trigger()
+    _comparison_grid(w).cells[0, 1].click()
     w.view3d_act.setChecked(True)
     assert v.three_d and v.mode == MODE_TEMPERATURE and h.isHidden()
     w.mode_combo.setCurrentIndex(w.mode_combo.findData(MODE_SWIPE))

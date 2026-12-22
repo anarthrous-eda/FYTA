@@ -79,7 +79,6 @@ from fyta.viewer.board_view import (
     CHANGE_MODE,
     MODE_CHANGE,
     MODE_COPPER,
-    MODE_LABEL,
     MODE_TEMPERATURE,
     MODE_SWIPE,
     SWIPE_MODE,
@@ -459,6 +458,7 @@ class FytaWindow(TitledWindow):
         self.scenario_indicator.menu.triggered.connect(
             lambda action: self._select_scenario(action.data()))
         self.scenario_indicator.base_button.clicked.connect(lambda: self._select_scenario(None))
+        self.scenario_indicator.swap_button.clicked.connect(self._swap_board_scenarios)
         self.view_toolbar = ViewToolbar(self)
         self._install_hotkeys()
         # A weak hook: a closed window must not hold itself alive through it.
@@ -1193,6 +1193,7 @@ class FytaWindow(TitledWindow):
         self._pending_parts = []
         self._pending_key = None
         self._shown = None
+        self._board_reference_id = None
         #: The colour scheme of the absolute views and of the change view.
         self._cmaps = {"abs": BOARD_CMAP, "change": CHANGE_CMAP}
         # Share one mode model between the canvas menu and the M / Shift+M shortcuts.
@@ -1804,11 +1805,13 @@ class FytaWindow(TitledWindow):
         count = c.count()
         if not count or not c.isEnabled():
             return
-        i = c.currentIndex()
+        i = c.findData(self.view.field_mode)
+        comparing = self.view.mode in (MODE_SWIPE, MODE_CHANGE)
         for _ in range(count - 1):
             i = (i + step) % count
-            if self._mode_enabled(i):
-                c.setCurrentIndex(i)
+            field = c.itemData(i)
+            if field not in (MODE_SWIPE, MODE_CHANGE) and self._mode_enabled(i):
+                self._choose_board_mode(field, self.view.mode if comparing and field != MODE_COPPER else "")
                 return
 
     # --- sidebar collapse / resize (FYPA's) -------------------------------------------
@@ -2121,6 +2124,7 @@ class FytaWindow(TitledWindow):
         self.fypa_heat_act.setEnabled(True)
         self.analysis = None
         self._shown = None
+        self._board_reference_id = None
         self._pending_key = None
         self._pending_parts = []
         self._preview_body_cache = {}
@@ -3608,6 +3612,34 @@ class FytaWindow(TitledWindow):
             focused.clearFocus()
         self.scenarios_tab.select(scenario_id)
 
+    def _board_reference_options(self):
+        """Solved alternatives for Board only. Scenario tables always use the design."""
+        tab = self.scenarios_tab
+        s = self.editing_scenario
+        if s is None or s.id not in tab.results:
+            return []
+        active = tab.results[s.id]
+        running = tab._worker.scenario.id if tab._worker else None
+        return [other for other in tab.scenarios
+                if other.id not in (s.id, running) and other.id in tab.results
+                and comparable_layers(active.analysis, tab.results[other.id].analysis)]
+
+    def _board_reference_scenario(self):
+        if self._board_reference_id is None:
+            return None
+        return next((s for s in self._board_reference_options() if s.id == self._board_reference_id), None)
+
+    def _set_board_reference(self, sid: str | None) -> None:
+        if sid is not None and not any(s.id == sid for s in self._board_reference_options()):
+            return
+        self._board_reference_id = sid
+        self._refresh_active_result()
+
+    def _swap_board_scenarios(self) -> None:
+        ref = self._board_reference_scenario()
+        if ref:
+            self._select_scenario(ref.id)
+
     def _update_scenario_indicator(self) -> None:
         s = self.editing_scenario
         tab = self.scenarios_tab
@@ -3621,7 +3653,8 @@ class FytaWindow(TitledWindow):
         self.scenario_indicator.set_result(
             bool(tab.scenarios), s.name if s else None, on_board=board,
             change=self.view.mode == MODE_CHANGE, swipe=self.view.mode == MODE_SWIPE,
-            pending=pending)
+            pending=pending, temperature=self.view.temperature_field,
+            reference=self.view.reference_name if self.view.mode in (MODE_SWIPE, MODE_CHANGE) else None)
         self.view_toolbar.defer()
 
     def _accept_scenario_base(self) -> None:
@@ -3669,10 +3702,21 @@ class FytaWindow(TitledWindow):
         if key is None:
             self._pending_parts = []
         analysis = res.analysis if res else None if s else self.analysis
-        if (pending_changed or res is not self._shown or self.view.analysis is not analysis):
-            self._show_source(res, analysis)
+        # Choosing the left scenario in the title bar or table also swaps the pair.
+        if s and s.id == self._board_reference_id and self._shown is not None:
+            self._board_reference_id = self._shown.scenario.id
+        ref = self._board_reference_scenario()
+        self._board_reference_id = ref.id if ref else None
+        base = tab.results[ref.id].analysis if ref else res.base if res else None
+        reference_name = ref.name if ref else None
+        if pending_changed or res is not self._shown or self.view.analysis is not analysis:
+            self._show_source(res, analysis, base, reference_name)
         else:
             self.view.source_label = f"Scenario: {s.name}" if s else ""
+            if self.view.base is not base or self.view.reference_name != reference_name:
+                self.view.set_reference(base, reference_name)
+                if self.view.mode in (MODE_SWIPE, MODE_CHANGE):
+                    self._update_scale(reset=True)
             self._update_scenario_indicator()
 
     def show_scenario_on_board(self, scenario_id: str, *, compare: bool = False) -> bool:
@@ -3683,16 +3727,15 @@ class FytaWindow(TitledWindow):
             self.scenarios_tab.select(scenario_id)
         if self._shown is not res:
             return False
-        mode = MODE_SWIPE if compare else MODE_TEMPERATURE
-        self.mode_combo.setCurrentIndex(self.mode_combo.findData(mode))
+        self._choose_board_mode(MODE_TEMPERATURE, MODE_SWIPE if compare else "")
         self.tabs.setCurrentWidget(self.board_page)
         if compare:
             self.view.swipe.setFocus()
         return True
 
-    def _show_source(self, res, analysis) -> None:
+    def _show_source(self, res, analysis, base, reference_name: str | None) -> None:
         self._shown = res
-        self._set_change_mode_offered(res is not None and comparable_layers(analysis, res.base))
+        self._set_change_mode_offered(res is not None and comparable_layers(analysis, base))
         c = self.mode_combo
         if analysis is not None and c.currentData() == MODE_COPPER:
             c.blockSignals(True)
@@ -3702,7 +3745,7 @@ class FytaWindow(TitledWindow):
         self.view.readout.clear()
         self._sync_cmap()
         s = self.editing_scenario
-        self.view.set_analysis(analysis, base=res.base if res else None,
+        self.view.set_analysis(analysis, base=base, reference_name=reference_name,
                                label=f"Scenario: {s.name}" if s else "")
         self._set_modes_available(analysis is not None)
         if analysis is None:
@@ -3721,7 +3764,7 @@ class FytaWindow(TitledWindow):
         c = self.mode_combo
         c.blockSignals(True)
         if not on and c.currentData() in (MODE_SWIPE, MODE_CHANGE):
-            c.setCurrentIndex(c.findData(MODE_TEMPERATURE))
+            c.setCurrentIndex(c.findData(self.view.field_mode))
         for pos, (key, label, _title, _unit) in enumerate((SWIPE_MODE, CHANGE_MODE), start=1):
             k = c.findData(key)
             if on and k < 0:
@@ -3940,11 +3983,27 @@ class FytaWindow(TitledWindow):
         self._set_layer(row)
         self.tabs.setCurrentWidget(self.board_page)
 
+    def _choose_board_mode(self, field: str, comparison: str) -> None:
+        """Apply a grid cell as one change, even when only the field changes."""
+        if self.view.mode == (comparison or field) and self.view.field_mode == field:
+            return
+        index = self.mode_combo.findData(comparison or field)
+        if index < 0 or not self._mode_enabled(index):
+            return
+        if comparison:
+            self.view.set_comparison_field(field)
+        if self.mode_combo.currentIndex() == index:
+            self._on_mode(index)
+        else:
+            self.mode_combo.setCurrentIndex(index)
+
     def _on_mode(self, _index: int) -> None:
         previous = self.view.mode
+        previous_field = self.view.field_mode
         self.view.mode = str(self.mode_combo.currentData())
         self.view.readout.clear()
-        keep_scale = ({previous, self.view.mode} == {MODE_TEMPERATURE, MODE_SWIPE}
+        keep_scale = ({previous, self.view.mode} == {previous_field, MODE_SWIPE}
+                      and self.view.field_mode == previous_field
                       and self.view.levels is not None
                       and self.scale.selectedRange() != self.scale.bar.dataRange())
         if self.view.mode == MODE_SWIPE and self.view.three_d:
@@ -3965,7 +4024,7 @@ class FytaWindow(TitledWindow):
 
     def _on_3d(self, on: bool) -> None:
         if on and self.view.mode == MODE_SWIPE:
-            self.mode_combo.setCurrentIndex(self.mode_combo.findData(MODE_TEMPERATURE))
+            self.mode_combo.setCurrentIndex(self.mode_combo.findData(self.view.field_mode))
         self.view.three_d = on
         self.view.levels = None
         # The redraw below draws the new bodies, once and in the new mode.
@@ -4131,7 +4190,7 @@ class FytaWindow(TitledWindow):
 
     def _update_scale(self, reset: bool = False) -> None:
         mode = self.view.mode
-        title, unit = MODE_LABEL.get(mode, ("", ""))
+        title, unit = self.view.mode_label()
         a = self.view.analysis
         if a is not None and title and mode != MODE_SWIPE:
             # The air model that made the colours, so a screenshot keeps it.

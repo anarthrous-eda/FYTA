@@ -1,4 +1,4 @@
-"""A vertical temperature divider in logical canvas pixels."""
+"""A vertical comparison divider in logical canvas pixels."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt
@@ -21,9 +21,9 @@ class SwipeHandle(QAbstractSlider):
         self.setValue(5000)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.SplitHCursor)
-        self.setAccessibleName("Base design on the left, scenario on the right")
+        self.setAccessibleName("Reference on the left, active scenario on the right")
         self.setToolTip("Drag to compare. Double-click to centre. Left and Right move 1%, "
-                        "Shift moves 10%. Home shows the scenario, End shows the base.")
+                        "Shift moves 10%. Home shows the scenario, End shows the reference.")
         self.valueChanged.connect(self._move)
         self.hide()
         canvas.installEventFilter(self)

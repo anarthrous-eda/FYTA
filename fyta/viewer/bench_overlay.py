@@ -11,7 +11,7 @@ from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
 from fyta.viewer.fypa_copies import theme
 from fyta.viewer.fypa_copies.gl_mesh_viewer import _SS_BLIT_VERTEX_SHADER_SRC
 
-from fyta.viewer.board_view import LEGEND_POWER, MODE_CHANGE, MODE_SWIPE, MODE_TEMPERATURE
+from fyta.viewer.board_view import LEGEND_POWER, MODE_SWIPE, MODE_TEMPERATURE
 
 
 class Annotations:
@@ -33,7 +33,7 @@ class Annotations:
         return (
             v.analysis is not None
             and not v.editing
-            and v.mode in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE)
+            and v.field_mode == MODE_TEMPERATURE
             and v._layer_filled(v.layer_index)
         )
 
@@ -47,8 +47,8 @@ class Annotations:
         self.iso.setVisible(available or (reserve and not v.realistic_available()))
         if v.editing:
             self.tags.setToolTip("Leave Edit to show callouts")
-        elif v.mode not in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE):
-            self.tags.setToolTip("Callouts are available in Temperature, Swipe and Change from design")
+        elif v.field_mode != MODE_TEMPERATURE:
+            self.tags.setToolTip("Callouts are available for board temperature and its comparisons")
         else:
             self.tags.setToolTip("Label up to twelve visible heat loads")
         limits = None
@@ -62,8 +62,8 @@ class Annotations:
         tip = "Ten equally spaced contours on the active layer"
         if v.editing:
             tip = "Leave Edit to show isotherms"
-        elif v.mode not in (MODE_TEMPERATURE, MODE_SWIPE, MODE_CHANGE):
-            tip = "Isotherms are available in Temperature, Swipe and Change from design"
+        elif v.field_mode != MODE_TEMPERATURE:
+            tip = "Isotherms are available for board temperature and its comparisons"
         elif v.copper_only:
             tip = "Turn off Copper only to show isotherms"
         elif limits is None:

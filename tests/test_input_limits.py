@@ -123,6 +123,61 @@ def test_leaving_the_box_refuses_too(qapp):
     s.close()
 
 
+def _two_boxes(qapp):
+    from PySide6.QtWidgets import QPushButton, QSpinBox, QVBoxLayout, QWidget
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    s = QSpinBox()
+    s.setRange(2, 400)
+    s.setValue(10)
+    other = QPushButton("Other")
+    lay.addWidget(s)
+    lay.addSpacing(120)             # clear of the notice under the box
+    lay.addWidget(other)
+    page.show()
+    page.activateWindow()
+    s.setFocus()
+    qapp.processEvents()
+    return page, s, other
+
+
+def _click(widget) -> None:
+    """A click through the window, as the mouse makes it: Qt moves the focus."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    win = widget.window()
+    QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier,
+                     widget.mapTo(win, widget.rect().center()))
+
+
+def test_a_click_elsewhere_closes_the_notice_and_still_acts(qapp):
+    from fyta.viewer.input_limits import notice_text
+    page, s, other = _two_boxes(qapp)
+    clicks = []
+    other.clicked.connect(lambda: clicks.append(1))
+    _type(s, "500")
+    qapp.processEvents()
+    assert notice_text().startswith("Maximum is 400")
+    _click(other)
+    assert notice_text() == "" and clicks == [1]
+    page.close()
+
+
+def test_the_click_that_refuses_an_entry_leaves_its_notice_up(qapp):
+    from fyta.viewer.input_limits import notice_text
+    page, s, other = _two_boxes(qapp)
+    if not s.hasFocus():
+        pytest.skip("no keyboard focus on this platform")
+    _type(s, "500", enter=False)
+    _click(other)
+    qapp.processEvents()
+    assert s.value() == 10 and notice_text().startswith("Maximum is 400")
+    _click(other)
+    assert notice_text() == ""
+    page.close()
+
+
 def test_enter_on_a_refused_entry_leaves_the_dialog_open(qapp):
     from PySide6.QtWidgets import QDialog, QPushButton, QSpinBox, QVBoxLayout
     d = QDialog()

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSignalBlocker, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -47,6 +48,32 @@ def tool(text, tip, slot=None):
     return b
 
 
+def _paint_chevron(widget, ink):
+    if not widget.isEnabled():
+        ink.setAlphaF(0.4)
+    with QPainter(widget) as p:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(ink, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.translate(widget.width() - 14, widget.height() / 2)
+        p.drawPolyline(QPolygonF([QPointF(-4, -2), QPointF(0, 2), QPointF(4, -2)]))
+
+
+class ChevronComboBox(QComboBox):
+    """Match the arrow on the Mode button."""
+
+    def __init__(self):
+        super().__init__()
+        self.setStyleSheet("QComboBox::drop-down {border:none; width:24px;}"
+                           "QComboBox::down-arrow {image:none; width:0; height:0;}")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        _paint_chevron(self, self.palette().text().color())
+
+
 class ChevronButton(QToolButton):
     """The same scalable menu arrow in the title bar and on the canvas."""
 
@@ -59,17 +86,7 @@ class ChevronButton(QToolButton):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        ink = self.chevron_colour()
-        if not self.isEnabled():
-            ink.setAlphaF(0.4)
-        with QPainter(self) as p:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(ink, 1.6)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            p.translate(self.width() - 14, self.height() / 2)
-            p.drawPolyline(QPolygonF([QPointF(-4, -2), QPointF(0, 2), QPointF(4, -2)]))
+        _paint_chevron(self, self.chevron_colour())
 
 
 class ModeButton(ChevronButton):
@@ -84,6 +101,26 @@ class ModeButton(ChevronButton):
 
     def chevron_colour(self):
         return QColor(current_theme()["accent"])
+
+    _comparison_icon = None
+
+    def set_comparison_icon(self, image):
+        if self._comparison_icon is image:
+            return
+        changed = (self._comparison_icon is None) != (image is None)
+        self._comparison_icon = image
+        if changed:
+            self.setProperty("comparing", image is not None)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.updateGeometry()
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._comparison_icon is not None:
+            with QPainter(self) as p:
+                self._comparison_icon.paint(p, QRect(self.width() - 46, (self.height() - 22) // 2, 22, 22))
 
 
 def margin_text(row):
@@ -435,8 +472,9 @@ class ResultStrip(QFrame):
             junction = row.t_junction_c is not None
             key = "t_junction_c" if junction else "t_board_c"
             now, old = getattr(row, key), getattr(before, key, None)
-            labels = ("Base Tj" if junction else "Base board",
-                      "Scenario Tj" if junction else "Scenario board", "ΔT", "Margin")
+            left, right = ("Left", "Right") if self.win.view.reference_name else ("Base", "Scenario")
+            quantity = "Tj" if junction else "board"
+            labels = (f"{left} {quantity}", f"{right} {quantity}", "ΔT", "Margin")
             delta = du.fmt(now - old, du.DTEMP, "+.1f") if old is not None else "—"
             values = (du.fmt(old, du.TEMP) or "—", du.fmt(now, du.TEMP), delta, values[3])
         for (label, value), title, text in zip(self.readings, labels, values, strict=True):

@@ -13,7 +13,7 @@ limit::
 :func:`watch` on each spin box before it is first shown, so no form has to
 ask for it. The notice is a small window of its own: it shows over a modal
 dialog, where the main window's toasts are covered, and stays readable when
-OK closes the dialog.
+OK closes the dialog. The next click anywhere outside it closes it.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import math
 import weakref
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QValidator
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QValidator
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -106,7 +106,8 @@ def refusal(box: NumberBox) -> str | None:
 
 
 class _Notice(QLabel):
-    """The card under the box: no focus, no clicks, gone after a while."""
+    """The card under the box: no focus, gone at the next click outside it or
+    after a while."""
 
     def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
@@ -117,6 +118,13 @@ class _Notice(QLabel):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
+        # The click that leaves a box is what refuses its entry, and Qt goes on
+        # delivering it after the notice is up. Clicks count from the next turn
+        # of the event loop, or that one would close the notice unseen.
+        self._arm = QTimer(self)
+        self._arm.setSingleShot(True)
+        self._arm.setInterval(0)
+        self._arm.timeout.connect(self._watch_clicks)
         app = QApplication.instance()
         if isinstance(app, QGuiApplication):
             app.applicationStateChanged.connect(self._on_app_state)
@@ -126,7 +134,27 @@ class _Notice(QLabel):
         if state != Qt.ApplicationState.ApplicationActive:
             self.hide()
 
+    def _watch_clicks(self) -> None:
+        app = QApplication.instance()
+        if app is not None and self.isVisible():
+            app.installEventFilter(self)
+
+    def hideEvent(self, ev) -> None:  # noqa: N802 - Qt override
+        self._arm.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        super().hideEvent(ev)
+
+    def eventFilter(self, obj: QObject, ev: QEvent) -> bool:  # noqa: N802 - Qt override
+        if (ev.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress)
+                and isinstance(ev, QMouseEvent)
+                and not self.geometry().contains(ev.globalPosition().toPoint())):
+            self.hide()
+        return False            # the click still does what it was for
+
     def say(self, box: QWidget, text: str) -> None:
+        self.hide()
         t = current_theme()
         self.setStyleSheet(
             f"QLabel#inputLimitNotice {{ background: {t['toast_bg']}; color: {t['toast_fg']}; "
@@ -145,6 +173,7 @@ class _Notice(QLabel):
         self.show()
         self.raise_()
         self._timer.start(NOTICE_MS)
+        self._arm.start()
 
 
 _notice: _Notice | None = None

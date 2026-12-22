@@ -188,12 +188,18 @@ would do on a board in still air, try the following steps.
 4. Choose **Compare on Board** to open **Swipe**. Drag the vertical line
    left and right. The base design is on the left and the scenario is on
    the right. Point at the board to read both values at the same spot.
-   Open the mode menu at the top left of the canvas. Choose **Change from design**
-   to map the difference, or **Temperature** or **Heat flow** for the scenario alone.
+   Open the mode menu at the top left of the canvas. Click **Change** (Δ)
+   beside **Temperature** to map the difference, or click a field name
+   to see the active scenario alone.
 5. To try a lower power as well, select **Moving air** in **Scenarios**,
    choose **Duplicate…** and name the copy. Use the normal **Parts**
    table to change its power, then run the copy. All three runs are
    available together.
+6. On Board, open the mode menu. At the bottom under **Compare against**,
+   choose **Moving air**. Click **Swipe** beside a field to put Moving air
+   on the left and the copy on the right. **Change** shows the copy minus
+   Moving air. **Swap** reverses the pair and makes Moving air active.
+   Choose **Base design** in the picker to restore the original reference.
 
 Click the design name in the top menu bar to switch between the base and
 your scenarios without leaving the current tab. The **Scenarios** row,

@@ -1,5 +1,7 @@
 # Adapted from FYPA fypa/viewer/viewer_icons.py on feature/current-flow, based on commit
 # b06a78f (working tree blob 7c1fc6e). Air velocity and settings icons.
+# Board comparison icons follow the same FYPA file on FYPA-scenarios-update
+# (working tree based on 71e8517), using FYTA's icon renderer.
 # AGPL-3.0-or-later. See NOTICE.
 """Bench colours and line icons for the board, sidebar and result tabs."""
 
@@ -48,6 +50,9 @@ PATHS = {
     "power": "M14 2 4 14h7l-1 8 10-13h-7z",
     "air_temp": "M5 14V5a2.5 2.5 0 0 1 5 0v9a4.5 4.5 0 1 1-5 0zM7.5 10v8M14 8h4a2 2 0 1 0-2-2M14 12h6a2 2 0 1 1-2 2",
     "convection": "M2 21h20M6 17C10 11 2 10 6 4M12 17C16 11 8 10 12 4M18 17C22 11 14 10 18 4",
+    "swipe": "M1 5h9.5v14H1z M13.5 5H23v14h-9.5z M8 12H3.5L6 9.5M3.5 12 6 14.5M16 12h4.5L18 9.5M20.5 12 18 14.5",
+    "swap": "M2.5 7h19l-5-5M21.5 17h-19l5 5",
+    "tick": "M4 12l5 5L20 6",
     "delta": "M2 20 12 3l10 17z",
     "relief_flat": "M2 8h20M2 16h20",
     "relief_layers": "M2 11C7 11 8 4 12 4S17 11 22 11M2 20C7 20 8 13 12 13S17 20 22 20",
@@ -78,7 +83,7 @@ MODE_ICONS = {
     "convection": "convection",
     "copper": "board",
     "change": "delta",
-    "swipe": "compare",
+    "swipe": "swipe",
 }
 
 
@@ -90,6 +95,8 @@ BOARD_STYLE_ICONS = ("offset_layers", "plated_board")
 @lru_cache(maxsize=96)
 def icon(name, colour):
     width = 2.6 if name in ("up", "down", "right", "more") else 1.8
+    if name == "swipe":
+        width = 1.45
     content = (
         f'<path fill="none" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" '
         f'stroke-linejoin="round" d="{PATHS[name]}"/>'
@@ -161,6 +168,7 @@ def sheet(t):
         QToolButton#benchAction:hover {{background:{t["bg_hover"]}; color:{t["fg_strong"]};}}
         QToolButton#benchAction:checked {{background:{t["bg_selection"]}; color:{t["accent"]};}}
         ModeButton#benchAction {{padding-right:19px;}}
+        ModeButton#benchAction[comparing="true"] {{padding-right:44px;}}
         QToolButton#benchAction::menu-indicator {{width:0;}}
         QFrame#benchBar, QFrame#benchResults {{
             background:{t["bg_alt"]}; border: 1px solid {t["border"]}; border-radius:5px;

@@ -1,12 +1,15 @@
 # The two indicator positions and return to base follow FYPA's fypa/viewer/
 # whatif_chip.py and whatif_panel.py (github.com/anarthrous-eda/FYPA, b06a78f).
 # FYTA adds a design menu and comparison labels. AGPL-3.0-or-later, see NOTICE.
+# Swap and paired captions adapt FYPA's whatif_chip.py on FYPA-scenarios-update
+# (working tree based on 71e8517) for FYTA's temperature and other fields.
 """Keep the active scenario visible across tabs and name the comparison on Board."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
 
+from fyta.viewer.bench_style import icon
 from fyta.viewer.bench_widgets import ChevronButton
 
 
@@ -36,7 +39,13 @@ class ScenarioIndicator(QFrame):
             row.addWidget(button)
         self.banner = QLabel(canvas)
         self.banner.setTextFormat(Qt.TextFormat.PlainText)
-        self.banner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.swap_button = QToolButton(self.banner)
+        self.swap_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.swap_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.swap_button.setText("Swap")
+        self.swap_button.setIconSize(QSize(16, 16))
+        self.swap_button.setAccessibleName("Swap the active scenario and comparison reference")
+        self.swap_button.hide()
         self._state = None
         self.set_result(False, None, on_board=False)
 
@@ -59,8 +68,9 @@ class ScenarioIndicator(QFrame):
             action.setToolTip(name + suffix)
 
     def set_result(self, available: bool, name: str | None, *, on_board: bool,
-                   change: bool = False, swipe: bool = False, pending: str = "") -> None:
-        state = (available, name, on_board, change, swipe, pending)
+                   change: bool = False, swipe: bool = False, pending: str = "",
+                   reference: str | None = None, temperature: bool = True) -> None:
+        state = (available, name, on_board, change, swipe, pending, reference, temperature)
         if state == self._state:
             return
         self._state = state
@@ -81,16 +91,25 @@ class ScenarioIndicator(QFrame):
             QToolButton::menu-indicator {{ image:none; width:0px; }}
             QToolButton:hover, QToolButton:focus {{ background:rgba(255,255,255,36); color:white; }}
         """)
+        self.banner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, reference is None)
+        self.swap_button.setVisible(reference is not None)
+        self.swap_button.setIcon(icon("swap", bg))
+        self.swap_button.setToolTip("Reverse the difference" if change else "Swap left and right")
+        self.swap_button.setStyleSheet(
+            f"QToolButton {{ background:transparent; color:{bg}; font-weight:600;"
+            " border:0; border-left:1px solid rgba(54,35,23,90); padding:0 6px; }"
+            "QToolButton:hover, QToolButton:focus { background:rgba(54,35,23,40); }")
+        self._swap_width = self.swap_button.sizeHint().width() if reference else 0
         self.banner.setStyleSheet(
             f"QLabel {{ color:{bg}; background:{ink}; font-weight:600;"
-            " padding:3px 10px; border-radius:4px; }")
+            f" padding:3px {10 + self._swap_width}px 3px 10px; border-radius:4px; }}")
         self.base_button.setVisible(active)
         self._name = (" ".join(name.split()) or "Unnamed scenario") if active else "Base design"
         title = "Scenario  ·  " if active else ""
         self._prefix = title
         self._suffix = ""
         if active and change:
-            self._prefix = "ΔT  ·  "
+            self._prefix = "ΔT  ·  " if temperature else "Δ  ·  "
             self._suffix = " − base design"
         elif active and swipe:
             self._prefix = "Base design   ⇄   "
@@ -102,20 +121,51 @@ class ScenarioIndicator(QFrame):
         self.open_button.setText((title + short).replace("&", "&&"))
         self.open_button.setAccessibleName(f"{full}. Switch design or scenario")
         self.open_button.setToolTip(f"{full}\nSwitch between the base design and scenarios")
-        self.banner.setAccessibleName(self._prefix + self._name + self._suffix)
-        self.banner.setText(self._prefix + short + self._suffix)
+        if reference:
+            self._sides = (self._name, reference) if change else (reference, self._name)
+            self._prefix, self._separator = ("Δ = ", " − ") if change else ("", "   |   ")
+            self._suffix = ""
+            caption = self._prefix + self._separator.join(self._sides) + self._suffix
+        else:
+            caption = self._prefix + self._name + self._suffix
+        self.banner.setAccessibleName(caption)
+        self.banner.setToolTip(caption if reference else "")
+        self.banner.setText(caption)
 
     def place_banner(self, left: int, right: int, centre: int, top: int) -> None:
         """Keep the comparison order legible even with a long scenario name."""
         if not self._state:
             return
-        available, _, on_board, change, swipe, pending = self._state
+        available, _, on_board, change, swipe, pending, reference, temperature = self._state
         if not available or not on_board:
             return
         lab = self.banner
         fm = lab.fontMetrics()
-        room = right - left - 22
+        room = right - left - 22 - self._swap_width
         prefix, suffix = self._prefix, self._suffix
+        if reference:
+            # Give both names room, sharing spare space from the shorter one.
+            first, second = self._sides
+            separator = self._separator
+            if fm.horizontalAdvance(prefix + separator.join(self._sides)) > room:
+                # Spend padding on names first when the side panels are open.
+                if change:
+                    prefix = "Δ "
+                else:
+                    separator = " | "
+            space = room - fm.horizontalAdvance(prefix + separator)
+            lab.setVisible(space >= 28)
+            if space < 28:
+                return
+            width = max(space // 2, space - fm.horizontalAdvance(second))
+            first = fm.elidedText(first, Qt.TextElideMode.ElideMiddle, width)
+            second = fm.elidedText(second, Qt.TextElideMode.ElideMiddle, space - fm.horizontalAdvance(first))
+            lab.setText(prefix + first + separator + second)
+            lab.adjustSize()
+            self.swap_button.setGeometry(lab.width() - self._swap_width, 0, self._swap_width, lab.height())
+            lab.move(max(left, min(centre - lab.width() // 2, right - lab.width())), top)
+            lab.raise_()
+            return
         # Keep the name readable before spending space on the prompt. The
         # full action and shortcut are also available on the Run button.
         target = min(120, fm.horizontalAdvance(self._name))
@@ -127,7 +177,7 @@ class ScenarioIndicator(QFrame):
             elif swipe:
                 prefix = "Base ⇄ "
             elif change:
-                prefix, suffix = "ΔT · ", " − base"
+                prefix, suffix = ("ΔT · " if temperature else "Δ · "), " − base"
             else:
                 prefix = ""
         space = room - fm.horizontalAdvance(prefix + suffix)

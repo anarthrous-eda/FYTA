@@ -209,7 +209,7 @@ class ScenariosTab(QWidget):
         self.board_btn.clicked.connect(self._show_on_board)
         bar.addWidget(self.board_btn)
         self.compare_btn = QPushButton("Compare on Board")
-        self.compare_btn.setToolTip("Swipe between the base and scenario temperatures in 2D")
+        self.compare_btn.setToolTip("Swipe between the reference and scenario temperatures in 2D")
         self.compare_btn.setEnabled(False)
         self.compare_btn.clicked.connect(self._compare_on_board)
         bar.addWidget(self.compare_btn)

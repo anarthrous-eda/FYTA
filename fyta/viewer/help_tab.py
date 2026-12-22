@@ -95,32 +95,37 @@ board. Before a run only Copper is available. After a run use <kbd>M</kbd> and
 <h3>Compare on Board with Swipe</h3>
 <p>In <a href="help:Scenarios">Scenarios</a>, select a scenario you have run. <b>Show on Board</b>
 opens the selected temperature map. <b>Compare on Board</b> opens <b>Swipe</b> in 2D.
-You can also choose Swipe from the field menu. The label below the canvas controls
-identifies the two runs.</p>
+Open the field menu beside <b>Edit</b>. Each numeric field has a <b>Swipe</b> button
+and a <b>Change</b> (Δ) button. Click the field name to show the active scenario alone.
+Copper has no numeric comparison.</p>
+<p>At the bottom of the menu, <b>Compare against</b> starts on <b>Base design</b>.
+Choose another solved scenario with matching layers to compare two alternatives.
+The banner names both runs. <b>Swap</b> exchanges them and makes the other scenario
+active across tabs. The tables in Scenarios still measure changes from the base.</p>
 <ol>
 <li>Select a layer and drag the white line or round handle across the part.
-The <b>base design is on the left</b> and the <b>scenario is on the right</b>.
-Both sides share the layer, zoom and temperature scale. Pan or zoom away from the handle.</li>
-<li>Point at the copper. The readout below the board gives <b>Base</b>, <b>Scenario</b>
-and <b>ΔT</b> at that position. A negative ΔT means cooling. The peaks beside the layer
+The <b>reference is on the left</b> and the <b>active scenario is on the right</b>.
+Both sides share the layer, zoom and colour scale. Pan or zoom away from the handle.</li>
+<li>Point at the copper to read both values and the difference at that position.
+For Temperature, a negative <b>ΔT</b> means cooling. The peaks beside the layer
 name can occur in different places.</li>
 <li>Select the part in the <b>Parts</b> bar for <b>Base Tj</b> and <b>Scenario Tj</b>.
 These are junction temperatures. Without a junction model, check the board readings
 under the part instead.</li>
-<li>Open the <b>Swipe</b> menu and choose <b>Change from design</b> to map ΔT across
+<li>Click <b>Change</b> on the <b>Temperature</b> row to map ΔT across
 the layer. On the default scale blue means cooling and red means warming. The star
 marks the largest change.</li>
 </ol>
 <p>Double-click the handle to centre it. With the handle focused, <kbd>Left</kbd> and
 <kbd>Right</kbd> move it by 1%, or 10% with <kbd>Shift</kbd>. <kbd>Home</kbd> reveals the
-whole scenario and <kbd>End</kbd> the whole base. The active design stays selected.</p>
+whole active scenario and <kbd>End</kbd> the whole reference. The active design stays selected.</p>
 <p><b>View one run.</b> Choose <b>Temperature</b>, <b>Heat flow</b> or another field
 to inspect the active scenario alone. Switching to 3D leaves Swipe. Use the design name
 in the top menu bar to switch scenarios without leaving Board. Choose <b>Base design</b>
 or click <b>×</b> beside the name to return to the original.</p>
 <p><b>No divider?</b> A scenario with no current result shows copper. Press <kbd>F5</kbd>
 to run it. Swipe needs matching layers in the same order. Different meshes are fine.
-For the change map, FYTA interpolates base temperatures onto the scenario mesh.</p>
+For the change map, FYTA interpolates the reference field onto the active mesh.</p>
 <h3>Layers and board features</h3>
 <p>The sidebar's <b>Physical layers</b>, <b>Board Features</b>, <b>Surroundings</b> and <b>3D models</b> sections
 collapse and expand when their title is clicked (the arrow beside it shows which); each is
@@ -213,10 +218,6 @@ mode (below). These settings are kept in the project file.</p>
 laminate between it, linear across each triangle as the model assumes. The parts' own
 temperatures (junction, case) are not on this scale: see the <i>Parts</i> bar and the
 <i>Temperatures</i> tab.</td></tr>
-<tr><td>Swipe</td><td>Compare the same layer in the base and scenario runs with
-a movable divider and one temperature scale.</td></tr>
-<tr><td>Change from design</td><td>Scenario temperature minus base temperature at each
-point on the layer. With temperatures in °C, the difference is in K.</td></tr>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
@@ -350,7 +351,7 @@ silkscreen colours. Pick a swatch in Board Features to override a colour for thi
 realistic views. In 3D, use the peaks for relief, the chip for part bodies and the sight
 lines for projection. Parallel lines mean orthographic. Click <i>Fit</i> to frame the board.
 When space is tight, the ellipsis opens the remaining controls.</p>
-<p>In Temperature or Change from design, <b>Isotherms</b> draws ten equally spaced levels
+<p>For Temperature and its comparisons, <b>Isotherms</b> draws ten equally spaced levels
 on the active solid layer. The same lines follow its surface in 3D, including relief.
 Turn off Copper only to see them. In 2D, <b>Callouts</b> labels up to twelve heat loads.</p>
 <p>To show button names, tick <i>Show toolbar captions</i> in
@@ -1196,7 +1197,7 @@ and click <b>Compare on Board</b>.</li>
 <li>Choose <b>F.Cu</b> and drag the <a href="help:Board">Swipe divider</a> across U1.
 The left side shows still air and the right shows moving air. At X 107 mm, Y −100 mm
 the copper cools from about 94.6 °C to 78.0 °C. Read U1’s junction change separately
-in the <b>Parts</b> bar. Choose <b>Change from design</b> in the Swipe menu to see
+in the <b>Parts</b> bar. Click <b>Change</b> on the <b>Temperature</b> row to see
 where the cooling is greatest.</li>
 <li>Return to <i>Scenarios</i>. Select <b>Moving air</b>, choose <b>Duplicate…</b>
 and name the copy <b>Moving air, 7 W</b>. On <i>Parts</i>, check the copy is active,
@@ -1219,7 +1220,9 @@ junction temperature. <b>Board</b> means temperature under the part. If the read
 are of different kinds, ΔT is blank. The lower table compares every part in the
 selected scenario with its base. Use <b>Export table</b> to save that comparison.</p>
 <p><b>Show on Board</b> opens the selected result alone. <b>Compare on Board</b>
-opens both results in 2D Swipe. For the active run’s heat balance or a missing
+opens Temperature in 2D Swipe. To compare two scenarios, open the field menu on Board
+and choose the other run under <b>Compare against</b>. The <b>Change</b> column
+maps the active value minus the reference at each point. For the active run’s heat balance or a missing
 result, see <a href="help:Temperatures">Temperatures</a>.</p>
 <p>Choose <b>Base design</b> for placement edits, Auto Setup, imports or reports.
 To include the alternatives, open <i>Reports &gt; Generate Report…</i> and tick

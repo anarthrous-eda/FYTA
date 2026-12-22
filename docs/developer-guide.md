@@ -434,10 +434,14 @@ as the design, and `compare` lines the two results up part by part. The
 Scenarios tab (`viewer/scenarios_tab.py`) solves on a deep copy of the
 project in a worker thread, behind the base run's progress dialog
 (`FytaWindow._open_solve_dialog`). A `ScenarioResult` keeps both full analyses, so
-the board view can show either: `BoardView.set_analysis(scenario, base=design)`
-adds the "Change from design" mode, whose field (`board_view.change_field`)
-is a node-by-node difference when the meshes match and otherwise interpolates
-the design linearly onto the scenario's mesh (extra vias add nodes).
+the Scenarios tables can always use the design as their reference.
+The Board menu (`viewer/board_mode_menu.py`) pairs each numeric field with
+Swipe and Change. `FytaWindow._board_reference_id` chooses an alternative
+solved run for Board only. It falls back to the design when that result
+becomes unavailable. `BoardView.field_mode` identifies the quantity on both
+sides. `board_view.change_field` subtracts the reference from the active run
+node by node when meshes match. Otherwise it interpolates the reference
+linearly onto the active mesh (extra vias add nodes).
 The selector shared by Parts, Stackup and Conditions
 (`viewer/scenario_setup.py`) follows the selected row in Scenarios.
 `FytaWindow.editing_scenario` is empty on load. With a scenario selected,
@@ -455,7 +459,7 @@ worker can also supply a missing base. Returning to it then needs no solve.
 **Swipe.** With a compatible pair of copper layer stacks, `BoardView`
 uploads both sets of triangles, even when the meshes have different node
 counts. Each half uses its own mesh for point probes. The display bounds,
-transform, temperature scale and isotherms are shared. `SwipeHandle` in
+transform and colour scale are shared, as are isotherms for board temperature. `SwipeHandle` in
 `viewer/swipe.py` passes a fraction of the canvas width to `GLMeshViewer`.
 The latter clips the mesh, wireframe and per-run lines in the current GL
 viewport, so supersampling and display scaling use the same divider.
