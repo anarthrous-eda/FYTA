@@ -120,6 +120,10 @@ it from a terminal). It will:
 6. Zip the staged `dist\FYTA\` folder into a single distributable archive
 7. Delete the unzipped staging folder so only the zip remains in `dist\`
 
+The script includes the compiled libraries only if you have built them. To
+build both at once, run `uv run python packaging\native_libraries.py build`
+first, adding `--compiler` and a path to Zig if you don't have Visual Studio.
+
 The first build takes about 5 minutes while PyInstaller scans all packages.
 Subsequent builds are quicker. The final artefact is:
 
@@ -144,10 +148,10 @@ FYTA\
 The standard distribution channel is **GitHub Releases**, and publishing one
 is automated - pushing a version tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
-type-checks, tests, stamps the tag into `__version__` (`fyta/__init__.py`),
-builds the PyInstaller bundle, packs it with [Velopack](https://velopack.io),
-and uploads the installer, the update packages and `FYTA_v<version>.zip` with
-auto-generated release notes. The second of its two jobs, which publishes,
+type-checks, tests, builds the compiled libraries, stamps the tag into
+`__version__` (`fyta/__init__.py`), builds the PyInstaller bundle, packs it
+with [Velopack](https://velopack.io), and uploads the installer, the update
+packages and `FYTA_v<version>.zip` with auto-generated release notes. The second of its two jobs, which publishes,
 is the only one that may write to the repository, and runs none of its code:
 
 ```
@@ -183,9 +187,14 @@ does the same for every push to `main`, for the Latest commit channel. There
 is only ever one such release, the pre-release tagged `latest-commit`, which
 each build replaces: Velopack looks through the ten newest releases only.
 
-Neither workflow builds the compiled board and Clipper2 libraries
-(`tools/build_board_setup.py`, `tools/build_clipper_native.py`), so a published
-build runs without them.
+Both workflows include the compiled [board](#optional-native-board-calculations)
+and [copper union](#optional-parallel-copper-union) libraries. After the full
+test run, which is without them and so tests the portable code,
+`packaging/native_libraries.py build` downloads the pyclipr source archive
+listed in `uv.lock`, runs the two scripts in `tools/` with the runner's Visual
+C++ and checks that FYTA accepts both libraries. Their own tests then run
+again. After PyInstaller, `packaging/native_libraries.py bundle dist/FYTA`
+checks that both are in the build. If any of this fails, nothing is published.
 
 Users follow the [Download](../README.md#download) instructions in the
 README.

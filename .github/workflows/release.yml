@@ -70,7 +70,24 @@ jobs:
         run: uv run ty check
 
       - name: Test (pytest)
+        # Without the compiled libraries, as in ci.yml: this is where the
+        # portable code they stand in for is tested.
         run: uv run pytest
+
+      - name: Build the compiled libraries
+        # Optional when running from source, so FYTA and PyInstaller both carry
+        # on without them; this stops the build instead. Uses the runner's own
+        # Visual C++ and the Clipper2 source pinned in uv.lock.
+        run: uv run python packaging/native_libraries.py build
+
+      - name: Test the compiled libraries
+        # They must give the portable code's results. Before the next step, for
+        # the reason given at the first sync.
+        run: >-
+          uv run pytest tests/test_native_board.py tests/test_board_upper.py
+          tests/test_native_product.py tests/test_native_radiation.py
+          tests/test_native_fields.py tests/test_native_cache.py
+          tests/test_fast_geometry.py tests/test_pour_repair.py
 
       - name: Add build + spacemouse + gpu for packaging
         # Mirrors packaging/build_dist.bat: the `build` group pulls in
@@ -87,6 +104,9 @@ jobs:
 
       - name: Build (PyInstaller)
         run: uv run pyinstaller packaging/FYTA.spec
+
+      - name: Check that the compiled libraries are in the build
+        run: uv run python packaging/native_libraries.py bundle dist/FYTA
 
       - name: Copy README into dist
         run: Copy-Item README.md dist/FYTA/README.md

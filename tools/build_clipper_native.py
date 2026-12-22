@@ -73,7 +73,9 @@ def _build(compiler: str, clipper: Path, output: Path) -> None:
                "-I" + include, "-I" + np.get_include(), "-I" + str(clipper / "include"),
                *sources, str(lib), "-o", str(output)]
     else:
-        cmd = [compiler, "/nologo", "/std:c++17", "/EHsc", "/O2", "/fp:strict", "/MD", "/LD",
+        # /MT: in a packaged FYTA, Qt's copy of MSVCP140.dll is already loaded
+        # and may be older than this compiler, which Microsoft doesn't support.
+        cmd = [compiler, "/nologo", "/std:c++17", "/EHsc", "/O2", "/fp:strict", "/MT", "/LD",
                "/DUSINGZ=1", "/DNDEBUG", "/I" + include, "/I" + np.get_include(),
                "/I" + str(clipper / "include"), *sources, str(lib), "/Fe:" + str(output)]
     subprocess.run(cmd, cwd=output.parent, check=True)
