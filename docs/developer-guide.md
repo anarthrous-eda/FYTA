@@ -174,10 +174,17 @@ README.
 To build and share a zip without publishing a release, run
 `packaging\build_dist.bat` and send `dist\FYTA.zip` directly.
 
-The extract caches (`.cache\`) are written next to `FYTA.exe`, so they
-survive re-extracting a new build over the old folder; a new release's
-version is part of each cache's fingerprint, so a cache from an older
-release is rebuilt rather than reused.
+A packaged FYTA writes nothing beside `FYTA.exe`, because an installer
+replaces that folder on every update. The caches go to
+`%LOCALAPPDATA%\FYTA\cache`, and an example opens as a copy in
+`%LOCALAPPDATA%\FYTA\ExampleDesigns` (`examples.working_copy`), which is
+never overwritten once the user has changed it. A new release's version is
+part of each cache's fingerprint, so a cache from an older release is
+rebuilt rather than reused. Numba stamps its compiled loops with a hash of
+`FYTA.exe`, so an update never runs loops compiled for another version.
+
+`fyta/updates.py` checks for, downloads and applies updates to a copy set up
+by a Velopack installer. It is not connected to the user interface yet.
 
 ### Continuous integration
 
@@ -1036,8 +1043,9 @@ does; MKL is left to choose. Loading and solving run in worker threads; the
 window stays live and Stop cancels between steps.
 
 **Caches.** The extract and copper caches live in `.cache\<design>_<hash>\`
-in FYTA's own folder (beside `FYTA.py` or `FYTA.exe`), or under
-`%LOCALAPPDATA%\FYTA\cache` when that folder is read-only. Each is
+in FYTA's own folder (beside `FYTA.py`), or under
+`%LOCALAPPDATA%\FYTA\cache` in a packaged build or when that folder is
+read-only. Each is
 fingerprinted with FYTA's version, the code that builds it and the design
 files' size and time, so a stale cache is rebuilt rather than reused.
 The last run of each variant is saved there too (`solve_<variant>.pkl.gz`,

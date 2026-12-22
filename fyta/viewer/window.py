@@ -526,13 +526,14 @@ class FytaWindow(TitledWindow):
         act.triggered.connect(lambda: RecentDialog(self).exec())
         m.addAction(act)
         from fyta.examples import example_designs
+        from fyta.viewer.example_open import open_example
         examples = example_designs()
         if examples:
             ex = m.addMenu("Open &Example")
             for label, path, desc in examples:
                 act = QAction(label, self)
                 act.setToolTip(desc)
-                act.triggered.connect(lambda _c=False, p=path: self.open_design(p))
+                act.triggered.connect(lambda _c=False, p=path: open_example(self, p))
                 ex.addAction(act)
             ex.setToolTipsVisible(True)
         m.addSeparator()

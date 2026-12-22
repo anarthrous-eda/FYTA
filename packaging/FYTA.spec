@@ -122,6 +122,8 @@ _mkl_binaries = [
 # package, where collect_dynamic_libs does not look. cascadio/__init__.py
 # adds that folder to the DLL search path when it exists.
 _cascadio_datas, _cascadio_binaries = collect_delvewheel_libs_directory('cascadio')
+# Its version is part of the STEP mesh caches' keys, and those outlive an update.
+_cascadio_datas += copy_metadata('cascadio')
 
 # Solved air on an NVIDIA graphics card (fyta/cfd/gpu.py, gpu_fv3d.py): CuPy
 # (the gpu extra, which the build syncs) and the two CUDA libraries FYTA's
@@ -210,6 +212,8 @@ a = Analysis(
         'fyta.importers.kicad.extract',
         'fyta.importers.kicad.sexpr',
         'fyta.importers.design_source',
+        # Installer and updater, imported inside functions in fyta/updates.py.
+        'velopack', 'velopack.velopack',
     ] + _altium_monkey_submodules + _cupy_imports + _board_imports + _clipper_imports,
     hookspath=[],
     hooksconfig={},

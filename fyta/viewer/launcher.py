@@ -160,13 +160,14 @@ class LauncherWindow(TitledWindow):
         act.triggered.connect(self.new_sandbox)
         m.addAction(act)
         from fyta.examples import example_designs
+        from fyta.viewer.example_open import open_example
         examples = example_designs()
         if examples:
             ex = m.addMenu("Open &Example")
             for label, path, desc in examples:
                 a = QAction(label, self)
                 a.setToolTip(desc)
-                a.triggered.connect(lambda _c=False, p=path: self.open_design(p))
+                a.triggered.connect(lambda _c=False, p=path: open_example(self, p))
                 ex.addAction(a)
             ex.setToolTipsVisible(True)
         m.setToolTipsVisible(True)
@@ -338,7 +339,8 @@ class LauncherWindow(TitledWindow):
             self.mapToGlobal(self.rect().center())
         chosen = menu.exec(pos)
         if chosen is not None:
-            self.open_design(Path(str(chosen.data())))
+            from fyta.viewer.example_open import open_example
+            open_example(self, Path(str(chosen.data())))
 
     def _build_settings_tab(self) -> QWidget:
         w = QWidget()
@@ -387,7 +389,8 @@ class LauncherWindow(TitledWindow):
         from fyta.examples import example_designs
         for _label, path, _desc in example_designs():
             if path.suffix.lower() == ".fyta" and path.parent.name == "Sandbox_Board":
-                self.open_design(path)
+                from fyta.viewer.example_open import open_example
+                open_example(self, path)
                 return
         from PySide6.QtWidgets import QMessageBox
         QMessageBox.information(self, "Examples", "The sandbox board example is not in this "

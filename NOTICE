@@ -26,6 +26,15 @@ Adapted from FYPA's feature/current-flow working tree based on commit b06a78f
   fyta/viewer/airflow.py                   <- fypa/viewer/current_flow.py (settings and arc lengths)
   fyta/viewer/bench_style.py               <- fypa/viewer/viewer_icons.py (three icons)
 
+Adapted from FYPA's feature/velopack-installer working tree based on commit
+31298a6, for the Windows installer:
+
+  fyta/app_dirs.py                         <- fypa/app_dirs.py
+  fyta/updates.py                          <- fypa/updates.py
+  fyta/examples.py                         <- fypa/examples.py (working_copy and
+                                              _hashes; the rest is from FYSA)
+  tests/test_packaged_paths.py             <- tests/test_packaged_paths.py
+
 Copied directly from FYPA at commit e37b443:
 
   fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py

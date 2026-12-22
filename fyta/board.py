@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
+from fyta.app_dirs import user_data_dir
 from fyta.importers.altium.extract import NO_NET, ExtractedProject, Pt2D, extract_project
 from fyta.importers.altium.variants import (
     VariantChoice,
@@ -44,7 +45,8 @@ _EMPTY_VALUES = frozenset({"", "*", "-", "~", "?"})
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if getattr(sys, "frozen", False):
-    CACHE_ROOT: Path = Path(sys.executable).parent / ".cache"
+    # Not beside FYTA.exe: an update replaces the program folder.
+    CACHE_ROOT: Path = user_data_dir() / "cache"
 else:
     CACHE_ROOT = _REPO_ROOT / ".cache"
 
@@ -57,7 +59,7 @@ _ROOT_CHOSEN: dict[Path, Path] = {}
 
 def _writable_cache_root() -> Path:
     """:data:`CACHE_ROOT`, or a per-user folder when it cannot be written
-    (an install under Program Files), as FYPA falls back."""
+    (a working copy in a read-only folder), as FYPA falls back."""
     chosen = _ROOT_CHOSEN.get(CACHE_ROOT)
     if chosen is not None:
         try:   # cheap; puts back a folder deleted since
@@ -72,9 +74,7 @@ def _writable_cache_root() -> Path:
         probe.unlink()
         chosen = CACHE_ROOT
     except OSError:
-        import os
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-        chosen = Path(base) / "FYTA" / "cache"
+        chosen = user_data_dir() / "cache"
     _ROOT_CHOSEN[CACHE_ROOT] = chosen
     return chosen
 

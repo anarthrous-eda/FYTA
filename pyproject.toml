@@ -65,6 +65,9 @@ dependencies = [
     "cascadio==0.1.1",
     # --- Frameless window: the menu bar in the title bar (fyta/viewer/title_bar.py) ---
     "pysidesix-frameless-window==0.8.2",
+    # --- Windows installer and updates (fyta/updates.py) ---
+    # Used only by a packaged Windows build; a source checkout runs without it.
+    "velopack==1.2.161; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -142,8 +145,8 @@ ignore = [
 
 [tool.ty.analysis]
 # CuPy is the optional gpu extra (only a computer with an NVIDIA card has it),
-# so the checks pass in an environment without it.
-allowed-unresolved-imports = ["cupy", "cupy.**"]
+# so the checks pass in an environment without it. velopack is installed only on Windows.
+allowed-unresolved-imports = ["cupy", "cupy.**", "velopack", "velopack.**"]
 
 [tool.ty.src]
 # FYPA excludes its importers and geometry from ty too (pre-typed code), and
