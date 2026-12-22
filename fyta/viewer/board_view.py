@@ -13,6 +13,7 @@ Display modes (PLAN section 6):
 * **Power density** (W/m²) - where heat enters the layer.
 * **Copper** - the board as before a run: every shown layer's exact copper
   in its Physical layers colour, the active one on top in 2D.
+* **Swipe** - the base temperature on the left, the scenario on the right.
 * **Change from design** (K) - only while a scenario is shown: the
   scenario's temperature less the design's at the same point.
 
@@ -126,18 +127,21 @@ MODES = ((MODE_TEMPERATURE, "Temperature", "Board temperature", "°C"),
          (MODE_HTC, "Convection coefficient", "Convection coefficient", "W/m²K"),
          (MODE_COPPER, "Copper", "Copper", ""))
 #: Offered only while a scenario is shown (BoardView.base is set).
+MODE_SWIPE = "swipe"
+SWIPE_MODE = (MODE_SWIPE, "Swipe", "Board temperature · Shared scale", "°C")
 MODE_CHANGE = "change"
 CHANGE_MODE = (MODE_CHANGE, "Change from design", "Change from design", "K")
 #: The diverging scheme the change view opens with (0 K in the middle).
 CHANGE_CMAP = "RdBu_r"
 #: The quantity kind (fyta.display_units) of the modes shown in the chosen units.
-MODE_KIND = {MODE_TEMPERATURE: du.TEMP, MODE_AIR: du.TEMP, MODE_CHANGE: du.DTEMP}
+MODE_KIND = {MODE_TEMPERATURE: du.TEMP, MODE_SWIPE: du.TEMP,
+             MODE_AIR: du.TEMP, MODE_CHANGE: du.DTEMP}
 
 
 class _ModeLabels:
     """``{mode: (title, unit)}``, the unit as the units now are (°C, °F or K)."""
 
-    _fixed = {k: (title, unit) for k, _menu, title, unit in (*MODES, CHANGE_MODE)}
+    _fixed = {k: (title, unit) for k, _menu, title, unit in (*MODES, SWIPE_MODE, CHANGE_MODE)}
 
     def __getitem__(self, mode: str) -> tuple[str, str]:
         title, unit = self._fixed[mode]
@@ -320,6 +324,20 @@ def prepare_view(*analyses) -> None:
             log.warning("Couldn't prepare the hover lookup (%s).", e)
 
 
+def comparable_layers(analysis, base) -> bool:
+    """Scenarios share a board, but may change layer thicknesses and triangulation."""
+    def keys(a):
+        return [(layer.layer_id, layer.name) for layer in a.model.layers]
+    return (analysis is not None and base is not None and keys(analysis) == keys(base)
+            and len(analysis.model.layers) == len(analysis.result.t_nodes)
+            and len(base.model.layers) == len(base.result.t_nodes))
+
+
+def _display_field(values: np.ndarray, kind: str) -> np.ndarray:
+    zero = du.from_display(0.0, kind)
+    return (values - zero) / (du.from_display(1.0, kind) - zero)
+
+
 def change_field(analysis, base) -> np.ndarray | None:
     """(L, N) scenario temperature less the design's, on *analysis*'s mesh.
 
@@ -436,7 +454,14 @@ class BoardView(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
+        from fyta.viewer.swipe import SwipeHandle
         self.viewer = GLMeshViewer()
+        self.swipe = SwipeHandle(self.viewer)
+        self._base_values: np.ndarray | None = None
+        self._base_bodies = None
+        self._base_clip: dict = {}
+        self._base_barrels = None
+        self._base_rings = {}
         # FYPA's viewer exaggerates z tenfold for real stackups; FYTA's 3D
         # spacing is already chosen for legibility.
         self.viewer.set_vertical_exaggeration(1.0)
@@ -552,6 +577,7 @@ class BoardView(QWidget):
         #: Animated air particles (View > Animate Air Flow).
         self.animate_air = False
         self._particles: np.ndarray | None = None
+        self._particle_trees: dict = {}
         self._particle_timer = QTimer(self)
         self._particle_timer.setInterval(int(1000 / PARTICLE_FPS))
         self._particle_timer.timeout.connect(self._step_particles)
@@ -606,6 +632,7 @@ class BoardView(QWidget):
         self.speed_levels: tuple[float, float] | None = None
         self.speed_cmap = "viridis"
         self._speeds_shown: tuple[float, bool, str] = (0.0, False, "")
+        self._base_arrow_vertices: int | None = None
         #: Settings > Appearance: draw the velocity arrows solid in 3D (a
         #: cylinder for each shaft, a cone for each head) rather than as lines.
         self.arrows_3d = True
@@ -653,7 +680,8 @@ class BoardView(QWidget):
         self.analysis = None
         self.base = None
         self.source_label = ""
-        if self.mode == MODE_CHANGE:
+        self._clear_swipe()
+        if self.mode in (MODE_SWIPE, MODE_CHANGE):
             self.mode = MODE_TEMPERATURE
         if self.active_layer is not None:
             self.active_layer = min(self.active_layer, max(len(layers) - 1, 0))
@@ -735,12 +763,15 @@ class BoardView(QWidget):
             return getattr(getattr(a, "info", None), "barrels", None) or []
         return self.barrels
 
-    def _barrel_arrays(self) -> dict[str, Any]:
+    def _barrel_arrays(self, *, base=False) -> dict[str, Any]:
         """The shown barrels as arrays (cached on the list itself): centre,
         hole radius, span, which a scenario added, which hold solder and the
         Board Features class (index into :data:`BARREL_CLASSES`)."""
-        specs = self.shown_barrels()
-        if self._barrel_cache is None or self._barrel_cache[0] is not specs:
+        if base and self._base_barrels is not None:
+            return self._base_barrels
+        specs = (getattr(getattr(self.base, "info", None), "barrels", None) or []
+                 if base else self.shown_barrels())
+        if base or self._barrel_cache is None or self._barrel_cache[0] is not specs:
             from fyta.thermal.barrels import KIND_PTH, SCENARIO_VIA
             arr = {
                 "specs": specs,
@@ -757,6 +788,9 @@ class BoardView(QWidget):
                     for s in specs], np.int64),
                 "tree": None,
             }
+            if base:
+                self._base_barrels = arr
+                return arr
             self._barrel_cache = (specs, arr)
             self._ring_cache = {}
             self._group_ring_cache = {}
@@ -790,11 +824,12 @@ class BoardView(QWidget):
         kinds = {k: int(n[i]) for i, k in enumerate(BOARD_VIA_KINDS) if n[i]}
         return kinds, int(n[BARREL_CLASSES.index(ADDED)]), int(n[_CLS_PTH])
 
-    def barrel_ring_groups(self, li: int, *, added_only: bool = False
+    def barrel_ring_groups(self, li: int, *, added_only: bool = False, base=False
                            ) -> list[tuple[np.ndarray, tuple[float, ...]]]:
         """The drilled holes drawn on layer *li* as ``(GL_LINES vertex pairs,
         RGBA)`` per Board Features row shown: the barrels that reach *li*."""
-        arr = self._barrel_arrays()
+        arr = self._barrel_arrays(base=base)
+        cache = self._base_rings if base else self._group_ring_cache
         if not len(arr["x"]):
             return []
         on_li = (arr["top"] <= li) & (arr["bottom"] >= li)
@@ -805,11 +840,11 @@ class BoardView(QWidget):
             if not _VIS_CODE.get(style.vis, 0):
                 continue
             key = (li, c, len(arr["x"]))
-            if key not in self._group_ring_cache:
+            if key not in cache:
                 sel = (arr["cls"] == c) & on_li
-                self._group_ring_cache[key] = hole_rings(
+                cache[key] = hole_rings(
                     arr["x"][sel], arr["y"][sel], arr["r"][sel], _facets(int(sel.sum())))
-            segs = self._group_ring_cache[key]
+            segs = cache[key]
             if len(segs):
                 out.append((segs, (*style.rgb, style.alpha)))
         return out
@@ -910,10 +945,10 @@ class BoardView(QWidget):
         else:
             v.clear_cylinders()
 
-    def barrel_at(self, x: float, y: float):
+    def barrel_at(self, x: float, y: float, *, base=False):
         """The barrel whose drilled hole (x, y) is in on the shown layer
         (the nearest, within :data:`VIA_PICK_MM` of its edge), or None."""
-        arr = self._barrel_arrays()
+        arr = self._barrel_arrays(base=base)
         if not len(arr["x"]):
             return None
         visible = self._barrels_visible(arr)
@@ -950,12 +985,13 @@ class BoardView(QWidget):
                 (not same and self.three_d) or not same_s):
             self.redraw()
 
-    def sink_places(self) -> dict[str, Any]:
+    def sink_places(self, *, base=False) -> dict[str, Any]:
         """The heatsinks drawn: the shown run's, else before a run the
         preview's (designator -> fyta.heatsinks.SinkPlacement)."""
         if self.analysis is None:
             return self.preview_sinks
-        return getattr(getattr(self.analysis, "info", None), "sink_places", None) or {}
+        a = self.base if base else self.analysis
+        return getattr(getattr(a, "info", None), "sink_places", None) or {}
 
     def replace_board(self, board) -> None:
         """The same design with other parts (placed parts added or moved):
@@ -1000,13 +1036,28 @@ class BoardView(QWidget):
                 out.append(des)
         return out
 
+    def _clear_swipe(self) -> None:
+        self._particle_trees.clear()
+        self._base_values = None
+        self._base_bodies = None
+        self._base_clip = {}
+        self._base_barrels = None
+        self._base_rings = {}
+
+    def base_temperatures(self) -> np.ndarray:
+        if self._base_values is None:
+            assert self.base is not None
+            self._base_values = _display_field(self.base.result.t_nodes, du.TEMP)
+        return self._base_values
+
     def set_analysis(self, analysis, base=None, label: str = "") -> None:
         """Show *analysis*: the design's, or a scenario's with the design's
         as *base* (which offers MODE_CHANGE) and *label* naming it."""
         self.analysis = analysis
         self.base = base if analysis is not None else None
         self.source_label = label
-        if self.base is None and self.mode == MODE_CHANGE:
+        self._clear_swipe()
+        if self.base is None and self.mode in (MODE_SWIPE, MODE_CHANGE):
             self.mode = MODE_TEMPERATURE
         self._fields = {}
         self._locator = None
@@ -1020,6 +1071,7 @@ class BoardView(QWidget):
     def units_changed(self) -> None:
         """The units changed: temperatures are held as shown, so build them
         again, and the colour window with them."""
+        self._base_values = None
         for mode in MODE_KIND:
             self._fields.pop(mode, None)
         self._shown_values = None
@@ -1032,16 +1084,15 @@ class BoardView(QWidget):
         relief and the readout all read in them."""
         if self.analysis is None:
             return None
+        if mode == MODE_SWIPE:
+            mode = MODE_TEMPERATURE
         if mode not in self._fields:
             raw = self._raw_field(mode)
             if raw is None:
                 return None
             kind = MODE_KIND.get(mode)
             if kind is not None:
-                # Linear: the offset (°F, K) only where the kind has one.
-                zero = du.from_display(0.0, kind)
-                per = du.from_display(1.0, kind) - zero
-                raw = (raw - zero) / per
+                raw = _display_field(raw, kind)
             self._fields[mode] = raw
         return self._fields.get(mode)
 
@@ -1449,33 +1500,37 @@ class BoardView(QWidget):
         v.set_mesh_edges_lift(0.02 * self._z_spacing()
                               if self.three_d and self.mode == MODE_COPPER else 0.0)
 
-    def _layer_surface(self, k: int, values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _layer_surface(self, k: int, values, *, base=False):
         """``(xy, triangles, node values)`` drawn for layer *k* after a run.
         The Copper view: the plain board, the copper drawn over it exactly
         (:meth:`_push_copper_draws`); with Copper only, no board. Copper
         only in the other views: the field cut to the layer's exact copper."""
-        assert self.analysis is not None
-        mesh = self.analysis.model.mesh
+        a = self.base if base else self.analysis
+        assert a is not None
+        mesh = a.model.mesh
         if self.mode == MODE_COPPER:
             t = mesh.tris if not self.copper_only else mesh.tris[:0]
             return mesh.xy, t, np.zeros(mesh.n_nodes)
         if not self.copper_only:
             return mesh.xy, mesh.tris, values[k]
-        cf = self._clipped(k)
+        cf = self._clipped(k, base=base)
         return cf.xy, cf.tris, cf.values(values[k])
 
-    def _clipped(self, k: int):
+    def _clipped(self, k: int, *, base=False):
         """Layer *k*'s thermal mesh cut to its exact copper, kept per mesh
         (a second or two on a dense pour; then cached)."""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QGuiApplication
 
         from fyta.viewer.copper_clip import clip_field
-        assert self.analysis is not None
-        mesh = self.analysis.model.mesh
-        if self._clip_cache.get("mesh") is not mesh:
-            self._clip_cache = {"mesh": mesh}
-        cf = self._clip_cache.get(k)
+        a = self.base if base else self.analysis
+        assert a is not None
+        mesh = a.model.mesh
+        cache = self._base_clip if base else self._clip_cache
+        if cache.get("mesh") is not mesh:
+            cache.clear()
+            cache["mesh"] = mesh
+        cf = cache.get(k)
         if cf is None:
             import shapely
             lid = self.layers[k][0] if k < len(self.layers) else None
@@ -1495,7 +1550,7 @@ class BoardView(QWidget):
                     cu = shapely.multipolygons(parts[shapely.get_type_id(parts) == 3])
                     if not cu.is_valid:
                         cu = shapely.union_all(geoms)
-                cf = self._clip_cache[k] = clip_field(mesh.xy, mesh.tris, share, cu)
+                cf = cache[k] = clip_field(mesh.xy, mesh.tris, share, cu)
             finally:
                 QGuiApplication.restoreOverrideCursor()
         return cf
@@ -1509,6 +1564,12 @@ class BoardView(QWidget):
 
     def _redraw(self, fit: bool = False) -> None:
         self.preparingFeatures.emit()
+        if self.mode == MODE_SWIPE and (self.three_d
+                                       or not comparable_layers(self.analysis, self.base)):
+            self.mode = MODE_TEMPERATURE
+        swipe = self.mode == MODE_SWIPE
+        self.swipe.show_split(swipe)
+        self._sync_particle_timer()
         v = self.viewer
         a = self.analysis
         if self.outline is None:
@@ -1603,8 +1664,13 @@ class BoardView(QWidget):
             # depth, so the outlines behind it show.
             xs, ys, zs, tris, vals, alpha = [], [], [], [], [], []
             firsts, counts, writes, first, n0 = [], [], [], 0, 0
-            for k in self._drawn_2d():
-                xy_k, t, val_k = self._layer_surface(k, values)
+            # Each half retains its own mesh, including any added thermal vias.
+            layers = self._drawn_2d()
+            runs = [(False, k, values) for k in layers]
+            if swipe:
+                runs = [(True, k, self.base_temperatures()) for k in layers] + runs
+            for base, k, field in runs:
+                xy_k, t, val_k = self._layer_surface(k, field, base=base)
                 xs.append(xy_k[:, 0])
                 ys.append(xy_k[:, 1])
                 zs.append(np.full(len(xy_k), self._board_z_2d() if self.mode == MODE_COPPER
@@ -1620,9 +1686,11 @@ class BoardView(QWidget):
                 first += 3 * len(t)
             v.set_mesh(np.concatenate(xs), np.concatenate(ys), np.concatenate(tris),
                        data_bounds=bounds, zs=np.concatenate(zs))
-            if len(writes) < len(zs) or not all(writes):
+            if swipe or len(writes) < len(zs) or not all(writes):
                 v.set_mesh_draw_ranges(np.array(firsts, np.int64), np.array(counts, np.int64),
                                        depth_write=writes)
+            if swipe:
+                v.set_swipe_runs(len(firsts) // 2, self.swipe.fraction)
             all_alpha = np.concatenate(alpha)
             v.set_vertex_alpha(all_alpha if all_alpha.size and float(all_alpha.min()) < 0.999
                                else None)
@@ -2012,10 +2080,13 @@ class BoardView(QWidget):
         none = (np.zeros((0, 3)), np.zeros((0, 3)), 0.0)
         self._arrow_cones = None
         st = self.surround_styles.get("air_velocity")
+        self._base_arrow_vertices = None
         air = getattr(self.analysis, "air", None)
-        if (st is None or not st.shown or air is None or self.air_region is None
+        swipe = self.mode == MODE_SWIPE
+        fields = [getattr(self.base, "air", None), air] if swipe else [air]
+        if (st is None or not st.shown or self.air_region is None
                 or self.board is None or self.relief_active()
-                or not hasattr(air, "velocity_at")):
+                or not any(hasattr(field, "velocity_at") for field in fields)):
             return none
         self._arrow_spacing = ""
         plane = st.plane if self.three_d else "level"
@@ -2040,7 +2111,10 @@ class BoardView(QWidget):
         self._arrow_spacing = du.fmt_dims(tuple(used[a] for a in axes), du.LENGTH, ".1f",
                                           " × ")
         step = min(used[a] for a in axes)
-        vel = air.velocity_at(pts)
+        # Sample the same plane on both sides and scale to the faster of the two.
+        def sample(field):
+            return field.velocity_at(pts) if hasattr(field, "velocity_at") else np.zeros_like(pts)
+        vel = np.concatenate([sample(field) for field in fields]) if swipe else sample(air)
         if not self.three_d:
             vel[:, 2] = 0.0
         speed = np.linalg.norm(vel, axis=1)
@@ -2055,6 +2129,10 @@ class BoardView(QWidget):
         keep = ok & (f > 0.02)
         if not keep.any():
             return np.zeros((0, 3)), np.zeros((0, 3)), fastest
+        if swipe:
+            # Each line arrow has a shaft and two wings, six vertices in all.
+            self._base_arrow_vertices = 6 * int(keep[:len(pts)].sum())
+            pts = np.tile(pts, (2, 1))
         drawn = pts[keep].copy()
         if not self.three_d:
             drawn[:, 2] = 0.0
@@ -2089,7 +2167,8 @@ class BoardView(QWidget):
         had_cones = getattr(self, "_arrow_cones", None) is not None
         segs, col, fastest = self.air_arrows()
         if len(segs):
-            self.viewer.set_arrows(segs.astype(np.float32), colors=col)
+            self.viewer.set_arrows(segs.astype(np.float32), colors=col,
+                                   swipe_split=self._base_arrow_vertices)
         else:
             self.viewer.clear_arrows()
         if self.three_d and (had_cones or self._arrow_cones is not None):
@@ -2508,7 +2587,7 @@ class BoardView(QWidget):
         be a cooling) or the highest convection coefficient."""
         return "star" if self.mode in (MODE_CHANGE, MODE_HTC) else "flame"
 
-    def role_markers(self, *, with_hidden: bool = False,
+    def role_markers(self, *, with_hidden: bool = False, base=False,
                      ) -> list[tuple[str, list[str], np.ndarray]]:
         """``(legend key, designators, (n, 2) points)`` of the parts' role
         markers on the layer whose parts are drawn (:meth:`parts_layer`):
@@ -2521,15 +2600,17 @@ class BoardView(QWidget):
         if not self.layer_shown(self.layer_index) and not self.editing:
             return out
         pl = self.parts_layer()
+        bodies = self._bodies_for(base)
+        power = ({p.designator for p in getattr(self.base, "parts", ()) if p.dissipates}
+                 if base else self.part_power)
         if with_hidden or LEGEND_POWER not in self.hidden_legend:
-            des = [d for d, (li, _b, _s) in self.part_bodies.items()
-                   if li == pl and d in self.part_power]
+            des = [d for d, (li, _b, _s) in bodies.items() if li == pl and d in power]
             if des:
-                pts = [self.part_bodies[d][1].centroid for d in des]
+                pts = [bodies[d][1].centroid for d in des]
                 out.append((LEGEND_POWER, des, np.array([(p.x, p.y) for p in pts])))
         if with_hidden or LEGEND_HEATSINK not in self.hidden_legend:
             des, pts = [], []
-            places = self.sink_places()
+            places = self.sink_places(base=base)
             n_l = len(self.layers)
             for d, sp in places.items():
                 if (n_l - 1 if sp.bottom else 0) == pl:
@@ -2557,12 +2638,24 @@ class BoardView(QWidget):
         """The peak (flame or star) and the role markers, on the relief
         surface when the relief is on (markers carry their z, so this re-runs
         when the colour window moves)."""
+        if self.mode == MODE_SWIPE and self.base is not None:
+            self.viewer.set_swipe_markers(self._markers(base=True), self._markers())
+        else:
+            self.viewer.set_markers(self._markers())
+
+    def _markers(self, *, base=False) -> list[MarkerGroup]:
         st = self._star
+        if base and st is not None:
+            assert self.base is not None
+            values = self.base_temperatures()[self.layer_index]
+            peak = int(np.argmax(values))
+            x, y = self.base.model.mesh.xy[peak]
+            st = (x, y, values[peak], 0.0)
         z_layer = (-self.layer_index * self._z_spacing()) if self.three_d else 0.0
-        groups = self.particle_groups(z_layer)
+        groups = self.particle_groups(z_layer, base=base)
         pl = self.parts_layer()
         z_parts = (-pl * self._z_spacing()) if self.three_d else 0.0
-        for key, _des, pts in self.role_markers():
+        for key, _des, pts in self.role_markers(base=base):
             groups.append(MarkerGroup(
                 xs=pts[:, 0], ys=pts[:, 1],
                 color=POWER_RGB if key == LEGEND_POWER else HEATSINK_RGB,
@@ -2571,15 +2664,14 @@ class BoardView(QWidget):
         groups += self._region_handle_markers()
         if (st is None or self.mode == MODE_COPPER or self.analysis is None
                 or LEGEND_STAR in self.hidden_legend):
-            self.viewer.set_markers(groups)
-            return
+            return groups
         x, y, val, z = st
         z = self.relief_surface_z(z, val)
         peak = self.peak_symbol()
-        self.viewer.set_markers(groups + [
+        return groups + [
             MarkerGroup(xs=np.array([x]), ys=np.array([y]), color="#ffffff",
                         symbol=peak, size=20 if peak == "flame" else 16,
-                        zs=np.array([z]), occludable=False)])
+                        zs=np.array([z]), occludable=False)]
 
     # --- relief view (FYPA's, fypa/viewer/viewport.py at e37b443) ----------------------
 
@@ -2662,6 +2754,8 @@ class BoardView(QWidget):
         # Only what is drawn: the role markers and part outlines are those
         # of the parts on the layer whose parts are drawn (parts_layer).
         drawn_roles = {key for key, _d, _p in self.role_markers(with_hidden=True)}
+        if self.mode == MODE_SWIPE:
+            drawn_roles.update(k for k, _d, _p in self.role_markers(with_hidden=True, base=True))
         role_rows = []
         if LEGEND_POWER in drawn_roles:
             role_rows.append(LegendRow(key=LEGEND_POWER, glyph="▲", color=POWER_RGB,
@@ -2690,7 +2784,8 @@ class BoardView(QWidget):
                                          else "Hottest") + on,
                                   hidden=LEGEND_STAR in self.hidden_legend))
         rows += role_rows
-        if self.flow_angle() is not None:
+        if self.flow_angle() is not None or (self.mode == MODE_SWIPE
+                                              and self.flow_angle(base=True) is not None):
             rows.append(LegendRow(key=LEGEND_FLOW, glyph="➜", color=FLOW_RGB,
                                   label="Air flow", hidden=LEGEND_FLOW in self.hidden_legend))
         if self.mode == MODE_AIR and self._streamed():
@@ -2703,6 +2798,8 @@ class BoardView(QWidget):
         pl = self.parts_layer()
         used = ({status for li, _body, status in self.part_bodies.values() if li == pl}
                 if self.layer_shown(self.layer_index) or self.editing else set())
+        if self.mode == MODE_SWIPE and self.layer_shown(self.layer_index):
+            used.update(status for li, _, status in self._bodies_for(True).values() if li == pl)
         rows += [LegendRow(key=k, label=label, glyph="■", color=STATUS_RGB[k],
                            hidden=k in self.hidden_legend)
                  for k, label in STATUS_LEGEND if k in used]
@@ -2720,6 +2817,9 @@ class BoardView(QWidget):
         # Every layer in 3D; in 2D those drawn (the active one, and any
         # shown through it).
         row = values if self.three_d else values[self._drawn_2d()]
+        if self.mode == MODE_SWIPE:
+            left = self.base_temperatures()[self._drawn_2d()]
+            return min(float(row.min()), float(left.min())), max(float(row.max()), float(left.max()))
         if self.mode == MODE_CHANGE:
             # Symmetric about 0 K, so the diverging scheme's middle is "no change".
             m = max(float(np.abs(row).max()), 1e-6)
@@ -2812,7 +2912,7 @@ class BoardView(QWidget):
         n = len(self.layers)
         return n - 1 if n > 1 and self.layer_index == n - 1 else 0
 
-    def _part_outline_groups(self, li: int, step: float = 0.0,
+    def _part_outline_groups(self, li: int, step: float = 0.0, *, base=False,
                              ) -> list[tuple[np.ndarray, tuple[float, ...]]]:
         """``(segments, RGBA)`` of the parts mounted on layer *li*: each
         body's outline in its status colour and its hatch. *step* > 0 cuts
@@ -2828,7 +2928,7 @@ class BoardView(QWidget):
             bx0, by0, bx1, by1 = self.outline.bounds
             board_pitch = HATCH_PITCH_FRAC * max(bx1 - bx0, by1 - by0)
             board_rgb = np.asarray(_rgb(_BOARD_RGB))
-        for des, (pli, body, status) in self.part_bodies.items():
+        for des, (pli, body, status) in self._bodies_for(base).items():
             if pli != li:
                 continue
             if des != self.highlight and (status in self.hidden_legend or not shown):
@@ -2850,6 +2950,42 @@ class BoardView(QWidget):
             segs = ring_segments(body)
             out.append((self._densify(segs, step) if step > 0.0 else segs, (*_rgb(colour), a)))
         return out
+
+    def _bodies_for(self, base: bool) -> dict:
+        if not base:
+            return self.part_bodies
+        if self._base_bodies is None:
+            from fyta.analysis import part_outlines
+            assert self.base is not None
+            self._base_bodies = part_outlines(self.board, self.base.parts, self.base, every=True)
+        return self._base_bodies
+
+    def _run_outlines(self, z: float, z_parts: float, step: float, *, base=False):
+        """The lines that can differ between runs (in Swipe, clipped with their mesh)."""
+        li = self.layer_index
+        parts = [] if self.realistic_shown() else self.barrel_ring_groups(li, base=base)
+        pl = self.parts_layer()
+        groups = self._part_outline_groups(pl, step if pl == li else 0.0, base=base)
+        flat: list[tuple[np.ndarray, tuple[float, ...], float]] = []
+        if pl == li:
+            parts += groups
+        else:
+            flat += [(p, c, z_parts) for p, c in groups]
+        if LEGEND_HEATSINK not in self.hidden_legend:
+            for sp in self.sink_places(base=base).values():
+                if (len(self.layers) - 1 if sp.bottom else 0) == li:
+                    segs = ring_segments(sp.outline)
+                    parts.append((self._densify(segs, step) if step else segs, _rgb("#8fb3d9")))
+        for segs, colour in ((self.flow_arrow_segments(base=base), FLOW_RGB),
+                             (self.duct_segments(base=base), FLOW_RGB),
+                             (self.air_path_segments(), PATHS_RGB)):
+            if len(segs):
+                flat.append((segs, _rgb(colour), z))
+        if LEGEND_CONTACT not in self.hidden_legend:
+            for _name, cli, region in self._contact_regions(base=base):
+                if cli == li:
+                    flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
+        return [(p, c, z) for p, c in parts], flat
 
     def _draw_outlines(self, z: float) -> None:
         # (segments, colour) or, for mesh edges, (segments, colour, node values)
@@ -2905,45 +3041,25 @@ class BoardView(QWidget):
             if self._layer_filled(self.layer_index) and copper_rgba is not None:
                 # Wire layers already have their own edges in _layer_outlines.
                 parts.append((copper_e[0], copper_rgba, copper_e[1]))
-            parts += self.barrel_ring_groups(self.layer_index)
-        part_groups = self._part_outline_groups(pl, step if own and relief_on else 0.0)
-        if own:
-            parts += part_groups
-        # Heatsinks: their plan outline, in a light steel blue.
-        n_l = len(self.layers)
-        places = self.sink_places()
-        if LEGEND_HEATSINK in self.hidden_legend:
-            places = {}
-        for sp in places.values():
-            if (n_l - 1 if sp.bottom else 0) != self.layer_index:
-                continue
-            segs = ring_segments(sp.outline)
-            parts.append((self._densify(segs, step) if relief_on else segs, _rgb("#8fb3d9")))
         flat = (self._realistic_outlines() if realistic else
                 self._layer_outlines() + self._feature_outlines())
-        if not own:
-            flat += [(p, c, z_parts) for p, c in part_groups]
-        arrows = self.flow_arrow_segments()
-        if len(arrows):
-            flat.append((arrows, _rgb(FLOW_RGB), z))
-        duct = self.duct_segments()
-        if len(duct):
-            flat.append((duct, _rgb(FLOW_RGB), z))
-        paths = self.air_path_segments()
-        if len(paths):
-            flat.append((paths, _rgb(PATHS_RGB), z))
-        if LEGEND_CONTACT not in self.hidden_legend:
-            for _name, cli, region in self._contact_regions():
-                if cli == self.layer_index:
-                    flat.append((ring_segments(region), _rgb(CONTACT_RGB), z))
-        self._push_outlines([(*g[:2], z, *g[2:]) for g in parts], flat, relief_on)
+        lifted = [(*g[:2], z, *g[2:]) for g in parts]
+        run, extra = self._run_outlines(z, z_parts, step)
+        if self.mode == MODE_SWIPE:
+            left, left_extra = self._run_outlines(z, z_parts, step, base=True)
+            common: list[tuple] = [g[:3] for g in lifted] + flat
+            left += left_extra
+            self._push_outlines([], common + left + run + extra, False)
+            self.viewer.set_swipe_lines(sum(len(g[0]) for g in common), sum(len(g[0]) for g in left))
+        else:
+            self._push_outlines(lifted + run, flat + extra, relief_on)
 
     # --- the air's direction ----------------------------------------------------------
 
-    def flow_angle(self) -> float | None:
+    def flow_angle(self, *, base=False) -> float | None:
         """The shown run's flow direction (degrees from +x), or None when its
         air is not forced."""
-        a = self.analysis
+        a = self.base if base else self.analysis
         st = getattr(a, "settings", None)
         if st is None or st.h_mode != "forced":
             return None
@@ -2953,14 +3069,14 @@ class BoardView(QWidget):
         a = self.analysis
         return a is not None and bool(getattr(a.result, "air_c", None))
 
-    def _contact_regions(self) -> list:
-        a = self.analysis
+    def _contact_regions(self, *, base=False) -> list:
+        a = self.base if base else self.analysis
         return list(getattr(getattr(a, "info", None), "contact_regions", None) or [])
 
-    def _flow_frame(self):
+    def _flow_frame(self, *, base=False):
         """``(d, n, s range, n range, size)`` of the flow over the board's
         hull, or None when the air is still."""
-        ang = self.flow_angle()
+        ang = self.flow_angle(base=base)
         if ang is None or self.outline is None:
             return None
         t = np.radians(ang)
@@ -3003,12 +3119,12 @@ class BoardView(QWidget):
         ns = [n_rng[0] + (k + 0.5) * w for k in range(PATH_EVERY // 2, N_TUBES, PATH_EVERY)]
         return self._clipped_lines(d, nrm, s_rng, ns)
 
-    def duct_segments(self) -> np.ndarray:
+    def duct_segments(self, *, base=False) -> np.ndarray:
         """The duct's side walls, when the air is a volume or a fan's: two
         lines along the flow the duct's width apart, centred on the board."""
-        a = self.analysis
+        a = self.base if base else self.analysis
         st = getattr(a, "settings", None)
-        fr = self._flow_frame()
+        fr = self._flow_frame(base=base)
         if (st is None or fr is None or st.flow_m3_h is None
                 or LEGEND_FLOW in self.hidden_legend):
             return np.zeros((0, 2), np.float32)
@@ -3026,54 +3142,56 @@ class BoardView(QWidget):
     def set_animate_air(self, on: bool) -> None:
         self.animate_air = on
         self._particles = None
-        if on and self.flow_angle() is not None:
-            self._particle_timer.start()
-        else:
-            self._particle_timer.stop()
+        self._sync_particle_timer()
+        if not self._particle_timer.isActive():
             self.push_markers()
+
+    def _sync_particle_timer(self) -> None:
+        flowing = self.animate_air and (
+            self.flow_angle() is not None
+            or (self.mode == MODE_SWIPE and self.flow_angle(base=True) is not None))
+        if flowing and not self._particle_timer.isActive():
+            self._particle_timer.start()
+        elif not flowing:
+            self._particle_timer.stop()
 
     def _step_particles(self) -> None:
         """Move the particles one frame along the flow; ones leaving the
         board start again at its leading edge, anywhere across it."""
-        fr = self._flow_frame()
-        if fr is None or self.analysis is None or not self.animate_air:
-            self._particle_timer.stop()
-            return
-        d, nrm, s_rng, n_rng, _size = fr
+        # Fractions map to each run's own flow direction and board extents.
         rng = np.random.default_rng()
-        length = max(s_rng[1] - s_rng[0], 1e-6)
         if self._particles is None:
-            self._particles = np.column_stack([
-                rng.uniform(s_rng[0], s_rng[1], N_PARTICLES),
-                rng.uniform(n_rng[0], n_rng[1], N_PARTICLES)])
+            self._particles = rng.random((N_PARTICLES, 2))
         p = self._particles
-        p[:, 0] += length / (PARTICLE_CROSS_S * PARTICLE_FPS)
-        gone = p[:, 0] > s_rng[1]
-        p[gone, 0] = s_rng[0]
-        p[gone, 1] = rng.uniform(n_rng[0], n_rng[1], int(gone.sum()))
+        p[:, 0] += 1.0 / (PARTICLE_CROSS_S * PARTICLE_FPS)
+        gone = p[:, 0] > 1.0
+        p[gone, 0] = 0.0
+        p[gone, 1] = rng.random(int(gone.sum()))
         self.push_markers()
 
-    def particle_groups(self, z: float) -> list:
+    def particle_groups(self, z: float, *, base=False) -> list:
         """The particles inside the board as marker groups, coloured by the
         air's temperature where they are (8 bands of the colour scale)."""
-        a = self.analysis
-        fr = self._flow_frame()
+        a = self.base if base else self.analysis
+        fr = self._flow_frame(base=base)
         if not self.animate_air or self._particles is None or a is None or fr is None:
             return []
         import shapely
-        d, nrm, *_rest = fr
-        xy = self._particles[:, :1] * d + self._particles[:, 1:2] * nrm
+        d, nrm, s_rng, n_rng, _ = fr
+        along = s_rng[0] + self._particles[:, :1] * (s_rng[1] - s_rng[0])
+        across = n_rng[0] + self._particles[:, 1:2] * (n_rng[1] - n_rng[0])
+        xy = along * d + across * nrm
         inside = shapely.contains_xy(self.outline, xy[:, 0], xy[:, 1])
         xy = xy[inside]
         if not len(xy):
             return []
         air = air_field(a)[self.layer_index]
         mesh = a.model.mesh
-        tree = getattr(self, "_node_tree", None)
+        tree = self._particle_trees.get(base)
         if tree is None or tree[0] is not mesh:
             from scipy.spatial import KDTree
             tree = (mesh, KDTree(mesh.xy))
-            self._node_tree = tree
+            self._particle_trees[base] = tree
         _dist, idx = tree[1].query(xy)
         vals = air[idx]
         lo, hi = float(air.min()), float(air.max())
@@ -3090,12 +3208,12 @@ class BoardView(QWidget):
                                    size=5, zs=np.full(int(sel.sum()), z), occludable=False))
         return out
 
-    def flow_arrow_segments(self) -> np.ndarray:
+    def flow_arrow_segments(self, *, base=False) -> np.ndarray:
         """Three arrows (GL_LINES vertex pairs) on the board just inside its
         leading edge, pointing along the flow, spread across its width (each
         starts where its line enters the outline): none when the air is
         still or the legend row is hidden."""
-        ang = self.flow_angle()
+        ang = self.flow_angle(base=base)
         if ang is None or self.outline is None or LEGEND_FLOW in self.hidden_legend:
             return np.zeros((0, 2), np.float32)
         import shapely
@@ -3435,17 +3553,37 @@ class BoardView(QWidget):
             x, y = self._last_pick
         self.clicked.emit(x, y)
 
-    def value_at(self, x: float, y: float) -> float | None:
+    def on_base_side(self, x: float, y: float) -> bool:
+        if self.mode != MODE_SWIPE:
+            return False
+        px, _ = self.viewer.world_to_screen(x, y)
+        return px < self.viewer.width() * self.swipe.fraction
+
+    def swipe_values_at(self, x: float, y: float) -> tuple[float | None, float | None]:
+        """Sample each triangle independently at the same physical coordinate."""
+        if self.mode != MODE_SWIPE:
+            return None, None
+        return self.value_at(x, y, base=True), self.value_at(x, y, base=False)
+
+    def value_at(self, x: float, y: float, *, base: bool | None = None) -> float | None:
         """The shown quantity at (x, y) on the shown layer, linear in the
         triangle (None off the mesh or before a run)."""
         a = self.analysis
         if a is None or self._shown_values is None:
             return None
-        loc = self._mesh_locator()
+        if base is None:
+            base = self.on_base_side(x, y)
+        if base:
+            assert self.base is not None
+            loc = mesh_locator(self.base.model.mesh)
+        else:
+            loc = self._mesh_locator()
+        values = self.base_temperatures()[self.layer_index] if base else self._shown_values
         tri, bary = loc.locate_many([x], [y])
         if tri[0] < 0:
             return None
-        return float(loc.interpolate(self._shown_values, tri, bary)[0])
+        value = float(loc.interpolate(values, tri, bary)[0])
+        return value if np.isfinite(value) else None
 
     def net_at(self, x: float, y: float) -> str | None:
         """The net whose copper is under (x, y) on the shown layer."""
@@ -3663,6 +3801,23 @@ class BoardView(QWidget):
                 f"{du.unit(du.LENGTH)}"]
         if self.layers:
             bits.append(self.layers[self.layer_index][1])
+        if self.mode == MODE_SWIPE:
+            left, right = self.swipe_values_at(x, y)
+            def number(val):
+                return "—" if val is None else f"{val:.1f} {du.unit(du.TEMP)}"
+            bits += [f"Base {number(left)}", f"Scenario {number(right)}"]
+            if left is not None and right is not None:
+                bits.append(f"ΔT {right - left:+.1f} {du.unit(du.DTEMP)}")
+            base = self.on_base_side(x, y)
+            part = self.part_at(x, y)
+            if part:
+                bits.append(part)
+            barrel = self.barrel_at(x, y, base=base)
+            if barrel is not None:
+                bits.append(barrel.describe())
+            bits += self.measure_bits(x, y, left if base else right)
+            self.readout.setText("   ·   ".join(bits))
+            return
         val = self.value_at(x, y)
         if val is not None and self.mode != MODE_COPPER:
             title, unit = _MODE_LABEL[self.mode]
@@ -3707,7 +3862,7 @@ class BoardView(QWidget):
         return STATUS_RGB.get(status, "#9aa0a6")
 
 
-__all__ = ["CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
+__all__ = ["SWIPE_MODE", "MODE_SWIPE", "comparable_layers", "CHANGE_CMAP", "CHANGE_MODE", "MODES", "MODE_CHANGE", "MODE_COPPER",
            "MODE_AIR", "MODE_HEAT_FLOW", "MODE_HTC", "MODE_LABEL", "RELIEF_IGNORE_LAYERS", "RELIEF_NAMES",
            "RELIEF_OFF", "RELIEF_PER_LAYER", "STATUS_LEGEND", "MODE_POWER", "MODE_TEMPERATURE", "BoardView",
            "change_field", "prepare_view", "ring_segments"]

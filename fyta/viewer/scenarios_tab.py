@@ -40,7 +40,7 @@ from fyta import analysis as an
 from fyta import display_units as du
 from fyta.scenarios import Scenario, ScenarioResult, ViaArray, run_scenario
 from fyta.thermal import materials as mt
-from fyta.viewer.board_view import prepare_view
+from fyta.viewer.board_view import comparable_layers, prepare_view
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.sort_item import SortItem
@@ -105,7 +105,7 @@ class ScenariosTab(QWidget):
     #: A scenario was solved.
     computed = Signal()
     #: The set of solved scenarios changed (one solved, edited, deleted or
-    #: cleared): the board's "Showing" list follows it.
+    #: cleared). Board and Temperatures follow the active result.
     resultsChanged = Signal()
     targetChanged = Signal()
     edited = Signal()
@@ -193,11 +193,15 @@ class ScenariosTab(QWidget):
         self.stop_btn.clicked.connect(self.stop)
         bar.addWidget(self.stop_btn)
         self.board_btn = QPushButton("Show on Board")
-        self.board_btn.setToolTip("Show this scenario on the Board page, coloured by its "
-                                  "change from the design (K)")
+        self.board_btn.setToolTip("View the selected design on Board")
         self.board_btn.setEnabled(False)
         self.board_btn.clicked.connect(self._show_on_board)
         bar.addWidget(self.board_btn)
+        self.compare_btn = QPushButton("Compare on Board")
+        self.compare_btn.setToolTip("Swipe between the base and scenario temperatures in 2D")
+        self.compare_btn.setEnabled(False)
+        self.compare_btn.clicked.connect(self._compare_on_board)
+        bar.addWidget(self.compare_btn)
         self.status = QLabel("")
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bar.addWidget(self.status, 1)
@@ -304,6 +308,12 @@ class ScenariosTab(QWidget):
             self._select(self.scenarios[row - 1] if row else None)
 
     def _select(self, s: Scenario | None) -> None:
+        # Placement edits belong to the project. Honour Cancel in its unsaved edits dialog.
+        editor = getattr(self.main, "editor", None)
+        if s is not None and editor is not None and editor.active:
+            editor.set_active(False)
+            if editor.active:
+                s = None
         self._selected = s
         if self._thread is None:
             self.status.clear()
@@ -653,6 +663,18 @@ class ScenariosTab(QWidget):
         s = self.current()
         if s is not None and s.id in self.results:
             self.main.show_scenario_on_board(s.id)
+        else:
+            self.main.tabs.setCurrentWidget(self.main.board_page)
+
+    def can_compare(self) -> bool:
+        s = self.current()
+        res = self.results.get(s.id) if s else None
+        return res is not None and comparable_layers(res.analysis, res.base)
+
+    def _compare_on_board(self) -> None:
+        s = self.current()
+        if s is not None and s.id in self.results:
+            self.main.show_scenario_on_board(s.id, compare=True)
 
     def units_changed(self) -> None:
         """Show the scenario and its result in the new units."""
@@ -663,7 +685,8 @@ class ScenariosTab(QWidget):
     def _show_result(self, res: ScenarioResult | None) -> None:
         t = self.table
         t.setSortingEnabled(False)
-        self.board_btn.setEnabled(res is not None)
+        self.board_btn.setEnabled(self.main.board is not None)
+        self.compare_btn.setEnabled(res is not None and self.can_compare())
         if res is None:
             t.setRowCount(0)
             self.summary.setText("Run Scenario to compare each part with the base design."

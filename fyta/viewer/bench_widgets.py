@@ -25,6 +25,7 @@ from fyta import display_units as du
 from fyta.viewer.fypa_copies.theme import current_theme
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.bench_style import icon
+from fyta.viewer.board_view import MODE_SWIPE
 
 STATUS = {
     "pass": ("Within limit", "ok"),
@@ -46,20 +47,19 @@ def tool(text, tip, slot=None):
     return b
 
 
-class ModeButton(QToolButton):
-    """Keep the menu chevron visible even when the toolbar hides its captions."""
+class ChevronButton(QToolButton):
+    """The same scalable menu arrow in the title bar and on the canvas."""
 
     def __init__(self):
         super().__init__()
-        self.setObjectName("benchAction")
-        self.setToolTip("Choose what the board colours show (M / Shift+M)")
         self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.setCheckable(True)
-        self.setChecked(True)
+
+    def chevron_colour(self):
+        return self.palette().buttonText().color()
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        ink = QColor(current_theme()["accent"])
+        ink = self.chevron_colour()
         if not self.isEnabled():
             ink.setAlphaF(0.4)
         with QPainter(self) as p:
@@ -70,6 +70,20 @@ class ModeButton(QToolButton):
             p.setPen(pen)
             p.translate(self.width() - 14, self.height() / 2)
             p.drawPolyline(QPolygonF([QPointF(-4, -2), QPointF(0, 2), QPointF(4, -2)]))
+
+
+class ModeButton(ChevronButton):
+    """Keep the menu chevron visible even when the toolbar hides its captions."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("benchAction")
+        self.setToolTip("Choose what the board colours show (M / Shift+M)")
+        self.setCheckable(True)
+        self.setChecked(True)
+
+    def chevron_colour(self):
+        return QColor(current_theme()["accent"])
 
 
 def margin_text(row):
@@ -197,6 +211,8 @@ class ResultStrip(QFrame):
         self.win = win
         self.setObjectName("benchResults")
         self.entries = {}
+        self.comparing = False
+        self.reference = {}
         self.selection = None
         self.solved = False
         self.loads = {}
@@ -290,7 +306,8 @@ class ResultStrip(QFrame):
 
     def fit_readings(self):
         self.load.setVisible(not self.solved or self.width() >= 1080)
-        for (label, value), threshold in zip(self.readings, (840, 0, 940, 590), strict=True):
+        thresholds = (550, 0, 440, 800) if self.comparing else (840, 0, 940, 590)
+        for (label, value), threshold in zip(self.readings, thresholds, strict=True):
             label.setVisible(self.solved and self.width() >= threshold)
             value.setVisible(self.solved and self.width() >= threshold)
         self.budget.setVisible(self.solved and self.width() >= 700)
@@ -356,6 +373,9 @@ class ResultStrip(QFrame):
         w = self.win
         analysis, parts = w._shown_analysis()
         self.entries = {r.designator: r for r in analysis.part_rows} if analysis else {}
+        self.comparing = w.view.mode == MODE_SWIPE and w.view.base is not None
+        self.reference = ({r.designator: r for r in w.view.base.part_rows}
+                          if self.comparing else {})
         self.solved = bool(self.entries)
         self.loads = {d: row.power_w for d, row in self.entries.items()}
         for part in parts:
@@ -408,8 +428,20 @@ class ResultStrip(QFrame):
             du.fmt(row.tj_max_c, du.TEMP) or "—",
             margin_text(row),
         )
-        for (_, label), text in zip(self.readings, values, strict=True):
-            label.setText(text)
+        labels = ("Board", "Junction", "Limit", "Margin")
+        if self.comparing:
+            # Never subtract a board temperature from a junction temperature.
+            before = self.reference.get(des)
+            junction = row.t_junction_c is not None
+            key = "t_junction_c" if junction else "t_board_c"
+            now, old = getattr(row, key), getattr(before, key, None)
+            labels = ("Base Tj" if junction else "Base board",
+                      "Scenario Tj" if junction else "Scenario board", "ΔT", "Margin")
+            delta = du.fmt(now - old, du.DTEMP, "+.1f") if old is not None else "—"
+            values = (du.fmt(old, du.TEMP) or "—", du.fmt(now, du.TEMP), delta, values[3])
+        for (label, value), title, text in zip(self.readings, labels, values, strict=True):
+            label.setText(title)
+            value.setText(text)
         self.budget.setText(
             f"{row.budget_used * 100:.0f}% of budget" if row.budget_used is not None else ""
         )

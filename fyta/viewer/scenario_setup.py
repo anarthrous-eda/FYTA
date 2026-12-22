@@ -223,6 +223,9 @@ class SetupEditor:
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side.addWidget(self.scroll, 1)
+        self.compare = QPushButton("Compare on Board")
+        self.compare.clicked.connect(self.tab._compare_on_board)
+        side.addWidget(self.compare)
         self.show_board = QPushButton("Show on Board")
         self.show_board.clicked.connect(self.tab._show_on_board)
         side.addWidget(self.show_board)
@@ -285,14 +288,17 @@ class SetupEditor:
         parts = w.tabs.currentWidget() is w.parts_tab
         self.bar.setVisible(self.in_setup() and w.project is not None)
         self.toggle.setVisible(s is not None)
-        base_actions = (w.part_data_act, w.fypa_heat_act, w.auto_act, w.setup_chooser_act)
+        base_actions = (w.part_data_act, w.fypa_heat_act, w.auto_act, w.setup_chooser_act,
+                        w.pnp_act, w.editor_act, w.editor.toggle_btn, w.report_act)
         for action in base_actions:
-            action.setEnabled(w.board is not None and not (s and self.active()))
+            action.setEnabled(w.board is not None and s is None)
+        w.edit_sandbox_act.setEnabled(s is None and w.board is not None and w.board.kind == "sandbox")
         self.scale.setVisible(s is not None and parts)
         self.scale_label.setVisible(s is not None and parts)
         self.panel.setVisible(s is not None and self.active()
                               and (self.toggle.isChecked() or not self.in_setup()))
-        self.show_board.setVisible(self.in_setup() and s is not None and s.id in self.tab.results)
+        self.show_board.setVisible(self.in_setup() and s is not None)
+        self.compare.setVisible(self.in_setup() and self.tab.can_compare())
         w._update_scenario_indicator()
         w._refresh_run_button()
 

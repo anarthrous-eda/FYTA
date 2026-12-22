@@ -184,17 +184,28 @@ the leading edge's high values with a local coefficient, the wakes behind tall p
 0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
 <tr><td>Copper</td><td>The board as before a run: every shown layer's copper in its
 Physical layers colour, the active one on top.</td></tr>
+<tr><td>Swipe</td><td>Drag the vertical divider across the 2D board. The base is on the
+left and the scenario is on the right. Both use the same temperature scale.</td></tr>
 <tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
 the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p><b>Showing</b> appears in the sidebar once a scenario has been solved, and picks what the
-board shows: the design, or any scenario solved on the <i>Scenarios</i> tab (or press
-<i>Show on Board</i> there). The heatmap, the part outlines
-and the <i>Parts</i> bar then follow that scenario. The <i>Temperatures</i> tab stays on the
-base design. On Board, the menu bar and the label below the canvas controls identify the
-displayed result. In <i>Change from design</i>, ΔT is the scenario temperature minus the base
-temperature. Click the Board label in the menu bar to open <i>Scenarios</i> or its
-<b>×</b> to return to the base design.</p>
+<p>Click the design name in the top menu bar to switch between the base and your
+scenarios without leaving the current tab. The <b>Editing</b> selector and the row in
+<i>Scenarios</i> follow that choice. Click <b>×</b> to return to the base design.
+If the scenario needs a run, Board shows copper
+and <b>Run Scenario (F5)</b>. Press F5 to calculate the temperatures.</p>
+<p>Choose <b>Temperature</b> to see the scenario by itself. For <b>Heat flow</b> and
+the other fields, open the mode menu at the top left of the canvas. The layer readings,
+the <i>Parts</i> bar and <i>Temperatures</i> follow the active design.</p>
+<p>Choose <b>Swipe</b> to compare against the base. Drag the line or the round handle.
+Double-click to centre it. With the handle focused, use Left or Right for 1% steps,
+Shift for 10%, Home for the entire scenario and End for the entire base. Pan and zoom
+elsewhere as usual. Switching to 3D returns to the active temperature field.</p>
+<p>Point to a position to read both temperatures there and <b>ΔT</b> (scenario minus
+base). The peaks beside a layer can occur at different positions. The <i>Parts</i>
+bar compares the selected part’s junction temperature (Tj), or board temperature
+when no junction model is available. Choose <b>Change from design</b> in the mode
+menu to colour the whole layer by its change from the base.</p>
 <p>Where a scenario adds vias or fills a layer its mesh differs from the design's,
 and the design's temperatures are interpolated linearly onto the scenario's mesh for the
 change.</p>
@@ -284,11 +295,14 @@ which the relief view comes from.</p>
 flows, and the duct's walls when the air is a volume or a fan's (the <i>Air flow</i> legend
 row hides them). <i>View &gt; Animate Air Flow</i> sets particles drifting along it,
 coloured by the air's temperature. Chassis contacts are outlined in green.</p>
-<p><b>Part bodies</b> stand on the board in 3D (<kbd>Shift+Z</kbd>, View &gt; Part Bodies
-in 3D, or the chip button above the board), coloured by their temperature in the
-Temperature view (grey before a run, or in the other views): a STEP model's own shape,
-else the body extruded to its height. Heatsinks appear after a run. They are hidden in
-the relief. <b>View &gt; Model Colours</b> draws a STEP model in the colours its file
+<p>Expand <b>3D models</b> &gt; <b>Part bodies</b> to see which fitted parts have
+a body defined for the current design or scenario. You can check this list in 2D
+before a run. The temperature column fills in after the run.</p>
+<p>To see the bodies on the board in 3D, use <kbd>Shift+Z</kbd>, View &gt; Part Bodies
+in 3D, or the chip button above the board. Each body uses its STEP model or its
+outline extruded to its height. Bodies are grey until you run the design and
+select <b>Temperature</b>. Heatsinks are hidden in the relief.
+<b>View &gt; Model Colours</b> draws a STEP model in the colours its file
 gives it (a black package, silver leads) wherever the body is not coloured by its
 temperature; off, bodies are plain grey. A model whose file has no colours stays grey.
 Remembered.</p>
@@ -1059,9 +1073,11 @@ runs. Tj is the junction temperature and Board is the reading under the part.
 ΔT is the scenario reading minus the base reading. A positive margin means the
 junction is below its limit. The lower table shows every part in the selected run.
 When vias are the only change, the summary gives the change per via.</p>
-<p><b>Show on Board</b> displays the change from the base. Choosing a different row
-in Scenarios changes the editing target. The board keeps showing its previous result
-until you choose a different result or change an input that affects it.</p>
+<p>Selecting a row also selects that setup on <i>Board</i> and <i>Temperatures</i>.
+<b>Show on Board</b> opens its temperature map after a run.
+<b>Compare on Board</b> opens the 2D <i>Swipe</i> view with the base on the left.
+An edit keeps the scenario selected and clears its previous readings until you run it
+again. Switch to <i>Base design</i> for placement edits and design reports.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:

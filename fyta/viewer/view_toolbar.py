@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QMenu, QToolButton
 
 from fyta import display_units as du
 from fyta.viewer import prefs
+from fyta.viewer.board_view import MODE_SWIPE
 from fyta.viewer.fypa_copies import theme
 from fyta.viewer.bench_overlay import Annotations, Backdrop
 from fyta.viewer.bench_style import (
@@ -69,6 +70,7 @@ class ViewToolbar(QFrame):
         self.backdrop = Backdrop(win.view.viewer)
         self.mode = ModeButton()
         menu = QMenu(self.mode)
+        menu.setToolTipsVisible(True)
         menu.aboutToShow.connect(self.mode_menu)
         self.mode.setMenu(menu)
         self.more = tool("More", "More canvas controls")
@@ -146,7 +148,6 @@ class ViewToolbar(QFrame):
             win.view.clicked,
             win.mode_combo.currentIndexChanged,
             win.relief_combo.currentIndexChanged,
-            win.source_combo.currentIndexChanged,
             win.temperature_units.currentIndexChanged,
             win.tabs.currentChanged,
         ):
@@ -178,7 +179,7 @@ class ViewToolbar(QFrame):
         there are results: before a run the board has no heatmap to raise."""
         w = self.win
         in_3d = w.view3d_act.isChecked()
-        solved = getattr(w, "analysis", None) is not None
+        solved = w.view.analysis is not None
         bodies = w.bodies_act.isChecked()
         ortho = w.ortho_act.isChecked()
         relief = max(0, w.relief_combo.currentIndex())
@@ -230,8 +231,14 @@ class ViewToolbar(QFrame):
         menu = self.mode.menu()
         menu.clear()
         combo = self.win.mode_combo
+        accent = theme.current_theme()["accent"]
         for i in range(combo.count()):
-            action = QAction(combo.itemText(i), menu)
+            image = icon(MODE_ICONS[combo.itemData(i)], accent)
+            action = QAction(image, combo.itemText(i), menu)
+            action.setIconVisibleInMenu(True)
+            tip = combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
+            if tip:
+                action.setToolTip(tip)
             action.setCheckable(True)
             action.setChecked(i == combo.currentIndex())
             action.setEnabled(self.win._mode_enabled(i))
@@ -410,7 +417,16 @@ class ViewToolbar(QFrame):
             )
             label.setVisible(bool(visible))
             if visible:
-                label.setText(du.fmt(a.layer_rows[i].t_max_c, du.TEMP))
+                peak = du.fmt(a.layer_rows[i].t_max_c, du.TEMP)
+                tip = "Peak board temperature on this layer"
+                if w.view.mode == MODE_SWIPE and w.view.base is not None:
+                    before = w.view.base.layer_rows[i].t_max_c
+                    pair = f"{du.number(before, du.TEMP)} → {peak}"
+                    tip = f"Layer peaks, base → scenario · {pair}"
+                    if w._sidebar_widget.width() >= 310:
+                        peak = pair
+                label.setText(peak)
+                label.setToolTip(tip)
 
     def key(self):
         w = self.win
@@ -437,7 +453,7 @@ class ViewToolbar(QFrame):
         self.layer_values()
         self.results.refresh()
         self._part = w.view.highlight
-        if w.analysis is not None:
+        if w.view.analysis is not None:
             w._tab_strip.tab_button(w._tab_temps).setIcon(
                 icon("temp", theme.current_theme()["accent"])
             )
