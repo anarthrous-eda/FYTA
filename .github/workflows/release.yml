@@ -140,7 +140,7 @@ jobs:
         # installer has none, which is fine.
         continue-on-error: true
         run: |
-          $pre = if ($env:PRERELEASE -eq 'true') { @('--pre') } else { @() }
+          $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
           ./vpk/vpk download github --repoUrl $env:REPO_URL --channel win --outputDir releases @pre
 
       - name: Pack the installer and update packages
@@ -156,7 +156,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          $pre = if ($env:PRERELEASE -eq 'true') { @('--pre') } else { @() }
+          $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
           ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel win --outputDir releases --tag $tag --releaseName "FYTA $tag" @pre
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh release upload $tag "FYTA_$tag.zip"
