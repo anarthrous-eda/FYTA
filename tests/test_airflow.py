@@ -82,6 +82,23 @@ def test_adaptive_prioritises_faster_air_and_retains_weak_flow():
 
 
 @pytest.mark.parametrize("mode", ["Adaptive", "Streamlines"])
+@pytest.mark.parametrize("plane", ["level", "along_x", "along_y", "volume"])
+def test_finer_axis_spacing_adds_detail_in_large_air_regions(mode, plane):
+    air = field([1., .4, .2])
+    style = FlowStyle(mode=mode, density=21)
+
+    def count(spacing):
+        data = sample(air, (0, 0, 0), (260, 250, 100), plane, 5., (spacing,) * 3,
+                      style, flat=plane == "level")
+        if data.arc is None:
+            return len(data.xyz)
+        # Each unit of arc carries one arrowhead, regardless of path subdivision.
+        return round((data.arc[1::2] - data.arc[::2]).sum())
+
+    assert count(5.) < count(2.)
+
+
+@pytest.mark.parametrize("mode", ["Adaptive", "Streamlines"])
 def test_density_still_increases_above_default_in_a_large_volume(mode):
     air = field([1., 0., 0.])
 

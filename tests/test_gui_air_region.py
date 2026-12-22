@@ -473,6 +473,38 @@ def test_arrow_style_is_an_appearance_setting(window, monkeypatch):
     assert not w.view.arrows_3d and saved[-1] is False
 
 
+def test_volume_streamlines_respond_to_each_spacing_box(window, monkeypatch):
+    from types import SimpleNamespace
+    from fyta.viewer.airflow import FlowStyle
+    from fyta.viewer.surroundings_panel import AIR_VELOCITY
+
+    view, sp = window.view, window.surroundings_panel
+    sp.reset_state()
+    view.surround_styles = sp.styles()
+    air = SimpleNamespace(velocity_at=lambda pts: np.broadcast_to([1., 0., 0.], pts.shape))
+    try:
+        monkeypatch.setattr(view, "analysis", SimpleNamespace(air=air))
+        monkeypatch.setattr(view, "air_region", ((0., 0., 0.), (240., 120., 120.)))
+        monkeypatch.setattr(view, "three_d", True)
+        sp.velocity_plane.setCurrentIndex(sp.velocity_plane.findData("volume"))
+        sp.set_velocity(True, FlowStyle(mode="Streamlines", density=21))
+        sp.spacing_button.click()
+        before = view.viewer._pending_arrow_positions
+        assert before is not None and len(before)
+        for axis, (_, box) in enumerate(sp.spacing_boxes):
+            assert box.isVisible()
+            box.setValue(2.)
+            assert view.surround_styles[AIR_VELOCITY].spacing_mm[axis] == 2.
+            assert not np.array_equal(view.viewer._pending_arrow_positions, before)
+            sp.spacing_button.popup.reset()
+            np.testing.assert_array_equal(view.viewer._pending_arrow_positions, before)
+    finally:
+        sp.spacing_button.popup.close()
+        monkeypatch.undo()
+        sp.reset_state()
+        sp.changed.emit()
+
+
 def test_velocity_cog_visibility_resets_and_saved_mode(window, qapp, monkeypatch):
     from types import SimpleNamespace
     from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt

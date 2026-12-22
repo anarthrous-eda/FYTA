@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta.viewer.air_region_view import ARROW_SPACING_MM as DEFAULT_ARROW_SPACING
 from fyta.viewer.airflow import GRID, FlowStyle
 from fyta.viewer.fypa_copies.widgets import (
     EyeButton,
@@ -70,8 +71,6 @@ DEFAULT_SLICE_MM = 5.0
 #: as the row's choice names them.
 ARROW_PLANE_NAMES = (("level", "Level"), ("along_x", "Upright X"),
                      ("along_y", "Upright Y"), ("volume", "3D"))
-#: The arrows' spacing along x, y and z by default (mm).
-DEFAULT_ARROW_SPACING = (5.0, 5.0, 5.0)
 
 
 @dataclass(frozen=True)

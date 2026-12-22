@@ -170,10 +170,11 @@ at an offset from the board's middle, or <i>3D</i> for the whole air region.
 The plan view always shows the horizontal velocity on the level section. Click the sliders beside
 <i>Air velocity</i> to set the spacing along the axes in use (5 mm by default).
 Click the button again or click outside to close. Press <kbd>Esc</kbd> to cancel.
-At density 30, Grid uses the axis spacings directly. Higher density reduces the
-spacing. Adaptive and Streamlines use it as a guide and leave more room in a volume.
-FYTA widens very fine spacing over a large region to limit the number of arrows.
-In Grid, the <i>Air speed</i> scale's title gives the actual spacing.
+Reduce the spacing on an axis to see finer detail along it. The cog's Density control
+adjusts all axes together. Adaptive and Streamlines vary the spacing with the flow
+and spread the arrows out in large regions. Grid uses the specified distances at
+density 30, widening them when necessary to limit the number of arrows. The
+<i>Air speed</i> scale's title gives the actual Grid spacing.
 For Grid and Adaptive in the 3D view, use Settings &gt; Appearance &gt;
 <i>Air velocity arrows</i> to choose <i>Flat</i> arrows or solid <i>3D</i> arrows
 with a shaded cone for the head. Each row has an eye, a colour, transparency, and

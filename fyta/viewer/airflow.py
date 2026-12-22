@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 from scipy.spatial import KDTree
 
-from fyta.viewer.air_region_view import ARROW_PLANES, arrow_axes, plane_points
+from fyta.viewer.air_region_view import ARROW_PLANES, ARROW_SPACING_MM, arrow_axes, plane_points
 
 
 @dataclass(frozen=True)
@@ -118,9 +118,11 @@ def _seeds(coords, directions, strength, stream):
     """Prefer faster air and bends, leaving more room between slower arrows."""
     # Reduce dense CFD patches to a few candidates per nominal spacing first.
     bins = (coords / .45).astype(int)
-    keys = np.ravel_multi_index(bins.T, bins.max(axis=0) + 1)
+    # Fine spacings can leave most of the volume's bins empty.
+    flat = np.ravel_multi_index(bins.T, bins.max(axis=0) + 1)
+    occupied, keys = np.unique(flat, return_inverse=True)
     score = strength * (1 - .1 * ((coords / .45 - bins - .5) ** 2).sum(axis=1))
-    best = np.zeros(keys.max() + 1)
+    best = np.zeros(len(occupied))
     np.maximum.at(best, keys, score)
     win = np.flatnonzero(score == best[keys])
     ids = np.full(len(best), -1)
@@ -286,11 +288,14 @@ def sample(air, lo, hi, plane, at, spacing_mm, style: FlowStyle, flat, levels=No
         used = tuple(actual[a] for a in axes)
         pitch = min(used)
     else:
-        # Limit the density at the default setting. Above it, scale the
-        # number of samples rather than each axis, so the slider stays
-        # responsive even in a large volume.
         span = (high - low)[axes]
-        spacing = np.maximum(spacing[axes], span.max() / (48 if fixed is not None else 32))
+        # A fixed minimum pitch would discard all finer axis edits. In large
+        # regions, halving all spacings should roughly double the sample
+        # count without multiplying it eightfold in a volume.
+        spacing = spacing[axes]
+        relative = spacing / np.asarray(ARROW_SPACING_MM)[axes]
+        base = span.max() / (48 if fixed is not None else 32)
+        spacing = np.maximum(spacing, base * relative ** (1. / len(axes)))
         if fixed is None:
             spacing *= 2.
         spacing *= ratio if ratio >= 1 else ratio ** (1. / len(axes))
