@@ -7,9 +7,11 @@ import pytest
 from fyta.cfd.coupling import (
     MEAN_WINDOWS,
     SLOW_RATIO,
+    WANDER_STRETCH,
     Trend,
     mean_doubt,
     remaining_change,
+    room_for_mean,
     slowest_ratio,
     slowest_seen,
     stop_test,
@@ -125,6 +127,17 @@ def test_small_late_moves_cannot_show_a_slower_ratio_than_the_large_ones():
             assert np.max(np.abs(ahead[1] - rise)) == pytest.approx(9 * 0.01 * 0.995 ** exchange,
                                                                     rel=0.05)
     assert trend.slow == pytest.approx(0.9)
+
+
+def test_exchanges_are_only_stretched_with_room_left_for_a_mean():
+    """A run near its iteration limit keeps its short exchanges: stretched,
+    it would stop with the board behind its air and still have no mean
+    (tests/test_cfd_coupling.py, test_solved_air_runs_and_balances)."""
+    need = MEAN_WINDOWS[0] * WANDER_STRETCH * 25
+    assert room_for_mean(need, 25)
+    assert not room_for_mean(need - 1, 25)
+    assert not room_for_mean(400 - 8 * 25, 25)      # that test's run, after 8 exchanges
+    assert room_for_mean(3000 - 8 * 25, 25)         # the same at the default limit
 
 
 def test_the_slowest_ratio_comes_from_the_changes_that_fell():

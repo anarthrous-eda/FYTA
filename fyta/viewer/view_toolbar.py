@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, replace
+
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QMenu, QToolButton
 
 from fyta import display_units as du
 from fyta.viewer import prefs
+from fyta.viewer.airflow import FlowStyle
 from fyta.viewer.fypa_copies import theme
+from fyta.viewer.fypa_copies.flow_controls import FlowCog, FlowControls
+from fyta.viewer.surroundings_panel import AIR_VELOCITY
 from fyta.viewer.bench_overlay import Annotations, Backdrop
 from fyta.viewer.bench_style import (
     BOARD_STYLE_ICONS,
@@ -98,6 +103,19 @@ class ViewToolbar(QFrame):
             toggle.setChecked(True)
             bar.addWidget(toggle)
         self.overlay = Annotations(win.view, self.iso, self.tags)
+        self.arrows = tool("Air velocity", "Air velocity (A) · Use the cog below for settings")
+        self.arrows.setCheckable(True)
+        self.arrows.clicked.connect(self.toggle_velocity)
+        self.arrows.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.arrows.customContextMenuRequested.connect(self.flow_menu)
+        bar.addWidget(self.arrows)
+        self.flow_controls = FlowControls(win.view.viewer)
+        self.flow_cog = FlowCog(win.view.viewer, self.arrows)
+        self.flow_cog.clicked.connect(self.open_flow_settings)
+        self.flow_controls.changed.connect(self.apply_flow_settings)
+        self._velocity_shortcut = QShortcut(QKeySequence("A"), self)
+        self._velocity_shortcut.activated.connect(self.arrows.click)
+        win.surroundings_panel.changed.connect(self.update_bar)
         bar.addStretch()
 
         self.relief_btn = button(
@@ -252,6 +270,44 @@ class ViewToolbar(QFrame):
                 action.setCheckable(button.isCheckable())
                 action.setChecked(button.isChecked())
                 action.triggered.connect(button.click)
+                if button is self.arrows:
+                    settings = menu.addAction(icon("gear", theme.current_theme()["accent"]),
+                                              "Air velocity settings…")
+                    settings.triggered.connect(self.open_flow_settings)
+
+    def toggle_velocity(self, shown):
+        self.win.surroundings_panel.set_velocity(shown)
+
+    def open_flow_settings(self):
+        self.flow_cog.hide()
+        panel = self.win.surroundings_panel
+        if not panel.st[AIR_VELOCITY]["shown"]:
+            panel.set_velocity(True)
+        self.flow_controls.restore(asdict(panel.styles()[AIR_VELOCITY].flow))
+        anchor = self.more if self.tools.isHidden() else self.arrows
+        self.flow_controls.show_at(anchor)
+
+    def apply_flow_settings(self):
+        panel = self.win.surroundings_panel
+        panel.set_velocity(panel.velocity_eye.isVisibleState(), self.flow_controls.options())
+
+    def flow_menu(self, point):
+        panel = self.win.surroundings_panel
+        sub = panel.st[AIR_VELOCITY]
+        flow = FlowStyle.load(sub.get("flow"))
+        menu = QMenu(self.arrows)
+        for mode in ("Grid", "Adaptive", "Streamlines"):
+            action = menu.addAction(mode)
+            action.setCheckable(True)
+            action.setChecked(sub["shown"] and mode == flow.mode)
+        menu.addSeparator()
+        settings = menu.addAction("Air velocity settings…")
+        choice = menu.exec(self.arrows.mapToGlobal(point))
+        if choice is settings:
+            self.open_flow_settings()
+        elif choice is not None:
+            panel.set_velocity(True, replace(flow, mode=choice.text()))
+        menu.deleteLater()
 
     def set_control_spacing(self, gap):
         self.tool_row.setSpacing(gap)
@@ -272,6 +328,8 @@ class ViewToolbar(QFrame):
         self.update_bar()
 
     def eventFilter(self, obj, event):
+        if obj is self.win.view.viewer and event.type() == QEvent.Type.Hide:
+            self.flow_controls.hide()
         if event.type() == QEvent.Type.Resize and obj is self.win._sidebar_widget:
             self.layer_values()
         elif event.type() in (
@@ -296,6 +354,16 @@ class ViewToolbar(QFrame):
         self.mode.setEnabled(w.mode_combo.isEnabled())
         self.more.setIcon(icon("more", t["fg_muted"]))
         self.fit.setIcon(icon("fit", t["fg_muted"]))
+        air = getattr(w.view.analysis, "air", None)
+        available = (hasattr(air, "velocity_at") and w.view.air_region is not None
+                     and not w.view.relief_active() and not w.view.editing)
+        self.arrows.setVisible(available)
+        self._velocity_shortcut.setEnabled(available)
+        shown = w.surroundings_panel.st[AIR_VELOCITY]["shown"]
+        self.arrows.setChecked(shown)
+        self.arrows.setIcon(icon("arrows", t["accent" if shown else "fg_muted"]))
+        if not (available and shown):
+            self.flow_controls.hide()
         for button, glyph in ((self.iso, "contours"), (self.tags, "tag")):
             if button.isChecked():
                 button.setIcon(icon(glyph, t["accent"]))
@@ -308,6 +376,7 @@ class ViewToolbar(QFrame):
         image = Qt.ToolButtonStyle.ToolButtonIconOnly
         self.iso.setToolButtonStyle(text if show else image)
         self.tags.setToolButtonStyle(text if show else image)
+        self.arrows.setToolButtonStyle(text if show else image)
         self.fit.setToolButtonStyle(text if show else image)
         self.mode.setToolButtonStyle(text)
 
@@ -357,6 +426,8 @@ class ViewToolbar(QFrame):
             x, y = mode_x, edit.bottom() + 1 + gap
         self.move(x, y)
         self.raise_()
+        if self.flow_cog.isVisible():
+            self.flow_cog.place()
 
         limit = x - gap if y == edit.y() else right
         if mode_x + label_width <= limit:
@@ -375,6 +446,7 @@ class ViewToolbar(QFrame):
 
         kpi.STATUS_COLOUR.update({kpi.PASS: t["ok"], kpi.WARN: t["warn"], kpi.FAIL: t["err"]})
         w.setStyleSheet(sheet(t))
+        self.flow_cog.apply_theme()
         self.mode.menu().setStyleSheet(f"QMenu::item:disabled {{ color: {t['fg_dim']}; }}")
         w.run_btn.setStyleSheet(f"""
             QPushButton {{background:{t["accent_btn"]};color:#ffffff; padding:5px;

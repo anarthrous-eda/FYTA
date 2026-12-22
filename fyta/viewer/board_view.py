@@ -613,6 +613,9 @@ class BoardView(QWidget):
         #: with the bodies; None when drawn as lines or none.
         self._arrow_cones: tuple[np.ndarray, np.ndarray] | None = None
         self._arrow_spacing = ""
+        self._air_sample_key = None
+        self._air_sample = None
+        self._arrow_markers: np.ndarray | None = None
         self.region_selected = False
         self.region_active_side: str | None = None
         #: Shift measure: the board point (mm) Shift was pressed over, while
@@ -1003,6 +1006,7 @@ class BoardView(QWidget):
     def set_analysis(self, analysis, base=None, label: str = "") -> None:
         """Show *analysis*: the design's, or a scenario's with the design's
         as *base* (which offers MODE_CHANGE) and *label* naming it."""
+        self._air_sample_key = self._air_sample = None
         self.analysis = analysis
         self.base = base if analysis is not None else None
         self.source_label = label
@@ -1834,7 +1838,22 @@ class BoardView(QWidget):
 
     def set_surround_styles(self, styles: dict) -> None:
         """The Surroundings panel changed: draw by its new styles."""
+        old = self.surround_styles
         self.surround_styles = dict(styles)
+        # Velocity controls need only update the air overlay. A path or
+        # animation toggle can reuse the GPU buffers as well as the trace.
+        if (old.keys() == styles.keys() and "air_velocity" in old
+                and all(old[k] == v for k, v in styles.items() if k != "air_velocity")):
+            from dataclasses import replace
+            before, after = old["air_velocity"], styles["air_velocity"]
+            flow = after.flow
+            if (flow.mode == "Streamlines" and after.shown and self.viewer._n_arrow_vertices
+                    and replace(before, flow=replace(before.flow, lines=flow.lines,
+                                                    animate=flow.animate)) == after):
+                self.viewer.set_flow_display(flow.lines, flow.animate)
+            else:
+                self.push_air_arrows()
+            return
         self.redraw()
 
     def region_drawn(self) -> tuple[tuple[float, float, float],
@@ -2002,13 +2021,14 @@ class BoardView(QWidget):
         return [pos.astype(np.float32)], [col.astype(np.float32)]
 
     def air_arrows(self) -> tuple[np.ndarray, np.ndarray, float]:
-        """``(GL_LINES vertices (6k, 3), RGB per vertex, fastest m/s)``:
-        after a run with solved air, the Surroundings panel's velocity
-        arrows on its plane, as drawn (3D: at their true heights; the
-        plan view: the level plane, flat, each arrow the air's in-plane
-        part). Each arrow's length and colour is its speed on the Air speed
-        scale; none where the air is still (under 2 % of that scale)."""
+        """Velocity lines, RGB and fastest speed on the selected section.
+        Grid keeps the open wings. Adaptive has one shaft per pair and
+        Streamlines add an arc coordinate to each end of the pair.
+        """
         from fyta.viewer import air_region_view as arv
+        from fyta.viewer.airflow import sample
+        self._arrow_spacing = ""
+        self._arrow_markers = None
         none = (np.zeros((0, 3)), np.zeros((0, 3)), 0.0)
         self._arrow_cones = None
         st = self.surround_styles.get("air_velocity")
@@ -2017,7 +2037,6 @@ class BoardView(QWidget):
                 or self.board is None or self.relief_active()
                 or not hasattr(air, "velocity_at")):
             return none
-        self._arrow_spacing = ""
         plane = st.plane if self.three_d else "level"
         if plane not in arv.ARROW_PLANES:
             plane = "level"
@@ -2033,48 +2052,53 @@ class BoardView(QWidget):
                                                                       hi[1])
             mid = 0.5 * (b[ax] + b[ax + 2])
             at = mid + st.offset_mm
-        axes = arv.arrow_axes(plane)
-        pts, used = arv.plane_points(lo, hi, plane, float(at), tuple(st.spacing_mm))
-        if not len(pts):
+        style = st.flow
+        stream = style.mode == "Streamlines"
+        key = (id(air), tuple(lo), tuple(hi), plane, at, self.three_d, st.spacing_mm,
+               style.mode, style.density, style.minimum, self.speed_levels,
+               None if stream else (style.size, style.length))
+        if self._air_sample_key != key:
+            self._air_sample = sample(air, lo, hi, plane, float(at), st.spacing_mm, style,
+                                      not self.three_d, self.speed_levels)
+            self._air_sample_key = key
+        data = self._air_sample
+        if data is None:
             return none
-        self._arrow_spacing = du.fmt_dims(tuple(used[a] for a in axes), du.LENGTH, ".1f",
-                                          " × ")
-        step = min(used[a] for a in axes)
-        vel = air.velocity_at(pts)
-        if not self.three_d:
-            vel[:, 2] = 0.0
-        speed = np.linalg.norm(vel, axis=1)
-        ok = np.isfinite(speed)
-        if not ok.any():
-            return none
-        fastest = float(speed[ok].max())
-        s_lo, s_hi = self.speed_levels if self.speed_levels is not None else (0.0, fastest)
-        if s_hi <= s_lo:
-            s_hi = s_lo + 1e-9
-        f = np.clip((speed - s_lo) / (s_hi - s_lo), 0.0, 1.0)
-        keep = ok & (f > 0.02)
-        if not keep.any():
-            return np.zeros((0, 3)), np.zeros((0, 3)), fastest
-        drawn = pts[keep].copy()
-        if not self.three_d:
-            drawn[:, 2] = 0.0
-        normal = np.zeros(3)
-        normal[ax if ax is not None else 2] = 1.0
-        lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
-        rgb = lut[np.round(f[keep] * 255).astype(int)]
-        length = 0.95 * step * f[keep]
+        if data.spacing:
+            self._arrow_spacing = du.fmt_dims(data.spacing, du.LENGTH, ".1f", " × ")
+        fastest = data.fastest
+        if not len(data.xyz):
+            return none[0], none[1], fastest
+        if style.colour == "Magnitude":
+            lut = cmap_lut(self.speed_cmap).astype(np.float32)[:, :3] / 255.0
+            rgb = lut[np.round(data.strength * 255).astype(int)]
+        else:
+            rgb = np.full((len(data.xyz), 3), float(style.colour == "White"), np.float32)
+        if stream:
+            scale = style.scale(data.strength) * style.size / 100
+            self._arrow_markers = np.column_stack((data.arc, scale))
+            return data.xyz, rgb, fastest
+        drawn, vec = data.xyz, data.delta
+        assert vec is not None
+        length = np.linalg.norm(vec, axis=1)
         if self.three_d and self.arrows_3d:
             # Solid: a cylinder for each shaft and a cone for each head,
             # shaded by its facing (as the 3D models), so it reads from any
             # angle. Drawn with the bodies, so no lines.
-            tris, nrm = arv.arrow_cones(drawn, vel[keep], length)
+            tris, nrm = arv.arrow_cones(drawn, vec, length)
             shade = 0.55 + 0.45 * np.abs(nrm @ np.array([0.3, 0.4, 0.866]))
             tri_rgb = np.repeat(rgb, arv.ARROW_TRIANGLES, axis=0) * shade[:, None]
             col4 = np.ones((len(tri_rgb), 4), np.float32)
             col4[:, :3] = tri_rgb
             self._arrow_cones = (tris.astype(np.float32), np.repeat(col4, 3, axis=0))
             return np.zeros((0, 3)), np.zeros((0, 3)), fastest
-        segs = arv.arrow_segments(drawn, vel[keep], length, normal)
+        if style.mode == "Adaptive":
+            segs = np.stack([drawn, drawn + vec], axis=1).reshape(-1, 3)
+            self._arrow_markers = np.full((len(segs), 2), -1., np.float32)
+            return segs, np.repeat(rgb, 2, axis=0), fastest
+        normal = np.zeros(3)
+        normal[ax if ax is not None else 2] = 1.
+        segs = arv.arrow_segments(drawn, vec, length, normal)
         return segs, np.repeat(rgb, 6, axis=0), fastest
 
     @property
@@ -2088,19 +2112,27 @@ class BoardView(QWidget):
         scale (:attr:`speedsChanged`) when what it shows changes."""
         had_cones = getattr(self, "_arrow_cones", None) is not None
         segs, col, fastest = self.air_arrows()
-        if len(segs):
-            self.viewer.set_arrows(segs.astype(np.float32), colors=col)
-        else:
-            self.viewer.clear_arrows()
-        if self.three_d and (had_cones or self._arrow_cones is not None):
-            # the cones are solid fills, drawn with the bodies
-            self._draw_bodies(self._z_spacing())
         st = self.surround_styles.get("air_velocity")
         shown = (fastest, bool(st is not None and st.shown and fastest > 0),
                  self._arrow_spacing)
         if shown != self._speeds_shown:
             self._speeds_shown = shown
+            previous_range = self.speed_levels
             self.speedsChanged.emit(*shown)
+            # A new plane or spacing can reset a narrowed speed scale.
+            if self.speed_levels != previous_range:
+                segs, col, _ = self.air_arrows()
+        if len(segs):
+            style = self.surround_styles["air_velocity"].flow
+            stream = style.mode == "Streamlines"
+            self.viewer.set_arrows(segs.astype(np.float32), colors=col,
+                                   markers=self._arrow_markers, lines=stream and style.lines,
+                                   animate=stream and style.animate)
+        else:
+            self.viewer.clear_arrows()
+        if self.three_d and (had_cones or self._arrow_cones is not None):
+            # the cones are solid fills, drawn with the bodies
+            self._draw_bodies(self._z_spacing())
 
     def region_side_at(self, x: float, y: float) -> str | None:
         """Editor mode, plan view: the region's wall under (x, y) mm (within

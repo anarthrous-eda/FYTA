@@ -1,3 +1,6 @@
+# Adapted from FYPA fypa/gl_mesh_viewer.py on feature/current-flow, based on commit
+# b06a78f (working tree blob 50ccd46). Air velocity glyphs and motion.
+# AGPL-3.0-or-later. See NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/gl_mesh_viewer.py at commit
 # e37b443; the navlib_camera import path differs, FYTA can draw the top-left chip
 # in the bottom-right corner (set_overlay_text_right), and FYTA adds the "flame"
@@ -1161,12 +1164,17 @@ class GLMeshViewer(OffscreenGLWidget):
         self._n_cyl_vertices: int = 0
         self._pending_cyl_positions: np.ndarray | None = None
         self._pending_cyl_colors: np.ndarray | None = None
-        # Current-arrow batch (GL_LINES). Vertex pairs (every 2 = 1
-        # segment). One arrow contributes 3 segments (shaft + two head
-        # wings) = 6 vertices.
+        # Grid uses six vertices per arrow. Adaptive and Streamlines use pairs.
         self._n_arrow_vertices: int = 0
         self._pending_arrow_positions: np.ndarray | None = None
         self._pending_arrow_colors: np.ndarray | None = None
+        self._flow_program = None
+        self._flow_markers = False
+        self._flow_lines = False
+        self._flow_clock = QElapsedTimer()
+        self._flow_timer = QTimer(self)
+        self._flow_timer.setInterval(40)
+        self._flow_timer.timeout.connect(self.update)
         # Pole centre-line batch (GL_LINES). Vertex pairs, one per pole.
         self._n_pole_vertices: int = 0
         self._pending_pole_positions: np.ndarray | None = None
@@ -2362,12 +2370,15 @@ class GLMeshViewer(OffscreenGLWidget):
     def set_arrows(self, positions: np.ndarray,
                    color: tuple[float, float, float] = (1.0, 1.0, 1.0),
                    colors: np.ndarray | None = None,
+                   *, markers: np.ndarray | None = None,
+                   lines: bool = False, animate: bool = False,
                    ) -> None:
         """Push a batch of arrow line segments to the GPU.
 
         ``positions`` is an (N, 2) OR (N, 3) float array of GL_LINES
-        vertices, so N must be even. Each arrow contributes 6 vertices
-        (shaft + two head wings, three segments). A (N, 2) array is
+        vertices, so N must be even. A grid arrow contributes 6 vertices
+        (shaft + two head wings). With (N, 2) marker attributes each
+        pair is a shaft or one segment of a path. A (N, 2) position array is
         broadcast to z=0. ``color`` is a single RGB tuple in [0..1]
         applied to every vertex - arrows are drawn flat-coloured so the
         underlying heatmap colour stays readable. FYTA: ``colors``, an
@@ -2391,12 +2402,28 @@ class GLMeshViewer(OffscreenGLWidget):
             cols = np.broadcast_to(
                 np.asarray(color, dtype=np.float32), (n, 3)
             ).copy()
+        self._flow_markers = markers is not None
+        if markers is not None:
+            cols = np.column_stack((cols, np.asarray(markers, np.float32).reshape(n, 2)))
         self._pending_arrow_positions = pos
         self._pending_arrow_colors = cols
         self._n_arrow_vertices = n
+        self.set_flow_display(lines, animate)
+
+    def set_flow_display(self, lines: bool, animate: bool) -> None:
+        """Change path visibility or motion without touching the mesh or VBOs."""
+        self._flow_lines = lines
+        if animate and self._flow_markers:
+            if not self._flow_timer.isActive():
+                self._flow_clock.start()
+                self._flow_timer.start()
+        else:
+            self._flow_timer.stop()
         self.update()
 
     def clear_arrows(self) -> None:
+        self._flow_timer.stop()
+        self._flow_markers = False
         self._n_arrow_vertices = 0
         self._pending_arrow_positions = None
         self._pending_arrow_colors = None
@@ -4083,6 +4110,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cyl_col_vbo.create()
 
         # Current-arrow VAO/VBOs - share the line shader.
+        self._flow_program = None
         self._arrow_vao = QOpenGLVertexArrayObject()
         self._arrow_vao.create()
         self._arrow_pos_vbo = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
@@ -4232,6 +4260,7 @@ class GLMeshViewer(OffscreenGLWidget):
         if self._pending_cyl_positions is None:
             self._n_cyl_vertices = 0
         if self._pending_arrow_positions is None:
+            self._flow_timer.stop()
             self._n_arrow_vertices = 0
         if self._pending_pole_positions is None:
             self._n_pole_vertices = 0
@@ -5665,12 +5694,26 @@ class GLMeshViewer(OffscreenGLWidget):
         self._bdrl_vao.release()
         prog.release()
 
-    def _draw_arrows(self) -> None:
-        """Draw the current-arrow batch as GL_LINES via the line shader."""
-        prog = self._line_program
-        prog.bind()
-        prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+    def _flow_shader(self):
+        """Compile lazily so a driver issue can only affect the extra glyphs."""
+        if self._flow_program is None:
+            from fyta.viewer.fypa_copies import flow_shader
 
+            prog = QOpenGLShaderProgram()
+            prog.addShaderFromSourceCode(QOpenGLShader.Vertex, flow_shader.VERTEX)
+            prog.addShaderFromSourceCode(QOpenGLShader.Geometry, flow_shader.GEOMETRY)
+            prog.addShaderFromSourceCode(QOpenGLShader.Fragment, flow_shader.FRAGMENT)
+            if prog.link():
+                self._flow_program = prog
+            else:
+                logging.getLogger(__name__).warning("Flow shader: %s", prog.log())
+                self._flow_program = False
+        return self._flow_program
+
+    def _draw_arrows(self) -> None:
+        """Plain lines, screen-space arrow glyphs, or both in the same batch."""
+        import ctypes
+        flow = self._flow_shader() if self._flow_markers else None
         self._arrow_vao.bind()
         self._arrow_pos_vbo.bind()
         GL.glEnableVertexAttribArray(0)
@@ -5678,16 +5721,41 @@ class GLMeshViewer(OffscreenGLWidget):
         self._arrow_pos_vbo.release()
         self._arrow_col_vbo.bind()
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, 0, None)
+        stride = 20 if self._flow_markers else 0
+        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, None)
+        if flow:
+            GL.glEnableVertexAttribArray(2)
+            GL.glVertexAttribPointer(2, 2, GL.GL_FLOAT, GL.GL_FALSE, stride, ctypes.c_void_p(12))
         self._arrow_col_vbo.release()
 
-        GL.glLineWidth(1.0)
-        GL.glDrawArrays(GL.GL_LINES, 0, self._n_arrow_vertices)
+        if not flow or self._flow_lines:
+            prog = self._line_program
+            prog.bind()
+            prog.setUniformValue(self._line_u_mvp_loc, self._current_mvp())
+            GL.glLineWidth(1.0)
+            # A path must not occlude the heads on it in the depth pass.
+            if flow:
+                GL.glDepthMask(GL.GL_FALSE)
+            GL.glDrawArrays(GL.GL_LINES, 0, self._n_arrow_vertices)
+            if flow:
+                GL.glDepthMask(GL.GL_TRUE)
+            prog.release()
+        if flow:
+            flow.bind()
+            flow.setUniformValue(flow.uniformLocation("u_mvp"), self._current_mvp())
+            GL.glUniform2f(flow.uniformLocation("u_viewport"),
+                           max(1, self.width()), max(1, self.height()))
+            phase = 0.5
+            if self._flow_timer.isActive():
+                phase = (phase + self._flow_clock.elapsed() / 1350.) % 1.
+            GL.glUniform1f(flow.uniformLocation("u_phase"), phase)
+            GL.glDrawArrays(GL.GL_LINES, 0, self._n_arrow_vertices)
+            flow.release()
+            GL.glDisableVertexAttribArray(2)
 
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         self._arrow_vao.release()
-        prog.release()
 
     def _draw_pole_lines(self) -> None:
         """Draw the relief-pole centre lines as 1 px GL_LINES via the line

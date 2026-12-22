@@ -330,6 +330,14 @@ RATIO_FLOOR_K = 0.01
 WANDER_STRETCH = 3
 
 
+def room_for_mean(left: int, every: int) -> bool:
+    """Whether *left* air iterations hold the shortest mean of a wake, at
+    :data:`WANDER_STRETCH` times *every* between exchanges. Without that
+    room the longer stretches buy no mean. They only leave the board fewer
+    exchanges before the limit, and so further behind its air."""
+    return left >= MEAN_WINDOWS[0] * WANDER_STRETCH * every
+
+
 def slowest_seen(history) -> float:
     """The slowest ratio by which the largest change per exchange has been
     seen to fall, over any three exchanges in a row that all fell. 0: none.
@@ -1743,6 +1751,7 @@ def _solve_coupled(model, settings, board, outline, bodies, *, ambient_c, sinks,
         # The readings turn back after an extrapolation while the air
         # catches up. That is no wake.
         if (estimate and not wander and (not jumped or exchanges - jumped >= 16)
+                and room_for_mean(air_iter_max - air_its, every)
                 and wandering(track, ambient_c, quality.remaining_share,
                               quality.remaining_floor_k)):
             wander = True

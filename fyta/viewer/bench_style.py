@@ -1,3 +1,6 @@
+# Adapted from FYPA fypa/viewer/viewer_icons.py on feature/current-flow, based on commit
+# b06a78f (working tree blob 7c1fc6e). Air velocity and settings icons.
+# AGPL-3.0-or-later. See NOTICE.
 """Bench colours and line icons for the board, sidebar and result tabs."""
 
 from __future__ import annotations
@@ -13,6 +16,14 @@ from fyta.viewer.fypa_copies import theme
 
 # Outlines on a 24-unit grid for the native tab, panel and viewport controls.
 PATHS = {
+    "gear": (
+        "M10.3 2h3.4l.6 2.4 1.5.6L18 3.7 20.3 6 19 8.2l.6 1.5 2.4.6v3.4"
+        "l-2.4.6-.6 1.5 1.3 2.2-2.3 2.3-2.2-1.3-1.5.6-.6 2.4h-3.4l-.6-2.4"
+        "-1.5-.6L6 20.3 3.7 18 5 15.8l-.6-1.5-2.4-.6v-3.4l2.4-.6.6-1.5"
+        "L3.7 6 6 3.7 8.2 5l1.5-.6z M8.5 12a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0"
+    ),
+    "reset": "M3 4v6h6M3.5 10a9 9 0 1 1 2 8",
+    "arrows": "M2 17h4l10-10h6m-5-4 5 4-5 4",
     "focus_fan": "M21 2.8v18.4M17 5 3 12l14 7M3 12h14M2.5 12h1",
     "focus_parallel": "M21 2.8v18.4M3 5h14M3 12h14M3 19h14",
     "adjust_spacing": "M3 7h4m4 0h10M3 17h10m4 0h4M7 4v6h4V4zM13 14v6h4v-6z",

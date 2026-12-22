@@ -17,6 +17,15 @@ Parts of FYTA are copied from FYPA, the FEM Y-parameter Power Analyser
 Designs and its contributors, and is licensed under the GNU Affero General
 Public License v3.0 or later.
 
+Adapted from FYPA's feature/current-flow working tree based on commit b06a78f
+(source blob IDs in the file headers), for solved air velocity:
+
+  fyta/viewer/fypa_copies/flow_controls.py <- fypa/viewer/flow_controls.py
+  fyta/viewer/fypa_copies/flow_shader.py   <- fypa/viewer/flow_shader.py
+  fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py (arrows)
+  fyta/viewer/airflow.py                   <- fypa/viewer/current_flow.py (settings and arc lengths)
+  fyta/viewer/bench_style.py               <- fypa/viewer/viewer_icons.py (three icons)
+
 Copied directly from FYPA at commit e37b443:
 
   fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py

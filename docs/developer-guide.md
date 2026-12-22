@@ -550,6 +550,15 @@ The Parts bar uses the analysis currently shown, including a scenario.
 `viewer/bench_widgets.py` also provides the scale marker and arrow spacing
 popover. `viewer/bench_style.py` supplies the icons and widget styles.
 
+The Air velocity eye and the canvas arrow share the project's
+`surroundings.air_velocity` state. The cog edits `flow` through
+`viewer/fypa_copies/flow_controls.py`. Older settings without a mode
+use Grid. `viewer/airflow.py` samples `AirSolution.velocity_at` in board
+millimetres and walks the cell faces of both grids, stopping at solids.
+Plane streamlines use the in-plane components. Volume paths use all three.
+The view caches the samples and sends arc coordinates to the flow shader
+so motion and path visibility can change without another trace.
+
 `viewer/bench_overlay.py` draws the background before the board. In Edit
 the grid is projected onto the board plane in either view. Isotherms use
 the same shader and field range in 2D and 3D, so they follow relief without

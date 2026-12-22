@@ -4051,6 +4051,9 @@ class FytaWindow(TitledWindow):
         self.view.redraw()
 
     def _on_escape(self) -> None:
+        if self.view_toolbar.flow_controls.isVisible():
+            self.view_toolbar.flow_controls.hide()
+            return
         if self.find_bar.isVisible():
             self.find_bar.close_bar()        # the part it found stays selected
             return
