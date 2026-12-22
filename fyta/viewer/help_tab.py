@@ -25,6 +25,7 @@ def _style() -> str:
         f"       border-bottom: 1px solid {t['border']}; padding-bottom: 2px; }}"
         f"  h3 {{ margin-top: 14px; color: {t['accent']}; }}"
         f"  p, li {{ color: {t['fg']}; }}"
+        f"  a {{ color: {t['accent']}; }}"
         f"  table {{ border-collapse: collapse; margin: 6px 0;"
         f"          color: {t['fg']}; background-color: {t['bg']}; }}"
         f"  th, td {{ border: 1px solid {t['border']}; padding: 4px 10px;"
@@ -42,38 +43,34 @@ def _style() -> str:
 #: One section per tab, in tab-strip order, then the menus and the command line.
 SECTIONS: tuple[tuple[str, str], ...] = (
     ("Getting started", """
-<p>FYTA computes the steady-state temperature of a printed circuit board from its
-design: the copper of every layer, the laminate between them, the vias, and the power
-each part dissipates. From the board temperature under each part and the part's
-package model it estimates the junction temperature and how much of its thermal budget
-it uses.</p>
+<p>FYTA calculates the steady-state temperature of a board and estimates each part’s
+junction temperature from its package model. Start with one operating point as your
+<b>Base design</b>.
+Use <a href="help:Scenarios">Scenarios and Swipe</a> to try a change on the same board.</p>
 <ol>
-<li><b>Open a design</b> (File &gt; Open Design…, Ctrl+O): an Altium .PrjPcb / .PcbDoc,
-a KiCad .kicad_pcb / .kicad_pro or a Cadence Allegro .brd; or make one from Gerber files (File &gt; Import
-Gerber Files…), or make a board here before there is a layout (File &gt; New Sandbox
-Board…, below).</li>
-<li><b>Enter the power</b> of the parts that get warm on the <i>Parts</i> tab, and
-their package so FYTA can model the junction. A design parameter <kbd>FYTA_POWER</kbd>
-(and <kbd>FYTA_THETA_JC</kbd>, <kbd>FYTA_THETA_JB</kbd>, <kbd>FYTA_TJ_MAX</kbd>,
-<kbd>FYTA_PACKAGE</kbd>) is read too, as are the same names starting <kbd>HETA_</kbd>,
-from before the tool was renamed.</li>
-<li><b>Set the conditions</b> on the <i>Conditions</i> tab: ambient, orientation,
-still or moving air, radiation.</li>
-<li><b>Run</b> (F5, or the Run button at the right-hand end of the tab row). A window
-follows the run, as in FYPA: the stage (reading the parts
-and their bodies, meshing, placing them on the mesh, solving, collecting the results)
-with how long it has taken,
-what it is doing now (each solver iteration's largest change against the tolerance), the
-total time, and Stop, which ends the run after the step it is on. The board then shows the
-temperature; the <i>Temperatures</i> tab lists
-every part's margin, each layer's hottest point and where the heat goes. Hover over Run
-for the last run's time, hottest point and margins.</li>
-<li>Run turns <b>grey</b> while the results are up to date: nothing has changed since the
-last run, so another would give the same answer (F5 is off too). If you think a change has
-been missed, <kbd>Ctrl</kbd>+click Run to solve again anyway.</li>
+<li><b>Open a design.</b> Choose <i>File &gt; Open Design…</i> (<kbd>Ctrl+O</kbd>) for
+Altium (.PrjPcb or .PcbDoc), KiCad (.kicad_pcb or .kicad_pro) or Cadence Allegro (.brd).
+For Gerber and drill files choose <i>File &gt; Open Gerber Design…</i>. Before layout,
+use <i>File &gt; New Sandbox Board…</i>.</li>
+<li><b>Check the heat loads.</b> On <i>Parts</i>, check that <b>Editing</b> shows
+<b>Base design</b>. Enter the power each part dissipates and choose its package.</li>
+<li><b>Set the cooling.</b> On <i>Conditions</i>, set the ambient temperature, orientation,
+airflow and radiation. Check the layers on <i>Stackup</i> and review <i>Checklist</i>
+for assumptions that could affect your result.</li>
+<li><b>Run the base design.</b> Press <kbd>F5</kbd>. On <i>Board</i>, find the hottest
+copper. On <a href="help:Temperatures">Temperatures</a>, check each part’s junction
+temperature and margin to its limit.</li>
+<li><b>Try one change.</b> In <i>Scenarios</i>, choose <b>New scenario…</b> and name it.
+Use the same setup tabs to change a value. Press <b>Run Scenario</b>, select its row
+and click <b>Compare on Board</b>. Drag the <a href="help:Board">Swipe divider</a>
+across a hot part to compare the base on the left with your change on the right.</li>
 </ol>
-<p>The <i>Checklist</i> tab says what is still assumed. Every change is saved at once
-in a project file beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
+<p>The progress window shows the stage, elapsed time and solver progress.
+<b>Stop</b> takes effect after the current step. Hover over <b>Run</b> for the last run’s
+time, hottest point and margins. When the active result is current, the run button turns
+grey and <kbd>F5</kbd> is disabled. Hold <kbd>Ctrl</kbd> and click the button to run again.</p>
+<p>FYTA saves the base setup and named scenarios as you edit them. For a CAD layout
+the project file normally sits beside the design (<kbd>&lt;design&gt;.fyta</kbd>).</p>
 <p><b>Versions and sharing.</b> <i>File &gt; Save Project As…</i> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>)
 saves the setup to a <kbd>.fyta</kbd> of your choosing and goes on in it: a version, with
 its own last run, while the design stays where it is. <i>Save a Copy…</i> saves a snapshot
@@ -95,6 +92,36 @@ carries is shown. To bring the setup back, take the <kbd>.bak</kbd> off its name
 <p>Choose the field to display from the menu beside <b>Edit</b> at the top left of the
 board. Before a run only Copper is available. After a run use <kbd>M</kbd> and
 <kbd>Shift+M</kbd> to cycle through the fields.</p>
+<h3>Compare on Board with Swipe</h3>
+<p>In <a href="help:Scenarios">Scenarios</a>, select a scenario you have run. <b>Show on Board</b>
+opens the selected temperature map. <b>Compare on Board</b> opens <b>Swipe</b> in 2D.
+You can also choose Swipe from the field menu. The label below the canvas controls
+identifies the two runs.</p>
+<ol>
+<li>Select a layer and drag the white line or round handle across the part.
+The <b>base design is on the left</b> and the <b>scenario is on the right</b>.
+Both sides share the layer, zoom and temperature scale. Pan or zoom away from the handle.</li>
+<li>Point at the copper. The readout below the board gives <b>Base</b>, <b>Scenario</b>
+and <b>ΔT</b> at that position. A negative ΔT means cooling. The peaks beside the layer
+name can occur in different places.</li>
+<li>Select the part in the <b>Parts</b> bar for <b>Base Tj</b> and <b>Scenario Tj</b>.
+These are junction temperatures. Without a junction model, check the board readings
+under the part instead.</li>
+<li>Open the <b>Swipe</b> menu and choose <b>Change from design</b> to map ΔT across
+the layer. On the default scale blue means cooling and red means warming. The star
+marks the largest change.</li>
+</ol>
+<p>Double-click the handle to centre it. With the handle focused, <kbd>Left</kbd> and
+<kbd>Right</kbd> move it by 1%, or 10% with <kbd>Shift</kbd>. <kbd>Home</kbd> reveals the
+whole scenario and <kbd>End</kbd> the whole base. The active design stays selected.</p>
+<p><b>View one run.</b> Choose <b>Temperature</b>, <b>Heat flow</b> or another field
+to inspect the active scenario alone. Switching to 3D leaves Swipe. Use the design name
+in the top menu bar to switch scenarios without leaving Board. Choose <b>Base design</b>
+or click <b>×</b> beside the name to return to the original.</p>
+<p><b>No divider?</b> A scenario with no current result shows copper. Press <kbd>F5</kbd>
+to run it. Swipe needs matching layers in the same order. Different meshes are fine.
+For the change map, FYTA interpolates base temperatures onto the scenario mesh.</p>
+<h3>Layers and board features</h3>
 <p>The sidebar's <b>Physical layers</b>, <b>Board Features</b>, <b>Surroundings</b> and <b>3D models</b> sections
 collapse and expand when their title is clicked (the arrow beside it shows which); each is
 remembered across launches.</p>
@@ -186,6 +213,10 @@ mode (below). These settings are kept in the project file.</p>
 laminate between it, linear across each triangle as the model assumes. The parts' own
 temperatures (junction, case) are not on this scale: see the <i>Parts</i> bar and the
 <i>Temperatures</i> tab.</td></tr>
+<tr><td>Swipe</td><td>Compare the same layer in the base and scenario runs with
+a movable divider and one temperature scale.</td></tr>
+<tr><td>Change from design</td><td>Scenario temperature minus base temperature at each
+point on the layer. With temperatures in °C, the difference is in K.</td></tr>
 <tr><td>Heat flow</td><td>In-plane heat flow per unit width (W/m), the sheet conductance
 times the temperature gradient: it shows the paths heat takes.</td></tr>
 <tr><td>Power density</td><td>Where heat enters the layer (W/m²).</td></tr>
@@ -198,31 +229,7 @@ the leading edge's high values with a local coefficient, the wakes behind tall p
 0 where the face is covered (parts, contacts). Radiation is not included.</td></tr>
 <tr><td>Copper</td><td>The board as before a run: every shown layer's copper in its
 Physical layers colour, the active one on top.</td></tr>
-<tr><td>Swipe</td><td>Drag the vertical divider across the 2D board. The base is on the
-left and the scenario is on the right. Both use the same temperature scale.</td></tr>
-<tr><td>Change from design</td><td>Only while a scenario is shown: its temperature less
-the design's at the same point (K), on a blue-red scale centred on no change.</td></tr>
 </table>
-<p>Click the design name in the top menu bar to switch between the base and your
-scenarios without leaving the current tab. The <b>Editing</b> selector and the row in
-<i>Scenarios</i> follow that choice. Click <b>×</b> to return to the base design.
-If the scenario needs a run, Board shows copper
-and <b>Run Scenario (F5)</b>. Press F5 to calculate the temperatures.</p>
-<p>Choose <b>Temperature</b> to see the scenario by itself. For <b>Heat flow</b> and
-the other fields, open the mode menu at the top left of the canvas. The layer readings,
-the <i>Parts</i> bar and <i>Temperatures</i> follow the active design.</p>
-<p>Choose <b>Swipe</b> to compare against the base. Drag the line or the round handle.
-Double-click to centre it. With the handle focused, use Left or Right for 1% steps,
-Shift for 10%, Home for the entire scenario and End for the entire base. Pan and zoom
-elsewhere as usual. Switching to 3D returns to the active temperature field.</p>
-<p>Point to a position to read both temperatures there and <b>ΔT</b> (scenario minus
-base). The peaks beside a layer can occur at different positions. The <i>Parts</i>
-bar compares the selected part’s junction temperature (Tj), or board temperature
-when no junction model is available. Choose <b>Change from design</b> in the mode
-menu to colour the whole layer by its change from the base.</p>
-<p>Where a scenario adds vias or fills a layer its mesh differs from the design's,
-and the design's temperatures are interpolated linearly onto the scenario's mesh for the
-change.</p>
 <p>The colour scale sits on the board's bottom-left corner; drag its end handles to
 narrow the range, or double-click a handle to type its value: the Min stays at or above
 the bottom of the scale and below the Max, the Max above the Min and at or below the top
@@ -261,8 +268,9 @@ coloured by their status: red over the limit, amber over 85 % of the budget, gre
 within, grey without a junction model. Click a part (or pick it in the <i>Parts</i> bar)
 to find it. A part clicked on the board also opens its <b>details</b> on the right, read
 only: its part number, position, power, package, θ values, Tj max, body and heatsink.
-Its <i>Edit</i> button (or <kbd>E</kbd>, or the pencil button) enters editor mode with the
-part selected and its values ready to change; leaving editor mode shows it read only again.
+With <b>Base design</b> active, its <i>Edit</i> button, <kbd>E</kbd> or the pencil button
+opens editor mode with the part selected. To try a different power or package in a
+scenario, edit the part on <i>Parts</i>.
 Clicking bare board or <kbd>Esc</kbd> closes it.</p>
 <p><b>Find a part</b> (<kbd>Ctrl+F</kbd>, or View &gt; Find part…; on the Board tab, in
 editor mode or out of it): type a designator or a part number in the bar that opens
@@ -427,14 +435,16 @@ dragged past the board. <i>Reset</i> forgets the region's own size, so the Condi
 box places it again.</li>
 </ul>
 <p>Placed parts and every value are kept in the project file, never in the design.</p>
-<p>Keys: <kbd>Home</kbd> fit, <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
+<p>Board shortcuts include <kbd>Home</kbd> to fit the board (when the Swipe handle
+has focus, Home reveals the scenario), <kbd>2</kbd> / <kbd>3</kbd> 2D / 3D, <kbd>0</kbd> reset
 3D, <kbd>Ctrl+1</kbd> to <kbd>Ctrl+7</kbd> top, bottom, front, back, left, right,
 isometric, <kbd>Z</kbd> relief, <kbd>Shift+Z</kbd> part bodies, <kbd>M</kbd> / <kbd>Shift+M</kbd> next / previous mode,
 <kbd>E</kbd> editor mode, <kbd>P</kbd> place a part, <kbd>G</kbd> snap to grid on / off, <kbd>Ctrl+G</kbd> placement grid,
 <kbd>B</kbd> sidebar,
 <kbd>Shift+B</kbd> editor panel, <kbd>T</kbd> cursor tooltip,
 <kbd>Ctrl+F</kbd> find a part, <kbd>F3</kbd> / <kbd>Shift+F3</kbd> next / previous match,
-<kbd>F5</kbd> run, <kbd>Esc</kbd> close Find, then clear the highlight. In 3D, <i>Layer spacing</i>
+<kbd>F5</kbd> run the active design or scenario, <kbd>Esc</kbd> close Find, then clear
+the highlight. In 3D, <i>Layer spacing</i>
 starts at 1×, the stackup's true overall thickness. The copper layers are spaced evenly
 through it. Raise the slider to separate them by up to 100×. Part bodies keep their true
 height. The slider is hidden for the realistic board and the ignoring-layers relief.</p>
@@ -507,8 +517,13 @@ board. A smaller board can leave parts off it: FYTA says which.</p>
 <p>The copper is idealised: tracks, the pads' own shapes, pour gaps and vias are left out,
 and a partial layer's pours and part copper conduct at its coverage too. A part on a bare
 layer without copper under it reaches the copper below only through the laminate, so it
-reads hot; on a solid outer layer it reads cool. Try thermal vias under a hot part as a
-scenario.</p>
+reads hot. A solid outer layer can spread the heat further.</p>
+<p>On the <i>Sandbox board (4-layer)</i> example, run the base, then open
+<a href="help:Scenarios">Scenarios</a>. Run <b>Top layer poured</b> and
+<b>Vias under U2</b> separately. Set <b>Compare part</b> to U2. Click
+<b>Compare on Board</b> and swipe across the regulator. Switch between the two
+scenarios in the top menu bar to see which also cools U1. Return to <b>Base design</b>
+before editing the sandbox itself.</p>
 """),
     ("Checklist", """
 <p>What the design still needs before its results mean much: parts with no power, hot
@@ -519,10 +534,19 @@ done. <b>Medium</b>: computed on a default that often matters. <b>Low</b>: a ref
 <i>Fix on</i> opens the tab where it is set; an item you accept can be dismissed.</p>
 """),
     ("Parts", """
-<p>One row per part. Type the power (W; <kbd>500mW</kbd> works), pick a package from the
-library, or enter θJC, θJB and Tj max from the data sheet. A value in grey italics comes
-from the design or the library: hover it for its source; typing over it makes it yours
-and clearing the cell gives it back.</p>
+<p>Check <b>Editing</b> before changing a part. Choose <b>Base design</b> for the
+reference or choose a <a href="help:Scenarios">scenario</a> to try a different power,
+supply rail, package or heatsink. Type the power in watts (<kbd>500mW</kbd> also
+works), choose a package or enter θJC, θJB and Tj max from the data sheet.</p>
+<p>Grey italics indicate a value from the design or library. Hover to see where it came
+from. In the base design, clear an edited cell to recover that value. In a scenario,
+use <b>↺</b> in <b>Changes from base</b> to inherit the base value again.</p>
+<p><b>Power multiplier</b> in a scenario scales all part powers and the spread power.
+Imported copper heating scales with the square of this factor. Leave the multiplier
+at ×1 when you only want to change one part.</p>
+<p>FYTA reads the design parameters <kbd>FYTA_POWER</kbd>, <kbd>FYTA_THETA_JC</kbd>,
+<kbd>FYTA_THETA_JB</kbd>, <kbd>FYTA_TJ_MAX</kbd> and <kbd>FYTA_PACKAGE</kbd>.
+The older names starting with <kbd>HETA_</kbd> also work.</p>
 <p><b>Package models.</b> A part with θJC and θJB is a two-resistor model (JEDEC
 JESD15-3): a junction node joined to the board under its pads through θJB and to its
 top surface through θJC, which convects and radiates. Without them FYTA falls back to
@@ -536,8 +560,9 @@ under the pads is known, and the Model column says <i>FEM + pad tie</i>.</p>
 FYTA was checked against published measurements, each set up as it was measured, with
 a README of the measured values in its folder: a PQFP on the SEMI test board (still air,
 and a wind tunnel with scenarios for 1 and 4 m/s), fifteen PQFPs on one board, one board
-of a vented eight-board module, and the JEDEC high-k test board. Run one, compare with
-the measurement, then change the design to see what FYTA does with it. The validation
+of a vented eight-board module, and the JEDEC high-k test board. Keep the measured
+setup as the base and run an alternative in <i>Scenarios</i>. The ΔT column compares
+the two predictions. Use the README to check each one against the measurement. The validation
 report (docs/validation-report.md) gives FYTA's results and the reasons for the
 differences.</p>
 <p>The library holds one example part per package, each value taken from that part's
@@ -706,10 +731,16 @@ its maker's effective value; <i>Still-air factor</i> corrects the still-air coef
 you know the penalty for a sink lying flat.</p>
 <p>The sink is drawn on the board, in 3D from its fins or a STEP model, coloured by its
 temperature; the Temperatures tab gives its temperature and the heat through it, and the
-part's <i>Heatsink</i> heat route. To try a different heatsink in a scenario, choose the
-scenario under <i>Editing</i> in Parts and use the same <b>Heatsink…</b> button.</p>
+part's <i>Heatsink</i> heat route.</p>
+<p>To compare two heatsinks, run the original as the base. On <i>Parts</i>, choose
+<b>New scenario…</b>, select the part and use <b>Heatsink…</b> to fit the alternative.
+Keep the power fixed. Press <kbd>F5</kbd> and switch between runs on
+<a href="help:Temperatures">Temperatures</a> to check <b>Heatsink (W)</b> and
+<b>Tj</b>. Use Swipe to see how far the cooling extends across the board.</p>
 """),
     ("Auto Setup", """
+<p>Choose <b>Base design</b> for Auto Setup. To test an alternative, create a scenario
+after reviewing and applying the base values.</p>
 <p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's supply
 rails and thermal values; you review them and apply the ticked ones. It needs the schematic's pin
 names (an Altium project's compiled netlist, or a KiCad board's pin functions).</p>
@@ -732,6 +763,8 @@ set show as <i>from the data sheet</i> and become yours when you edit them. Data
 are laid out for people, so check what it found.</p>
 """),
     ("Import Part Data", """
+<p>Import the reference values with <b>Base design</b> selected. For an alternative
+load, select a scenario under <b>Editing</b> and change the power or rails on <i>Parts</i>.</p>
 <p><b>Import…</b> on the Parts tab (or <b>File &gt; Import &gt; Part Data…</b>) reads each
 part's power, supply rails and package values from a spreadsheet: an Excel workbook
 (.xlsx), or a CSV or tab-separated file. You can also copy the cells in the spreadsheet
@@ -791,7 +824,8 @@ typed ones. The table's own <i>Export table</i> file reads back unchanged.</p>
 <p>FYPA, the power analyser, can hand FYTA two things from a solved run: each part's
 power and the heat the current makes in the copper itself. In FYPA, choose <b>File &gt;
 Export &gt; Heat for FYTA…</b> and tick either or both; it writes one <kbd>.fyheat</kbd>
-file. In FYTA, choose <b>File &gt; Import &gt; FYPA Results…</b> (or drop the file on the Parts
+file. In FYTA, select <b>Base design</b>, then <b>File &gt; Import &gt; FYPA Results…</b>
+(or drop the file on the Parts
 tab) and tick what to take in.</p>
 <p><b>Part power.</b> Each part's supply rails as FYPA solved them: the voltage across its
 pins and the current on each rail. A regulator gets its input rail and its output rail,
@@ -811,8 +845,12 @@ not rise as FYTA's board warms. A scenario's power multiplier scales it by its s
 (the current's square, at the same resistance).</p>
 """),
     ("Stackup", """
-<p>Every ply of the stackup with its thermal conductivity in the plane of the board and
-through it. Copper uses the conductor of the Conditions tab; laminate and soldermask
+<p>Use <b>Editing</b> to choose the base or a scenario before changing a thickness
+or material. To test an alternative, run the base, choose <b>New scenario…</b> and
+edit the same ply here. Check <b>Changes from base</b> for mirrored edits. Press
+<kbd>F5</kbd>, then use <b>Compare on Board</b> to inspect the same layer in both runs.</p>
+<p>Each ply shows its thermal conductivity in the plane of the board and through it.
+Copper uses the conductor on <i>Conditions</i>. Laminate and soldermask
 plies use the material you choose, or the default dielectric. The published FR-4
 values in FYTA's library conduct about three times better in-plane than through the
 thickness (0.81 / 0.29 and 1.06 / 0.34 W/(m·K)), and they differ from each other: choose
@@ -825,7 +863,8 @@ to heat crossing from one face to the other, so it shows which plies' materials 
 The cross-section beside the table draws the plies to scale (too-thin ones at a
 minimum height); click a ply there to select its row. Click a material to choose
 another; double-click a thickness to type a new one. An edited thickness is marked
-<i>edited</i>, and its ↺ puts the design's back.</p>
+<i>edited</i>. The reset arrow restores the original thickness in the base design.
+In a scenario it restores the thickness from the base, including any edits there.</p>
 <p><b>Symmetry</b> compares each ply with its mirror (the first with the last, and so on
 inwards): a different kind, a thickness more than 1 % apart or a different material is
 shown in amber in the table, with an amber mark beside both plies in the cross-section,
@@ -844,12 +883,14 @@ it on changes nothing by itself: it applies to the changes that follow. It is ke
 the project.</p>
 """),
     ("Conditions", """
-<p>The tab is in pages, listed on the left: <b>Surroundings</b>, <b>Radiation</b> (with the
-sun and hot objects), <b>Convection</b> (with the moving air), <b>Enclosure</b>,
-<b>Contacts</b>, <b>Materials and vias</b>, <b>Copper coins</b> and <b>Mesh</b>. Beside each
-name is a word on how it is set (the ambient, on or off, the mode, how many contacts), so a
-page need not be
-opened to see what it holds.</p>
+<p>Check <b>Editing</b>. The same controls set the base conditions or change them
+for the selected scenario. For a worked example, see
+<a href="help:Scenarios">the moving-air comparison</a>.</p>
+<p>Choose a page on the left. <b>Surroundings</b>, <b>Radiation</b>, <b>Air model</b>
+and <b>Convection</b> set the environment. Use <b>Enclosure</b> and <b>Contacts</b>
+for a box or chassis, <b>Materials and vias</b> and <b>Copper coins</b> for the
+board construction, and <b>Mesh</b> for the board mesh. Each page name has a short
+summary of its settings.</p>
 <p><b>Natural convection</b> uses textbook correlations at each face's mean temperature
 (Incropera, <i>Fundamentals of Heat and Mass Transfer</i>): for a horizontal board the
 hot-face-up and hot-face-down plate correlations with the length scale area / perimeter,
@@ -946,7 +987,8 @@ Standard. The change can be larger. Check temperatures and margins in Standard
 before using them. <i>Fine</i> tightens the stopping tests
 and reduces both target cell sizes by 20%. A large difference between Standard
 and Fine can indicate sensitivity to the grid or to wandering flow.
-With a current result, open <i>Analysis &gt; Air</i> and choose
+For the built-in air quality check, select <b>Base design</b> and run solved air at
+Draft or Standard. With that result current, open <i>Analysis &gt; Air</i> and choose
 <i>Switch to Standard and compare</i> or <i>Switch to Fine and compare</i>.
 This saves the new setting and runs from rest. The Run tooltip and Messages
 give the largest change in the reported temperatures and the largest
@@ -1067,26 +1109,40 @@ the board by the area they cover, so each pad's link to the part is in proportio
 own area, however the mesh falls on it. Messages lists how long each stage of a run took.</p>
 """),
     ("Temperatures", """
-<p>The results of the last run, worst first. <b>Budget used</b> is a part's junction rise
-over the rise its limit allows, (Tj - ambient) / (Tj max - ambient): over 100 % fails,
-85 % and over warns. <b>Model</b> says what produced the number: <i>FEM</i> the board
-model alone, <i>FEM + 2R</i> with the part's two-resistor package model, <i>FEM + pad
-tie</i> for a part with no package model, its pads tied together by the default fallback
-of 1 K/W (Parts tab, Package models).</p>
+<p><b>Which run am I reading?</b> The design name in the top menu bar applies to
+<i>Board</i>, <i>Temperatures</i> and the setup tabs. Select a scenario there to see
+its parts, layer temperatures and heat balance without leaving this tab. Choose
+<b>Base design</b> to see the original. Match rows by designator as the worst parts
+come first and their order can change.</p>
+<p>Use <b>Export table</b> to save the current table. For a side-by-side comparison,
+open <a href="help:Scenarios">Scenarios</a> and set <b>Compare part</b>. A negative
+<b>ΔT</b> means the part cooled. A negative <b>Margin</b> means it still exceeds
+its limit. In <a href="help:Board">Swipe</a>, read the junctions in the Parts bar.
+The pointer measures the board at one spot.</p>
+<p><b>Budget used</b> is the junction rise divided by the allowable rise,
+(Tj − ambient) / (Tj max − ambient). Over 100% fails and 85% to 100% warns.
+<b>Model</b> identifies the calculation. <i>FEM</i> uses the board model alone.
+<i>FEM + 2R</i> includes the part’s two-resistor package model. <i>FEM + pad tie</i>
+connects the pads of a part with no package model using a total resistance of 1 K/W.
+See <a href="help:Parts">Parts</a> for package models.</p>
 <p><b>Where the heat goes</b> splits the power between convection and radiation from each
 face and from the parts' tops. <b>Model</b> lists the convection coefficients found, the
 mesh and solver, and every assumption the numbers rest on.</p>
-<p>When the setup changes the results stay on screen marked <i>out of date</i>, and Run
-turns green again, until you run again. The RESULTS caption names the air model the
-results were solved with (<i>Correlations</i> or <i>Solved air (CFD)</i>); after switching
-the air model it still names the old one, marked out of date, until you run again.</p>
-<p><b>The last run comes back</b> when you open the design again: each run is saved in
-FYTA's cache, one per variant. If nothing has changed since, the results are shown up to
-date and Run stays grey. If the setup has changed (a power, the conditions, the stackup,
-or a STEP model a part body or the chassis was read from), they are shown marked
-<i>out of date</i>. If the board or FYTA itself has changed, nothing is shown, as the old
-mesh no longer fits. Open Design (Clean) and Reload Design do not use the saved run;
-Open Design (Clean) also sets it aside with the setup.</p>
+<h3>After an edit or when reopening a project</h3>
+<p><b>Scenario.</b> Editing a scenario clears its result and leaves it selected.
+If you see <i>Run Scenario (F5)</i> here and copper on Board, press <kbd>F5</kbd>.
+A change to the base setup can invalidate all comparisons. FYTA recalculates the base
+if needed when you run a scenario.</p>
+<p><b>Base design.</b> After an edit, the previous base result can stay visible with
+an amber <i>out of date</i> caption. The results caption identifies the air model
+used for those numbers. The icon beside Run shows what the next run will use.</p>
+<p>When you reopen a project, FYTA selects the base design. It can restore the last
+base run for each assembly variant. Changed inputs or STEP models can mark it out of date.
+A changed board or FYTA version can prevent it loading. <i>Open Design (Clean)</i>
+and <i>Reload Design</i> skip the cached result. A clean open also sets aside the setup.
+Your project saves the scenario settings. Select and run each scenario again to
+restore its comparison.</p>
+<h3>Read the heat paths</h3>
 <p><b>Each part's heat routes</b> (the columns after Power): the net heat leaving the
 part's footprint off its case top, down the vias inside the footprint, through the
 laminate under it, off the board's face there, and sideways in the copper (the rest).
@@ -1104,36 +1160,79 @@ almost at the junction's temperature, so it is smaller than the data sheet's and
 size is meaningful.</p>
 """),
     ("Scenarios", """
-<p>Use <b>New scenario…</b> to try a change while keeping the original setup. Name it,
-then check <b>Editing</b> at the top of <i>Conditions</i>, <i>Parts</i> or <i>Stackup</i>.
-The same choice applies to all three tabs. Choose <b>Base design</b> to edit the original.
-<b>Duplicate…</b> copies the selected changes into a separate scenario.</p>
-<p>For example, choose <i>Conditions &gt; Convection</i>, set <i>Mode</i> to
-<i>Forced (moving air)</i> and enter the air speed. The changed fields are marked.
-Click an entry in <b>Changes from base</b> to find its control. Use <b>↺</b> to inherit
-that value again, or <b>Reset all</b> to clear the scenario's changes. FYTA saves
-each edit with the project. A later base edit also applies to every scenario
-that inherits the value.</p>
-<p>On <i>Parts</i>, use <b>Power multiplier</b> to scale all part powers and the
-spread power. Imported copper heating scales with the square of this factor. Use
-<i>Base design</i> for Auto Setup and importing spreadsheets. On <i>Scenarios</i>,
-<b>Copper, vias and coins…</b> can make a layer solid, add an array under a part's
-largest pad, or add a copper coin or pedestal under a part (its exposed pad or body,
-grown by a margin) to compare with the vias. Added vias have no pads of their own, are
-empty unless you choose a fill and appear pink on the board. These coins are added to
-the ones on <i>Conditions &gt; Copper coins</i>. Changing that page while editing a
-scenario gives the scenario its own copy of the list.</p>
-<p>Choose <b>Run Scenario</b> or press <b>F5</b> while editing the scenario. FYTA
-solves the base first if needed. In <i>Scenarios</i>, choose a part to compare across
-runs. Tj is the junction temperature and Board is the reading under the part.
-ΔT is the scenario reading minus the base reading. A positive margin means the
-junction is below its limit. The lower table shows every part in the selected run.
-When vias are the only change, the summary gives the change per via.</p>
-<p>Selecting a row also selects that setup on <i>Board</i> and <i>Temperatures</i>.
-<b>Show on Board</b> opens its temperature map after a run.
-<b>Compare on Board</b> opens the 2D <i>Swipe</i> view with the base on the left.
-An edit keeps the scenario selected and clears its previous readings until you run it
-again. Switch to <i>Base design</i> for placement edits and design reports.</p>
+<p>A scenario keeps the base design and changes just the inputs you choose. Every
+comparison uses the <b>Base design</b> as its reference. To compare two alternatives
+directly, read the same part in their two rows.</p>
+<h3>Choose what to edit</h3>
+<ul>
+<li><b>New scenario…</b> starts from the base, even if a scenario is selected.
+Name the trial and press <b>OK</b>. From Scenarios, FYTA opens <i>Conditions</i>.
+You can also start a scenario beside <b>Editing</b> on any setup tab.</li>
+<li><b>Duplicate…</b> keeps the selected scenario’s changes in a separate copy.
+Use it to add a second change without losing the first trial.</li>
+<li><b>Saved scenario.</b> Select its row to inspect or run it. Once you have a
+scenario, the design selector in the top menu bar lets you switch runs without
+leaving your current tab. Click <b>×</b> there to return to the base design.</li>
+</ul>
+<p>Check <b>Editing</b> and use the usual <b>Parts</b>, <b>Stackup</b> and
+<b>Conditions</b> controls. Unchanged settings follow the base. Click the change
+count to show or hide <b>Changes from base</b>. Click an entry to find its control.
+Use <b>↺</b> beside a change to inherit that value again. <b>Reset all</b> clears
+all changes in this scenario. To view the base without losing changes, switch
+designs instead.</p>
+<h3>Try moving air on the QFN board</h3>
+<ol>
+<li>Open <i>File &gt; Open Example &gt; QFN 10 W (KiCad)</i>. Use <kbd>Ctrl+Shift+S</kbd>
+to save a working copy. In <b>Base design</b>, check U1 is at 10 W with a 125 °C limit.
+Use 25 °C still air, horizontal with components up, radiation on,
+<i>Correlations (fast)</i> and a <i>Standard</i> board mesh. Press <kbd>F5</kbd>.</li>
+<li>On <i>Scenarios</i>, choose <b>New scenario…</b> and name it <b>Moving air</b>.
+Under <i>Conditions &gt; Convection</i>, set <i>Mode</i> to <i>Forced (moving air)</i>.
+Set <i>Air speed</i> to 2 m/s, leave direction at 0° and keep
+<i>The bottom face sees the same air</i> ticked. Check that only mode and speed changed.</li>
+<li>Press <b>Run Scenario</b> or <kbd>F5</kbd>. FYTA solves the base first if needed.
+On <i>Scenarios</i>, set <b>Compare part</b> to <b>U1</b>. Select <b>Moving air</b>
+and click <b>Compare on Board</b>.</li>
+<li>Choose <b>F.Cu</b> and drag the <a href="help:Board">Swipe divider</a> across U1.
+The left side shows still air and the right shows moving air. At X 107 mm, Y −100 mm
+the copper cools from about 94.6 °C to 78.0 °C. Read U1’s junction change separately
+in the <b>Parts</b> bar. Choose <b>Change from design</b> in the Swipe menu to see
+where the cooling is greatest.</li>
+<li>Return to <i>Scenarios</i>. Select <b>Moving air</b>, choose <b>Duplicate…</b>
+and name the copy <b>Moving air, 7 W</b>. On <i>Parts</i>, check the copy is active,
+set U1’s <b>Power</b> to 7 W and press <kbd>F5</kbd>.</li>
+</ol>
+<table>
+<tr><th>Compare part · U1</th><th>Tj</th><th>ΔT from base</th><th>Margin</th></tr>
+<tr><td>Base design</td><td>173.4 °C</td><td>—</td><td>−48.4 K</td></tr>
+<tr><td>Moving air</td><td>156.8 °C</td><td>−16.5 K</td><td>−31.8 K</td></tr>
+<tr><td>Moving air, 7 W</td><td>117.7 °C</td><td>−55.7 K</td><td>+7.3 K</td></tr>
+</table>
+<p><b>ΔT</b> is scenario minus base, calculated before rounding. Airflow cools U1
+by 16.5 K, yet it remains 31.8 K too hot. The last row includes both changes.
+Compare the two moving-air rows to isolate the power reduction, a further 39.1 K.
+At 7 W U1 is below its limit but still uses 93% of its thermal budget.</p>
+<h3>Read or share the comparison</h3>
+<p>The upper table compares the part chosen under <b>Compare part</b> across all runs.
+<b>Tj</b> means
+junction temperature. <b>Board</b> means temperature under the part. If the readings
+are of different kinds, ΔT is blank. The lower table compares every part in the
+selected scenario with its base. Use <b>Export table</b> to save that comparison.</p>
+<p><b>Show on Board</b> opens the selected result alone. <b>Compare on Board</b>
+opens both results in 2D Swipe. For the active run’s heat balance or a missing
+result, see <a href="help:Temperatures">Temperatures</a>.</p>
+<p>Choose <b>Base design</b> for placement edits, Auto Setup, imports or reports.
+To include the alternatives, open <i>Reports &gt; Generate Report…</i> and tick
+<b>Include the scenarios</b>.</p>
+<h3>Try copper, vias or coins</h3>
+<p>Select a scenario, then open <b>Copper, vias and coins…</b>. You can make a layer
+solid, add a via array under a part’s largest pad or try a copper coin or pedestal.
+Check the saved arrays in the list before pressing <b>Add</b>. Added vias appear pink,
+have no pads of their own and are empty unless you choose a fill. When vias are the
+only change, the summary gives the change per via.</p>
+<p>For a coin or pedestal, choose the exposed pad or body and adjust the margin.
+These additions sit alongside the list in <i>Conditions &gt; Copper coins</i>.
+Editing that page in a scenario gives it its own copy of the list.</p>
 """),
     ("Units", """
 <p>The Settings tab is in pages, listed on the left as on the Conditions tab:
@@ -1234,7 +1333,7 @@ options' bare numbers (<kbd>--ambient 77 --temp F</kbd>); a unit typed with a va
 def help_html(expanded: set[str], sections=None) -> str:
     """The page: only the titles in *expanded* show their body; each heading
     is a ``toggle:<title>`` link (``toggle:*`` all, ``toggle:-`` none).
-    *sections* defaults to FYTA's."""
+    A ``help:<title>`` link in the text opens the section and jumps to it."""
     sections = SECTIONS if sections is None else sections
     t = _T()
     link = f"color:{t['accent']}; text-decoration:none;"
@@ -1244,8 +1343,9 @@ def help_html(expanded: set[str], sections=None) -> str:
     for title, body in sections:
         is_open = title in expanded
         arrow = "&#9662;" if is_open else "&#9656;"
-        parts.append(f"<h2><a href='toggle:{title}' style='color:{t['fg_strong']};"
-                     f" text-decoration:none;'>{arrow} {title}</a></h2>")
+        parts.append(f"<h2><a name='{title}' href='toggle:{title}' "
+                     f"style='color:{t['fg_strong']}; text-decoration:none;'>"
+                     f"{arrow} {title}</a></h2>")
         if is_open:
             parts.append(body)
     return "".join(parts)
@@ -1278,10 +1378,15 @@ class HelpTab(QWidget):
         bar.setValue(pos)
 
     def _on_anchor(self, url) -> None:
-        href = url.toString()
-        if not href.startswith("toggle:"):
+        action, _, key = url.toString().partition(":")
+        if action == "help" and any(title == key for title, _ in self.sections):
+            if key not in self.expanded:
+                self.expanded.add(key)
+                self.browser.setHtml(help_html(self.expanded, self.sections))
+            self.browser.scrollToAnchor(key)
             return
-        key = href[len("toggle:"):]
+        if action != "toggle":
+            return
         if key == "*":
             self.expanded = {title for title, _ in self.sections}
         elif key == "-":
