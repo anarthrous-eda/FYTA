@@ -32,8 +32,8 @@ import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QKeySequence, QShortcut,
-                           QStandardItemModel)
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
+                           QShortcut, QStandardItemModel)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -3199,18 +3199,17 @@ class FytaWindow(TitledWindow):
         label = AIR_MODEL_LABELS.get(model, model)
         if model == "solved":
             label += f" · {self.conditions_tab.air_quality.currentText()}"
+        from fyta.viewer.logo import stop_icon
         dlg = self._progress_dialog(f"Solving - {label}",
                                     f"Starting the thermal solve of {name}…",
-                                    self.stop, button="Stop")
-        from fyta.viewer.logo import stop_icon
-        stop_btn = dlg.findChild(QPushButton)
-        if stop_btn is not None:
-            stop_btn.setIcon(stop_icon())       # the red square, as the old Stop
+                                    self.stop, button="Stop",
+                                    icon=stop_icon())   # the red square, as the old Stop
         self._solve_dialog = dlg
         self._solve_updater = _SolveProgressUpdater(dlg, worker, self)
 
     def _progress_dialog(self, title: str, text: str, on_cancel,
-                         button: str = "Cancel") -> QProgressDialog:
+                         button: str = "Cancel",
+                         icon: QIcon | None = None) -> QProgressDialog:
         """FYPA's progress dialog: application-modal, barber pole until the
         worker says how many stages, a *button* that calls *on_cancel*, 44 %
         wider than Qt's own size."""
@@ -3229,6 +3228,11 @@ class FytaWindow(TitledWindow):
         # The title bar's close presses the button rather than hiding the
         # dialog (closed by hide(), which doesn't come through here).
         dlg.installEventFilter(_CloseIsCancel(dlg))
+        # Before the size is fixed: the dialog only sizes its button when it is
+        # laid out, so an icon added later would cut the button's text off.
+        btn = dlg.findChild(QPushButton)
+        if icon is not None and btn is not None:
+            btn.setIcon(icon)
         # Size for two lines (stage + "Currently:") before fixing the size,
         # so the second line is not clipped once it appears. The second line
         # is blank: the dialog paints during processEvents, and a copy of the

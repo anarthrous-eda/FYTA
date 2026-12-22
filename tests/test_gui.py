@@ -354,6 +354,8 @@ def test_enter_power_and_run(window, design):
     assert dlg is not None and dlg.isVisible()
     assert dlg.windowTitle() == "Solving - Correlations"      # the air model it solves
     assert [b.text() for b in dlg.findChildren(QPushButton)] == ["Stop"]
+    stop = dlg.findChild(QPushButton)
+    assert not stop.icon().isNull() and stop.width() >= stop.sizeHint().width()
     assert not hasattr(w, "stop_btn") and not hasattr(w, "stop_act")
     assert w.wait_solved(120000)
     from PySide6.QtWidgets import QApplication
