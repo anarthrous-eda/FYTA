@@ -1,0 +1,142 @@
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/latest-commit.yml, from
+# the feature/velopack-installer working tree based on commit 31298a6 (not
+# committed there yet), for FYTA's extras and test environment.
+# AGPL-3.0-or-later; see NOTICE.
+name: Latest commit
+
+# Build every push to main that passes the tests, for people who chose the
+# "Latest commit" update channel in FYTA (fyta/updates.py).
+#
+# There is only ever ONE of these releases, a pre-release tagged latest-commit
+# that each build replaces: Velopack looks through a repository's ten newest
+# releases only, so a release per commit would hide the real ones. The tag must
+# not start with v, which would start release.yml and confuse git describe.
+
+on:
+  push:
+    branches: [main]
+    # Nothing in these changes the program.
+    paths-ignore: ["**.md", "docs/**"]
+
+# The job that runs the repository's code can only read; the one that can
+# publish runs none of it.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    # A newer push makes this build pointless. (Publishing is never cut short:
+    # see its own group.)
+    concurrency:
+      group: latest-commit-build
+      cancel-in-progress: true
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The version counts the commits since the last release tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          # Keep in lockstep with ci.yml.
+          version: "0.11.x"
+          enable-cache: true
+
+      - name: Sync dependencies (runtime + dev)
+        # The same environment as ci.yml, so the gate below tests exactly what
+        # CI tests. With pynavlib installed, every GUI test window starts a
+        # native NavLib client, and on the runner pytest then exited 1 after
+        # all tests had passed.
+        run: uv sync
+
+      # The same checks as ci.yml, whose result this workflow can't wait for.
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Type check (ty)
+        run: uv run ty check
+
+      - name: Test (pytest)
+        run: uv run pytest
+
+      - name: Add build + spacemouse + gpu for packaging
+        # Mirrors packaging/build_dist.bat: the `build` group pulls in
+        # PyInstaller, the spacemouse extra ships pynavlib in the bundle, the
+        # gpu extra CuPy (solved air on an NVIDIA card; no card needed to build).
+        run: uv sync --group build --extra spacemouse --extra gpu
+
+      - name: Stamp version from the commit
+        id: version
+        run: uv run python packaging/release_version.py commit
+
+      - name: Build (PyInstaller)
+        run: uv run pyinstaller packaging/FYTA.spec
+
+      - name: Copy README into dist
+        run: Copy-Item README.md dist/FYTA/README.md
+
+      - name: Create zip
+        run: Compress-Archive -Path dist/FYTA -DestinationPath dist/FYTA.zip
+
+      - name: Hand the build to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: dist/FYTA.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    concurrency:
+      group: latest-commit-publish
+      cancel-in-progress: false
+    permissions:
+      # Replace the latest-commit release and its tag.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VPK_TOKEN: ${{ github.token }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+
+      - name: Install vpk (Velopack)
+        # Keep the version equal to velopack's in pyproject.toml.
+        run: dotnet tool install vpk --version 1.2.161 --tool-path vpk
+
+      - name: Pack the installer and update package
+        # No delta: the package it would build on is deleted below.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "Built from commit $env:GITHUB_SHA. It passed the tests, but it is not a finished release." > notes.md
+          Expand-Archive FYTA.zip -DestinationPath app
+          ./vpk/vpk pack --packId Anarthrous.FYTA --packVersion $env:VERSION --packDir app/FYTA --mainExe FYTA.exe --packTitle FYTA --packAuthors Anarthrous --icon app/FYTA/_internal/assets/icon.ico --releaseNotes notes.md --channel commit --delta None --noPortable --outputDir releases
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Replace the latest-commit release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $old = gh release list --limit 100 --json tagName --jq '.[] | select(.tagName == "latest-commit") | .tagName'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($old) {
+            gh release delete latest-commit --cleanup-tag --yes
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel commit --outputDir releases --tag latest-commit --targetCommitish $env:GITHUB_SHA --releaseName "Latest commit ($env:VERSION)" --pre --publish
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

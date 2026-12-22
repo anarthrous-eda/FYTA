@@ -1,0 +1,166 @@
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA)
+# tests/test_release_version.py, from the feature/velopack-installer working
+# tree based on commit 31298a6 (not committed there yet), for where FYTA keeps
+# its version.
+# AGPL-3.0-or-later; see NOTICE.
+"""How release and latest-commit builds are numbered."""
+import importlib.util
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "release_version", REPO / "packaging" / "release_version.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rv = _load()
+
+
+def test_the_order_follows_semver():
+    # The example of semver.org, section 11.
+    order = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+             "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1"]
+    mixed = order[4:] + order[:4]
+    assert sorted(mixed, key=rv.sort_key) == order
+
+
+def test_commit_builds_only_ever_go_up():
+    """Every build a latest-commit user is offered, with the releases made in
+    between: the order they are made in is the order they sort in."""
+    made = ["2.9.0", rv.commit_version("2.9.0", 1), rv.commit_version("2.9.0", 9),
+            rv.commit_version("2.9.0", 10),
+            "2.9.1", rv.commit_version("2.9.1", 1), rv.commit_version("2.9.1", 30),
+            "2.10.0-beta.1", rv.commit_version("2.10.0-beta.1", 2),
+            "2.10.0-beta.2", rv.commit_version("2.10.0-beta.2", 1),
+            "2.10.0-rc.1", rv.commit_version("2.10.0-rc.1", 4),
+            "2.10.0", rv.commit_version("2.10.0", 1), "3.0.0"]
+    assert sorted(made, key=rv.sort_key) == made
+    assert len(set(made)) == len(made)
+
+
+@pytest.mark.parametrize("following", [
+    "2.9.1-alpha", "2.9.1-alpha.1", "2.9.1-beta.1", "2.9.1-rc.1", "2.9.1",
+    "2.10.0-beta.1", "2.10.0", "3.0.0-rc.1"])
+def test_a_commit_build_is_below_any_next_release(following):
+    build = rv.commit_version("2.9.0", 1234)
+    assert build == "2.9.1-0.dev.1234"
+    assert rv.sort_key("2.9.0") < rv.sort_key(build) < rv.sort_key(following)
+
+
+@pytest.mark.parametrize("tag", [
+    "2.9.1", "v2.9", "v2.9.1.0", "v02.9.1", "v2.9.1-", "v2.9.1-rc.01", "v2.9.1+x",
+    "latest-commit", "v2.9.1\nversion=9", 'v2.9.1";exit', ""])
+def test_other_tags_are_refused(tag):
+    with pytest.raises(ValueError):
+        rv.tag_version(tag)
+
+
+def test_last_release_is_the_highest_tag_not_the_nearest(monkeypatch):
+    monkeypatch.setattr(rv, "_git", lambda *a: "v2.9.0\nv2.10.0-rc.1\nv2.10.0\nvnext\nv2.2.0")
+    assert rv.last_release() == "2.10.0"
+    monkeypatch.setattr(rv, "_git", lambda *a: "vnext")
+    with pytest.raises(ValueError, match="shallow"):
+        rv.last_release()
+
+
+@pytest.mark.parametrize("mode, tag, stamped, output", [
+    ("tag", "v2.9.1", "v2.9.1", "version=2.9.1\nprerelease=false\n"),
+    ("tag", "v2.9.1-rc.1", "v2.9.1-rc.1", "version=2.9.1-rc.1\nprerelease=true\n"),
+    ("commit", "", "v2.9.1-0.dev.7+gabcd1234",
+     "version=2.9.1-0.dev.7\nprerelease=true\n")])
+def test_stamp_and_outputs(monkeypatch, tmp_path, mode, tag, stamped, output):
+    cli, out = tmp_path / "__init__.py", tmp_path / "out"
+    cli.write_text('__version__ = "0"\n', encoding="utf-8")
+    monkeypatch.setattr(rv, "VERSION_FILE", cli)
+    monkeypatch.setenv("GITHUB_REF_NAME", tag)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setattr(rv, "_git", lambda *a: {
+        "tag": "v2.9.0", "rev-list": "7", "rev-parse": "abcd1234"}[a[0]])
+    assert rv.main([mode]) == 0
+    assert cli.read_text(encoding="utf-8") == f'__version__ = "{stamped}"\n'
+    assert out.read_text(encoding="utf-8") == output
+
+
+def test_a_bad_tag_stops_the_release(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_REF_NAME", "vnext")
+    monkeypatch.setattr(rv, "VERSION_FILE", tmp_path / "none.py")
+    assert rv.main(["tag"]) == 1
+
+
+def _workflow(name: str) -> str:
+    return (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def test_the_commit_release_cannot_start_a_release_build():
+    text = _workflow("latest-commit.yml")
+    assert not re.search(r"--tag v", text)
+    assert "--tag latest-commit " in text and 'tags: ["v*"]' in _workflow("release.yml")
+
+
+def test_workflows_and_app_agree():
+    """The feeds, the package and its version are named in both places."""
+    from fyta.updates import CHANNELS
+    pinned = re.search(r'"velopack==([\d.]+);', (REPO / "pyproject.toml").read_text("utf-8"))
+    assert pinned
+    for name, channels in (("release.yml", ("stable", "prerelease")),
+                           ("latest-commit.yml", ("commit",))):
+        text = _workflow(name)
+        assert f"vpk --version {pinned[1]} " in text
+        assert "--packId Anarthrous.FYTA " in text
+        assert set(re.findall(r"--channel (\w+)", text)) == {CHANNELS[c].feed for c in channels}
+
+
+@pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
+def test_scripts_take_no_interpolated_input(name):
+    """``${{ }}`` inside a run script is a way in for whoever names a tag."""
+    script, depth = False, 0
+    for line in _workflow(name).splitlines():
+        indent = len(line) - len(line.lstrip())
+        if script and line.strip() and indent <= depth:
+            script = False
+        if re.match(r"\s*(- )?run:", line):
+            script, depth = True, indent
+        assert not (script and "${{" in line), line
+
+
+def test_every_commit_build_has_a_version_of_its_own(monkeypatch, tmp_path):
+    """FYTA keeps its result caches per ``__version__``. Two commits must not
+    share one, even when a rewritten history gives them the same number."""
+    seen = set()
+    for count, sha in (("7", "abcd1234"), ("8", "abcd1235"), ("8", "ffff0000")):
+        path = tmp_path / "__init__.py"
+        path.write_text('__version__ = "0.0.0"\n', encoding="utf-8")
+        monkeypatch.setattr(rv, "VERSION_FILE", path)
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+        monkeypatch.setattr(rv, "_git", lambda *a, c=count, s=sha: {
+            "tag": "v2.9.0", "rev-list": c, "rev-parse": s}[a[0]])
+        assert rv.main(["commit"]) == 0
+        seen.add(path.read_text(encoding="utf-8"))
+    assert len(seen) == 3
+
+
+def test_the_source_tree_can_be_stamped(tmp_path):
+    copy = tmp_path / "__init__.py"
+    copy.write_bytes(rv.VERSION_FILE.read_bytes())
+    before = copy.read_bytes()
+    assert b'__version__ = "0.0.0"' in before
+    rv.stamp(copy, "v2.9.1")
+    assert copy.read_bytes() == before.replace(b'"0.0.0"', b'"v2.9.1"')
+
+
+@pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
+def test_only_the_publishing_job_may_write(name):
+    text = _workflow(name)
+    build, publish = text.split("\n  publish:\n")
+    assert "contents: write" not in build and "contents: read" in build
+    assert "contents: write" in publish and "actions/checkout" not in publish
+    assert build.index("uv run pytest") < build.index("pyinstaller")
+    assert "needs: build" in publish and "concurrency:" in build

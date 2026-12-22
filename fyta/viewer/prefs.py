@@ -785,3 +785,58 @@ def load_tag_colour(tag: str) -> str:
 
 def save_tag_colour(tag: str, colour: str) -> None:
     _save(_COLOUR_QS_KEYS[tag], colour)
+
+
+# --- updates ---------------------------------------------------------------------
+#
+# Updates of an installed Windows copy (fyta.updates). They belong to this
+# computer's copy, so Share settings leaves them out.
+
+_UPDATE_CHANNEL_QS_KEY = "updates/channel"
+_UPDATE_AUTO_CHECK_QS_KEY = "updates/check_automatically"
+_UPDATE_LAST_CHECK_QS_KEY = "updates/last_check"
+_UPDATE_SKIPPED_QS_KEY = "updates/skipped_version"
+
+
+def load_update_channel() -> str:
+    """The update channel's key; Stable unless another valid one was saved."""
+    from fyta.updates import CHANNELS
+    return _load_choice(_UPDATE_CHANNEL_QS_KEY, tuple(CHANNELS))
+
+
+def save_update_channel(key: str) -> None:
+    _save(_UPDATE_CHANNEL_QS_KEY, key)
+
+
+def load_update_auto_check() -> bool:
+    """Whether an installed FYTA looks for updates by itself. Default: yes."""
+    return _load_bool(_UPDATE_AUTO_CHECK_QS_KEY, True)
+
+
+def save_update_auto_check(enabled: bool) -> None:
+    _save(_UPDATE_AUTO_CHECK_QS_KEY, bool(enabled))
+
+
+def load_update_last_check() -> float:
+    """When FYTA last looked by itself (seconds since 1970); 0 for never."""
+    try:
+        return float(str(_settings().value(_UPDATE_LAST_CHECK_QS_KEY, 0)))
+    except Exception as e:  # noqa: BLE001 - a bad setting must not stop the app
+        log.debug("Could not read the last update check (%s); taken as never.", e)
+        return 0.0
+
+
+def save_update_last_check(when: float) -> None:
+    _save(_UPDATE_LAST_CHECK_QS_KEY, float(when))
+
+
+def load_skipped_update() -> str:
+    try:
+        return str(_settings().value(_UPDATE_SKIPPED_QS_KEY, "") or "")
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the skipped update (%s); none skipped.", e)
+        return ""
+
+
+def save_skipped_update(version: str) -> None:
+    _save(_UPDATE_SKIPPED_QS_KEY, version)

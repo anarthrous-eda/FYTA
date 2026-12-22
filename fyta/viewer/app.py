@@ -35,6 +35,8 @@ def main(design: Path | None = None) -> int:
     icon = load_app_icon()
     if icon is not None:
         app.setWindowIcon(icon)
+    from fyta.viewer.update_ui import update_session
+    update_session().start_automatic()
     if design is None:
         # No design: the launcher, as FYPA starts.
         from fyta.viewer.launcher import LauncherWindow

@@ -36,15 +36,15 @@ def _help_menu(window) -> QMenu:
     return menu
 
 
-def test_launcher_help_menu_has_about_only(monkeypatch):
+def test_launcher_help_menu_has_updates_and_about(monkeypatch):
     QApplication.instance() or QApplication([])
     from fyta.viewer import launcher
     shown = []
     monkeypatch.setattr(about, "show_about", lambda parent: shown.append(parent))
     lw = launcher.LauncherWindow()
     acts = [a for a in _help_menu(lw).actions() if not a.isSeparator()]
-    assert [a.text() for a in acts] == ["&About FYTA"]
-    acts[0].trigger()
+    assert [a.text() for a in acts] == ["Check for &updates…", "&About FYTA"]
+    acts[1].trigger()
     assert shown == [lw]
     lw.close()
 

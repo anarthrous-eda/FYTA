@@ -132,11 +132,35 @@ read Gerber files and [cascadio](https://github.com/trimesh/cascadio)
 
 ## Download
 
-Download the Windows zip, `FYTA_v<version>.zip`, from the
+Windows, no Python needed. Get `Anarthrous.FYTA-win-Setup.exe` from the
 [latest release](https://github.com/anarthrous-eda/FYTA/releases/latest)
-(earlier ones are on the [releases page](https://github.com/anarthrous-eda/FYTA/releases)):
-extract it somewhere permanent and double-click `FYTA.exe`. Or run it from source
-(below).
+(earlier ones are on the [releases page](https://github.com/anarthrous-eda/FYTA/releases))
+and run it. It installs FYTA for your user account, without administrator
+rights, and adds shortcuts to the desktop and Start menu. It needs about 2 GB,
+and about 3 GB while it updates.
+
+- Windows SmartScreen may show a blue warning, because the installer is
+  unsigned: click **More info**, then **Run anyway**.
+- To uninstall, use *Windows Settings > Apps > Installed apps*. Your settings,
+  heatsinks, caches and example copies stay.
+
+**Updates.** An installed FYTA looks for a new version on GitHub at most once
+a day, and asks before it downloads or installs anything. *Help > Check for
+updates* looks straight away. *Settings > Updates* turns the automatic check
+off and picks the channel:
+
+| Channel | You are offered |
+|---------|-----------------|
+| Stable (the default) | Finished releases |
+| Pre-release | Test versions of the next release, and finished releases |
+| Latest commit | The newest code that passed the tests; it can be unfinished |
+
+FYTA won't update while a run or another task is going, or while another FYTA
+window or command is open.
+
+**Without installing.** `FYTA_v<version>.zip`, from the same page, is the whole
+program: extract it somewhere permanent and double-click `FYTA.exe`. It doesn't
+update itself. Or run FYTA from source (below).
 
 ## Quick start
 

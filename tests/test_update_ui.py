@@ -1,0 +1,539 @@
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_ui.py,
+# from the feature/velopack-installer working tree based on commit 31298a6 (not
+# committed there yet), for FYTA's windows, background work and Settings
+# layout.
+# AGPL-3.0-or-later; see NOTICE.
+"""The update prompt, its choices, and what holds an update back."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from fyta import update_guard, updates  # noqa: E402
+
+NEW = updates.Update("2.0.0", "1.0.0", False, 345_000_000, "Notes")
+OLD = updates.Update("0.9.0", "1.0.0", True, 345_000_000, "Notes")
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _own_settings(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+    before = QSettings.defaultFormat()
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                      str(tmp_path / "settings"))
+    yield
+    QSettings.setDefaultFormat(before)
+
+
+class Window:
+    """What the updater needs of a FYTA window."""
+
+    def __init__(self, events, *, leave=True, saves=True, closes=True):
+        self.events, self.leave, self.saves, self.closes = events, leave, saves, closes
+        self.editor, self.project, self.shown = self, object(), True
+
+    def confirm_leave(self):
+        self.events.append(("ask",))
+        return self.leave
+
+    def _save_project(self):
+        self.events.append(("save",))
+        return "file" if self.saves else None
+
+    def close(self):
+        self.events.append(("close",))
+        self.shown = not self.closes
+        return self.closes
+
+
+@pytest.fixture
+def ui(qapp, monkeypatch, tmp_path):
+    """update_ui in an installed FYTA with nothing else running. Everything
+    that would show a dialog or leave the program records itself instead."""
+    from fyta.viewer import launcher, update_ui
+    events: list = []
+    monkeypatch.setattr(updates, "is_installed", lambda: True)
+    monkeypatch.setattr(updates, "install_root", lambda: tmp_path)
+    monkeypatch.setattr(updates, "check", lambda channel: NEW)
+    monkeypatch.setattr(updates, "apply_after_exit",
+                        lambda channel, update: events.append(("apply", channel, update.version)))
+    monkeypatch.setattr(update_guard, "other_processes", lambda root: [])
+    monkeypatch.setattr(update_ui, "_own_work", lambda: "")
+    monkeypatch.setattr(update_ui.UpdateSession, "_message",
+                        lambda self, parent, text, **k: events.append(("message", text)))
+    monkeypatch.setattr(update_ui, "_open_dialog", lambda: "")
+    monkeypatch.setattr(update_ui, "_SETTLE_S", 0.2)
+    windows: list = []
+    monkeypatch.setattr(update_ui, "_main_windows",
+                        lambda: [w for w in windows if w.shown])
+    monkeypatch.setattr(update_ui.UpdateSession, "_reopen",
+                        lambda self: update_ui._main_windows()
+                        or events.append(("launcher",)))
+    monkeypatch.setattr(launcher, "_launchers", [])
+    monkeypatch.setattr(qapp, "exit", lambda code=0: events.append(("exit",)), raising=False)
+    update_ui.events, update_ui.windows = events, windows
+    yield update_ui
+    del update_ui.events, update_ui.windows
+
+
+@pytest.fixture
+def session(ui):
+    s = ui.UpdateSession()
+    yield s
+    s._timer.stop()
+
+
+def _answer(ui, monkeypatch, choice):
+    """Answer every prompt with *choice*; returns the updates offered."""
+    offered: list[str] = []
+
+    def run(prompt):
+        offered.append(prompt.summary.text())
+        prompt._choose(choice)
+
+    monkeypatch.setattr(ui.UpdatePrompt, "exec", run)
+    return offered
+
+
+def _wait(qapp, done):
+    end = time.monotonic() + 10
+    while not done() and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert done()
+
+
+def _automatic(session, qapp):
+    session._automatic_check()
+    _wait(qapp, lambda: not session._tasks)
+
+
+# --- the prompt ---------------------------------------------------------------
+
+def test_prompt_shows_what_and_how_big(ui):
+    channel = updates.CHANNELS["stable"]
+    prompt = ui.UpdatePrompt(None, NEW, channel)
+    assert "2.0.0" in prompt.summary.text() and "1.0.0" in prompt.summary.text()
+    assert "345 MB" in prompt.size_label.text() and "Stable" in prompt.size_label.text()
+    assert {b.text() for b in prompt.buttons.values()} == {
+        "Update and restart", "Later", "Skip this version"}
+    prompt.reject()                     # Esc or the window's X
+    assert prompt.choice == ui.LATER
+
+
+def test_release_notes_are_text_only(ui):
+    evil = "<img src='file://server/x'><a href='http://x'>go</a>\n![i](file:///c:/x)"
+    prompt = ui.UpdatePrompt(None, updates.Update("<b>2</b>", "1", False, 1, evil),
+                             updates.CHANNELS["stable"])
+    assert prompt.notes.toPlainText() == evil and prompt.notes.isReadOnly()
+    assert prompt.summary.textFormat() == ui.Qt.TextFormat.PlainText
+    long = ui.UpdatePrompt(None, updates.Update("2", "1", False, 1, "x" * 10**6),
+                           updates.CHANNELS["stable"])
+    assert len(long.notes.toPlainText()) < 20_010
+
+
+def test_going_back_names_both_versions_and_defaults_to_keeping(ui):
+    prompt = ui.UpdatePrompt(None, OLD, updates.CHANNELS["stable"])
+    assert prompt.buttons[ui.UPDATE].text() == "Go back to 0.9.0"
+    assert prompt.buttons[ui.LATER].text() == "Keep 1.0.0"
+    assert prompt.buttons[ui.LATER].isDefault() and ui.SKIP not in prompt.buttons
+
+
+# --- the automatic check ------------------------------------------------------
+
+def test_automatic_check_is_at_most_daily(ui, session, qapp, monkeypatch):
+    from fyta.viewer import prefs
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    _automatic(session, qapp)
+    _automatic(session, qapp)
+    assert len(offered) == 1
+    prefs.save_update_last_check(time.time() - 25 * 3600)
+    _automatic(session, qapp)           # "Later" asks again the next day
+    assert len(offered) == 2
+
+
+def test_automatic_check_can_be_switched_off(ui, session, qapp, monkeypatch):
+    from fyta.viewer import prefs
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    prefs.save_update_auto_check(False)
+    _automatic(session, qapp)
+    assert offered == [] and prefs.load_update_last_check() == 0
+
+
+def test_a_copy_that_is_not_installed_never_checks(ui, session, monkeypatch):
+    monkeypatch.setattr(updates, "is_installed", lambda: False)
+    monkeypatch.setattr(ui.QTimer, "singleShot",
+                        lambda *a: pytest.fail("scheduled a check"))
+    session.start_automatic()
+    session.check_now(None)
+    assert "doesn't update itself" in ui.events[-1][1]
+
+
+def test_automatic_check_fails_quietly(ui, session, qapp, monkeypatch):
+    def offline(channel):
+        raise RuntimeError("no network")
+    monkeypatch.setattr(updates, "check", offline)
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    _automatic(session, qapp)
+    assert offered == [] and ui.events == []
+
+
+def test_automatic_check_never_offers_an_older_version(ui, session, qapp, monkeypatch):
+    monkeypatch.setattr(updates, "check", lambda channel: OLD)
+    offered = _answer(ui, monkeypatch, ui.UPDATE)
+    _automatic(session, qapp)
+    assert offered == [] and ui.events == []
+
+
+def test_the_prompt_waits_for_a_running_solve(ui, session, qapp, monkeypatch):
+    working = ["a run"]
+    monkeypatch.setattr(ui, "_own_work", lambda: working[0])
+    monkeypatch.setattr(ui, "_RETRY_PROMPT_MS", 10)
+    session._timer.setInterval(5)
+    offered = _answer(ui, monkeypatch, ui.LATER)
+    session._prompt_when_idle(NEW, "stable")
+    for _ in range(5):
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert offered == []
+    working[0] = ""
+    _wait(qapp, lambda: offered)
+
+
+# --- skip, and the manual check -----------------------------------------------
+
+def test_skip_hides_one_version_from_the_automatic_check_only(
+        ui, session, qapp, monkeypatch):
+    from fyta.viewer import prefs
+    offered = _answer(ui, monkeypatch, ui.SKIP)
+    _automatic(session, qapp)
+    assert prefs.load_skipped_update() == "2.0.0"
+    prefs.save_update_last_check(0)
+    _automatic(session, qapp)
+    assert len(offered) == 1
+    session.check_now(None)             # asked for: offered again
+    _wait(qapp, lambda: len(offered) == 2)
+    newer = updates.Update("2.0.1", "1.0.0", False, 1, "")
+    monkeypatch.setattr(updates, "check", lambda channel: newer)
+    prefs.save_update_last_check(0)
+    _automatic(session, qapp)
+    assert len(offered) == 3 and ("apply", "stable", "2.0.0") not in ui.events
+
+
+def test_manual_check_reports_up_to_date_and_errors(ui, session, qapp, monkeypatch):
+    monkeypatch.setattr(updates, "check", lambda channel: None)
+    session.check_now(None)
+    _wait(qapp, lambda: ui.events)
+    assert "up to date on the Stable channel" in ui.events[0][1]
+
+    def offline(channel):
+        raise RuntimeError("no network")
+    monkeypatch.setattr(updates, "check", offline)
+    session.check_now(None)
+    _wait(qapp, lambda: len(ui.events) == 2)
+    assert "couldn't check" in ui.events[1][1]
+
+
+def test_the_check_uses_the_chosen_channel(ui, session, qapp, monkeypatch):
+    from fyta.viewer import prefs
+    asked = []
+    monkeypatch.setattr(updates, "check", asked.append)
+    prefs.save_update_channel("commit")
+    session.check_now(None)
+    _wait(qapp, lambda: ui.events)
+    prefs.save_update_channel("nonsense")
+    assert asked == ["commit"] and prefs.load_update_channel() == "stable"
+
+
+# --- installing ---------------------------------------------------------------
+
+@pytest.fixture
+def downloads(ui, monkeypatch):
+    made = []
+    monkeypatch.setattr(ui.UpdateSession, "_download",
+                        lambda self, parent, update, channel: made.append(update) or True)
+    return made
+
+
+def test_update_saves_and_closes_the_windows_then_hands_over(ui, session, downloads):
+    ui.windows.append(Window(ui.events))
+    assert session._install(None, NEW, "stable")
+    assert ui.events == [("ask",), ("save",), ("close",), ("apply", "stable", "2.0.0"),
+                         ("exit",)]
+
+
+def test_nothing_is_downloaded_while_blocked(ui, session, downloads, monkeypatch):
+    monkeypatch.setattr(ui.UpdateSession, "_clear", lambda self, parent: False)
+    assert not session._install(None, NEW, "stable")
+    assert downloads == [] and ui.events == []
+
+
+@pytest.mark.parametrize("cleared", [[True, False], [True, True, False]])
+def test_work_started_later_still_blocks(ui, session, downloads, monkeypatch, cleared):
+    """After the download, and after saving."""
+    monkeypatch.setattr(ui.UpdateSession, "_clear", lambda self, parent: cleared.pop(0))
+    assert not session._install(None, NEW, "stable")
+    assert ui.events == [] and cleared == []
+
+
+def test_a_window_opened_at_the_last_moment_stops_the_hand_over(
+        ui, session, downloads, monkeypatch):
+    """FYTA stays open, with the launcher in place of the closed window."""
+    reasons = ["", "", "", "Another FYTA window is running."]
+    monkeypatch.setattr(ui, "blockers", lambda: reasons.pop(0))
+    ui.windows.append(Window(ui.events))
+    assert not session._install(None, NEW, "stable")
+    assert [e[0] for e in ui.events] == ["ask", "save", "close", "launcher", "message"]
+
+
+def test_an_updater_that_does_not_start_leaves_fyta_open(
+        ui, session, downloads, monkeypatch):
+    def broken(channel, update):
+        raise OSError("no Update.exe")
+    monkeypatch.setattr(updates, "apply_after_exit", broken)
+    assert not session._install(None, NEW, "stable")
+    assert [e[0] for e in ui.events] == ["launcher", "message"]
+
+
+@pytest.mark.parametrize("window, steps", [
+    ({"leave": False}, ["ask"]),                            # Cancel in Unsaved Changes
+    ({"saves": False}, ["ask", "save", "message"]),
+    ({"closes": False}, ["ask", "save", "close", "message"])])
+def test_a_window_can_stop_the_update(ui, session, downloads, window, steps):
+    ui.windows.append(Window(ui.events, **window))
+    assert not session._install(None, NEW, "stable")
+    assert [e[0] for e in ui.events] == steps
+
+
+def test_blockers_explain_themselves(ui, monkeypatch):
+    assert ui.blockers() == ""
+    one = update_guard.Process(5, 1, "FYTA.exe")
+    monkeypatch.setattr(update_guard, "other_processes", lambda root: [one])
+    assert "Another FYTA window or command is running" in ui.blockers()
+    monkeypatch.setattr(update_guard, "other_processes", lambda root: [one, one])
+    assert "2 other FYTA windows" in ui.blockers()
+
+    def unknown(root):
+        raise update_guard.ProcessesUnknown("no")
+    monkeypatch.setattr(update_guard, "other_processes", unknown)
+    assert "could not tell" in ui.blockers()
+
+    def broken(root):
+        raise ZeroDivisionError
+    monkeypatch.setattr(update_guard, "other_processes", broken)
+    assert "could not tell" in ui.blockers()
+    monkeypatch.setattr(ui, "_open_dialog", lambda: "Custom Heatsink")
+    assert "Custom Heatsink" in ui.blockers()
+    monkeypatch.setattr(ui, "_own_work", lambda: "a report")
+    assert "busy with a report" in ui.blockers()
+
+
+@pytest.mark.parametrize("busy, what", [
+    ({"_solve_thread": 1}, "a run"), ({"_report_job": 1}, "a report"),
+    ({"_thread": 1}, "opening a design"), ({"scenario": 1}, "a scenario run"),
+    ({}, "")])
+def test_a_busy_window_is_named(monkeypatch, busy, what):
+    """From the moment the work is asked for, before its thread runs."""
+    from types import SimpleNamespace
+
+    from fyta.viewer import update_ui
+    window = SimpleNamespace(
+        scenarios_tab=SimpleNamespace(_thread=busy.get("scenario")),
+        **{n: busy.get(n) for n in ("_solve_thread", "_report_job", "_thread")})
+    monkeypatch.setattr(update_ui, "_main_windows", lambda: [window])
+    monkeypatch.setattr(update_ui.sys, "_current_frames", dict)
+    assert update_ui._own_work() == what
+
+
+def test_the_names_read_from_a_window_exist(qapp):
+    """A renamed attribute would otherwise read as nothing running."""
+    from fyta.viewer.window import FytaWindow
+    window = FytaWindow()
+    for name in ("_thread", "_solve_thread", "_report_job", "project", "editor",
+                 "_save_project"):
+        assert hasattr(window, name), name
+    assert hasattr(window.scenarios_tab, "_thread")
+    assert callable(window.editor.confirm_leave)
+    window.close()
+
+
+def test_an_open_dialog_is_found(qapp):
+    from PySide6.QtWidgets import QDialog
+
+    from fyta.viewer.update_ui import _open_dialog
+    dialog = QDialog()
+    dialog.setWindowTitle("Custom Heatsink")
+    assert _open_dialog() != "Custom Heatsink"
+    dialog.show()
+    assert _open_dialog() == "Custom Heatsink"
+    dialog.close()
+
+
+def test_idle_and_harmless_threads_are_not_work(qapp):
+    """FYTA keeps its matrix and warm-up threads for as long as it runs."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fyta.viewer.update_ui import _own_work
+    _wait(qapp, lambda: not _own_work())
+    stop = threading.Event()
+    with ThreadPoolExecutor(2) as pool, ThreadPoolExecutor(
+            1, thread_name_prefix="fyta-air-load") as warmup:
+        warmup.submit(stop.wait, 20)
+        pool.submit(int).result(5)
+        _wait(qapp, lambda: not _own_work())
+        job = pool.submit(stop.wait, 20)
+        try:
+            _wait(qapp, _own_work)
+        finally:
+            stop.set()
+        job.result(5)
+        _wait(qapp, lambda: not _own_work())
+
+
+@pytest.mark.parametrize("kind", ["QThread", "QThreadPool", "threading"])
+def test_any_background_task_counts_as_work(qapp, kind):
+    import gc
+    import threading
+
+    from PySide6.QtCore import QThread, QThreadPool
+
+    from fyta.viewer.update_ui import _own_work
+    running, stop = threading.Event(), threading.Event()
+
+    def work():
+        running.set()
+        stop.wait(20)
+
+    class Worker(QThread):
+        def run(self):
+            work()
+
+    _wait(qapp, lambda: not _own_work())
+    worker = None
+    if kind == "QThread":
+        worker = Worker()
+        worker.start()
+    elif kind == "QThreadPool":
+        QThreadPool.globalInstance().start(work)
+    else:
+        threading.Thread(target=work, daemon=True).start()
+    try:
+        assert running.wait(10)
+        gc.freeze()                     # as after every load and solve
+        assert _own_work()
+    finally:
+        gc.unfreeze()
+        stop.set()
+        if worker is not None:
+            assert worker.wait(5000)
+    _wait(qapp, lambda: not _own_work())
+
+
+def test_a_pool_that_is_kept_for_later_is_not_work(qapp):
+    """The viewer keeps its worker process pools open while it runs."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    from fyta.viewer.update_ui import _own_work
+    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn")) as pool:
+        job = pool.submit(time.sleep, 1)
+        assert _own_work()
+        job.result(60)
+        _wait(qapp, lambda: not _own_work())
+
+
+def test_the_update_check_itself_is_not_work(qapp, monkeypatch):
+    import threading
+
+    from fyta.viewer import update_ui
+    _wait(qapp, lambda: not update_ui._own_work())
+    stop, running = threading.Event(), threading.Event()
+
+    def slow_check(channel):
+        running.set()
+        stop.wait(20)
+
+    monkeypatch.setattr(updates, "check", slow_check)
+    check = update_ui.UpdateSession()
+    check._check("stable", lambda *a: None)
+    try:
+        assert running.wait(10)
+        assert not update_ui._own_work()
+    finally:
+        stop.set()
+        check._timer.stop()
+
+
+# --- the download dialog, and Settings ----------------------------------------
+
+class FakeDownload:
+    def __init__(self, messages):
+        self.messages, self.closed = messages, False
+
+    def poll(self):
+        return [self.messages.pop(0)] if self.messages else []
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("messages, ok, says", [
+    ([("progress", 100), ("progress", 5), ("done", None)], True, 0),
+    ([("progress", 5), ("error", "disk full")], False, 1)])
+def test_download_dialog(ui, session, monkeypatch, messages, ok, says):
+    fake = FakeDownload(messages)
+    monkeypatch.setattr(updates, "Download", lambda channel, update: fake)
+    monkeypatch.setattr(ui, "_POLL_MS", 5)
+    session._timer.setInterval(5)
+    assert session._download(None, NEW, "stable") is ok
+    assert fake.closed and len(ui.events) == says
+
+
+def test_download_can_be_cancelled(ui, session, qapp, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+
+    fake = FakeDownload([])
+    monkeypatch.setattr(updates, "Download", lambda channel, update: fake)
+    QTimer.singleShot(50, lambda: next(
+        w for w in QApplication.allWidgets()
+        if isinstance(w, QProgressDialog) and w.isVisible()).cancel())
+    assert session._download(None, NEW, "stable") is False
+    assert fake.closed and ui.events == []
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_settings_controls(ui, monkeypatch, installed):
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QWidget
+
+    from fyta.viewer import prefs
+    monkeypatch.setattr(updates, "is_installed", lambda: installed)
+    page = QWidget()
+    ui.add_update_controls(QFormLayout(page), page)
+    combo = page.findChild(QComboBox, "updateChannel")
+    auto = page.findChild(QCheckBox, "updateAutoCheck")
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "Stable", "Pre-release", "Latest commit"]
+    assert combo.currentData() == "stable" and auto.isChecked()
+    assert combo.isEnabled() is installed and auto.isEnabled() is installed
+    # Explanations are in the tooltips, not on the form.
+    assert [w.text() for w in page.findChildren(QLabel)] == ["Update channel"]
+    assert ("doesn't update itself" in combo.toolTip()) is not installed
+    assert ui.update_settings_status() == ("stable" if installed else "not installed")
+    combo.setCurrentIndex(2)
+    auto.setChecked(False)
+    assert prefs.load_update_channel() == "commit"
+    assert prefs.load_update_auto_check() is False

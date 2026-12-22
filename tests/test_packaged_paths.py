@@ -134,7 +134,7 @@ def test_updates_are_off_in_a_source_checkout():
     from fyta import updates
     updates.run_startup_hook()
     with pytest.raises(updates.UpdatesUnavailable):
-        updates.check("feed")
+        updates.check("stable")
 
 
 def test_startup_hook_without_velopack(monkeypatch):

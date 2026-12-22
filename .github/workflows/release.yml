@@ -1,32 +1,51 @@
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/release.yml, from
+# the feature/velopack-installer working tree based on commit 31298a6 (not
+# committed there yet), for FYTA's extras and test environment.
+# AGPL-3.0-or-later; see NOTICE.
 name: Release
 
-# Build the PyInstaller distribution and publish it as a GitHub release
-# whenever a version tag is pushed (as FYPA does):
+# Build FYTA and publish it as a GitHub release whenever a version tag is
+# pushed:
 #
-#   git tag -a v0.1.0 -m "FYTA v0.1.0"
-#   git push origin v0.1.0
+#   git tag -a v1.7.0 -m "FYTA v1.7.0"
+#   git push origin v1.7.0
 #
-# The zip is named after the tag (FYTA_v0.1.0.zip), the filename the README
-# tells users to look for, so no manual renaming, and the release is created
-# with auto-generated notes from the merged PRs since the previous tag.
+# A tag with a suffix (v1.7.0-rc.1) is published as a pre-release. Each release
+# holds the zip, the Windows installer and the Velopack packages that installed
+# copies update from (fyta/updates.py).
+#
+# The zip is named after the tag (FYTA_v1.7.0.zip) - the underscore matches
+# every release published so far and the filename the README tells users to
+# look for - so no manual renaming, and the release is created with
+# auto-generated notes from the merged PRs since the previous tag.
 
 on:
   push:
     tags: ["v*"]
 
+# The job that runs the repository's code can only read; the one that can
+# publish runs none of it.
 permissions:
-  # Needed to create the release and upload the zip asset.
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-and-release:
+  build:
     # Same platform rationale as ci.yml - Windows is FYTA's target platform
     # and the platform the PyInstaller spec is written for.
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
@@ -53,7 +72,7 @@ jobs:
       - name: Test (pytest)
         run: uv run pytest
 
-      - name: Add build + spacemouse for packaging
+      - name: Add build + spacemouse + gpu for packaging
         # Mirrors packaging/build_dist.bat: the `build` group pulls in
         # PyInstaller, the spacemouse extra ships pynavlib in the bundle, the
         # gpu extra CuPy (solved air on an NVIDIA card; no card needed to build).
@@ -61,11 +80,10 @@ jobs:
 
       - name: Stamp version from tag
         # The built exe reports the release version instead of the source-tree
-        # value (FYTA --version, Help > About). Build-time only - nothing is
-        # committed back to the repo.
-        run: |
-          $tag = "${{ github.ref_name }}"
-          (Get-Content fyta/__init__.py) -replace '^__version__ = .*', "__version__ = `"$tag`"" | Set-Content fyta/__init__.py
+        # value. Build-time only - nothing is committed back to the repo. Stops
+        # on a tag that is not a version such as v1.7.0 or v1.7.0-rc.1.
+        id: version
+        run: uv run python packaging/release_version.py tag
 
       - name: Build (PyInstaller)
         run: uv run pyinstaller packaging/FYTA.spec
@@ -74,12 +92,74 @@ jobs:
         run: Copy-Item README.md dist/FYTA/README.md
 
       - name: Create zip
-        run: Compress-Archive -Path dist/FYTA -DestinationPath "dist/FYTA_${{ github.ref_name }}.zip"
+        run: Compress-Archive -Path dist/FYTA -DestinationPath "dist/FYTA_$env:GITHUB_REF_NAME.zip"
+
+      - name: Hand the build to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: dist/FYTA_*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      # Create the release and upload its files.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VPK_TOKEN: ${{ github.token }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+
+    steps:
+      - name: Get the build
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+
+      - name: Install vpk (Velopack)
+        # Keep the version equal to velopack's in pyproject.toml.
+        run: dotnet tool install vpk --version 1.2.161 --tool-path vpk
+
+      - name: Write the release notes
+        # From the pull requests merged since the last tag. The update prompt
+        # shows them too, so they go into the package.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh api "repos/$env:GH_REPO/releases/generate-notes" -f "tag_name=$env:GITHUB_REF_NAME" --jq .body > notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Get the previous packages
+        # Only used to make a small delta package. The first release with an
+        # installer has none, which is fine.
+        continue-on-error: true
+        run: |
+          $pre = if ($env:PRERELEASE -eq 'true') { @('--pre') } else { @() }
+          ./vpk/vpk download github --repoUrl $env:REPO_URL --channel win --outputDir releases @pre
+
+      - name: Pack the installer and update packages
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive "FYTA_$env:GITHUB_REF_NAME.zip" -DestinationPath app
+          ./vpk/vpk pack --packId Anarthrous.FYTA --packVersion $env:VERSION --packDir app/FYTA --mainExe FYTA.exe --packTitle FYTA --packAuthors Anarthrous --icon app/FYTA/_internal/assets/icon.ico --releaseNotes notes.md --channel win --noPortable --outputDir releases
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Publish GitHub release
-        # `gh` is preinstalled on GitHub runners. --generate-notes builds the
-        # changelog from merged PRs since the last tag. Add --draft here if
-        # you'd rather review the release before it goes public.
-        run: gh release create "${{ github.ref_name }}" "dist/FYTA_${{ github.ref_name }}.zip" --title "FYTA ${{ github.ref_name }}" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+        # A draft until every file is in place, so nobody is offered half a
+        # release. Leave out the last command to review it before it goes public.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $pre = if ($env:PRERELEASE -eq 'true') { @('--pre') } else { @() }
+          ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel win --outputDir releases --tag $tag --releaseName "FYTA $tag" @pre
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release upload $tag "FYTA_$tag.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release edit $tag --notes-file notes.md "--prerelease=$env:PRERELEASE" --draft=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

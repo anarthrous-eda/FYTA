@@ -864,6 +864,10 @@ class FytaWindow(TitledWindow):
         act.setShortcut("F1")
         act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
         h.addAction(act)
+        act = QAction("Check for &updates…", self)
+        act.setToolTip("See whether a newer version of FYTA is available")
+        act.triggered.connect(self._on_check_updates)
+        h.addAction(act)
         act = QAction("&About FYTA", self)
         act.triggered.connect(self._on_about)
         h.addAction(act)
@@ -1412,6 +1416,15 @@ class FytaWindow(TitledWindow):
         self._build_settings_file_form(lay)
         lay.addStretch(1)
 
+        from fyta.viewer.update_ui import add_update_controls
+        lay = tab.add_page("updates", "Updates")
+        f = QFormLayout()
+        lay.addLayout(f)
+        self.update_channel_combo = add_update_controls(f, self)
+        self.update_channel_combo.currentIndexChanged.connect(
+            lambda _i: self._show_settings_status())
+        lay.addStretch(1)
+
         # Another window may have changed a setting: look again when shown.
         self.tabs.currentChanged.connect(
             lambda _i: self.tabs.currentWidget() is tab and self.help_tips_changed())
@@ -1425,6 +1438,7 @@ class FytaWindow(TitledWindow):
         if tab is None:
             return
         from fyta import display_units as du
+        from fyta.viewer.update_ui import update_settings_status
         u = du.current()
         variant = ""
         if self.project is not None and self.variant_combo.count():
@@ -1441,6 +1455,7 @@ class FytaWindow(TitledWindow):
             "tips": self._help_tips_status(),
             "variant": variant,
             "import": "edited" if self._import_lists_edited() else "defaults",
+            "updates": update_settings_status(),
         })
 
     def _build_help_tips_page(self, lay: QVBoxLayout) -> None:
@@ -4313,6 +4328,10 @@ class FytaWindow(TitledWindow):
         build in the background (fyta.viewer.report_dialog)."""
         from fyta.viewer.report_dialog import generate_report
         generate_report(self)
+
+    def _on_check_updates(self) -> None:
+        from fyta.viewer.update_ui import update_session
+        update_session().check_now(self)
 
     def _on_about(self) -> None:
         from fyta.viewer.about import show_about

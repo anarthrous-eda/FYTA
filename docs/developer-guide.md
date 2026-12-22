@@ -145,8 +145,10 @@ The standard distribution channel is **GitHub Releases**, and publishing one
 is automated - pushing a version tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which lints,
 type-checks, tests, stamps the tag into `__version__` (`fyta/__init__.py`),
-builds the PyInstaller bundle, and uploads `FYTA_v<version>.zip` with
-auto-generated release notes:
+builds the PyInstaller bundle, packs it with [Velopack](https://velopack.io),
+and uploads the installer, the update packages and `FYTA_v<version>.zip` with
+auto-generated release notes. The second of its two jobs, which publishes,
+is the only one that may write to the repository, and runs none of its code:
 
 ```
 git tag -a v0.1.0 -m "FYTA v0.1.0"
@@ -164,9 +166,26 @@ git push origin :refs/tags/v0.1.0
 ```
 
 Everything in the release must already be on `main`; the tag is only a
-pointer to a commit. The release publishes live immediately (add `--draft`
-to the `gh release create` step if you'd rather review first). The run is
+pointer to a commit. The release publishes live immediately (leave out
+the last `gh release edit` command if you'd rather review first). The run is
 under the repository's **Actions** tab on GitHub.
+
+A tag with a suffix, such as `v1.8.0-beta.1` or `v1.8.0-rc.1`, becomes a
+GitHub **pre-release**, offered only to people on the Pre-release channel. Put
+a dot before the number: `rc.10` sorts after `rc.9`, but `rc10` sorts before
+`rc9`. Always go up: FYTA offers a version only when it is higher than the
+installed one, by the rules of [semver.org](https://semver.org/#spec-item-11).
+Don't delete or rename a release's `.nupkg`, `.json` and `RELEASES` files:
+installed copies read them.
+
+[`.github/workflows/latest-commit.yml`](../.github/workflows/latest-commit.yml)
+does the same for every push to `main`, for the Latest commit channel. There
+is only ever one such release, the pre-release tagged `latest-commit`, which
+each build replaces: Velopack looks through the ten newest releases only.
+
+Neither workflow builds the compiled board and Clipper2 libraries
+(`tools/build_board_setup.py`, `tools/build_clipper_native.py`), so a published
+build runs without them.
 
 Users follow the [Download](../README.md#download) instructions in the
 README.
@@ -183,8 +202,42 @@ part of each cache's fingerprint, so a cache from an older release is
 rebuilt rather than reused. Numba stamps its compiled loops with a hash of
 `FYTA.exe`, so an update never runs loops compiled for another version.
 
-`fyta/updates.py` checks for, downloads and applies updates to a copy set up
-by a Velopack installer. It is not connected to the user interface yet.
+### Updates
+
+An installed copy updates itself through Velopack:
+
+| File | Role |
+|------|------|
+| `fyta/updates.py` | The channels, the check, the download and the hand-over to Velopack. `REPOSITORY` is the only source; no setting, argument or environment variable changes it |
+| `fyta/update_guard.py` | Finds every other process of this install |
+| `fyta/viewer/update_ui.py` | The automatic check, *Help > Check for updates*, the prompt and *Settings > Updates* |
+| `packaging/release_version.py` | Version numbers for release and latest-commit builds |
+
+`updates.is_installed()` is true only for a packaged build in Velopack's
+`current` folder beside its `Update.exe`. Everything else, such as a source
+checkout or the zip, never contacts anything.
+
+Velopack force-closes **every** process running from the install folder when it
+applies an update. So FYTA hands over only when it is the only process of its
+install, nothing is running in it and its windows are saved and closed. It
+checks before the download, after it, and again right before the hand-over.
+Another window or a command-line run holds the update back even when it is
+idle: FYTA can't see from outside whether that one has changes that were not
+applied. A process or thread it can't identify counts as one too. A window
+that refuses to close stops the update. New background work needs nothing
+added, unless it is a thread that may be stopped at any time
+(`_HARMLESS` in `update_ui.py`).
+
+Velopack can't stop a download once it has started, so the download runs in a
+process of its own, which Cancel ends.
+
+The Velopack package ID is `Anarthrous.FYTA`. **Never change it to `FYTA`**:
+the package is installed in `%LOCALAPPDATA%\<package ID>` and uninstalling
+deletes that folder, while `%LOCALAPPDATA%\FYTA` holds the user's data.
+
+A latest-commit build is numbered from the last release and the commits since,
+and the version it shows adds the commit: `v1.6.1-0.dev.12+gabcd1234`. The
+caches are kept per version, so two builds must never share one.
 
 ### Continuous integration
 

@@ -1242,8 +1242,8 @@ Editing that page in a scenario gives it its own copy of the list.</p>
 <b>Appearance</b> (theme, colour scheme, toolbar captions, air velocity arrows and realistic board colours),
 <b>Units</b>, <b>Start-up</b>, <b>Help tips</b>,
 <b>Assembly variant</b> (the design's own, kept in its project file), <b>Part import</b> (IC
-designators, spread power rows and import heading names) and <b>Share settings</b> (export
-and import them). Beside each name is a word on how it is set.</p>
+designators, spread power rows and import heading names), <b>Share settings</b> (export
+and import them) and <b>Updates</b>. Beside each name is a word on how it is set.</p>
 <p>In <b>Appearance</b>, choose a <b>Theme</b> (Dark or Light) and a <b>Colour scheme</b>
 (Original or Blue). FYTA starts with Dark and Original and remembers each choice.
 The canvas follows the theme. The colour scheme leaves layer colours and result scales unchanged.</p>
@@ -1253,6 +1253,15 @@ again</b> hides that tip for good (the card offers <b>Undo</b> for a few seconds
 all tips</b> turns them all off, after asking. Settings &gt; Help tips turns them back on,
 and lists the hidden tips, each with <b>Show again</b>. A tip stays while the mouse is over
 it. Status messages and errors are never tips, and always show.</p>
+<p>A FYTA set up with its Windows installer looks for a new version on GitHub at most once a
+day. It asks before it downloads or installs anything, and shows the release notes and the
+download size. <b>Later</b> asks again another day; <b>Skip this version</b> waits for the next
+one. <i>Help &gt; Check for updates</i> looks straight away, and offers a skipped version again.
+Settings &gt; Updates turns the automatic check off and picks the <b>Update channel</b>:
+<b>Stable</b> for finished releases, <b>Pre-release</b> for test versions of the next one too, or
+<b>Latest commit</b> for the newest code that passed the tests, which can be unfinished. FYTA
+won't update while a run, report, import or other task is going, or while another FYTA window
+or command is open. The version in the zip, and FYTA run from source, don't update themselves.</p>
 <p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
 project files keep SI values (mm, °C) whatever is chosen, so a project opens the same for
 everyone.</p>

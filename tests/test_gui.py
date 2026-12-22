@@ -3890,7 +3890,8 @@ def test_settings_pages(window):
     w = window
     tab = w.settings_tab
     keys = tab.page_keys()
-    assert keys == ["appearance", "units", "startup", "tips", "variant", "import", "share"]
+    assert keys == ["appearance", "units", "startup", "tips", "variant", "import", "share",
+                    "updates"]
     assert tab.stack.count() == len(keys)
     tab.show_page("import")
     assert tab.pages.currentRow() == keys.index("import")

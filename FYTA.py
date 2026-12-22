@@ -104,11 +104,9 @@ if __name__ == "__main__":
     # install, update or uninstall. Answer that before loading the program.
     # After freeze_support(), so solver worker processes never get here.
     if sys.platform == "win32" and getattr(sys, "frozen", False):
-        from fyta import updates
+        from fyta.updates import run_startup_hook
 
-        updates.run_startup_hook()
-        if sys.argv[1:2] == [updates.TRIAL_FLAG]:       # TRIAL ONLY
-            sys.exit(updates.trial_main(sys.argv[2:]))
+        run_startup_hook()
 
     from fyta.cli import main
 
