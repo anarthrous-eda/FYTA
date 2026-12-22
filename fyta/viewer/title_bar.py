@@ -12,7 +12,7 @@ import sys
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette
-from PySide6.QtWidgets import QLabel, QMenuBar, QSizePolicy
+from PySide6.QtWidgets import QLabel, QMenuBar, QSizePolicy, QWidget
 from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
 
@@ -94,6 +94,18 @@ class FytaTitleBar(TitleBar):
         self._sheet = ""
         self.restyle()
 
+    def add_status_widget(self, widget: QWidget) -> None:
+        """Reserve space between the menu bar and the window buttons."""
+        lay = self.hBoxLayout
+        lay.insertWidget(lay.indexOf(self.minBtn), widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.menu_bar.installEventFilter(self)
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802 (Qt override)
+        # A change of result can resize the menu bar without resizing the window.
+        if e.type() == QEvent.Type.Resize and obj is getattr(self, "menu_bar", None):
+            self._place_title()
+        return super().eventFilter(obj, e)
+
     def _set_title(self, title: str) -> None:
         self.title_label.setText(title)
         self.title_label.adjustSize()
@@ -109,7 +121,7 @@ class FytaTitleBar(TitleBar):
         mb = self.menu_bar
         menus_right = max((mb.actionGeometry(a).right() for a in mb.actions()), default=0)
         lab.setVisible(lab.x() > mb.x() + menus_right + 16
-                       and lab.x() + lab.width() < self.minBtn.x() - 16)
+                       and lab.x() + lab.width() < mb.geometry().right() - 16)
 
     def resizeEvent(self, e) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(e)

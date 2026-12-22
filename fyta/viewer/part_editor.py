@@ -1401,7 +1401,7 @@ class PartEditor(QObject):
     # --- mode -----------------------------------------------------------------------
 
     def set_active(self, on: bool) -> None:
-        on = bool(on)
+        on = bool(on) and getattr(self.win, "editing_scenario", None) is None
         # Ask first, then set the button and the menu action together with
         # their signals blocked: letting one set the other re-entered this
         # with the old state after a Cancel, which asked again and again.
@@ -1754,7 +1754,9 @@ class PartEditor(QObject):
                 self.panel.hide_view()
         else:
             data = self._part_data(designator)
-            rp = next((p for p in w.parts if p.designator == designator), None)
+            if w.editing_scenario is not None:
+                data = (*data[:2], w.parts_tab._setup(designator), *data[3:])
+            rp = next((p for p in w._shown_analysis()[1] if p.designator == designator), None)
             self.panel.show_view(designator, data[0] is not None,
                                  part_details(*data, designator=designator, resolved=rp))
         self.position()

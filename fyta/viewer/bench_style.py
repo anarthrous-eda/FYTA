@@ -78,6 +78,7 @@ MODE_ICONS = {
     "convection": "convection",
     "copper": "board",
     "change": "delta",
+    "swipe": "compare",
 }
 
 

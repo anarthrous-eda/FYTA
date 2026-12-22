@@ -100,6 +100,30 @@ class ChassisController(QObject):
         a = self.main.view.analysis
         return a.result.extras.get("chassis") if a is not None else None
 
+    def _body_names(self) -> list[str]:
+        """The model list can open in 2D before any STEP files have been read."""
+        main = self.main
+        v = main.view
+        if v.analysis is not None:
+            return sorted(v.analysis.bodies)
+        if main.board is None:
+            return []
+        if v.three_d and v.show_bodies and not main._bodies_reading:
+            return sorted(v.preview_bodies)
+
+        # Keep the expensive geometry read lazy. List only fitted parts with
+        # a body source, using the same choices as fyta.bodies._one_body.
+        x = main.board.extract
+        supplied = {x.pcb_components[r.component_index].designator
+                    for r in x.component_bodies
+                    if 0 <= r.component_index < len(x.pcb_components)
+                    and (r.model or (r.z_top_mm > 0 and len(r.outline) >= 3))}
+        _, parts = main._shown_analysis()
+        return sorted(p.designator for p in parts if p.fitted and not p.excluded
+                      and (p.designator in supplied or p.step_model
+                           or ((p.body_height_mm or p.two_resistor)
+                               and p.designator in v.part_bodies)))
+
     def refresh(self) -> None:
         """The panel's rows, the tab and the board view, from the setup and
         the shown run."""
@@ -110,9 +134,8 @@ class ChassisController(QObject):
         parts = drawn_parts(s, mf, self._result()) if mf is not None else []
         self._parts = {d.key: d for d in parts}
         main.view.models = parts
-        solids = main.view.drawn_solids()
-        bodies = [d for k, d in solids if k == "body"]
-        sinks = [d for k, d in solids if k == "sink"]
+        bodies = self._body_names()
+        sinks = sorted(main.view.sink_places())
         rows = [(d.key, d.path, d.role, d.replaced) for d in parts]
         state = main.project.viewer_settings.get(PANEL_KEY) if main.project else None
         if state is not None:
@@ -171,6 +194,8 @@ class ChassisController(QObject):
                 body = v.preview_bodies[key[5:]][0]
             if body is not None:
                 b = body.outline.bounds
+            elif key[5:] in v.part_bodies:
+                b = v.part_bodies[key[5:]][1].bounds
         if b is not None:
             pad = max(b[2] - b[0], b[3] - b[1]) * 0.6 + 2.0
             v.viewer.fit_to_bounds(b[0] - pad, b[2] + pad, b[1] - pad, b[3] + pad)

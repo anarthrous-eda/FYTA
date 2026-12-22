@@ -173,9 +173,36 @@ hottest point.*
 *The Temperatures tab: each part's junction temperature and budget, each
 layer's hottest point, and where the heat goes.*
 
-To try a change, such as more copper, thermal vias or a faster fan, use the
-**Scenarios** tab. It compares each part against your design without changing
-the design.
+## Try a change in a scenario
+
+Keep the result you just ran as the **Base design**. To see what a fan
+would do on a board in still air, try the following steps.
+
+1. Choose **Scenarios > New scenario…** and name it **Moving air**.
+2. In **Conditions**, check that **Editing** shows **Moving air**. Open
+   **Convection**, select **Forced (moving air)** and set **Air speed**
+   to **2 m/s**. Check the entries in **Changes from base**.
+3. Press **Run Scenario** or **F5**. In **Scenarios**, choose a part and
+   compare its temperature and margin with the base row. Negative **ΔT**
+   means cooling. A negative margin means the part is still too hot.
+4. Choose **Compare on Board** to open **Swipe**. Drag the vertical line
+   left and right. The base design is on the left and the scenario is on
+   the right. Point at the board to read both values at the same spot.
+   Open the mode menu at the top left of the canvas. Choose **Change from design**
+   to map the difference, or **Temperature** or **Heat flow** for the scenario alone.
+5. To try a lower power as well, select **Moving air** in **Scenarios**,
+   choose **Duplicate…** and name the copy. Use the normal **Parts**
+   table to change its power, then run the copy. All three runs are
+   available together.
+
+Click the design name in the top menu bar to switch between the base and
+your scenarios without leaving the current tab. The **Scenarios** row,
+**Editing** in Setup, **Temperatures** and **F5** follow that selection.
+After a scenario edit, Board shows copper until you run the scenario again.
+
+Click a change to find its field. Use **↺** to inherit the base value again.
+Choose **Base design** or click **×** beside the name to return to the
+original setup.
 
 ## Confirming the setup
 

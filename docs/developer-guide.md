@@ -430,6 +430,29 @@ the board view can show either: `BoardView.set_analysis(scenario, base=design)`
 adds the "Change from design" mode, whose field (`board_view.change_field`)
 is a node-by-node difference when the meshes match and otherwise interpolates
 the design linearly onto the scenario's mesh (extra vias add nodes).
+The selector shared by Parts, Stackup and Conditions
+(`viewer/scenario_setup.py`) follows the selected row in Scenarios.
+`FytaWindow.editing_scenario` is empty on load. With a scenario selected,
+the setup controls read its effective settings, part setups and stackup.
+Conditions records the displayed values after a refill and saves changes
+relative to those readings, so rounding an inherited value creates no
+override. Keep the `ConditionsTab.fields` keys in `CONDITION_LABELS` for
+project round trips. Scenario edits invalidate that run alone. Base edits
+clear all comparisons. The menu in `viewer/scenario_indicator.py` switches
+the active design by ID without changing tabs. Setup, Board, Temperatures
+and F5 follow this one selection. `FytaWindow.analysis` holds the base. `view.analysis` holds the
+visible result, or nothing if a scenario still needs to run. A scenario
+worker can also supply a missing base. Returning to it then needs no solve.
+
+**Swipe.** With a compatible pair of copper layer stacks, `BoardView`
+uploads both sets of triangles, even when the meshes have different node
+counts. Each half uses its own mesh for point probes. The display bounds,
+transform, temperature scale and isotherms are shared. `SwipeHandle` in
+`viewer/swipe.py` passes a fraction of the canvas width to `GLMeshViewer`.
+The latter clips the mesh, wireframe and per-run lines in the current GL
+viewport, so supersampling and display scaling use the same divider.
+Dragging changes the clip without rebuilding the geometry. The painter
+clips role markers and layer peaks separately. Labels are drawn once.
 
 **Paged tabs.** The Conditions and Settings tabs are `PagedTab`s
 (`viewer/page_list.py`): a list of pages on the left and a stack on the
