@@ -1,6 +1,6 @@
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA)
 # tests/test_release_version.py at commit 3b5aaeb, for where FYTA keeps
-# its version.
+# its version. The download table's test is from commit 8b33a67.
 # AGPL-3.0-or-later; see NOTICE.
 """How release and latest-commit builds are numbered."""
 import importlib.util
@@ -115,6 +115,18 @@ def test_workflows_and_app_agree():
         assert f"vpk --version {pinned[1]} " in text
         assert "--packId Anarthrous.FYTA " in text
         assert set(re.findall(r"--channel (\w+)", text)) == {CHANNELS[c].feed for c in channels}
+
+
+def test_the_download_table_is_only_on_the_release_page():
+    """It links the files that are uploaded, and the update prompt, which shows
+    the notes in the package, leaves it out."""
+    text = _workflow("release.yml")
+    assert "$files/FYTA_$tag.zip" in text and 'upload $tag "FYTA_$tag.zip"' in text
+    assert "$files/Anarthrous.FYTA-win-Setup.exe" in text
+    for name in ("release.yml", "latest-commit.yml"):
+        text = _workflow(name)
+        assert "--releaseNotes notes.md " in text
+        assert "--notes-file page.md" in text
 
 
 @pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
