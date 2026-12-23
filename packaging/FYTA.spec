@@ -56,12 +56,13 @@ _altium_monkey_submodules = collect_submodules('altium_monkey')
 # release FYTA was built with (importlib.metadata) without importing it.
 _altium_monkey_metadata = copy_metadata('altium-monkey')
 
-# The window icon and the launcher's logo - named file by file, so working
+# The window icon, the launcher's logo and the splash panel's - named file by file, so working
 # folders under assets/logo (drafts, references) never ship.
 _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
            (os.path.join(_REPO_ROOT, 'assets', 'icon_editmode.svg'), 'assets')] + [
     (os.path.join(_REPO_ROOT, 'assets', 'logo', name), os.path.join('assets', 'logo'))
-    for name in ('fyta_mark.svg', 'fyta_wordmark.svg', 'fyta_wordmark_mono.svg')
+    for name in ('fyta_mark.svg', 'fyta_wordmark.svg', 'fyta_wordmark_mono.svg',
+                 'copperhead_gem.svg', 'copperhead_wordmark.svg')
 ] + [
     # The launcher's mode cards (marks and hero images).
     (p, os.path.join('assets', 'modes'))

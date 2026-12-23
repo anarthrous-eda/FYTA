@@ -1,26 +1,30 @@
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/startup.py at commit
-# db028e9, with the log file left out and names changed for FYTA.
-# AGPL-3.0-or-later; see NOTICE.
-"""Open the launcher first, then load the board window and the solver behind it.
+# 1a288a7, with the steps and names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
+"""What happens before :mod:`fyta.cli` is imported.
 
-Those take most of a start-up, and the launcher needs neither. So
-:func:`show_launcher` (``FYTA`` with no arguments) imports only what the
-launcher is made of, and the rest is imported on a thread once it is up.
-Whatever needs the rest calls :func:`finish_loading` first.
+Everything FYTA needs is loaded before its first window opens, which takes a few
+seconds, so :func:`load_behind_splash` does it behind a panel that says what is
+being loaded (:mod:`fyta.splash`).
 
 Nothing here may import numpy, the solver or the board window at module level.
 """
 from __future__ import annotations
 
-import logging
 import os
 import sys
-import threading
-from collections.abc import Callable
+from collections.abc import Sequence
+from importlib import import_module
 
+from fyta import splash
 from fyta.app_dirs import user_data_dir
 
-log = logging.getLogger(__name__)
+# What the pill says, how much is loaded by then (0 to 1), and what is imported.
+_STEPS = (
+    ("Loading the design readers", 0.1, "fyta.cli"),
+    ("Loading the 2D and 3D viewer", 0.3, "fyta.viewer.fypa_copies.gl_mesh_viewer"),
+    ("Loading the thermal solver", 0.45, "fyta.analysis"),
+    ("Loading the board window", 0.7, "fyta.viewer.window"),
+)
 
 
 def keep_matplotlib_cache() -> None:
@@ -35,67 +39,23 @@ def keep_matplotlib_cache() -> None:
         os.environ["MPLCONFIGDIR"] = str(user_data_dir() / "matplotlib")
 
 
-_thread: threading.Thread | None = None
-_on_loaded: Callable[[], None] | None = None
-#: Why the rest could not be imported, if it could not.
-load_error: Exception | None = None
+def opens_a_window(args: Sequence[str]) -> bool:
+    """Whether FYTA started with these arguments (without the program's own
+    name) opens a window: the launcher, or ``gui``. The other commands only
+    print or write files."""
+    if not args:
+        return True
+    if any(arg in ("-h", "--help", "--version") for arg in args):
+        return False
+    return next((arg for arg in args if not arg.startswith("-")), None) == "gui"
 
 
-def _load() -> None:
-    global load_error
-    try:
-        import fyta.cli
-        import fyta.viewer.window  # noqa: F401
-    except Exception as exc:  # noqa: BLE001 - shown by the launcher
-        load_error = exc
-        log.exception("Couldn't load the rest of FYTA.")
-
-
-def load_in_background(on_loaded: Callable[[], None]) -> None:
-    """Import the rest on a thread. *on_loaded* then runs once, on the thread
-    that calls :func:`finish_loading`."""
-    global _thread, _on_loaded
-    _on_loaded = on_loaded
-    # Not a daemon: see the end of show_launcher().
-    _thread = threading.Thread(target=_load, name="FYTA start-up import")
-    _thread.start()
-
-
-def still_loading() -> bool:
-    return _thread is not None and _thread.is_alive()
-
-
-def finish_loading() -> None:
-    """Return once the rest is imported. Call it (on the GUI thread) before
-    anything that opens a design; does nothing when nothing is being loaded."""
-    global _thread, _on_loaded
-    if _thread is None:
+def load_behind_splash() -> None:
+    """Show the splash panel and import the program behind it. The panel stays
+    up until :func:`fyta.viewer.app.main` has opened a window."""
+    splash.show("Starting FYTA")
+    if not splash.is_open():
         return
-    if _thread.is_alive():
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QApplication
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            _thread.join()
-        finally:
-            QApplication.restoreOverrideCursor()
-    _thread = None
-    done, _on_loaded = _on_loaded, None
-    if done is not None:
-        done()
-
-
-def show_launcher() -> int:
-    """``FYTA`` with no arguments: the launcher."""
-    logging.basicConfig(level=logging.WARNING,
-                        format="%(levelname)s %(name)s: %(message)s")
-    from fyta import log_buffer
-    log_buffer.install()
-    from fyta.viewer.app import main
-    try:
-        return main(None)
-    finally:
-        # Closed straight away: an import can't finish once Python has begun
-        # to shut down. The window is already gone, so nobody waits for this.
-        if _thread is not None:
-            _thread.join()
+    for text, done, module in _STEPS:
+        splash.step(text, done)
+        import_module(module)

@@ -93,7 +93,7 @@ def _sync_venv_if_stale() -> None:
 if __name__ == "__main__":
     _sync_venv_if_stale()
 
-    from fyta.startup import keep_matplotlib_cache, show_launcher
+    from fyta.startup import keep_matplotlib_cache, load_behind_splash, opens_a_window
 
     # Before freeze_support(), so worker processes get it too.
     keep_matplotlib_cache()
@@ -113,9 +113,8 @@ if __name__ == "__main__":
 
         run_startup_hook()
 
-    if len(sys.argv) == 1:
-        # The launcher, without waiting for the solver to load.
-        sys.exit(show_launcher())
+    if opens_a_window(sys.argv[1:]):
+        load_behind_splash()
 
     from fyta.cli import main
 

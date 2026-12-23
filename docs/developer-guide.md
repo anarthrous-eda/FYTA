@@ -286,7 +286,7 @@ All PyInstaller settings live in **`packaging\FYTA.spec`**. Notable options:
 | Setting | Default | Notes |
 |---|---|---|
 | `console` | `False` | No terminal window. CLI subcommands still run, but their output is not shown when launched from Explorer. Build with the environment variable `FYTA_CONSOLE=1` for one that keeps a console (errors on a crash, `FYTA.exe -v run <design>` showing "Solving on the graphics card (...)"). |
-| `datas` | `assets/icon.ico`, the three `assets/logo/fyta_*.svg` files, `assets/modes/*` (the launcher's pictures: after changing an SVG, run `tools/build_card_art.py` to redraw its PNG), `fyta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
+| `datas` | `assets/icon.ico`, the three `assets/logo/fyta_*.svg` files and the two `copperhead_*.svg` ones, `assets/modes/*` (the launcher's pictures: after changing an SVG, run `tools/build_card_art.py` to redraw its PNG), `fyta/data/materials.json` and `packages.json`, the example designs | Named file by file so working folders under `assets/logo` never ship. Add extra data files here if needed. |
 | `binaries` | Intel MKL's DLLs, from the environment's `Library\bin` to the bundle's (the runtime, core, OpenMP threading and the kernels for each processor type); CUDA's runtime and NVRTC from their wheels' `nvidia\<lib>\bin` | pypardiso loads MKL through ctypes, looking under `sys.prefix`. Without them the solver falls back to SciPy's SuperLU: correct, about 25 times slower on the SEMI example (95 s against 3.6 s a solve). The CUDA maths libraries (cuBLAS, cuSOLVER, cuSPARSE, cuFFT, cuRAND: about 2 GB) are never called: the `gpu` extra does not install them. |
 | `hiddenimports` | PyOpenGL, PySide6 GL, scipy, pypardiso, triangle, matplotlib's Agg backend, pyclipr, pynavlib, the KiCad reader, every `allegro_brd` module (imported lazily); all of CuPy, `cuda.pathfinder`, `fastrlock` and `graphlib` (CuPy's compiled modules import them unseen; `cupy.testing` too, which CuPy registers as it imports) | Extend if the app crashes on launch with `ModuleNotFoundError` - add the missing module name here. |
 | `datas` (CuPy) | CuPy's own headers and data, `cuda.pathfinder`'s, and the CUDA runtime's headers at `nvidia\cuda_runtime\include` | NVRTC builds CuPy's operations from them when a run starts. Without the CUDA headers `cuda.pathfinder` starts `sys.executable` (here `FYTA.exe`) to look for them, which fails. |
@@ -384,9 +384,9 @@ fyta/
     fypa_grid.py        FYPA's grid solver, for the cross-check test only
   report/               HTML / PDF report (collect -> model -> html / pdf); files.py:
                         its name, folder and the design / setup fingerprints
-  startup.py            opens the launcher first, then loads the board window and
-                        solver behind it; anything on the launcher that needs
-                        them calls finish_loading() first;
+  startup.py            loads the solver and the board window before the first
+                        window opens, and names each step on the splash panel
+  splash.py             the panel itself: the Copperhead logo and a progress pill
   viewer/               the Qt application (window, board view, tabs, launcher);
                         report_dialog.py (Generate Report and its background build),
                         part_editor.py (editor mode), gerber_import.py (the import window),

@@ -811,8 +811,12 @@ def cmd_report(board, project, args) -> tuple[str, int]:
 def main(argv: Sequence[str] | None = None) -> int:
     if argv is None and len(sys.argv) == 1:
         # No arguments (double-click, or Run in the IDE): the launcher, as FYPA.
-        from fyta.startup import show_launcher
-        return show_launcher()
+        logging.basicConfig(level=logging.WARNING,
+                            format="%(levelname)s %(name)s: %(message)s")
+        from fyta import log_buffer
+        log_buffer.install()
+        from fyta.viewer.app import main as gui_main
+        return gui_main(None)
     args = build_parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
