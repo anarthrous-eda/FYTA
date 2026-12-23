@@ -9,6 +9,7 @@ from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import QMenu, QMessageBox, QWidget
 
 from fyta import __version__
+from fyta.viewer.plain_text import plain
 
 #: FYTA's page on the website, its documentation there, and the source code.
 WEBSITE_URL = "https://anarthrous-eda.github.io/fyta/"
@@ -21,7 +22,7 @@ def open_web_page(parent: QWidget | None, url: str) -> None:
     if not QDesktopServices.openUrl(QUrl(url)):
         QMessageBox.warning(
             parent, "Open web page",
-            f"Couldn't open the web browser.\n\nThe address is:\n{url}")
+            plain(f"Couldn't open the web browser.\n\nThe address is:\n{url}"))
 
 
 def add_website_actions(menu: QMenu, window: QWidget) -> None:
@@ -30,7 +31,7 @@ def add_website_actions(menu: QMenu, window: QWidget) -> None:
     for label, url in (("FYTA &website", WEBSITE_URL),
                        ("Online &documentation", WEBSITE_DOCS_URL)):
         act = QAction(label, window)
-        act.setToolTip(f"Open {url} in your web browser")
+        act.setToolTip(plain(f"Open {url} in your web browser"))
         act.triggered.connect(lambda _checked=False, u=url: open_web_page(window, u))
         menu.addAction(act)
     menu.addSeparator()

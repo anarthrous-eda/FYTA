@@ -67,6 +67,7 @@ jobs:
       - name: Test the compiled libraries
         # They must give the portable code's results; CI doesn't build them.
         # Before the next step, for the reason given at the first sync.
+        timeout-minutes: 30
         run: >-
           uv run pytest tests/test_native_board.py tests/test_board_upper.py
           tests/test_native_product.py tests/test_native_radiation.py
@@ -168,8 +169,6 @@ jobs:
             }
             gh release delete latest-commit --cleanup-tag --yes
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        env:
-          GH_TOKEN: ${{ github.token }}
           }
           ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel commit --outputDir releases --tag latest-commit --targetCommitish $env:GITHUB_SHA --releaseName "Latest commit ($env:VERSION)" --pre --publish
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -177,6 +176,8 @@ jobs:
       - name: Write the release page
         # Not in notes.md, because the update prompt shows that to people who
         # already have FYTA.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem releases -Filter *Setup.exe | Select-Object -First 1).Name

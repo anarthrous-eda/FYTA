@@ -31,7 +31,7 @@ HEAD = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\n"
     "%SRX2000Y2000I1J1*%\n" + "X0Y0D03*\n" * 10 + "%SR*%\n",
     "A" * 1_000_000,
     "A" * 1_000_000 + "%",
-])
+], ids=["wide-repeat", "large-repeat", "no-end", "one-long-command"])
 def test_gerber_film_that_grows_without_end(tmp_path, body):
     from fyta.importers.gerber.extract import render_gerber_to_shapely
     path = tmp_path / "a.gtl"
@@ -56,7 +56,8 @@ def test_macro_with_too_many_shapes(tmp_path, monkeypatch):
         extract.render_gerber_to_shapely(path)
 
 
-@pytest.mark.parametrize("line", ["R9999999999X1Y0", "R" + "9" * 5000 + "X1"])
+@pytest.mark.parametrize("line", ["R9999999999X1Y0", "R" + "9" * 5000 + "X1"],
+                         ids=["large", "thousands-of-digits"])
 def test_drill_repeat_count(tmp_path, line):
     from fyta.importers.gerber.extract import _excellon_to_vias
     path = tmp_path / "a.drl"
@@ -105,6 +106,11 @@ def test_step_model_that_never_finishes(monkeypatch):
     for _ in range(2):      # the second time without waiting
         with pytest.raises(step_model.StepReadError, match="too long"):
             step_model._convert(b"ISO-10303-21;", "a.step", 0.1, 0.5)
+
+
+def test_deep_stack_is_one_that_windows_takes():
+    from fyta.geometry import deep_stack
+    assert deep_stack._STACK_BYTES < 256 << 20
 
 
 def test_outline_with_thousands_of_equal_teeth():

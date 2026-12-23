@@ -87,11 +87,13 @@ jobs:
         if: steps.ci.outputs.passed != 'true'
         # Without the compiled libraries, as in ci.yml: this is where the
         # portable code they stand in for is tested.
+        timeout-minutes: 30
         run: uv run pytest -n 4 --dist loadfile
 
       - name: Test the multithreaded solvers
         if: steps.ci.outputs.passed != 'true'
         # The parallel run above gives each worker one solver thread.
+        timeout-minutes: 30
         run: uv run pytest -m threads
 
       - name: Build the compiled libraries
@@ -103,6 +105,7 @@ jobs:
       - name: Test the compiled libraries
         # They must give the portable code's results. Always, because CI doesn't
         # build them. Before the next step, for the reason given at the first sync.
+        timeout-minutes: 30
         run: >-
           uv run pytest tests/test_native_board.py tests/test_board_upper.py
           tests/test_native_product.py tests/test_native_radiation.py

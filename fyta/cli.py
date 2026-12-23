@@ -827,13 +827,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         log_buffer.install()
         from fyta.viewer.app import main as gui_main
         return gui_main(None)
-    args = build_parser().parse_args(argv)
+    # First, because the help text has a letter that Windows' own encoding lacks.
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             if stream.isatty():
                 stream.reconfigure(errors="replace")
             else:
                 stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
     from fyta import log_buffer
