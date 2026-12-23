@@ -4,6 +4,8 @@
 # Changes are limited to import paths and the FYTA notes marked "FYTA:", so the
 # file can be diffed against FYPA when the shared import package is extracted.
 # AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Which names a KiCad board net goes by in the schematic.
 
 Altium designs carry a compiled netlist; KiCad keeps none on disk. This module
@@ -29,8 +31,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from shapely import STRtree
+from shapely.geometry import Point, box
+
 from fyta.importers.kicad import sexpr
 from fyta.importers.kicad.sexpr import SNode
+from fyta.safe_paths import on_other_share
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +90,9 @@ def pin_position(px: float, py: float, at: tuple[float, float, float],
 
 def _key(x: float, y: float) -> tuple[int, int]:
     return round(x / _KEY), round(y / _KEY)
+
+
+_MAX_SHEETS = 5000       # sheet instances; a big design has a few hundred
 
 
 def _on_segment(p, a, b) -> bool:
@@ -236,6 +245,7 @@ def build_schematic_nets(sch_path: Path,
                 root_refs[inst + parts[-1]] = path.s("reference") or ""
 
     uf = _UF()
+    sheets = [1]
     terminals: dict[int, list[tuple[str, str]]] = {}   # node → (ref, pin)
     local_names: list[tuple[int, str, str]] = []        # (node, sheet, name)
     global_names: list[tuple[int, str]] = []
@@ -244,7 +254,8 @@ def build_schematic_nets(sch_path: Path,
     hier_child: dict[tuple[str, str], int] = {}
     hier_parent: dict[tuple[str, str], int] = {}
 
-    def trace(node: SNode, path: Path, inst: str, depth: int) -> None:
+    def trace(node: SNode, path: Path, inst: str, depth: int,
+              above: frozenset[Path]) -> None:
         lib = _lib_index(node)
         wires: list[tuple[tuple[float, float], tuple[float, float], int]] = []
         points: list[tuple[tuple[float, float], int]] = []
@@ -335,13 +346,19 @@ def build_schematic_nets(sch_path: Path,
                 if at is not None and name:
                     hier_parent[(child_inst, name)] = point(
                         (at.f_at(0), at.f_at(1)))
-            if child_file:
+            if child_file and not on_other_share(child_file, path):
                 children.append((child_inst, path.parent / child_file))
 
         # Wires meet anything lying on them (a T-junction or a label on a
         # wire's middle), not just at their ends.
-        for xy, n in points:
-            for a, b, wn in wires:
+        if wires and points:
+            tree = STRtree([box(min(a[0], b[0]) - _TOL_MM, min(a[1], b[1]) - _TOL_MM,
+                                max(a[0], b[0]) + _TOL_MM, max(a[1], b[1]) + _TOL_MM)
+                            for a, b, _wn in wires])
+            at_points = [Point(xy) for xy, _n in points]
+            for pi, wi in zip(*(ix.tolist() for ix in tree.query(at_points)), strict=True):
+                a, b, wn = wires[wi]
+                xy, n = points[pi]
                 if _on_segment(xy, a, b):
                     uf.union(n, wn)
         # Same local label name on one sheet instance: one net.
@@ -354,11 +371,18 @@ def build_schematic_nets(sch_path: Path,
                     first[name] = n
         if depth < 32:
             for child_inst, child_path in children:
-                sub = load(child_path)
-                if sub is not None:
-                    trace(sub, child_path, child_inst, depth + 1)
+                sub = load(child_path) if child_path.is_file() else None
+                if sub is None or child_path.resolve() in above:
+                    continue            # a sheet inside itself never ends
+                if sheets[0] >= _MAX_SHEETS:
+                    log.warning("%s has more than %d sheets; the rest are not "
+                                "read", sch_path.name, _MAX_SHEETS)
+                    return
+                sheets[0] += 1
+                trace(sub, child_path, child_inst, depth + 1,
+                      above | {child_path.resolve()})
 
-    trace(root, sch_path, "/", 0)
+    trace(root, sch_path, "/", 0, frozenset({sch_path.resolve()}))
 
     for n, name in global_names:
         if name in global_first:

@@ -14,6 +14,7 @@ from fyta.viewer.bench_style import MODE_ICONS, icon
 from fyta.viewer.bench_widgets import ChevronComboBox
 from fyta.viewer.board_view import MODES, MODE_CHANGE, MODE_COPPER, MODE_SWIPE
 from fyta.viewer.fypa_copies.theme import current_theme
+from fyta.viewer.plain_text import plain
 
 _VIEWS = ("", MODE_SWIPE, MODE_CHANGE)
 
@@ -96,7 +97,7 @@ class ComparisonGrid(QWidget):
                     button.setIcon(icon(MODE_ICONS[field], t["accent"]))
                     button.setIconSize(QSize(18, 18))
                     button.setAccessibleName(f"{name}, scenario alone")
-                    button.setToolTip(item.toolTip())
+                    button.setToolTip(plain(item.toolTip()))
                     button.setEnabled(item.isEnabled())
                 else:
                     button = QToolButton()
@@ -149,8 +150,8 @@ class ComparisonGrid(QWidget):
                 self.reference.setItemData(self.reference.count() - 1, s.name, Qt.ItemDataRole.ToolTipRole)
             self.reference.setCurrentIndex(self.reference.findData(ref.id) if ref else 0)
             self.reference.setEnabled(self.reference.count() > 1)
-            self.reference.setToolTip(left if self.reference.isEnabled()
-                                      else "Solve another scenario to choose a different reference.")
+            self.reference.setToolTip(plain(left if self.reference.isEnabled()
+                                      else "Solve another scenario to choose a different reference."))
 
         row = next(i for i, mode in enumerate(MODES) if mode[0] == w.view.field_mode)
         view = w.view.mode
@@ -173,7 +174,7 @@ class ComparisonGrid(QWidget):
                 tip = f"Swipe · {name} (2D)\nLeft · {left}\nRight · {right}"
             else:
                 tip = f"Change · {name}\n{right} − {left}"
-            button.setToolTip(tip)
+            button.setToolTip(plain(tip))
 
     def _choose(self, row, view):
         self._menu.close()

@@ -43,6 +43,7 @@ from fyta.viewer.fypa_copies.widgets import (
 )
 from fyta.viewer.layers_panel import _row_item, style_list
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 #: The project's viewer-settings key for this panel's state.
 SURROUNDINGS_KEY = "surroundings"
@@ -225,10 +226,10 @@ class SurroundingsPanel(QWidget):
             eye.toggled_visible.connect(lambda on: self._set(key, "shown", bool(on)))
         h.addWidget(eye)
         colour = OverlayColorButton(rgb=tuple(sub["rgb"]))
-        colour.setToolTip(f"Colour of the {what}")
+        colour.setToolTip(plain(f"Colour of the {what}"))
         colour.colorChanged.connect(lambda rgb: self._set(key, "rgb", list(rgb)))
         h.addWidget(colour)
-        name = QLabel(label)
+        name = QLabel(plain(label))
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
         if key == AIR_SLICE:
@@ -322,13 +323,13 @@ class SurroundingsPanel(QWidget):
         row.setSpacing(4)
         self.spacing_boxes: list[tuple[QLabel, UnitSpinBox]] = []
         for a, name in enumerate("XYZ"):
-            tag = QLabel(name)
+            tag = QLabel(plain(name))
             themed_style(tag, lambda t: f"QLabel {{ color: {t['fg']}; }}")
             box = CompactUnitSpinBox(du.LENGTH, 0.5, 1000.0, 1.0, 1)
             box.setKeyboardTracking(False)
             box.setValue(float(sub.get("spacing_mm", DEFAULT_ARROW_SPACING)[a]))
-            box.setToolTip(f"Base spacing along {name.lower()}. The cog under the canvas arrow "
-                           "adjusts density. In Grid the Air speed scale shows actual spacing.")
+            box.setToolTip(plain(f"Base spacing along {name.lower()}. The cog under the canvas arrow "
+                           "adjusts density. In Grid the Air speed scale shows actual spacing."))
 
             def on_value(v: float, a: int = a) -> None:
                 sp = list(sub.get("spacing_mm", DEFAULT_ARROW_SPACING))

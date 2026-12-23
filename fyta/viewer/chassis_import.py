@@ -18,6 +18,7 @@ Accepting makes the :class:`fyta.chassis.setup.ChassisSetup`.
 """
 from __future__ import annotations
 
+import html
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 from fyta.chassis.detect import board_outline
 from fyta.chassis.importer import Proposal, manual_placement, pairing, setup_for
 from fyta.chassis.setup import ChassisSetup
+from fyta.viewer.plain_text import plain
 
 
 class PlanPreview(QWidget):
@@ -123,8 +125,8 @@ class ImportModelDialog(QDialog):
         lay = QVBoxLayout(self)
         n = len(mf.parts)
         found = proposal.found
-        head = (f"<b>{mf.path}</b>: {n} parts. "
-                + (f"The board is in it: <b>{found.part}</b>, its outline {found.score:.1%} the "
+        head = (f"<b>{html.escape(mf.path)}</b>: {n} parts. "
+                + (f"The board is in it: <b>{html.escape(found.part)}</b>, its outline {found.score:.1%} the "
                    "design's. Its parts are paired with the design's below; the design is "
                    "used in their place."
                    if found else
@@ -168,7 +170,7 @@ class ImportModelDialog(QDialog):
             sb.setDecimals(2)
             sb.setSuffix(" mm")
             sb.setValue(float(0.5 * (lo[k] + hi[k])))
-            sb.setToolTip(f"Where the board's centre goes in the model, {axis}; z is its top face")
+            sb.setToolTip(plain(f"Where the board's centre goes in the model, {axis}; z is its top face"))
             sb.valueChanged.connect(self._on_manual)
             self.off.append(sb)
             row.addWidget(QLabel(axis))
@@ -264,8 +266,8 @@ class ImportModelDialog(QDialog):
         t.resizeColumnsToContents()
         un = pm.unpaired if pm is not None else []
         self.unpaired.setText(
-            ("On the board but not the design's (kept as solids): " + ", ".join(un))
-            if un else "")
+            plain(("On the board but not the design's (kept as solids): " + ", ".join(un))
+            if un else ""))
 
     def _kept(self) -> set[str]:
         out = set()

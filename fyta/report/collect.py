@@ -19,6 +19,7 @@ from fyta.report.model import (
     Report,
     ReportSettings,
 )
+from fyta.safe_paths import without_folders
 
 _ACCURACY = [
     "Board model (FEM): on the closed-form cases in docs/validation.md (slab, fin, "
@@ -341,7 +342,10 @@ def build_report(board, project, *, analysis: an.Analysis | None = None, shapes=
                 "air_board_cells": getattr(a.air, "board_cells", None),
                 "air_stopped": getattr(a.air, "stopped", None)},
         conditions=conditions, stackup=plies, gaps=[g.to_dict() for g in gaps],
-        findings=_findings(a, gaps), assumptions=ts.assumptions() + list(a.info.notes),
+        findings=_findings(a, gaps),
+        # Names only: a report is sent to others, and a full path tells them
+        # the user's name and folders.
+        assumptions=ts.assumptions() + [without_folders(x) for x in a.info.notes],
         accuracy=_accuracy(a), figures=figures,
         scenarios=[sr.to_dict() for sr in scenario_results or ()],
         heatsinks=[s.to_dict() for s in a.sink_rows],

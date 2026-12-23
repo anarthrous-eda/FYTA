@@ -9,6 +9,7 @@ design or library.
 """
 from __future__ import annotations
 
+import html
 import logging
 from collections.abc import Callable
 from typing import TypedDict
@@ -79,6 +80,7 @@ from fyta.viewer.scenario_setup import (
 )
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.fypa_heat import CopperHeatRow
+from fyta.viewer.plain_text import plain
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.stackup_view import (
     ASYM_KEY,
@@ -115,7 +117,7 @@ def _ro(text: str, number: float | None = None) -> QTableWidgetItem:
 def _header_tip(table: QTableWidget, col: int, tip: str) -> None:
     it = table.horizontalHeaderItem(col)
     if it is not None:
-        it.setToolTip(tip)
+        it.setToolTip(plain(tip))
 
 
 def _fmt(v: float | None, spec: str) -> str:
@@ -354,9 +356,9 @@ class PartsTab(QWidget):
             # Plain whatever its source (like the footprint): the design's
             # part number is normally simply right, not a stand-in to check.
             pn = SortItem(p.part_number)
-            pn.setToolTip(_USER_TIP if p.part_number_from == FROM_USER else
+            pn.setToolTip(plain(_USER_TIP if p.part_number_from == FROM_USER else
                           f"From the {p.part_number_from}. Type another to use it instead."
-                          if p.part_number_from else "None found in the design: type one.")
+                          if p.part_number_from else "None found in the design: type one."))
             t.setItem(r, self.C_PN, pn)
             t.setItem(r, self.C_FP, _ro(p.footprint))
             t.setItem(r, self.C_SIDE, _ro(p.side + ("" if p.fitted else " (not fitted)")))
@@ -386,18 +388,18 @@ class PartsTab(QWidget):
                 if it is not None:
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     n = len(p.sinks)
-                    it.setToolTip(f"The sum over its {n} supply rail(s) (below). Tick Simple "
+                    it.setToolTip(plain(f"The sum over its {n} supply rail(s) (below). Tick Simple "
                                   "to enter one figure instead."
                                   + ("\n\nNot known: " + "; ".join(p.sink_problems)
-                                     if p.sink_problems else ""))
+                                     if p.sink_problems else "")))
                     if p.power_w is None:
                         it.setText("?")
             self._value_item(r, self.C_PKG, p.package.name if p.package else "", None,
                              p.package_from, dim)
             pkg_item = t.item(r, self.C_PKG)
             if p.package is not None and pkg_item is not None:
-                pkg_item.setToolTip(f"{pkg_item.toolTip()}\n\nLibrary entry: "
-                                    f"{p.package.example_part}, {p.package.source}")
+                pkg_item.setToolTip(plain(f"{pkg_item.toolTip()}\n\nLibrary entry: "
+                                    f"{p.package.example_part}, {p.package.source}"))
             self._evidence_tips(r, p)
             hs = _ro(p.heatsink.describe() if p.heatsink is not None else "")
             hs.setToolTip("Double-click to add, change or remove its heatsink")
@@ -487,8 +489,8 @@ class PartsTab(QWidget):
             f"{total:.3g} W"
         extra = (f" + {spread:.3g} W spread" if spread > 0 else "") \
             + (f" + {copper:.3g} W copper" if copper > 0 else "")
-        self.summary.setText(f"{text}{extra} = {total + spread + copper:.3g} W in all"
-                             if extra else f"{text} in all")
+        self.summary.setText(plain(f"{text}{extra} = {total + spread + copper:.3g} W in all"
+                             if extra else f"{text} in all"))
 
     def _evidence_tips(self, r: int, p: ResolvedPart) -> None:
         """Where auto setup found a value: the data sheet's own words."""
@@ -502,8 +504,8 @@ class PartsTab(QWidget):
             if scenario and name in scenario.parts.get(p.designator, {}):
                 continue
             if why and it is not None:
-                it.setToolTip(f"From the data sheet (Auto Setup): {why}\n\nType a value to "
-                              "override it.")
+                it.setToolTip(plain(f"From the data sheet (Auto Setup): {why}\n\nType a value to "
+                              "override it."))
 
     def _value_item(self, r: int, c: int, text: str, number, origin: str, dim) -> None:
         it = SortItem(text)
@@ -514,9 +516,9 @@ class PartsTab(QWidget):
             f = QFont(it.font())
             f.setItalic(True)
             it.setFont(f)
-            it.setToolTip(f"From the {origin}. Type a value to override it.")
+            it.setToolTip(plain(f"From the {origin}. Type a value to override it."))
         elif origin == FROM_USER:
-            it.setToolTip(_USER_TIP)
+            it.setToolTip(plain(_USER_TIP))
         self.table.setItem(r, c, it)
 
     def _on_ic_designators_changed(self) -> None:
@@ -802,9 +804,9 @@ class PartsTab(QWidget):
                 "Simple is ticked, so its single power figure is used; untick it to use "
                 "these")
         self.sink_info.setText(
-            f"Each rail {p.designator} draws from, with the rail's voltage and the worst-case "
+            plain(f"Each rail {p.designator} draws from, with the rail's voltage and the worst-case "
             f"current; {mode}. An Output (a regulator's output rail) is subtracted: a "
-            "regulator dissipates what it draws less what it delivers.")
+            "regulator dissipates what it draws less what it delivers."))
         t = self.sinks
         t.setRowCount(len(s.sinks))
         for r, k in enumerate(s.sinks):
@@ -821,7 +823,7 @@ class PartsTab(QWidget):
             t.setItem(r, self.S_P, _ro("" if pw is None else f"{-pw if k.delivers else pw:.4g}",
                                        pw))
             note = _ro(k.note)
-            note.setToolTip(k.note)
+            note.setToolTip(plain(k.note))
             t.setItem(r, self.S_NOTE, note)
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(self.S_NOTE, QHeaderView.ResizeMode.Stretch)
@@ -829,7 +831,7 @@ class PartsTab(QWidget):
         if not s.sinks:
             self.sink_total.setText("No rails")
         elif total is None:
-            self.sink_total.setText("Total: not known (" + "; ".join(problems) + ")")
+            self.sink_total.setText(plain("Total: not known (" + "; ".join(problems) + ")"))
         else:
             self.sink_total.setText(f"Total {total:.4g} W")
         self._filling_sinks = False
@@ -992,7 +994,7 @@ class _Tile(QFrame):
     def __init__(self, caption: str, tip: str, parent=None) -> None:
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setToolTip(tip)
+        self.setToolTip(plain(tip))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 5, 10, 5)
         lay.setSpacing(0)
@@ -1014,8 +1016,9 @@ class _Tile(QFrame):
         self._last = (value, unit, warn)
         t = _T()
         self.caption.setStyleSheet(f"color: {t['fg_muted']}")
-        small = (f" <span style='font-size: small; color: {t['fg_muted']}'>{unit}</span>"
+        small = (f" <span style='font-size: small; color: {t['fg_muted']}'>{html.escape(unit)}</span>"
                  if unit else "")
+        value = html.escape(value)
         if warn:
             value = f"<span style='color: {t['warn']}'>{value}</span>"
         self.value.setText(f"{value}{small}")
@@ -1358,7 +1361,7 @@ class StackupTab(QWidget):
             ply_it = self._item(p.name, kind)
             ply_it.setData(ASYM_ROLE, what)
             if what:
-                ply_it.setToolTip(asym_tip[r])
+                ply_it.setToolTip(plain(asym_tip[r]))
             t.setItem(r, self.C_PLY, ply_it)
             shown = du.number(p.thickness_mm, du.LENGTH, ".4f")
             th = QTableWidgetItem(shown)
@@ -1379,7 +1382,7 @@ class StackupTab(QWidget):
             if "thickness" in what:
                 tips.append(asym_tip[r])
             if tips:
-                th.setToolTip("\n".join(tips))
+                th.setToolTip(plain("\n".join(tips)))
             if scenario and edited and p.name in self._design_mm:
                 mark_cell(th, du.fmt_g(self._design_mm[p.name], du.LENGTH))
             t.setItem(r, self.C_TH, th)
@@ -1390,12 +1393,12 @@ class StackupTab(QWidget):
             mat.setData(CHOOSABLE_ROLE, choosable)
             if choosable:
                 mat.setFlags(mat.flags() | Qt.ItemFlag.ItemIsEditable)
-                mat.setToolTip(f"Using {name}: no material chosen for this ply."
-                               if assumed else "Click to choose another material")
+                mat.setToolTip(plain(f"Using {name}: no material chosen for this ply."
+                               if assumed else "Click to choose another material"))
             else:
                 mat.setToolTip("Copper conductivity is set on the Conditions tab")
             if "material" in what:
-                mat.setToolTip(f"{asym_tip[r]}\n{mat.toolTip()}")
+                mat.setToolTip(plain(f"{asym_tip[r]}\n{mat.toolTip()}"))
             if scenario and p.name in scenario.ply_materials:
                 mark_cell(mat, w.project.ply_materials.get(p.name, "Default material"))
             t.setItem(r, self.C_MAT, mat)
@@ -1405,12 +1408,12 @@ class StackupTab(QWidget):
                 t.setItem(r, c, it)
             share = fig["share"][r]
             sh = self._item("<0.1%" if share < 0.1 else f"{share:.1f}%", kind, share)
-            sh.setToolTip(f"{p.name} is {share:.1f}% of the board's resistance to heat "
-                          "crossing from one face to the other")
+            sh.setToolTip(plain(f"{p.name} is {share:.1f}% of the board's resistance to heat "
+                          "crossing from one face to the other"))
             t.setItem(r, self.C_SHARE, sh)
             src = self._item(f"{_short_source(source)}  ⓘ", kind)
             src.setData(Qt.ItemDataRole.UserRole, source)
-            src.setToolTip(f"{source}\n\n{assumption}".strip())
+            src.setToolTip(plain(f"{source}\n\n{assumption}".strip()))
             t.setItem(r, self.C_SRC, src)
         t.resizeColumnsToContents()
         t.resizeRowsToContents()
@@ -1436,12 +1439,12 @@ class StackupTab(QWidget):
             self.t_symmetry.set(f"{len(mismatches)}", "mirror pair(s) differ", warn=True)
             lines = [f"{plies[i].name} / {plies[j].name}: {', '.join(what)}"
                      for i, j, what in mismatches]
-            self.t_symmetry.setToolTip("Mirror pairs that differ (marked in the table and "
-                                       "the cross-section):\n" + "\n".join(lines))
+            self.t_symmetry.setToolTip(plain("Mirror pairs that differ (marked in the table and "
+                                       "the cross-section):\n" + "\n".join(lines)))
         else:
             self.t_symmetry.set("Symmetric")
-            self.t_symmetry.setToolTip("Every ply matches its mirror in kind, thickness "
-                                       f"(within {SYMMETRY_REL:.0%}) and material.")
+            self.t_symmetry.setToolTip(plain("Every ply matches its mirror in kind, thickness "
+                                       f"(within {SYMMETRY_REL:.0%}) and material."))
         n_edit = (len(scenario.stackup) if scenario is not None else
                   sum(1 for p in plies if "thickness_mm" in p.overridden))
         self.reset_btn.setToolTip("Inherit all thicknesses from the base design" if scenario
@@ -1596,7 +1599,7 @@ class ConditionsTab(PagedTab):
                 s.setSingleStep(step)
                 s.setDecimals(decimals)
                 s.setSuffix(suffix)
-            s.setToolTip(tip)
+            s.setToolTip(plain(tip))
             s.setKeyboardTracking(False)
             s.valueChanged.connect(self._on_change)
             return s
@@ -1607,7 +1610,7 @@ class ConditionsTab(PagedTab):
                 c.addItem(label, data)
             if default is not None:
                 c.setCurrentIndex(c.findData(default))
-            c.setToolTip(tip)
+            c.setToolTip(plain(tip))
             c.currentIndexChanged.connect(self._on_change)
             return c
 

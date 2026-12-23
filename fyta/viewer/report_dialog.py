@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from fyta import analysis as an
 from fyta.report import ReportSettings, build_report, write_report
 from fyta.report import files as rf
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -115,8 +116,8 @@ class ReportDialog(QDialog):
         s = self.chosen()
         p = rf.default_report_path(self._design, s.revision, s.fmt, s.folder)
         names = " and ".join(p.with_suffix("." + e).name for e in rf.format_exts(s.fmt))
-        self.where.setText(f"Saved as {names} in {p.parent} (the next step lets you "
-                           "choose another place; it is remembered for this design).")
+        self.where.setText(plain(f"Saved as {names} in {p.parent} (the next step lets you "
+                           "choose another place; it is remembered for this design)."))
 
     def _accept(self) -> None:
         self.settings = self.chosen()
@@ -209,7 +210,7 @@ class ReportJob(QObject):
 
     def _on_progress(self, msg: str) -> None:
         if self.dialog is not None and not self.worker.cancel:
-            self.dialog.setLabelText(msg)
+            self.dialog.setLabelText(plain(msg))
 
     def _on_done(self, res) -> None:
         self._close_dialog()
@@ -230,7 +231,7 @@ class ReportJob(QObject):
         self._close_dialog()
         self.error = msg
         box = QMessageBox(QMessageBox.Icon.Warning, "Generate Report",
-                          f"The report failed.\n\n{msg}\n\nMessages has the details.",
+                          plain(f"The report failed.\n\n{msg}\n\nMessages has the details."),
                           QMessageBox.StandardButton.Ok, self.window)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()

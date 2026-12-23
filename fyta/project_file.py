@@ -36,6 +36,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fyta.atomic_write import write_text
+from fyta.safe_paths import OtherComputerError, network_share, on_other_share, refuse_other_share
+
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -124,13 +127,13 @@ class ProjectFile:
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
-        doc = self.to_dict(path.parent)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        write_text(path, json.dumps(self.to_dict(path.parent), indent=2))
 
     @classmethod
-    def load(cls, path: str | Path) -> ProjectFile:
+    def load(cls, path: str | Path, *, allow_shares: bool = False) -> ProjectFile:
+        """Read the file. Raises :class:`~fyta.safe_paths.OtherComputerError`
+        when it names files on another computer that the user has not allowed
+        (:func:`fyta.safe_paths.allow_share`), unless *allow_shares*."""
         path = Path(path)
         doc = json.loads(path.read_text(encoding="utf-8"))
         ver = int(doc.get("schema_version", 0))
@@ -138,6 +141,9 @@ class ProjectFile:
             raise ValueError(
                 f"{path.name} was written by a newer version of FYTA (schema "
                 f"{ver}; this build understands {SCHEMA_VERSION}). Please update FYTA.")
+        if not allow_shares:
+            for linked in _linked_paths(doc):
+                refuse_other_share(linked, path)
         variant = doc.get("variant")
         parts = doc.get("parts") or {}
         return cls(
@@ -165,6 +171,56 @@ class ProjectFile:
             else {},
             copper_heat=_copper_heat_from_disk(doc.get("copper_heat"), path.parent),
         )
+
+
+def _linked_paths(doc: Any) -> list[str]:
+    """Every file path stored in a ``.fyta`` document, as written."""
+    if not isinstance(doc, dict):
+        return []
+
+    def section(d: dict[str, Any], key: str) -> dict[str, Any]:
+        v = d.get(key)
+        return v if isinstance(v, dict) else {}
+
+    paths = [doc.get(k) for k in ("design_path", "placement_file", "bom_file")]
+    paths.append(section(doc, "copper_heat").get("file"))
+    files = section(doc, "gerber").get("files")
+    paths += files if isinstance(files, list) else []
+    paths.append(section(section(doc, "thermal_settings"), "chassis").get("file"))
+    paths.append(section(doc, "report_settings").get("folder"))
+    setups = list(section(doc, "parts").values())
+    for w in doc.get("what_ifs") or ():
+        # A scenario holds its own changes to the parts and settings.
+        paths += _file_values(w)
+    for setup in setups:
+        if isinstance(setup, dict):
+            paths += [setup.get("step_model"), section(setup, "heatsink").get("step_model")]
+    return [str(p) for p in paths if p]
+
+
+def _file_values(value: Any) -> list[Any]:
+    """What a JSON value holds under ``file`` and ``step_model``, at any depth."""
+    out: list[Any] = []
+    left = [value]
+    while left:
+        v = left.pop()
+        if isinstance(v, dict):
+            out += [v.get("file"), v.get("step_model")]
+            left += v.values()
+        elif isinstance(v, list):
+            left += v
+    return out
+
+
+def other_shares(path: str | Path) -> list[str]:
+    """The shares on other computers (``//server/share``) that the project
+    file at *path* names and the user has not allowed."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return sorted({network_share(p) or "" for p in _linked_paths(doc)
+                   if on_other_share(p, path)})
 
 
 def _copper_heat_to_disk(c: dict[str, Any], base: Path) -> dict[str, Any]:
@@ -251,6 +307,8 @@ def load_beside(design: str | Path) -> ProjectFile:
         if p.is_file():
             try:
                 return ProjectFile.load(p)
+            except OtherComputerError:
+                raise       # not a file to start over from, or to save over
             except (OSError, ValueError) as e:
                 log.warning("Could not read %s (%s); starting a new project.", p, e)
                 break
@@ -409,7 +467,7 @@ def _abs(p: str | None, base: Path) -> str | None:
     if not p:
         return None
     pp = Path(p)
-    return str(pp if pp.is_absolute() else (base / pp).resolve())
+    return str(pp if pp.is_absolute() or network_share(p) else (base / pp).resolve())
 
 
 def _part_to_disk(setup: dict[str, Any], base: Path) -> dict[str, Any]:

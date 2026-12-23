@@ -1,3 +1,5 @@
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c). AGPL-3.0-or-later; see NOTICE.
 """Each part's 3D body: its plan outline, its height and standoff, and the
 areas it loses heat from (top, sides, underside).
 
@@ -38,6 +40,7 @@ import shapely
 from shapely.geometry.base import BaseGeometry
 
 from fyta.placed import is_placed
+from fyta.safe_paths import on_other_share
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +48,9 @@ log = logging.getLogger(__name__)
 #: a typical solder-joint height under a moulded SMD body (0.05 to 0.15 mm
 #: for SOIC / QFP / QFN seating planes in JEDEC MS-012 and MO-220).
 DEFAULT_GAP_MM = 0.1
+#: Triangles of all the placed models together, about 1 GB of corners. The bodies
+#: past it keep their figures and are drawn as extruded outlines.
+MAX_PLACED_TRIANGLES = 10_000_000
 
 SOURCE_ASSIGNED = "assigned STEP model"
 SOURCE_DESIGN_MODEL = "design's 3D model"
@@ -125,11 +131,18 @@ def _box(designator: str, outline: BaseGeometry, z0: float, z1: float, source: s
 # --- model files --------------------------------------------------------------
 
 _VAR = re.compile(r"\$\{([^}]+)\}|\$\(([^)]+)\)")
+# KICAD9_3DMODEL_DIR, KICAD_USER_3DMODEL_DIR, KISYS3DMOD, KICAD8_3RD_PARTY, ...
+_KICAD_MODEL_VAR = re.compile(r"KICAD\w*_3DMODEL_DIR|KISYS3DMOD|KICAD\w*_3RD_PARTY")
+_MAX_CANDIDATES = 200
 
 
 def _kicad_model_dirs(name: str) -> list[Path]:
     """Folders a KiCad ``${name}`` may mean: the environment, then KiCad's
     standard install folders (newest first)."""
+    if not _KICAD_MODEL_VAR.fullmatch(name):
+        # Only KiCad's own names: a design must not be able to put any other
+        # environment variable (a password, say) into a path.
+        return []
     out = []
     if os.environ.get(name):
         out.append(Path(os.environ[name]))
@@ -155,15 +168,24 @@ def resolve_model_path(model: str, design_dir: Path) -> Path | None:
     # (a relative design folder was joined on twice).
     design_dir = Path(design_dir).absolute()
     candidates: list[str] = [model]
+    folders: list[str | Path] = [design_dir]
+    done: set[str] = set()
     for m in _VAR.finditer(model):
         name = m.group(1) or m.group(2)
+        if m.group(0) in done:
+            continue
+        done.add(m.group(0))
         if name == "KIPRJMOD":
             values = [str(design_dir)]
         else:
             values = [str(d) for d in _kicad_model_dirs(name)]
-        candidates = [c.replace(m.group(0), v) for c in candidates for v in values] or candidates
+            folders += values
+        candidates = [c.replace(m.group(0), v)
+                      for c in candidates for v in values][:_MAX_CANDIDATES] or candidates
     paths: list[Path] = []
     for c in candidates:
+        if on_other_share(c, *folders):
+            continue
         p = Path(c)
         if not p.is_absolute():
             p = design_dir / p
@@ -424,6 +446,7 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
     parts = [rp for rp in parts
              if (need is None or rp.designator in need) and rp.designator in index]
     _prefetch_models(board, parts, index, records, design_dir, project_dir, report)
+    room = MAX_PLACED_TRIANGLES
     for i, rp in enumerate(parts):
         report("read", i, len(parts))
         ci = index[rp.designator]
@@ -435,8 +458,16 @@ def part_bodies(board, parts: Iterable, *, design_dir: Path | None = None,
             body = None
         if body is not None:
             body.bottom = str(x.pcb_components[ci].layer_name).upper().startswith("B")
+            if body.mesh_tris is not None:
+                # Each part holds its own copy of its model's corners.
+                room -= len(body.mesh_tris)
+                if room < 0:
+                    body.mesh_xyz = body.mesh_tris = body.mesh_rgb = None
             out[rp.designator] = body
             notes.extend(body.notes)
+    if room < 0:
+        notes.append(f"The parts' 3D models have more than {MAX_PLACED_TRIANGLES:,} triangles; "
+                     "the rest are drawn as outlines.")
     report("read", len(parts), len(parts))
     return out, notes
 

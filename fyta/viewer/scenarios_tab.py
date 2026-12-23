@@ -43,6 +43,7 @@ from fyta.thermal import materials as mt
 from fyta.viewer.board_view import comparable_layers, prepare_view
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.unit_widgets import UnitSpinBox, headers
 
@@ -391,8 +392,8 @@ class ScenariosTab(QWidget):
                                 and getattr(self.main, "_solve_thread", None) is None)
         self.run_btn.setToolTip("Solve this scenario and compare with the base design"
                                 if active else "Run the base design")
-        self.desc.setText(s.name if s else "Base design")
-        self.desc.setToolTip(s.describe() if s else "")
+        self.desc.setText(plain(s.name if s else "Base design"))
+        self.desc.setToolTip(plain(s.describe() if s else ""))
         if s:
             self.geometry_dialog.setWindowTitle(f"{s.name} · Copper, vias and coins")
             self._filling = True
@@ -465,7 +466,7 @@ class ScenariosTab(QWidget):
                 values[6] = r.status.capitalize()
             for col, text in enumerate(values):
                 item = _ro(text)
-                item.setToolTip(text)
+                item.setToolTip(plain(text))
                 if col == 6 and r:
                     tone = {an.FAIL: "err", an.WARN: "warn", an.PASS: "ok"}.get(r.status)
                     if tone:
@@ -634,7 +635,7 @@ class ScenariosTab(QWidget):
 
     def _confirm_delete(self) -> None:
         s = self.current()
-        if s and QMessageBox.question(self, "Delete scenario", f"Delete “{s.name}”?",
+        if s and QMessageBox.question(self, "Delete scenario", plain(f"Delete “{s.name}”?"),
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             self._delete()
@@ -705,10 +706,10 @@ class ScenariosTab(QWidget):
 
     def _on_progress(self, msg: str) -> None:
         if self._worker is not None and not self._worker.cancel:
-            self.status.setText(msg)
+            self.status.setText(plain(msg))
 
     def _on_failed(self, msg: str) -> None:
-        self.status.setText(f"Scenario failed: {msg}")
+        self.status.setText(plain(f"Scenario failed: {msg}"))
         self.runEnded.emit("failed", msg)
 
     def _on_stopped(self) -> None:
@@ -793,7 +794,7 @@ class ScenariosTab(QWidget):
                                  if self.current() else "")
             t.setSortingEnabled(True)
             return
-        self.summary.setText(res.summary())
+        self.summary.setText(plain(res.summary()))
         t.setRowCount(len(res.rows))
         for i, r in enumerate(res.rows):
             t.setItem(i, 0, _ro(r.designator))

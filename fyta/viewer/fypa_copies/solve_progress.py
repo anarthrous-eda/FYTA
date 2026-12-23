@@ -4,6 +4,8 @@
 # FYTA: the bar shows the stages finished, not counting the one running (it read
 # 100 % all through the last stage).
 # AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """FYPA's solve progress dialog driver: stage, its elapsed time, a
 "Currently:" line, a total elapsed counter and a bar that turns
 determinate once the worker says how many stages there are."""
@@ -13,6 +15,7 @@ import time
 
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QLabel, QProgressDialog, QPushButton
+from fyta.viewer.plain_text import plain
 
 
 class _SolveProgressUpdater(QObject):
@@ -152,9 +155,9 @@ class _SolveProgressUpdater(QObject):
         self._elapsed_label.setText(f"Elapsed: {total}s")
         if self._stopping_text:
             elapsed = int(time.monotonic() - self._stopping_start)
-            self._dlg.setLabelText(self._fit_lines(
+            self._dlg.setLabelText(plain(self._fit_lines(
                 [f"{self._stopping_text}  ({elapsed}s)" if elapsed > 0
-                 else self._stopping_text]))
+                 else self._stopping_text])))
             return
         if not self._stage_text:
             return
@@ -164,7 +167,7 @@ class _SolveProgressUpdater(QObject):
         lines = [first]
         if self._substage_text:
             lines.append(f"Currently: {self._substage_text}")
-        self._dlg.setLabelText(self._fit_lines(lines))
+        self._dlg.setLabelText(plain(self._fit_lines(lines)))
 
     def _fit_lines(self, lines: list[str]) -> str:
         """Elide each line (with "…") to the dialog label's width.

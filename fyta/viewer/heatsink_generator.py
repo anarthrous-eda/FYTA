@@ -61,6 +61,7 @@ from fyta.heatsinks import Heatsink
 from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
 from fyta.viewer.offscreen_gl import OffscreenGLWidget
+from fyta.viewer.plain_text import plain
 
 #: The styles offered, as shown.
 STYLES = (("Plate fins", hsm.KIND_PLATE), ("Round pins", hsm.KIND_PIN),
@@ -334,7 +335,7 @@ class SinkView(OffscreenGLWidget):
         super().__init__(parent)
         self.setMinimumSize(320, 260)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setToolTip(CONTROLS)
+        self.setToolTip(plain(CONTROLS))
         self._frame_dirty = True
         self._tris = np.zeros((0, 3), dtype=np.float32)
         self._version = 0
@@ -645,14 +646,14 @@ class HeatsinkGeneratorDialog(QDialog):
         f.addRow("Part number", self.name)
         self.keep = QCheckBox("Keep in the heatsink library")
         self.keep.setChecked(keep)
-        self.keep.setToolTip("List it in Browse Library…, under its manufacturer, to use on "
-                             f"other parts and projects (kept in {hsm.user_library_path()})")
+        self.keep.setToolTip(plain("List it in Browse Library…, under its manufacturer, to use on "
+                             f"other parts and projects (kept in {hsm.user_library_path()})"))
         f.addRow(self.keep)
         from fyta.viewer.heatsink_rated import maker_combo
         self.maker = maker_combo(manufacturer or meta.get("manufacturer", ""))
-        self.maker.setToolTip(f"“{hsm.CUSTOM_MAKER}” for a sink of your own; or the maker of "
+        self.maker.setToolTip(plain(f"“{hsm.CUSTOM_MAKER}” for a sink of your own; or the maker of "
                               "one you found and modelled here (its θSA is still computed "
-                              "from its shape). Pick one the library knows, or type a new one")
+                              "from its shape). Pick one the library knows, or type a new one"))
         f.addRow("Manufacturer", self.maker)
         self.link = QLineEdit(meta.get("product_url", ""))
         self.link.setPlaceholderText("where you found it (optional), https://…")
@@ -768,13 +769,13 @@ class HeatsinkGeneratorDialog(QDialog):
         self.view_btns: dict[str, QPushButton] = {}
         for name in VIEWS:
             b = QPushButton(name)
-            b.setToolTip(f"{name} view")
+            b.setToolTip(plain(f"{name} view"))
             b.clicked.connect(lambda _c=False, n=name: self.view.set_view(n))
             self.view_btns[name] = b
             row.addWidget(b)
         row.addStretch(1)
         hint = QLabel(CONTROLS_SHORT)
-        hint.setToolTip(CONTROLS)
+        hint.setToolTip(plain(CONTROLS))
         hint.setEnabled(False)
         row.addWidget(hint)
         rl.addLayout(row)
@@ -1034,7 +1035,7 @@ class HeatsinkGeneratorDialog(QDialog):
             self.status.setText(f"<b>Not written</b>: {html.escape(str(e))}")
             return
         self.status.setText(f"Written to {html.escape(Path(path).name)}")
-        self.status.setToolTip(path)
+        self.status.setToolTip(plain(path))
 
     def _import(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Heatsink STEP Model", self.start_dir,
@@ -1085,7 +1086,7 @@ class HeatsinkGeneratorDialog(QDialog):
             if name in have and name != self.name_in:
                 ask = QMessageBox.question(
                     self, "Replace Heatsink",
-                    f"The library already has {name}. Replace it with this one?")
+                    plain(f"The library already has {name}. Replace it with this one?"))
                 if ask != QMessageBox.StandardButton.Yes:
                     return
             try:
@@ -1093,7 +1094,7 @@ class HeatsinkGeneratorDialog(QDialog):
                     hs, maker, self.part_number, meta={"product_url": self.link.text()},
                     replaces=self.name_in if self.name_in in have else "")
             except ValueError as e:
-                QMessageBox.warning(self, "Heatsink Generator", str(e))
+                QMessageBox.warning(self, "Heatsink Generator", plain(str(e)))
                 return
         super().accept()
 

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
 
 from fyta.importers.design_source import design_source_files
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 
 _log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class DesignChangedChip(QWidget):
 
     def set_files(self, names) -> None:
         self._names = tuple(names)
-        self.setToolTip(design_changed_tooltip(self._names) if self._names else "")
+        self.setToolTip(plain(design_changed_tooltip(self._names) if self._names else ""))
         self.restyle()
         self.setVisible(bool(self._names))
 

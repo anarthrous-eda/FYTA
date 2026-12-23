@@ -27,6 +27,7 @@ from fyta.viewer.fypa_copies.theme import current_theme
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.bench_style import icon
 from fyta.viewer.board_view import MODE_SWIPE
+from fyta.viewer.plain_text import plain
 
 STATUS = {
     "pass": ("Within limit", "ok"),
@@ -40,7 +41,7 @@ def tool(text, tip, slot=None):
     b = QToolButton()
     b.setObjectName("benchAction")
     b.setText(text)
-    b.setToolTip(tip)
+    b.setToolTip(plain(tip))
     b.setAccessibleName(text)
     b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
     if slot is not None:
@@ -181,7 +182,7 @@ class Pin(QWidget):
         self.pinned = False
         self.dragging = False
         self.bar.setToolTip(
-            self.bar.toolTip() + "\nShift+drag to pin a value. Right-click to release."
+            plain(self.bar.toolTip() + "\nShift+drag to pin a value. Right-click to release.")
         )
         self.bar.installEventFilter(self)
         win.view.viewer.mouseHoveredAt.connect(self.follow)
@@ -439,7 +440,7 @@ class ResultStrip(QFrame):
             des = next(iter(self.loads))
         self.selection = des if selected else None
         t = current_theme()
-        self.name.setText(des)
+        self.name.setText(plain(des))
         self.name.setStyleSheet(
             f"font-weight: bold; color:{t['fg_strong']};background:{t['bg_selection']};"
             "border-radius:4px; padding:3px 8px;"
@@ -604,4 +605,4 @@ class SpacingButton(QToolButton):
         names = [
             f"{tag.text()} {box.text()}" for tag, box in self.popup.pairs if not box.isHidden()
         ]
-        self.setToolTip("Arrow spacing  ·  " + "   ".join(names))
+        self.setToolTip(plain("Arrow spacing  ·  " + "   ".join(names)))

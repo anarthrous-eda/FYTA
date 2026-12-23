@@ -27,6 +27,7 @@ from fyta.scenarios import CONDITION_KINDS, CONDITION_LABELS, Scenario, scenario
 from fyta.settings import ThermalSettings
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 
 def editing(window) -> Scenario | None:
@@ -74,7 +75,7 @@ def part_text(key: str, value: Any) -> str:
 
 def mark_cell(item, base: str) -> None:
     item.setForeground(QColor(_T()["warn"]))
-    item.setToolTip(f"Base design · {base}\nReset in Changes from base")
+    item.setToolTip(plain(f"Base design · {base}\nReset in Changes from base"))
 
 
 def mark_field(widget: QWidget, changed: bool) -> None:
@@ -269,7 +270,7 @@ class SetupEditor:
         for scenario in self.tab.scenarios:
             self.selector.addItem(scenario.name, scenario.id)
         self.selector.setCurrentIndex(self.selector.findData(s.id) if s else 0)
-        self.selector.setToolTip(s.name if s else "Base design")
+        self.selector.setToolTip(plain(s.name if s else "Base design"))
         self.selector.blockSignals(False)
         mark_field(self.selector, s is not None)
         w.editing_scenario = s
@@ -338,7 +339,7 @@ class SetupEditor:
             jump.setFlat(True)
             jump.setCursor(Qt.CursorShape.PointingHandCursor)
             label = f"{entry.tab} · {entry.label}"
-            jump.setToolTip(f"{label}\n{entry.detail}")
+            jump.setToolTip(plain(f"{label}\n{entry.detail}"))
             fm = jump.fontMetrics()
             clip = Qt.TextElideMode.ElideRight
             jump.setText((fm.elidedText(label, clip, 176) + "\n"
@@ -354,7 +355,7 @@ class SetupEditor:
             undo = QToolButton()
             undo.setText("↺")
             undo.setAutoRaise(True)
-            undo.setToolTip(f"Reset {entry.label} to the base design")
+            undo.setToolTip(plain(f"Reset {entry.label} to the base design"))
             undo.setAccessibleName(undo.toolTip())
             undo.clicked.connect(lambda checked=False, item=entry: self.reset(item))
             row.addWidget(undo)
@@ -408,7 +409,7 @@ class SetupEditor:
         if s is None or not self.items:
             return
         if QMessageBox.question(self.win, "Reset all changes",
-                                f"Reset all changes in “{s.name}” to the base design?",
+                                plain(f"Reset all changes in “{s.name}” to the base design?"),
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return

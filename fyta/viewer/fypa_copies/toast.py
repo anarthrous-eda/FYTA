@@ -4,6 +4,8 @@
 # its progress cards (ToastBar.progress / end_progress) brought over at d48cd93.
 # Changes: import paths, swiping a card off to the right, and help tip cards
 # (ToastBar.tip). AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Toast notifications for the main window, in place of a status bar.
 
 A ``QStatusBar`` keeps its strip along the bottom of the window once it has
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QProgr
 
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 _TEXT_WIDTH_PX = 300   # widest a card's text gets before it wraps
 _EDGE_GAP_PX = 14      # gap to the right and bottom edges of the anchor
@@ -519,7 +522,7 @@ class _TipCard(_SwipeCard):
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         if tip:
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
         b.clicked.connect(on_click)
         return b
 

@@ -4,6 +4,8 @@
 # parsed file; each layer's render also harvests its Gerber X2 attributes
 # (fyta.importers.gerber.attributes) and extract_gerber_project hands the
 # harvests back. FYTA changes are marked "FYTA:". AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Gerber + Excellon → :class:`~fypa.altium.extract.ExtractedProject` adapter.
 
 Produces an :class:`ExtractedProject` from a set of RS-274X Gerber files and
@@ -68,6 +70,18 @@ from fyta.importers.altium.extract import (
     RawVia,
 )
 
+from fyta.limits import (
+    MAX_DRILL_BYTES,
+    MAX_DRILL_HOLES,
+    MAX_FILM_BYTES,
+    MAX_FILM_PRIMITIVES,
+    MAX_FILM_REPEATS,
+    MAX_LOOSE_FILM_TEXT,
+    MAX_ROUT_STAMPS,
+    TooLargeError,
+    check_size,
+)
+
 log = logging.getLogger(__name__)
 
 
@@ -82,17 +96,25 @@ _active_gerber_pool_lock = _threading.Lock()
 
 def cancel_active_gerber_pool() -> None:
     """Tear down any in-flight Gerber render pool. Safe from any thread and
-    safe to call when no pool is active. Cancels queued layers and asks running
-    workers to stop; the render loop then fails/finishes and the import unwinds."""
+    safe to call when no pool is active. Cancels queued layers and ends
+    the running ones; the render loop then fails/finishes and the import unwinds."""
     global _active_gerber_pool
     with _active_gerber_pool_lock:
         pool = _active_gerber_pool
         _active_gerber_pool = None
     if pool is not None:
+        workers = list((getattr(pool, "_processes", None) or {}).values())
         try:
             pool.shutdown(cancel_futures=True, wait=False)
         except Exception:  # pragma: no cover - best effort
             pass
+        # A film that is being drawn does not look for a cancel, so the
+        # processes are ended. They only read files.
+        for worker in workers:
+            try:
+                worker.terminate()
+            except Exception:  # pragma: no cover - already gone
+                pass
 
 
 # Special "layer id" sentinels for the file-classifier UI. Negative + >32 are
@@ -208,7 +230,7 @@ def _sniff_excellon_header(path: Path) -> bool:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
             for _ in range(20):
-                line = f.readline()
+                line = f.readline(4096)
                 if not line:
                     break
                 if line.strip().upper().startswith("M48"):
@@ -714,6 +736,8 @@ def _bbox_limited_difference(
 _POLARITY_FLIP_WARN_THRESHOLD: int = 50
 
 
+_STEP_REPEAT_RE = re.compile(r"[\s%]*SR(?:X(\d+)Y(\d+))?")
+_REPEAT_HOLE_RE = re.compile(r"^\s*R(\d+)", re.MULTILINE)
 _IP_NEG_RE = re.compile(r"%\s*IP\s*NEG\s*\*\s*%", re.IGNORECASE)
 
 
@@ -735,6 +759,43 @@ def _gerber_is_negative_image(gerber_path: Path) -> bool:
     return bool(_IP_NEG_RE.search(head))
 
 
+def _check_film_text(text: str, name: str) -> None:
+    """Refuse a film that would take gerbonara hours, or all the memory, to
+    parse. Each limit is far above what a CAD tool writes."""
+    statements = text.split("*")
+    # gerbonara searches on from every character of a text that no * ends.
+    if (len(statements[-1].strip()) > MAX_LOOSE_FILM_TEXT
+            or any(len(run) > MAX_LOOSE_FILM_TEXT
+                   for part in statements if len(part) > MAX_LOOSE_FILM_TEXT
+                   for run in part.split("%")[:-1])):
+        raise TooLargeError(f"{name} is not a Gerber file: it has a long text "
+                            "that no * ends")
+    # A step-and-repeat block copies its contents X times Y times.
+    total = 0
+    copies = 1
+    for part in statements:
+        m = _STEP_REPEAT_RE.match(part)
+        if m is not None:
+            copies = (int(m[1][:9]) * int(m[2][:9])) if m[1] else 1
+            total += copies
+        elif copies > 1:
+            total += copies
+        if total > MAX_FILM_REPEATS:
+            raise TooLargeError(f"{name} repeats its contents too many times "
+                                "(step and repeat)")
+
+
+def _open_film(path: Path):
+    """Read a Gerber film with gerbonara, once its text is known to be sane."""
+    from gerbonara import GerberFile
+
+    check_size(path, MAX_FILM_BYTES)
+    with open(path) as f:
+        text = f.read()
+    _check_film_text(text, path.name)
+    return GerberFile.from_string(text, filename=path)
+
+
 def render_gerber_to_shapely(gerber_path: Path,
                              gf=None) -> shapely.geometry.base.BaseGeometry:
     """Open ``gerber_path`` with gerbonara and rasterise every object into one
@@ -744,14 +805,13 @@ def render_gerber_to_shapely(gerber_path: Path,
 
     Returns ``Polygon`` / ``MultiPolygon`` / empty ``GeometryCollection``.
     """
-    from gerbonara import GerberFile
     from gerbonara.utils import MM
     import gerbonara.graphic_primitives as gp
 
     # FYTA: ``gf`` is the file when the caller already parsed it
     # (:func:`_render_layer`), so a layer is parsed once.
     if gf is None:
-        gf = GerberFile.open(str(gerber_path))
+        gf = _open_film(Path(gerber_path))
 
     # Negative-image (%IPNEG / deprecated %IP NEG) detection. A negative
     # internal-plane plot (Altium's default .GP<n> artwork) draws the
@@ -821,8 +881,13 @@ def render_gerber_to_shapely(gerber_path: Path,
                        if batch_dark
                        else _bbox_limited_difference(accumulated, merged))
 
+    n_prims = 0
     for obj in gf.objects:
         prims = list(obj.to_primitives(MM))
+        n_prims += len(prims)
+        if n_prims > MAX_FILM_PRIMITIVES:
+            raise TooLargeError(f"{gerber_path.name} draws more than "
+                                f"{MAX_FILM_PRIMITIVES:,} shapes")
         # Positive images: fold each hole-bearing flash (dark pad + concentric
         # clear circle) into one ``pad − hole`` polygon so the hole stays
         # transparent to the pad's own copper but never erases copper already
@@ -907,11 +972,9 @@ def _render_layer(gerber_path: Path):
     """FYTA: one copper layer's ``(copper geometry, X2 attribute harvest)``,
     from a single parse of the file. Module level so the render pool can run
     it (see :func:`fyta.importers.gerber.attributes.harvest_copper`)."""
-    from gerbonara import GerberFile
-
     from fyta.importers.gerber.attributes import harvest_copper
 
-    gf = GerberFile.open(str(gerber_path))
+    gf = _open_film(Path(gerber_path))
     geom = render_gerber_to_shapely(gerber_path, gf=gf)
     try:
         harvest = harvest_copper(gf)
@@ -985,11 +1048,10 @@ def render_outline_to_polyline(gerber_path: Path) -> tuple[Pt2D, ...]:
     Falls back to ``render_outline_to_shapely`` + ``_outline_points`` if
     no closed ring can be stitched from the segments.
     """
-    from gerbonara import GerberFile
     from gerbonara.utils import MM
     import gerbonara.graphic_primitives as gp
 
-    gf = GerberFile.open(str(gerber_path))
+    gf = _open_film(Path(gerber_path))
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
     arcpoly_rings: list[list[tuple[float, float]]] = []
     for obj in gf.objects:
@@ -1023,14 +1085,14 @@ def render_outline_to_polyline(gerber_path: Path) -> tuple[Pt2D, ...]:
     # Stitch segments into rings by endpoint hashing. Greedy walk: from
     # each unused segment, follow connected endpoints (with float
     # tolerance) until the ring closes or no candidate remains.
-    from collections import defaultdict
+    from collections import defaultdict, deque
 
     def key(p: tuple[float, float]) -> tuple[int, int]:
         # 1e-6 mm quantisation tolerates the float noise gerbonara emits
         # when it converts inch/imperial coordinates.
         return (int(round(p[0] * 1e6)), int(round(p[1] * 1e6)))
 
-    endpoint_map: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    endpoint_map: dict[tuple[int, int], deque[tuple[int, int]]] = defaultdict(deque)
     for i, (a, b) in enumerate(segments):
         endpoint_map[key(a)].append((i, 0))
         endpoint_map[key(b)].append((i, 1))
@@ -1049,7 +1111,9 @@ def render_outline_to_polyline(gerber_path: Path) -> tuple[Pt2D, ...]:
             if tail_key == start_key and len(ring) >= 4:
                 break
             next_pick: tuple[int, tuple[float, float]] | None = None
-            for cand_i, which_end in endpoint_map[tail_key]:
+            ends = endpoint_map[tail_key]
+            while ends:
+                cand_i, which_end = ends.popleft()
                 if used[cand_i]:
                     continue
                 cand_a, cand_b = segments[cand_i]
@@ -1150,7 +1214,7 @@ def _is_gerber_x2_drill(path: Path) -> bool:
     """
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
-            head = "".join(f.readline() for _ in range(30))
+            head = "".join(f.readline(4096) for _ in range(30))
     except OSError:
         return False
     m = re.search(r"%TF\.FileFunction,([^*]+)\*%", head)
@@ -1221,7 +1285,13 @@ def _stamp_slot_chain(
     import math
     length = math.hypot(x2 - x1, y2 - y1)
     step = max(width_mm / 2.0, 1e-3)
+    if not length / step < MAX_ROUT_STAMPS:
+        raise TooLargeError(f"a slot {length:.4g} mm long and {width_mm:.4g} mm "
+                            "wide is not a drill slot")
     n_stamps = max(2, int(math.ceil(length / step)) + 1)
+    if len(vias) + len(npth) + n_stamps > MAX_DRILL_HOLES:
+        raise TooLargeError(f"the drill files have more than "
+                            f"{MAX_DRILL_HOLES:,} holes")
     for i in range(n_stamps):
         t = i / (n_stamps - 1) if n_stamps > 1 else 0.0
         cx = x1 + (x2 - x1) * t
@@ -1267,6 +1337,13 @@ def _preprocess_excellon_g85(text: str) -> tuple[str, int]:
     return "\n".join(out), n
 
 
+def _check_drill_repeats(text: str) -> None:
+    """Refuse a program whose R (repeat hole) commands ask for more holes than
+    any board has: gerbonara makes a record for each of them."""
+    if sum(int(n[:9]) for n in _REPEAT_HOLE_RE.findall(text)) > MAX_DRILL_HOLES:
+        raise TooLargeError("it repeats a hole too many times")
+
+
 def _gerber_drill_to_vias(
     path: Path,
     ordered_layer_ids: list[int],
@@ -1284,14 +1361,13 @@ def _gerber_drill_to_vias(
     "Non Plated TH" Board Features overlay but never meshed.
     """
     import gerbonara.graphic_primitives as gp
-    from gerbonara import GerberFile
     from gerbonara.utils import MM
 
     vias: list[RawVia] = []
     npth: list[RawHole] = []
     warnings: list[str] = []
     try:
-        gf = GerberFile.open(str(path))
+        gf = _open_film(Path(path))
     except Exception as e:
         warnings.append(
             f"Couldn't parse Gerber drill file {path.name} "
@@ -1345,11 +1421,14 @@ def _gerber_drill_to_vias(
                 w = float(prim.width)
                 if w <= 0:
                     continue
-                _stamp_slot_chain(
-                    float(prim.x1), float(prim.y1),
-                    float(prim.x2), float(prim.y2), w,
-                    is_npth, layer_start, layer_end, vias, npth,
-                )
+                try:
+                    _stamp_slot_chain(
+                        float(prim.x1), float(prim.y1),
+                        float(prim.x2), float(prim.y2), w,
+                        is_npth, layer_start, layer_end, vias, npth,
+                    )
+                except TooLargeError as e:
+                    warnings.append(f"Skipping a slot in {path.name} ({e}).")
             # Arcs / regions in a drill file are uncommon; ignore quietly.
     return vias, npth, warnings
 
@@ -1377,8 +1456,9 @@ def _excellon_to_vias(
     )
     for path in drill_paths:
         try:
+            check_size(path, MAX_DRILL_BYTES)
             raw = path.read_text(errors="replace")
-        except OSError as e:
+        except (OSError, TooLargeError) as e:
             warnings.append(f"Couldn't read drill file {path.name} ({e}); skipping.")
             continue
         cleaned, n_g85 = _preprocess_excellon_g85(raw)
@@ -1389,6 +1469,7 @@ def _excellon_to_vias(
                 f"ends are bridged but the slot middle is not stamped."
             )
         try:
+            _check_drill_repeats(cleaned)
             ef = ExcellonFile.from_string(cleaned, filename=str(path))
         except Exception as e:  # SyntaxError, ValueError, …
             warnings.append(

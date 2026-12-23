@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta import display_units as du
+from fyta.viewer.plain_text import plain
 
 #: The spacing a new install starts with.
 DEFAULT_PITCH_MM = 1.0
@@ -213,8 +214,8 @@ class GridControl(QObject):
         field = UnitLineEdit(du.LENGTH, "{unit}", row)
         field.setObjectName("snapGridOther")
         field.setFixedWidth(90)
-        field.setToolTip(f"Any spacing from {describe_pitch(MIN_PITCH_MM)} to "
-                         f"{describe_pitch(MAX_PITCH_MM)}; Enter to use it")
+        field.setToolTip(plain(f"Any spacing from {describe_pitch(MIN_PITCH_MM)} to "
+                         f"{describe_pitch(MAX_PITCH_MM)}; Enter to use it"))
         if not any(math.isclose(p, self.grid.pitch_mm, rel_tol=1e-6) for p in presets_mm()):
             field.set_si(self.grid.pitch_mm)
         lay.addWidget(field)

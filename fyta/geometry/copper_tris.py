@@ -3,6 +3,8 @@
 # outline, which needs its viewer overlays) removed, as FYTA draws copper
 # outlines as line segments (fyta.copper.outline_segments).
 # AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Polygon → GL triangle soup for the copper overlays.
 
 Pure functions with no Qt and no viewer state, so the same code runs in the
@@ -233,8 +235,9 @@ def triangulate_rings(exterior, holes) -> np.ndarray:
     # feature size (typical PCB precision is 25 µm = 2.5e-2 mm).
     # 1e-4 mm = 100 nm welds the noise out without visibly shifting
     # any real curve or corner.
+    from fyta.geometry.deep_stack import simplify
     try:
-        simplified = poly.simplify(_SOLID_EPS_MM, preserve_topology=True)
+        simplified = simplify(poly, _SOLID_EPS_MM)
     except Exception:
         simplified = None
     if (simplified is not None
@@ -393,6 +396,7 @@ def _prepare_solids(rings: list) -> dict[int, tuple]:
     including invalid copper that needs buffer(0) and any split pieces.
     """
     import shapely
+    from fyta.geometry.deep_stack import simplify
     from fyta.geometry._pour_repair import is_valid
 
     if not rings or any(not isinstance(h, list | tuple) for _, h in rings):
@@ -418,14 +422,13 @@ def _prepare_solids(rings: list) -> dict[int, tuple]:
         # A clearance plane can have tens of thousands of holes. For
         # isolated rings GEOS can do the same topology-preserving work
         # independently. Recheck the entire polygon before using it.
-        loops = shapely.simplify(shapely.get_rings(polys), _SOLID_EPS_MM,
-                                 preserve_topology=True)
+        loops = simplify(shapely.get_rings(polys), _SOLID_EPS_MM)
         plane = shapely.polygons(loops[0], holes=loops[1:])
         if shapely.get_num_interior_rings(plane) != len(arrays) - 1:
             return {}
         simplified = np.array([plane])
     else:
-        simplified = shapely.simplify(polys[source], _SOLID_EPS_MM, preserve_topology=True)
+        simplified = simplify(polys[source], _SOLID_EPS_MM)
     keep = (is_valid(simplified) & ~shapely.is_empty(simplified)
             & (shapely.get_type_id(simplified) == shapely.GeometryType.POLYGON))
     # OGC validity allows point contact with the interior of an edge,

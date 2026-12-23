@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.chassis.setup import ROLES, ChassisSetup, materials
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -220,7 +221,7 @@ class ChassisController(QObject):
             proposal = propose(path, main.board, bodies)
         except Exception as e:  # noqa: BLE001 - a bad file
             QGuiApplication.restoreOverrideCursor()
-            QMessageBox.warning(main, "Import 3D Model", f"Could not read {path}:\n{e}")
+            QMessageBox.warning(main, "Import 3D Model", plain(f"Could not read {path}:\n{e}"))
             return
         QGuiApplication.restoreOverrideCursor()
         dlg = ImportModelDialog(main, proposal, main.board)
@@ -254,8 +255,8 @@ class ChassisController(QObject):
         if not s.file:
             return
         if QMessageBox.question(self.main, "Remove 3D Model",
-                                f"Take {Path(s.file).name} away? Its roles, materials and "
-                                "contact choices go with it.") \
+                                plain(f"Take {Path(s.file).name} away? Its roles, materials and "
+                                "contact choices go with it.")) \
                 != QMessageBox.StandardButton.Yes:
             return
         self.save_setup(None)

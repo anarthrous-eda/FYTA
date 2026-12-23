@@ -89,6 +89,7 @@ from fyta.viewer.fypa_copies.gl_mesh_viewer import (
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.via_kinds import BOARD_VIA_KINDS
 from fyta.viewer.mesh_locator import mesh_locator
+from fyta.viewer.plain_text import plain
 from fyta.viewer.realistic import RealisticBoard, RealisticLook
 
 log = logging.getLogger(__name__)
@@ -4038,7 +4039,7 @@ class BoardView(QWidget):
             if barrel is not None:
                 bits.append(barrel.describe())
             bits += self.measure_bits(x, y, left if base else right)
-            self.readout.setText("   ·   ".join(bits))
+            self.readout.setText(plain("   ·   ".join(bits)))
             return
         val = self.value_at(x, y)
         if val is not None and self.mode != MODE_COPPER:
@@ -4069,7 +4070,7 @@ class BoardView(QWidget):
             if barrel is not None:
                 bits.append(barrel.describe())
         bits += self.measure_bits(x, y, val)
-        self.readout.setText("   ·   ".join(bits))
+        self.readout.setText(plain("   ·   ".join(bits)))
 
     def zoom_to(self, geom, margin: float = 3.0) -> None:
         """Frame *geom* (a shapely geometry) in 2D."""

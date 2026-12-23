@@ -309,6 +309,13 @@ FYTA.py                 thin entry point -> fyta.cli.main; syncs .venv first whe
                         pyproject.toml / uv.lock changed (not in a frozen build)
 fyta/
   cli.py, cli_json.py   command line; JSON documents for --json
+  atomic_write.py       files written whole, and never through a link
+  safe_paths.py         paths from a design or setup, tested as text before the disk
+                        is touched: a file on another computer (`\\server\share`) is
+                        asked about in the viewer and needs `--allow-share` on the
+                        command line
+  limits.py             the largest files, and the most work from one file, FYTA takes on
+  spreadsheet.py        names from a design kept as text in CSV files and copied tables
   analysis.py           the compute core: resolve parts, build, solve, rows, margins
   checklist.py          what the design still needs (the Checklist tab, `FYTA gaps`)
   scenarios.py          saved what-ifs: a scenario's settings, parts, stackup, edits; compare

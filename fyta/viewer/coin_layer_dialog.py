@@ -20,6 +20,7 @@ from fyta.coin_layers import GERBER, coin_layers, coins_from_shapes, describe_sh
     layer_shapes
 from fyta.coins import BOND_LABELS, BONDS, Coin
 from fyta.thermal import materials as mt
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class CoinLayerDialog(QDialog):
             self.found.setText(f"could not read it ({type(e).__name__})")
             self._ok(False)
             return
-        self.found.setText(describe_shapes(self.shapes))
+        self.found.setText(plain(describe_shapes(self.shapes)))
         self._ok(bool(self.shapes))
 
     def coins(self, start: int) -> list[Coin]:

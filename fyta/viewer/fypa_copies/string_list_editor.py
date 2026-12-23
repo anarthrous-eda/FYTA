@@ -1,6 +1,8 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/string_list_editor.py at commit e37b443.
 # Changes are limited to import paths, so the file can be diffed against FYPA.
 # AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """An editable, ordered list of short strings: each row has an × to remove
 it, rows drag to reorder, and a box below adds a new entry.
 
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 # Width of the clickable × area at the right of each row (px).
 _X_W = 22
@@ -164,7 +167,7 @@ class StringListEditor(QWidget):
 
     def _append(self, text: str) -> None:
         item = QListWidgetItem(text)
-        item.setToolTip(f"{text}\nDrag to change priority; × or Delete removes it.")
+        item.setToolTip(plain(f"{text}\nDrag to change priority; × or Delete removes it."))
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
         self.list.addItem(item)
 

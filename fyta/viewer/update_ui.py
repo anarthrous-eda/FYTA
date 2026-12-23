@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from fyta import update_guard, updates
 from fyta.viewer import prefs
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -429,7 +430,7 @@ class UpdateSession(QObject):
             box = QMessageBox(parent)
             box.setIcon(QMessageBox.Icon.Warning)
             box.setWindowTitle("Can't update yet")
-            box.setText(reason)
+            box.setText(plain(reason))
             retry = box.addButton("Try again", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("Cancel update", QMessageBox.ButtonRole.RejectRole)
             box.exec()
@@ -511,7 +512,7 @@ class UpdateSession(QObject):
 
     def _download(self, parent, update: updates.Update, channel: str) -> bool:
         progress = QProgressDialog(
-            f"Downloading FYTA {update.version}…", "Cancel", 0, 100, parent)
+            plain(f"Downloading FYTA {update.version}…"), "Cancel", 0, 100, parent)
         progress.setWindowTitle("Updating FYTA")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setAutoClose(False)
@@ -576,17 +577,17 @@ def add_update_controls(form: QFormLayout, window: QWidget) -> QComboBox:
         combo.setItemData(combo.count() - 1, channel.description,
                           Qt.ItemDataRole.ToolTipRole)
     combo.setCurrentIndex(combo.findData(prefs.load_update_channel()))
-    combo.setToolTip(only_installed + "Which versions FYTA offers. " + " ".join(
-        f"{c.label}: {c.description}" for c in updates.CHANNELS.values()))
+    combo.setToolTip(plain(only_installed + "Which versions FYTA offers. " + " ".join(
+        f"{c.label}: {c.description}" for c in updates.CHANNELS.values())))
     combo.currentIndexChanged.connect(
         lambda _i: prefs.save_update_channel(combo.currentData()))
     form.addRow("Update channel", combo)
     auto = QCheckBox("Check for updates automatically")
     auto.setObjectName("updateAutoCheck")
     auto.setChecked(prefs.load_update_auto_check())
-    auto.setToolTip(only_installed + "At most once a day, FYTA asks GitHub for its list "
+    auto.setToolTip(plain(only_installed + "At most once a day, FYTA asks GitHub for its list "
                     "of releases shortly after it starts. Nothing is downloaded or "
-                    "installed until you choose to.")
+                    "installed until you choose to."))
     auto.toggled.connect(prefs.save_update_auto_check)
     form.addRow(auto)
     check = QPushButton("Check for updates")

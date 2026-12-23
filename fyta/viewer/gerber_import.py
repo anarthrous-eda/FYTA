@@ -83,6 +83,7 @@ from fyta.importers.gerber.design import (
 from fyta.importers.gerber.extract import GerberStackupLayer
 from fyta.importers.gerber.jobfile import DEFAULT_BOARD_MM, JobFile, read_job_file
 from fyta.viewer.fypa_copies.theme import _file_dialog_options, _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.unit_widgets import UnitSpinBox, headers
 
 log = logging.getLogger(__name__)
@@ -252,7 +253,7 @@ class GerberFilesPage(QWidget):
         self._table.insertRow(row)
         self._files.append(path)
         item = QTableWidgetItem(path.name)
-        item.setToolTip(str(path))
+        item.setToolTip(plain(str(path)))
         self._table.setItem(row, 0, item)
         combo = QComboBox(self)
         for lid, label in ROLE_LABELS:
@@ -335,7 +336,7 @@ class GerberFilesPage(QWidget):
         self.changed.emit()
 
     def _set_notice(self, text: str) -> None:
-        self.notice.setText(text)
+        self.notice.setText(plain(text))
         self.notice.setVisible(bool(text))
 
     def _sync_buttons(self) -> None:
@@ -466,8 +467,8 @@ class GerberStackupPage(QWidget):
                 "in the right ballpark.")
         elif self._from_job and self._job is not None:
             self.intro.setText(
-                f"Filled in from the job file {self._job.path.name}. Check the values; "
-                "they only need to be in the right ballpark.")
+                plain(f"Filled in from the job file {self._job.path.name}. Check the values; "
+                "they only need to be in the right ballpark."))
         else:
             self.intro.setText(
                 "These Gerber files don't give the stackup. Enter the copper thickness "
@@ -945,7 +946,7 @@ class GerberImportWizard(QDialog):
         title, sub = _STEPS[step]
         self.title_label.setText(f"<h3 style='margin:0;'>Step {step + 1} of {len(_STEPS)}: "
                                  f"{html.escape(title)}</h3>")
-        self.subtitle_label.setText(sub)
+        self.subtitle_label.setText(plain(sub))
         self._refresh()
 
     def _refresh(self) -> None:
@@ -1052,7 +1053,7 @@ class GerberImportWizard(QDialog):
                 and target.is_file():
             from fyta.project_file import ProjectFile
             try:
-                kind = ProjectFile.load(target).source_kind
+                kind = ProjectFile.load(target, allow_shares=True).source_kind
             except (OSError, ValueError):
                 kind = None
             if kind != SOURCE_KIND:
@@ -1099,7 +1100,7 @@ class GerberImportWizard(QDialog):
 
     def _render_progress(self) -> None:
         sub = f"  ({self._substage_text})" if self._substage_text else ""
-        self.progress_label.setText(f"{self._stage_text}{sub}")
+        self.progress_label.setText(plain(f"{self._stage_text}{sub}"))
 
     def _show_progress(self, on: bool) -> None:
         self._render_progress()
@@ -1181,7 +1182,7 @@ class GerberImportWizard(QDialog):
                             "will not be kept."))
             if self.is_reading():
                 text += " Reading the files will stop."
-            ans = QMessageBox.question(self, title, text)
+            ans = QMessageBox.question(self, title, plain(text))
             if ans != QMessageBox.StandardButton.Yes:
                 return
         self.cancel_read()

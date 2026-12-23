@@ -14,6 +14,7 @@ conditions, variant), so an item goes away when it is fixed.
 """
 from __future__ import annotations
 
+import html
 import logging
 
 from PySide6.QtCore import Qt, Signal
@@ -34,6 +35,7 @@ from fyta import checklist as rd
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.kpi import FAIL, PASS, WARN, KpiStrip, status_colour
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -115,7 +117,7 @@ class ChecklistTab(QWidget):
         except Exception as e:  # noqa: BLE001 - the checklist must not stop the app
             log.exception("Checklist failed")
             self.gaps = []
-            self.summary.setText(f"The checklist could not be built: {e}")
+            self.summary.setText(plain(f"The checklist could not be built: {e}"))
             self.counted.emit(0)
             return
         self._fill()
@@ -162,7 +164,7 @@ class ChecklistTab(QWidget):
             t.setItem(i, 1, _ro(g.title))
             t.setItem(i, 2, _ro(", ".join(rd.ANALYSIS_LABEL[a] for a in g.affects)))
             go = QPushButton(f"Open {g.tab}")
-            go.setToolTip(g.action)
+            go.setToolTip(plain(g.action))
             go.clicked.connect(lambda _c=False, tab=g.tab, page=g.page:
                                self.goTo.emit(tab, page))
             t.setCellWidget(i, 3, go)
@@ -202,8 +204,8 @@ class ChecklistTab(QWidget):
         g = next((x for x in self.gaps if x.id == gid), None)
         if g is None:
             return
-        items = ("<br><b>Concerns:</b> " + ", ".join(g.items)) if g.items else ""
+        items = ("<br><b>Concerns:</b> " + html.escape(", ".join(g.items))) if g.items else ""
         self.detail.setText(
-            f"<b>{g.title}</b><br>{g.detail}{items}<br>"
+            f"<b>{html.escape(g.title)}</b><br>{html.escape(g.detail)}{items}<br>"
             f"<b>Affects:</b> {', '.join(rd.ANALYSIS_LABEL[a] for a in g.affects)}<br>"
-            f"<b>To fix, on the {g.tab} tab:</b> {g.action}")
+            f"<b>To fix, on the {g.tab} tab:</b> {html.escape(g.action)}")

@@ -497,7 +497,8 @@ def open_edges(shape: SinkShape) -> int:
 
 
 def write_step(shape: SinkShape, path, name: str = "Heatsink") -> None:
-    with open(path, "w", encoding="ascii", newline="\n") as fh:
+    from fyta.atomic_write import replacing
+    with replacing(path, "w", encoding="ascii", newline="\n") as fh:
         fh.write(step_text(shape, name))
 
 

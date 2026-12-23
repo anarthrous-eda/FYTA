@@ -3,6 +3,8 @@
 # FYPA (github.com/anarthrous-eda/FYPA) fypa/autosetup/datasheets.py at
 # commit e37b443. The thermal table, junction limit and supply-current
 # parsers are FYTA's. AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Reading data sheets for auto setup.
 
 A data-sheet folder is matched to parts by part number (file name first,
@@ -36,12 +38,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fyta.limits import MB, TooLargeError, check_size
+
 log = logging.getLogger(__name__)
 
 #: Pages read: the thermal and electrical tables are usually within the
 #: first 10-20 pages; a microcontroller's can be later.
 MAX_PAGES = 30
 MAX_PDFS = 5000
+MAX_PDF_BYTES = 200 * MB   # a full family data book is well below this
+MAX_TEXT = 2_000_000       # characters of one data sheet that are searched
 _MIN_KEY = 5            # shortest part-number prefix accepted as a match
 
 
@@ -87,6 +93,7 @@ def read_pdf_text(path: Path, max_pages: int = MAX_PAGES) -> tuple[str, str | No
     # pypdf warns on every odd file; the reason is reported as a note instead.
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     try:
+        check_size(path, MAX_PDF_BYTES)
         reader = PdfReader(str(path))
         if reader.is_encrypted and not reader.decrypt(""):
             return "", "password protected"
@@ -109,6 +116,8 @@ def read_pdf_text(path: Path, max_pages: int = MAX_PAGES) -> tuple[str, str | No
 def _short_reason(e: Exception) -> str:
     name = type(e).__name__
     msg = str(e).splitlines()[0] if str(e) else ""
+    if isinstance(e, TooLargeError):
+        return "too large to read"
     if name == "DependencyError":
         return f"needs a crypto library ({msg})"
     if name in ("PdfReadError", "PdfStreamError", "EmptyFileError"):
@@ -263,10 +272,16 @@ class DatasheetFacts:
     vout_fixed: Fact | None = None          # V
 
 
+_BLANKS = 40
+_LONG_BLANK = re.compile(r"[^\S\n]{41,}|\n{41,}")
+
+
 def parse(text: str, path: Path) -> DatasheetFacts:
     f = DatasheetFacts(path=path)
     if not text:
         return f
+    # No long run of blanks, which the patterns' \s* would try from every place.
+    text = _LONG_BLANK.sub(lambda m: m[0][:_BLANKS], text[:MAX_TEXT])
     f.thermal = thermal_tables(text)
     f.tj_max = junction_limit(text)
     f.currents = supply_currents(text)
@@ -557,7 +572,7 @@ def channel_count(text: str) -> Fact | None:
 
 # --- regulators (FYPA's rules) ----------------------------------------------------------
 
-_NUM = r"(\d+(?:\.\d+)?)"
+_NUM = r"(\d{1,9}(?:\.\d{1,9})?)"
 _CUR = r"(nA|[µμu]A|mA|A)\b"
 _RX = {
     "ldo": re.compile(r"\b(LDO|low[- ]?dropout|linear regulator)\b", re.I),

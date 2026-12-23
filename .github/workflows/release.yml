@@ -45,12 +45,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           # Keep in lockstep with ci.yml.
           version: "0.11.x"
@@ -135,7 +135,7 @@ jobs:
         run: Compress-Archive -Path dist/FYTA -DestinationPath "dist/FYTA_$env:GITHUB_REF_NAME.zip"
 
       - name: Hand the build to the publish job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build
           path: dist/FYTA_*.zip
@@ -150,26 +150,30 @@ jobs:
       # Create the release and upload its files.
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VPK_TOKEN: ${{ github.token }}
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}
       VERSION: ${{ needs.build.outputs.version }}
       PRERELEASE: ${{ needs.build.outputs.prerelease }}
 
     steps:
+      - name: Install vpk (Velopack)
+        # Before the build arrives, so that nothing in it can say where vpk
+        # comes from. Keep the version equal to velopack's in pyproject.toml.
+        run: |
+          '<configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>' > nuget.config
+          dotnet tool install vpk --version 1.2.161 --tool-path vpk --configfile nuget.config
+
       - name: Get the build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: build
-
-      - name: Install vpk (Velopack)
-        # Keep the version equal to velopack's in pyproject.toml.
-        run: dotnet tool install vpk --version 1.2.161 --tool-path vpk
+          path: build
 
       - name: Write the release notes
         # From the pull requests merged since the last tag. The update prompt
         # shows them too, so they go into the package.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           gh api "repos/$env:GH_REPO/releases/generate-notes" -f "tag_name=$env:GITHUB_REF_NAME" --jq .body > notes.md
@@ -179,6 +183,8 @@ jobs:
         # Only used to make a small delta package. The first release with an
         # installer has none, which is fine.
         continue-on-error: true
+        env:
+          VPK_TOKEN: ${{ github.token }}
         run: |
           $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
           ./vpk/vpk download github --repoUrl $env:REPO_URL --channel win --outputDir releases @pre
@@ -186,7 +192,7 @@ jobs:
       - name: Pack the installer and update packages
         run: |
           $ErrorActionPreference = 'Stop'
-          Expand-Archive "FYTA_$env:GITHUB_REF_NAME.zip" -DestinationPath app
+          Expand-Archive "build/FYTA_$env:GITHUB_REF_NAME.zip" -DestinationPath app
           ./vpk/vpk pack --packId Anarthrous.FYTA --packVersion $env:VERSION --packDir app/FYTA --mainExe FYTA.exe --packTitle FYTA --packAuthors Anarthrous --icon app/FYTA/_internal/assets/icon.ico --releaseNotes notes.md --channel win --noPortable --outputDir releases
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -219,13 +225,16 @@ jobs:
       - name: Publish GitHub release
         # A draft until every file is in place, so nobody is offered half a
         # release. Leave out the last command to review it before it goes public.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VPK_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
           $pre = @(if ($env:PRERELEASE -eq 'true') { '--pre' })
           ./vpk/vpk upload github --repoUrl $env:REPO_URL --channel win --outputDir releases --tag $tag --releaseName "FYTA $tag" @pre
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release upload $tag "FYTA_$tag.zip"
+          gh release upload $tag "build/FYTA_$tag.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh release edit $tag --notes-file page.md "--prerelease=$env:PRERELEASE" --draft=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -38,6 +38,7 @@ from fyta.viewer.fypa_copies.theme import (
     current_theme_mode,
 )
 from fyta.viewer.live_theme import add_theme_controls, sync_theme_controls
+from fyta.viewer.plain_text import plain
 from fyta.viewer.recent_panel import RecentPanel
 
 # As the main window's (fyta.viewer.window.DESIGN_FILTER; not imported, to
@@ -166,7 +167,7 @@ class LauncherWindow(TitledWindow):
             ex = m.addMenu("Open &Example")
             for label, path, desc in examples:
                 a = QAction(label, self)
-                a.setToolTip(desc)
+                a.setToolTip(plain(desc))
                 a.triggered.connect(lambda _c=False, p=path: open_example(self, p))
                 ex.addAction(a)
             ex.setToolTipsVisible(True)
@@ -298,17 +299,17 @@ class LauncherWindow(TitledWindow):
             hl.setPixmap(hp)
             hl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hl.setCursor(Qt.CursorShape.PointingHandCursor)
-            hl.setToolTip(buttons[0][1])
+            hl.setToolTip(plain(buttons[0][1]))
             hl.setObjectName(f"hero{title.replace('-', '')}")
             v.addWidget(hl)
-        body = QLabel(text)
+        body = QLabel(plain(text))
         body.setWordWrap(True)
         body.setStyleSheet(f"QLabel {{ color: {t['fg_dim']}; }}")
         v.addWidget(body)
         row = QHBoxLayout()
         for label, tip, slot in buttons:
             b = QPushButton(label)
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _c=False, s=slot, btn=b: s(btn))
             row.addWidget(b)
@@ -318,7 +319,7 @@ class LauncherWindow(TitledWindow):
             label, tip, slot = more
             b = QPushButton(label)
             b.setObjectName(f"more{title.replace('-', '')}")
-            b.setToolTip(tip)
+            b.setToolTip(plain(tip))
             b.setFlat(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(f"QPushButton {{ color: {t['accent']}; text-align: left; "
@@ -340,7 +341,7 @@ class LauncherWindow(TitledWindow):
         menu = QMenu(self)
         for label, path, desc in examples:
             a = menu.addAction(label)
-            a.setToolTip(desc)
+            a.setToolTip(plain(desc))
             a.setData(str(path))
         menu.setToolTipsVisible(True)
         pos = button.mapToGlobal(button.rect().bottomLeft()) if button is not None else \

@@ -60,6 +60,7 @@ from fyta.viewer.prefs import (
 )
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.fypa_copies.widgets import SidebarToggleButton
+from fyta.viewer.plain_text import plain
 
 
 # Pastel chip per entry kind: (label, background). The chip text is always
@@ -306,7 +307,7 @@ class RecentPanel(QWidget):
             chip_text, chip_bg = _KIND_CHIPS.get(chip_kind,
                                                  (chip_kind or "?", "#dddddd"))
 
-            chip = QLabel(chip_text)
+            chip = QLabel(plain(chip_text))
             chip.setAlignment(Qt.AlignCenter)
             chip.setStyleSheet(
                 f"background-color:{chip_bg}; color:{_CHIP_FG};"
@@ -332,7 +333,7 @@ class RecentPanel(QWidget):
                 item.setFont(f)
                 item.setForeground(QColor(t["fg_dim"]))
                 tip += "\n\nNot found - opening it removes it from the list."
-            item.setToolTip(tip)
+            item.setToolTip(plain(tip))
             table.setItem(row, _COL_NAME, item)
 
             table.setCellWidget(row, _COL_LOAD, self._icon_button(
@@ -351,7 +352,7 @@ class RecentPanel(QWidget):
         btn.setIcon(icon)
         btn.setIconSize(QSize(16, 16))
         btn.setAutoRaise(True)
-        btn.setToolTip(tip)
+        btn.setToolTip(plain(tip))
         btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(lambda _c=False, r=row, cl=clean: self._open_row(r, clean=cl))
         holder = QWidget()
@@ -370,8 +371,8 @@ class RecentPanel(QWidget):
         path = Path(entry["path"])
         if not path.exists():
             QMessageBox.warning(self, "Open Recent",
-                                f"{path}\n\nis no longer there; it has been removed "
-                                "from the list.")
+                                plain(f"{path}\n\nis no longer there; it has been removed "
+                                "from the list."))
             remove_recent_project_entry(entry)
             return
         if self._on_open is not None:

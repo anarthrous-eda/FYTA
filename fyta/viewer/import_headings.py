@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from fyta.importers.part_data import PARAM, PARAMS, default_headings, heading_owner
 from fyta.viewer.fypa_copies.string_list_editor import StringListEditor
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.prefs import (
     add_import_headings_listener,
     load_import_headings,
@@ -119,7 +120,7 @@ class HeadingNamesEditor(QWidget):
         self._warn("")
 
     def _warn(self, text: str) -> None:
-        self.warning.setText(text)
+        self.warning.setText(plain(text))
         self.warning.setVisible(bool(text))
 
     def _on_edited(self, key: str, items: list[str]) -> None:

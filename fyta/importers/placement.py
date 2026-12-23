@@ -54,6 +54,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from fyta.limits import MAX_TABLE_BYTES, check_size
+
 #: Millimetres per unit, keyed by the canonical unit name.
 _MM_PER_UNIT: dict[str, float] = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
 
@@ -101,6 +103,12 @@ def decode_text(data: bytes) -> str:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1252", errors="replace")
+
+
+def read_text(path: Path) -> str:
+    """The text of a table the user picked."""
+    check_size(path, MAX_TABLE_BYTES)
+    return decode_text(path.read_bytes())
 
 
 def refuse_workbook(path: Path) -> None:
@@ -283,7 +291,7 @@ def read_placement(path: str | Path) -> PlacementRead:
     """Read a placement file from disk; see :func:`parse_placement`."""
     p = Path(path)
     refuse_workbook(p)
-    return parse_placement(decode_text(p.read_bytes()), name=p.name)
+    return parse_placement(read_text(p), name=p.name)
 
 
 def parse_placement(text: str, *, name: str = "") -> PlacementRead:

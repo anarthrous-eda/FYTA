@@ -1,6 +1,8 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/scale_controls.py at
 # commit e37b443. Changes: imports point at FYTA modules, and matplotlib.colormaps[]
 # replaces the deprecated matplotlib.cm.get_cmap. AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """The colour-scale gradient bar and the side-panel scale controller."""
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 from fyta.viewer.colours import HEATMAP_COLORMAPS as _HEATMAP_COLORMAPS
 from fyta.viewer.fypa_copies.numeric import _numeric_validator, _parse_numeric_text
 from fyta.viewer.fypa_copies.theme import _T, current_theme
+from fyta.viewer.plain_text import plain
 
 
 class _GradientBar(QWidget):
@@ -607,14 +610,14 @@ class _GradientBar(QWidget):
                 if error is None:
                     self.setHandleValue(which, value)
                     return
-            QMessageBox.warning(self.window(), f"Colour scale {name}", error)
+            QMessageBox.warning(self.window(), f"Colour scale {name}", plain(error))
 
     def _prompt_value(self, title: str, label: str, text: str) -> str | None:
         """Ask for a number as text; None when cancelled. Its own method so
         tests can answer it without a modal dialog."""
         dlg = QInputDialog(self.window())
         dlg.setWindowTitle(title)
-        dlg.setLabelText(label)
+        dlg.setLabelText(plain(label))
         dlg.setInputMode(QInputDialog.TextInput)
         dlg.setTextValue(text)
         edit = dlg.findChild(QLineEdit)

@@ -25,6 +25,7 @@ def write_report(report: Report, path: str | Path, fmt: str | None = None,
     the PDF under the same name. With ``json_sidecar`` the numbers are also
     written beside it as ``<name>.json``. The folder is made when it is not
     there. Returns the files written."""
+    from fyta.atomic_write import write_bytes, write_text
     from fyta.report.files import format_exts
     path = Path(path)
     fmt = (fmt or path.suffix.lstrip(".") or "html").lower()
@@ -39,13 +40,13 @@ def write_report(report: Report, path: str | Path, fmt: str | None = None,
             path.with_suffix("." + ext)
         if ext == "html":
             from fyta.report.html import render_html
-            out.write_text(render_html(report), encoding="utf-8")
+            write_text(out, render_html(report))
         else:
             from fyta.report.pdf import render_pdf
-            out.write_bytes(render_pdf(report))
+            write_bytes(out, render_pdf(report))
         written.append(out)
     if json_sidecar:
         j = path.with_suffix(".json")
-        j.write_text(report_to_json(report), encoding="utf-8")
+        write_text(j, report_to_json(report))
         written.append(j)
     return written

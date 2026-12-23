@@ -5,6 +5,8 @@
 # Changes are limited to import paths, so the file can be diffed against FYPA.
 # Custom pad outlines (_pad_custom_polygon) were added here and in FYPA alike.
 # AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Altium copper geometry builder for FYPA.
 
 Consumes an :class:`fypa.altium.extract.ExtractedProject` and produces one
@@ -70,6 +72,7 @@ import shapely.ops
 
 from fyta.geometry import _clipper_fuse
 from fyta.geometry._pour_repair import is_valid, repair_pour
+from fyta.limits import MAX_ARC_STEPS
 
 from fyta.importers.altium.extract import (
     ExtractedProject,
@@ -283,6 +286,7 @@ def _arc_polyline_points(a: RawArc) -> list[tuple[float, float]]:
         n = max(8, int(round(sweep / 1.0)))
     else:
         n = max(8, int(math.ceil(math.radians(sweep) / max_step_rad)))
+    n = min(n, MAX_ARC_STEPS)
     angles = np.linspace(math.radians(a.start_angle_deg),
                          math.radians(a.start_angle_deg + sweep), n + 1)
     # Vectorised trig over the whole angle array - iterating numpy scalars with
@@ -507,6 +511,7 @@ def _shape_based_outline_points(
             steps = max(8, int(math.ceil(abs(sweep_deg))))
         else:
             steps = max(2, int(math.ceil(abs(sweep_rad) / max_step_rad)))
+        steps = min(steps, MAX_ARC_STEPS)
         # Emit ``steps - 1`` intermediate points; the arc's endpoint is
         # contributed as the next vertex's start position so we don't
         # duplicate it here. Vectorised over k - same float64 values as the

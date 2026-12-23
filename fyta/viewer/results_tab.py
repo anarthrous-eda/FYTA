@@ -7,6 +7,7 @@ tooltips give the inputs' sources, as PLAN section 6 asks.
 """
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
@@ -30,6 +31,7 @@ from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.unit_widgets import headers
 
@@ -180,12 +182,12 @@ class TemperaturesTab(QWidget):
         for col, tip in self.ROUTE_TIPS.items():
             h = self.parts.horizontalHeaderItem(col)
             if h is not None:
-                h.setToolTip(tip + ". Net flows out of the footprint: a neighbour's heat "
-                             "passing through mixes in.")
+                h.setToolTip(plain(tip + ". Net flows out of the footprint: a neighbour's heat "
+                             "passing through mixes in."))
         for col, tip in self.PSI_TIPS.items():
             h = self.parts.horizontalHeaderItem(col)
             if h is not None:
-                h.setToolTip(tip + ".")
+                h.setToolTip(plain(tip + "."))
         self.parts_filter = TableColumnFilter(self.parts, numeric_cols=self.NUMERIC)
         self.parts_filter.changed.connect(self._apply_filter)
         # Click a header to sort by it; no column is sorted until one is clicked,
@@ -259,9 +261,9 @@ class TemperaturesTab(QWidget):
         for col, tip in {**self.ROUTE_TIPS, **self.PSI_TIPS}.items():
             h = self.parts.horizontalHeaderItem(col)
             if h is not None:
-                h.setToolTip(tip + (". Net flows out of the footprint: a neighbour's heat "
+                h.setToolTip(plain(tip + (". Net flows out of the footprint: a neighbour's heat "
                                     "passing through mixes in." if col in self.ROUTE_TIPS
-                                    else "."))
+                                    else ".")))
 
     def set_stale(self, stale: bool) -> None:
         """Mark the figures as from before a setup change: the summary line says so and
@@ -313,26 +315,26 @@ class TemperaturesTab(QWidget):
         for i, p in enumerate(a.part_rows):
             t.setItem(i, 0, _txt(p.designator))
             st = kpi.status_item(_STATUS[p.status])
-            st.setToolTip(p.accuracy)
+            st.setToolTip(plain(p.accuracy))
             t.setItem(i, 1, st)
             t.setItem(i, 2, _num("" if p.budget_used is None else
                                  f"{100 * p.budget_used:.0f} %",
                                  None if p.budget_used is None else 100 * p.budget_used))
             t.setItem(i, 3, _u(p.t_junction_c, du.TEMP))
             tj = _u(p.tj_max_c, du.TEMP, ".0f")
-            tj.setToolTip(f"From the {p.sources.get('tj_max') or 'nowhere'}")
+            tj.setToolTip(plain(f"From the {p.sources.get('tj_max') or 'nowhere'}"))
             t.setItem(i, 4, tj)
             t.setItem(i, 5, _u(p.t_case_c, du.TEMP))
             t.setItem(i, 6, _u(p.t_sink_c, du.TEMP))
             t.setItem(i, 7, _u(p.t_board_c, du.TEMP))
             jt = _u(p.psi_jt, du.TRES, ".3g")
-            jt.setToolTip(psi_tip(p, "jt"))
+            jt.setToolTip(plain(psi_tip(p, "jt")))
             t.setItem(i, self.C_PSI_JT, jt)
             jb = _u(p.psi_jb, du.TRES, ".3g")
-            jb.setToolTip(psi_tip(p, "jb"))
+            jb.setToolTip(plain(psi_tip(p, "jb")))
             t.setItem(i, self.C_PSI_JB, jb)
             pw = _num(f"{p.power_w:.3g}", p.power_w)
-            pw.setToolTip(f"From the {p.sources.get('power') or 'nowhere'}")
+            pw.setToolTip(plain(f"From the {p.sources.get('power') or 'nowhere'}"))
             t.setItem(i, self.C_POWER, pw)
             c0 = self.C_ROUTES
             for col, key in zip(range(c0, c0 + len(an.ROUTE_KEYS)), an.ROUTE_KEYS,
@@ -346,8 +348,8 @@ class TemperaturesTab(QWidget):
                                                 None if vs is None else 100 * vs))
             m = _txt(p.level)
             pkg = p.sources.get("package_name")
-            m.setToolTip(p.accuracy + (f"\nPackage: {pkg} (from the "
-                                       f"{p.sources.get('package')})" if pkg else ""))
+            m.setToolTip(plain(p.accuracy + (f"\nPackage: {pkg} (from the "
+                                       f"{p.sources.get('package')})" if pkg else "")))
             t.setItem(i, self.C_MODEL, m)
             t.setItem(i, self.C_FOOTPRINT, _txt(p.footprint))
             t.setItem(i, self.C_SIDE, _txt(p.side))
@@ -379,7 +381,7 @@ class TemperaturesTab(QWidget):
 
         lines = []
         for name, fh in r.face_h.items():
-            lines.append(f"<b>{name} face</b>: convection {fh.h:.2f} W/m²K "
+            lines.append(f"<b>{html.escape(name)} face</b>: convection {fh.h:.2f} W/m²K "
                          f"({fh.correlation}{', outside its range' if fh.extrapolated else ''}"
                          f"), radiation {r.face_h_rad_mean.get(name, 0.0):.2f} W/m²K"
                          + (f" to {du.fmt(r.surround_faces_c[name], du.TEMP)}"
@@ -389,12 +391,12 @@ class TemperaturesTab(QWidget):
                          "tops, on top of the power dissipated.")
         for s in a.sink_rows:
             th = f", θSA {du.fmt(s.theta_sa, du.TRES, '.3g')}" if s.theta_sa is not None else ""
-            lines.append(f"<b>Heatsink on {s.designator}</b>: {du.fmt(s.t_sink_c, du.TEMP)} in "
+            lines.append(f"<b>Heatsink on {html.escape(s.designator)}</b>: {du.fmt(s.t_sink_c, du.TEMP)} in "
                          f"{du.fmt(s.t_air_c, du.TEMP)} air, {s.heat_w:.3g} W{th}; joined to its "
-                         f"{s.attached}. {s.how}.")
-        lines.extend(f"<b>Air</b>: {x}" for x in a.air_summary())
+                         f"{html.escape(s.attached)}. {html.escape(s.how)}.")
+        lines.extend(f"<b>Air</b>: {html.escape(x)}" for x in a.air_summary())
         if a.box is not None:
-            lines.append(f"<b>Enclosure</b>: {a.box.describe()} Margins are judged against "
+            lines.append(f"<b>Enclosure</b>: {html.escape(a.box.describe())} Margins are judged against "
                          f"the room ({du.fmt_g(a.room_c, du.TEMP)}).")
         info = r.info
         mesh = a.model.mesh
@@ -405,9 +407,9 @@ class TemperaturesTab(QWidget):
                      f"{r.method}, {a.elapsed_s:.1f} s; energy balance error "
                      f"{r.balance_error_w:.2g} W.")
         lines.append("<b>Assumptions</b>:<ul>" + "".join(
-            f"<li>{x}</li>" for x in a.settings.assumptions()) + "</ul>")
+            f"<li>{html.escape(x)}</li>" for x in a.settings.assumptions()) + "</ul>")
         if a.info.notes:
-            lines.append("<b>Notes</b>:<ul>" + "".join(f"<li>{x}</li>" for x in a.info.notes)
+            lines.append("<b>Notes</b>:<ul>" + "".join(f"<li>{html.escape(x)}</li>" for x in a.info.notes)
                          + "</ul>")
         self.model_info.setText("<br>".join(lines))
 
