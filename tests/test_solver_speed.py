@@ -16,6 +16,8 @@ from fyta.thermal import fem
 from fyta.thermal import mesh as M
 from fyta.thermal.fem import Barrel, Face, PartThermal, SheetLayer, ThermalModel
 
+pytestmark = pytest.mark.threads
+
 
 def _model(mesh, *, hidden: bool = True, barrel: bool = True, part: bool = True,
            r_between: float = 0.005) -> ThermalModel:

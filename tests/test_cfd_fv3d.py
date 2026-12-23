@@ -7,6 +7,8 @@ import pytest
 from fyta.cfd import fv2d, fv3d
 from fyta.cfd.fv3d import WALL, Case3D, Fluid, Side3D
 
+pytestmark = pytest.mark.threads
+
 #: Tric, Labrosse and Betrouni (2000), Int. J. Heat Mass Transfer 43, 4043-4056,
 #: the differentially heated cube's mean Nusselt number (Pr 0.71), as tabulated
 #: in arXiv:1809.02502, Table 1.

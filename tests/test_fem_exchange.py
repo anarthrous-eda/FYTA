@@ -9,6 +9,8 @@ import shapely
 from fyta.thermal import fem
 from tests.test_fem_closed_form import _sheet_model, _uniform_heat
 
+pytestmark = pytest.mark.threads
+
 
 @pytest.fixture(autouse=True)
 def _release():

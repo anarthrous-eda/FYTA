@@ -8,6 +8,12 @@ import sys
 
 # As fyta/__init__.py: one OpenBLAS thread (set before anything imports numpy).
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+# In parallel (pytest -n 4) one solver thread per worker: with a full set each,
+# the workers' threads wait on one another and a run takes far longer. The
+# tests marked `threads` are also run on their own, with every thread.
+if "PYTEST_XDIST_WORKER" in os.environ:
+    for _name in ("NUMBA_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ.setdefault(_name, "1")
 
 from pathlib import Path  # noqa: E402
 

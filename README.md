@@ -285,7 +285,8 @@ Day-to-day commands:
 ```sh
 uv run python FYTA.py                                 # the launcher
 uv run python FYTA.py gui path\to\YourBoard.PrjPcb   # open a design
-uv run pytest                                         # tests
+uv run pytest -n 4 --dist loadfile                    # tests, four files at a time
+uv run pytest -m threads                              # the multithreaded solver tests again, with every thread
 uv run ruff check .                                   # lint
 uv run ty check                                       # type check
 ```

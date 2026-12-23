@@ -1108,7 +1108,17 @@ board built in code, the decoder's public test boards when downloaded
 and a private board named by `ALLEGRO_BRD_PRIVATE` (copied to a temporary
 folder; nothing about it is asserted or printed).
 
-**Tests.** `uv run pytest` runs everything on the internal test designs and on
-synthetic cases (about 15 s). The GUI tests run off screen
+**Tests.** `uv run pytest -n 4 --dist loadfile` runs everything on the internal
+test designs and on synthetic cases, four files at a time. Keep `loadfile`:
+some tests build on earlier ones in their file, and with `worksteal` they can
+hang. Each of the four workers has one solver thread (`tests/conftest.py`),
+because their threads would otherwise compete for the cores, so
+`uv run pytest -m threads` runs the tests of the multithreaded Numba and
+PARDISO code again with every thread. Mark a new test file of such code with
+`pytestmark = pytest.mark.threads`. CI runs both commands. Plain
+`uv run pytest` still runs everything one test at a time, with every thread,
+and is the quickest way to run a single file. `tests/conftest.py` deletes the
+windows a file leaves behind, so a test can't use a window made in another
+file. The GUI tests run off screen
 (`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad internal test design, so no
 project file is written into the repository.

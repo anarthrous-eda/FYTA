@@ -11,6 +11,8 @@ from fyta.cfd import mesh, radiation
 from fyta.cfd.mesh import Solid
 from fyta.thermal.convection import KELVIN
 
+pytestmark = pytest.mark.threads
+
 
 def _corner_f(x: float, y: float) -> float:
     """A differential area to a parallel rectangle with a corner straight

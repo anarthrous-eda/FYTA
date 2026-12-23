@@ -11,6 +11,8 @@ from scipy import sparse
 from fyta.cfd import gpu
 from fyta.thermal import _aggregation, fem, gpu_board
 
+pytestmark = pytest.mark.threads
+
 _on_card = pytest.mark.skipif(not gpu.available(), reason="no CUDA card / CuPy")
 
 

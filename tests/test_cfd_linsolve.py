@@ -8,6 +8,8 @@ from scipy.sparse.linalg import spsolve
 
 from fyta.cfd import linsolve as ls
 
+pytestmark = pytest.mark.threads
+
 
 def _to_csr(A):
     n0, n1, n2 = A.shape[1:]
