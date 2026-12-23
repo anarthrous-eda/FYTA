@@ -2,6 +2,8 @@
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/widgets.py at commit a2c931c.
 # FYTA keys icon caches by theme and colour scheme. AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Small reusable widgets: sidebar toggle buttons, icon pixmaps, tooltips."""
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from fyta.viewer.fypa_copies.theme import _T, current_theme, current_palette_key
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 
 # Hover-probe throttle. Mouse-move callbacks fire up to ~125 Hz on a
@@ -356,12 +359,12 @@ class EyeButton(QToolButton):
     def setToolTip(self, tip: str) -> None:
         if not self._setting_own_tip:
             self._custom_tip = True
-        super().setToolTip(tip)
+        super().setToolTip(plain(tip))
 
     def _set_own_tooltip(self, tip: str) -> None:
         self._setting_own_tip = True
         try:
-            self.setToolTip(tip)
+            self.setToolTip(plain(tip))
         finally:
             self._setting_own_tip = False
 
@@ -888,10 +891,10 @@ class TransparencyButton(QToolButton):
         # the half.
         pct_text = (f"{pct:.1f}".rstrip("0").rstrip(".")) + "%"
         self.setToolTip(
-            f"Transparency: {pct_text}\n"
+            plain(f"Transparency: {pct_text}\n"
             "Click: +25 %    Shift+Click / Right-Click: -25 %    (wrap)\n"
             "Alt+Click: +12.5 %    Alt+Shift+Click / Alt+Right-Click: "
-            "-12.5 %    (stop at 0 % / 100 %)"
+            "-12.5 %    (stop at 0 % / 100 %)")
         )
 
     def mousePressEvent(self, event) -> None:
@@ -1280,7 +1283,8 @@ def _esc(s) -> str:
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-            .replace('"', "&quot;"))
+            .replace('"', "&quot;")
+            .replace("'", "&#x27;"))
 
 
 

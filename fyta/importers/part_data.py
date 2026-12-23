@@ -278,8 +278,8 @@ def same_value(a: Any, b: Any, kind: str) -> bool:
 # --- headings ------------------------------------------------------------------------
 
 _GREEK = {"θ": "theta", "ϑ": "theta", "ϴ": "theta", "ψ": "psi", "Ω": "ohm", "ω": "ohm"}
-_BRACKET = re.compile(r"[\(\[]([^\)\]]*)[\)\]]\s*$")
-_AFTER_COMMA = re.compile(r",\s*([^,]+)$")
+_BRACKET = re.compile(r"[\(\[]([^\(\[\)\]]{0,200})[\)\]]\s{0,20}$")
+_AFTER_COMMA = re.compile(r",\s*([^,]{1,200})$")
 
 
 def heading_key(text: str) -> tuple[str, str]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from fyta.viewer.plain_text import plain
 
 
 def open_example(window: Any, path: Path) -> None:
@@ -14,6 +15,6 @@ def open_example(window: Any, path: Path) -> None:
     except OSError as e:
         from PySide6.QtWidgets import QMessageBox
         QMessageBox.warning(window, "Examples",
-                            f"Couldn't make a copy of the example to open:\n\n{e}")
+                            plain(f"Couldn't make a copy of the example to open:\n\n{e}"))
         return
     window.open_design(path)

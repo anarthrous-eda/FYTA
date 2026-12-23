@@ -17,7 +17,7 @@ import io
 from dataclasses import dataclass
 from pathlib import Path
 
-from fyta.importers.placement import decode_text, sniff_delimiter
+from fyta.importers.placement import read_text, sniff_delimiter
 
 WORKBOOK_SUFFIXES = (".xlsx", ".xlsm")
 _OLD_WORKBOOK_SUFFIXES = (".xls", ".ods", ".xlsb")
@@ -100,12 +100,24 @@ def _cell_text(value) -> str:
     return str(value)
 
 
+def _check_workbook(path: Path) -> None:
+    import zipfile
+
+    from fyta.limits import MAX_WORKBOOK_BYTES, check_zip
+    try:
+        with zipfile.ZipFile(path) as zf:
+            check_zip(zf, MAX_WORKBOOK_BYTES, path.name)
+    except zipfile.BadZipFile:
+        pass        # openpyxl says so
+
+
 def sheet_names(path: str | Path) -> tuple[str, ...]:
     """A workbook's worksheets, in order (none for a text file)."""
     p = Path(path)
     if not is_workbook(p):
         return ()
     from openpyxl import load_workbook
+    _check_workbook(p)
     wb = load_workbook(p, read_only=True)
     try:
         return tuple(wb.sheetnames)
@@ -118,6 +130,7 @@ def read_workbook(path: str | Path, sheet: str | None = None) -> Table:
     was saved)."""
     from openpyxl import load_workbook
     p = Path(path)
+    _check_workbook(p)
     try:
         wb = load_workbook(p, read_only=True, data_only=True)
     except Exception as e:  # noqa: BLE001 - openpyxl raises many kinds
@@ -171,4 +184,4 @@ def read_table(path: str | Path, sheet: str | None = None) -> Table:
                          "as CSV")
     if suffix in WORKBOOK_SUFFIXES:
         return read_workbook(p, sheet)
-    return parse_text(decode_text(p.read_bytes()), name=p.name)
+    return parse_text(read_text(p), name=p.name)

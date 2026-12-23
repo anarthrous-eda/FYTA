@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 from fyta import display_units as du
 from fyta.importers import sandbox as sb
 from fyta.viewer.fypa_copies.theme import _file_dialog_options, _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.unit_widgets import UnitSpinBox, headers
 
 CUSTOM = "Custom"
@@ -549,7 +550,7 @@ class SandboxBoardDialog(QDialog):
             self._spin(r, _COL_GAP).setEnabled(r + 1 < n)
             fill = self._fill(r)
             self._spin(r, _COL_COVER).setEnabled(fill.currentData() == sb.FILL_PARTIAL)
-            fill.setToolTip(_FILL_TIPS.get(str(fill.currentData()), ""))
+            fill.setToolTip(plain(_FILL_TIPS.get(str(fill.currentData()), "")))
         self.part_copper_spin.setEnabled(self.part_copper_check.isChecked())
         self.thickness_label.setText(f"Board {du.fmt(b.thickness_mm, du.LENGTH, '.2f')} thick, "
                                      f"{b.n_layers} layers")
@@ -559,7 +560,7 @@ class SandboxBoardDialog(QDialog):
                 sb.parse_points(self.points_edit.toPlainText())
             except ValueError as e:
                 bad.insert(0, str(e))
-        self.problem_label.setText(" ".join(bad))
+        self.problem_label.setText(plain(" ".join(bad)))
         self.problem_label.setVisible(bool(bad))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(not bad)
         self._sync_buttons()
@@ -604,13 +605,13 @@ def new_sandbox_dialog(parent, start_dir: str = "") -> Path | None:
         target = Path(picked)
         if target.is_file() and not sb_is_sandbox(target):
             QMessageBox.warning(parent, "Save the Sandbox Board",
-                                f"{target.name} is another design's file; choose another name.")
+                                plain(f"{target.name} is another design's file; choose another name."))
             suggested = picked
             continue
         try:
             return sb.save_sandbox_design(target, board, keep_setup=False)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(parent, "Save the Sandbox Board", f"Could not save: {e}")
+            QMessageBox.warning(parent, "Save the Sandbox Board", plain(f"Could not save: {e}"))
             return None
 
 
@@ -639,9 +640,9 @@ def edit_sandbox_board(parent, section: Mapping[str, Any],
         if off:
             shown = ", ".join(off[:8]) + (f" and {len(off) - 8} more" if len(off) > 8 else "")
             box = QMessageBox(QMessageBox.Icon.Warning, "Edit Sandbox Board",
-                              f"{len(off)} placed part(s) would be off the board ({shown}).\n\n"
+                              plain(f"{len(off)} placed part(s) would be off the board ({shown}).\n\n"
                               "Save anyway? They stay in the project; move them back onto the "
-                              "board in editor mode.",
+                              "board in editor mode."),
                               QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
                               parent)
             if box.exec() != QMessageBox.StandardButton.Save:

@@ -71,6 +71,7 @@ from fyta.thermal import materials as mt
 from fyta.viewer.fypa_copies.theme import _T, current_colour_scheme, palette_for
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton, _ClickAbsorbingPanel
+from fyta.viewer.plain_text import plain
 from fyta.viewer.spread_widgets import SpreadFields
 from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
 
@@ -438,10 +439,10 @@ class PartPanel(_ClickAbsorbingPanel):
                     "loses heat from too large a top)")
         size_row = QHBoxLayout()
         for w in (self.body_l, self.body_w):
-            w.setToolTip(size_tip)
+            w.setToolTip(plain(size_tip))
             size_row.addWidget(w, 1)
         size_label = QLabel("Body size")
-        size_label.setToolTip(size_tip)
+        size_label.setToolTip(plain(size_tip))
         f.addRow(size_label, size_row)
         f.addRow("Standoff", self.standoff)
         row = QHBoxLayout()
@@ -598,7 +599,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.v_rows = QWidget()
         self._view_lay.addWidget(self.v_rows)
         self.edit_btn = QPushButton("Edit")
-        self.edit_btn.setToolTip(_VIEW_EDIT_TIP)
+        self.edit_btn.setToolTip(plain(_VIEW_EDIT_TIP))
         self.edit_btn.clicked.connect(self.editRequested.emit)
         self._view_lay.addWidget(self.edit_btn)
         self._view_lay.addStretch(1)
@@ -624,7 +625,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
         self.v_title.setText(title)
-        self.edit_btn.setToolTip(edit_tip)
+        self.edit_btn.setToolTip(plain(edit_tip))
         rows = QWidget()
         rl = QVBoxLayout(rows)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -641,7 +642,7 @@ class PartPanel(_ClickAbsorbingPanel):
                 val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 if not value:
                     val.setStyleSheet(muted)
-                f.addRow(label, val)
+                f.addRow(plain(label), val)
                 self.v_values[label] = value
             rl.addLayout(f)
         self._view_lay.replaceWidget(self.v_rows, rows)
@@ -812,7 +813,7 @@ class PartPanel(_ClickAbsorbingPanel):
         applied (``ok``), muted otherwise (prompts and errors)."""
         t = _T()
         label.setStyleSheet(f"color: {t['ok_pastel' if ok else 'fg_muted']}; font-size: 8pt;")
-        label.setText(text)
+        label.setText(plain(text))
 
     def clear(self) -> None:
         """No selection: the title and the hint only (FYPA's idle panel)."""
@@ -906,7 +907,7 @@ class PartPanel(_ClickAbsorbingPanel):
         self.step.blockSignals(False)
         from fyta.heatsinks import Heatsink
         hs = Heatsink.from_dict(setup.heatsink) if setup.heatsink else None
-        self.sink_info.setText(hs.describe() if hs is not None else "None")
+        self.sink_info.setText(plain(hs.describe() if hs is not None else "None"))
         for ws, vals in ((self.off, setup.step_offset), (self.rotm, setup.step_rotate)):
             for w, v in zip(ws, list(vals or ()) + [0.0] * (3 - len(vals or ())), strict=True):
                 w.setValue(v)
@@ -963,8 +964,8 @@ class PartPanel(_ClickAbsorbingPanel):
                 kind = "3D body"
             self.step_label.setText("Replace with")
             self.step.setPlaceholderText(f"blank: the design's {kind} is used")
-            self.step_browse.setToolTip(f"Choose a STEP model to use instead of the design's "
-                                        f"{kind}")
+            self.step_browse.setToolTip(plain(f"Choose a STEP model to use instead of the design's "
+                                        f"{kind}"))
         else:
             self.step_label.setText("STEP model")
             self.step.setPlaceholderText("STEP model (.step / .stp)")
@@ -1639,10 +1640,10 @@ class PartEditor(QObject):
         from fyta.viewer.snap_grid import describe_pitch
         state = "on" if self.grid.on else "off"
         self.grid_btn.setToolTip(
-            f"Snap to Grid ({state}, {describe_pitch(self.grid.pitch_mm)} from the board "
+            plain(f"Snap to Grid ({state}, {describe_pitch(self.grid.pitch_mm)} from the board "
             "origin): a part drawn has its corners on the grid, and a placed part moves in "
             "whole grid steps. Hold Ctrl to place freely. G turns it on or off; "
-            "right-click or Ctrl+G for the spacing.")
+            "right-click or Ctrl+G for the spacing."))
 
     def toggle_grid(self) -> None:
         """G: snap to the grid on or off. Editor mode only."""
@@ -1743,7 +1744,7 @@ class PartEditor(QObject):
                         "applied.")
             box.setInformativeText("Apply them before leaving the parts?")
         else:
-            box.setText(f"{self.selected} has changes that were not applied.")
+            box.setText(plain(f"{self.selected} has changes that were not applied."))
             box.setInformativeText("Apply them before leaving the part?")
         apply_b = box.addButton("Apply", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)

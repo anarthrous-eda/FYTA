@@ -2,6 +2,8 @@
 # fypa/autosetup/nets.py at commit e37b443 (pin_base, REG_*_PINS, SW_PINS,
 # is_supply_pin and the designator-prefix sets), with FYTA's additions marked.
 # AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Pin and designator rules for auto setup: which pins draw supply current,
 which are a regulator's input, output and switch node."""
 from __future__ import annotations
@@ -9,10 +11,13 @@ from __future__ import annotations
 import re
 
 
+_MAX_PIN_NAME = 256
+
+
 def pin_base(name: str) -> str:
     """Strip channel / instance suffixes: ``VIN_3`` -> VIN, ``VCC(A)`` -> VCC,
     ``OUT2`` -> OUT, ``SW_1`` -> SW."""
-    n = re.sub(r"\s+", "", name or "").upper()
+    n = re.sub(r"\s+", "", (name or "")[:_MAX_PIN_NAME]).upper()
     prev = None
     while prev != n:
         prev = n

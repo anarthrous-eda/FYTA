@@ -3,6 +3,7 @@ the contacts between them and the board, and after a run their
 temperatures and the heat through each contact."""
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.chassis.setup import ROLES, ContactChoice, materials
+from fyta.viewer.plain_text import plain
 
 
 def _ro(text: str) -> QTableWidgetItem:
@@ -156,10 +158,10 @@ class ChassisTab(QWidget):
                 self.checks.setText("")
                 self.results.setText("")
                 return
-            board = (f"the board found in it ({s.board_part}) and {len(s.board_parts)} "
+            board = (f"the board found in it ({html.escape(s.board_part)}) and {len(s.board_parts)} "
                      "part(s) replaced by the design" if s.board_part
                      else "the board placed by hand")
-            self.file_label.setText(f"<b>{Path(s.file).name}</b>: {len(mf.parts)} parts, "
+            self.file_label.setText(f"<b>{html.escape(Path(s.file).name)}</b>: {len(mf.parts)} parts, "
                                     f"{board}.")
             self.active.setChecked(s.active)
             self.enclosure.setChecked(s.enclosure)
@@ -189,7 +191,7 @@ class ChassisTab(QWidget):
                 t.setItem(r, 3, pw)
                 eps = QTableWidgetItem("" if ss.emissivity is None else f"{ss.emissivity:g}")
                 eps.setData(Qt.ItemDataRole.UserRole, p.path)
-                eps.setToolTip(f"Blank: the material's ({ss.eps():g})")
+                eps.setToolTip(plain(f"Blank: the material's ({ss.eps():g})"))
                 t.setItem(r, 4, eps)
                 res = ""
                 sr = cres.solids.get(p.path) if cres is not None else None
@@ -199,7 +201,7 @@ class ChassisTab(QWidget):
                     res += f"; {sr.conv_w + sr.rad_w:.3g} W to the air"
                 t.setItem(r, 5, _ro(res))
             t.resizeColumnsToContents()
-            self.checks.setText("\n".join(self.c.checks()))
+            self.checks.setText(plain("\n".join(self.c.checks())))
             # Contacts.
             cs = self.c.contacts()
             heat = {c.key: c.heat_w for c in (cres.contacts if cres is not None else [])}
@@ -224,7 +226,7 @@ class ChassisTab(QWidget):
             ch = self.c.main.view.analysis.chassis if self.c.main.view.analysis is not None \
                 else None
             enc = getattr(ch, "enclosure", None)
-            self.results.setText(enc.describe() if enc is not None else "")
+            self.results.setText(plain(enc.describe() if enc is not None else ""))
         finally:
             self._filling = False
 

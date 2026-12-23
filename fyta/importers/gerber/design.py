@@ -1,6 +1,8 @@
 # The layer-mapping rules (validate_mapping) and the stackup defaults are
 # adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/gerber/import_ui.py
 # at commit e37b443, without Qt; the rest is FYTA's. AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """A Gerber design: the ``.fyta`` file that *is* the design.
 
 A Gerber set has no project file of its own, so (as FYPA does with ``.fypa``)
@@ -456,7 +458,7 @@ def save_gerber_design(out_path: str | Path, g: Mapping[str, Any]) -> Path:
     pf = None
     if out.is_file():
         try:
-            pf = ProjectFile.load(out)
+            pf = ProjectFile.load(out, allow_shares=True)     # written over
         except (OSError, ValueError):
             pf = None
         if pf is not None and pf.source_kind != SOURCE_KIND:
@@ -631,10 +633,8 @@ def extract_gerber_design(design: str | Path, g: Mapping[str, Any], *,
     With ``cache_dir`` the result is kept in :data:`EXTRACT_CACHE_NAME`
     there, reused while the files (size and time), roles, stackup and this
     code are unchanged; ``read_cache=False`` re-reads (and rewrites)."""
-    from gerbonara import GerberFile
-
     from fyta.importers.gerber.attributes import apply_attributes, harvest_components
-    from fyta.importers.gerber.extract import extract_gerber_project
+    from fyta.importers.gerber.extract import _open_film, extract_gerber_project
 
     design = Path(design)
     inp = gerber_inputs(g)
@@ -662,7 +662,7 @@ def extract_gerber_design(design: str | Path, g: Mapping[str, Any], *,
     comps = []
     for side, path in inp.components.items():
         try:
-            comps.extend(harvest_components(GerberFile.open(str(path)), side))
+            comps.extend(harvest_components(_open_film(path), side))
         except Exception as e:  # noqa: BLE001 - parts are extra; the board still loads
             warnings.append(f"Couldn't read the component layer {path.name} "
                             f"({type(e).__name__}: {e}); its parts are left out.")

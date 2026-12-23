@@ -5,6 +5,8 @@
 # and the button's drop-down mark, which FYTA paints (_MenuButton) instead of
 # the "▾" character.
 # AGPL-3.0-or-later; see NOTICE.
+# excel_text is in fyta/spreadsheet.py, and text goes to Qt through plain(), as on
+# FYPA's fix/security-audit branch (from commit a0b699c).
 """CSV export and clipboard copy for the viewer's QTableWidgets.
 
 A :class:`TableCsvExport` reads one table and offers, from an "Export table"
@@ -39,7 +41,6 @@ from __future__ import annotations
 import csv
 import io
 import math
-import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -67,6 +68,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QWidget,
 )
+
+from fyta.spreadsheet import excel_text
+from fyta.viewer.plain_text import plain
 
 BUTTON_TEXT = "Export table"
 
@@ -116,31 +120,6 @@ class _MenuButton(QPushButton):
 # Marks the tables put round a number: fallback (~), lower bound (≥), set by
 # hand (✎). Dropped in plain-number mode.
 _MARKS = str.maketrans("", "", "~≥≤✎")
-
-
-# Text Excel would turn into a number, a date or a time: a leading zero
-# (0603), or digits joined by - / : or an exponent (1-4, 1/2, 10:30, 1E5).
-_EXCEL_COERCED = re.compile(r"0\d[\d.]*|\d[\d.]*(?:[-/:eE][\d.]+)+")
-
-
-def excel_text(text: str) -> str:
-    """``text`` as Excel will keep it. A cell Excel would read as a formula
-    (a leading = + - @, as in the net +3V3) or coerce (0603, 1-4) becomes
-    the formula ``="…"``, whose value is the text; a number, and anything
-    Excel leaves alone, is returned unchanged."""
-    t = text.strip()
-    if len(t) < 2:
-        return text         # "", "-", a single digit: all safe
-    coerced = _EXCEL_COERCED.fullmatch(t) is not None
-    if not coerced:
-        try:
-            float(t)
-            return text     # a number stays a number
-        except ValueError:
-            pass
-    if coerced or t[0] in "=+-@":
-        return '="' + text.replace('"', '""') + '"'
-    return text
 
 
 def _plain(value: float) -> str:
@@ -477,9 +456,9 @@ class TableCsvExport(QObject):
     def make_button(self) -> QPushButton:
         btn = _MenuButton(BUTTON_TEXT)
         btn.setToolTip(
-            f"Save the {self._name} table as CSV - the rows the filters "
+            plain(f"Save the {self._name} table as CSV - the rows the filters "
             "show or all of them, in the current sort order - or copy it "
-            "for pasting into a spreadsheet.")
+            "for pasting into a spreadsheet."))
         btn.clicked.connect(lambda: self.open_menu(btn))
         return btn
 

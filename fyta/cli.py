@@ -42,10 +42,18 @@ from fyta import display_units as du
 from fyta.board import Board, load_board, project_cache_dir
 from fyta.cfd.quality import AIR_QUALITIES
 from fyta.project_file import ProjectFile, load_beside
+from fyta.safe_paths import OtherComputerError, allow_share
 from fyta.settings import AIR_MODELS, MESH_QUALITIES, SPREAD_REGIONS, SPREAD_SIDES
 from fyta.thermal import materials as mt
 
 _DESIGN_HELP = "Altium .PrjPcb / .PcbDoc, KiCad .kicad_pcb / .kicad_pro, or Allegro .brd"
+
+
+def _shown(text: str) -> str:
+    """Text from a design, for the console: a terminal acts on the control
+    characters in it, so they are written out."""
+    return "".join(c if c in "\n\t" or not (ord(c) < 32 or 127 <= ord(c) < 160)
+                   else f"\\x{ord(c):02x}" for c in text)
 
 
 def _fmt(v: float | None, spec: str = ".1f", none: str = "-") -> str:
@@ -591,7 +599,7 @@ def cmd_import_placement(board: Board, project: ProjectFile, args) -> int:
     project.bom_file = str(args.bom.resolve()) if args.bom else None
     save_beside(project, args.design)
     for note in res.notes:
-        print(f"  {note}")
+        print(_shown(f"  {note}"))
     print(f"Placed {len(res.parts)} part(s) ({res.frame})"
           + (f"; {len(res.in_design)} already in the design" if res.in_design else "")
           + ". Saved in the project file.")
@@ -609,6 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     def design_cmd(name: str, helptext: str) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=helptext)
         sp.add_argument("design", type=Path, help=_DESIGN_HELP)
+        sp.add_argument("--allow-share", action="append", metavar="//SERVER/SHARE",
+                        help="A server's share that the design and its setup may name files on")
         sp.add_argument("--variant", default=None,
                         help="Assembly variant ('' for the base design)")
         sp.add_argument("--clean", action="store_true",
@@ -839,7 +849,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"FYTA: design not found: {args.design}", file=sys.stderr)
         return 2
     du.set_units(args.units, args.temp)
-    project = load_beside(args.design)
+    for share in args.allow_share or ():
+        allow_share(share.replace("\\", "/").rstrip("/"))
+    try:
+        project = load_beside(args.design)
+    except OtherComputerError as e:
+        print(f"FYTA: {e}\nTo use it as it is, add --allow-share {e.share}", file=sys.stderr)
+        return 2
     if args.command in ("run", "scenarios", "report"):
         if args.air_quality or args.air_device or getattr(args, "check_air", False):
             if args.air_model == "correlations":
@@ -888,5 +904,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         out, code = cmd_report(board, project, args)
     else:  # pragma: no cover - argparse rejects it
         return 2
-    print(out)
+    print(_shown(out))
     return code

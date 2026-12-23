@@ -11,6 +11,15 @@ _STATUS_RGB = {"fail": "#d9443a", "warn": "#d99a1c", "pass": "#2e9e5b",
                "unchecked": "#5f6670"}
 
 
+def _text(value: object, limit: int = 60) -> str:
+    """A name from the design as one short line of plain text: a very long one
+    makes a very large picture, and matplotlib reads $...$ as a formula."""
+    s = " ".join(str(value)[:1000].split())
+    if len(s) > limit:
+        s = s[:limit - 1] + "…"
+    return s.replace("$", r"\$")
+
+
 def _rings(geom):
     polys = getattr(geom, "geoms", [geom])
     for p in polys:
@@ -60,7 +69,7 @@ def layer_maps(analysis, outline, bodies: dict | None = None, dpi: int = 110
                 ax.plot(ring[:, 0] * s, ring[:, 1] * s,
                         color=_STATUS_RGB.get(status, "#5f6670"), lw=1.2)
             c = body.centroid
-            ax.annotate(des, (c.x * s, c.y * s), fontsize=7, color="#1d1d1f", ha="center",
+            ax.annotate(_text(des), (c.x * s, c.y * s), fontsize=7, color="#1d1d1f", ha="center",
                         va="center", xytext=(0, 9), textcoords="offset points")
         k = int(np.argmax(t))
         ax.plot([xy[k, 0]], [xy[k, 1]], marker="*", ms=12, color="white",

@@ -11,6 +11,7 @@ Nothing changes until then.
 """
 from __future__ import annotations
 
+import html
 import logging
 from pathlib import Path
 
@@ -47,6 +48,7 @@ from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
 from fyta.viewer.edit_mark import draw_edited_outline, edited_icon
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.prefs import (
     load_import_headings,
     load_small_parts,
@@ -294,7 +296,7 @@ class PartImportDialog(QDialog):
         self.rails: dict[str, pd.RailNet] = {}
         shown = table.name or "the clipboard"
         size = f"{len(table.rows)} row(s), {table.n_cols} column(s)"
-        self.source.setText(f"From <b>{shown}</b>: {size}")
+        self.source.setText(f"From <b>{html.escape(shown)}</b>: {size}")
         self._filling = True
         self.sheet.clear()
         self.sheet.addItems(list(table.sheets))
@@ -304,7 +306,7 @@ class PartImportDialog(QDialog):
         self.sheet_label.setVisible(many)
         self.header_row.setRange(0, max(len(table.rows), 0))
         self._filling = False
-        self.read_notes.setText(" ".join(table.notes))
+        self.read_notes.setText(plain(" ".join(table.notes)))
         self.read_notes.setVisible(bool(table.notes))
         if cmap is not None:
             self.cmap = cmap
@@ -339,7 +341,7 @@ class PartImportDialog(QDialog):
             head = QTableWidgetItem(c.heading)
             t.setItem(r, self.M_HEAD, head)
             sample = QTableWidgetItem(",  ".join(c.samples))
-            sample.setToolTip("\n".join(c.samples))
+            sample.setToolTip(plain("\n".join(c.samples)))
             t.setItem(r, self.M_SAMPLE, sample)
             holds = QComboBox()
             holds.addItem("Not imported", None)
@@ -429,7 +431,7 @@ class PartImportDialog(QDialog):
         try:
             self.set_table(read_table(self.path, self.sheet.currentText()), path=self.path)
         except (OSError, ValueError) as e:
-            self.problems.setText(str(e))
+            self.problems.setText(plain(str(e)))
 
     def _on_open(self) -> None:
         start = str(self.path.parent) if self.path else (
@@ -442,7 +444,7 @@ class PartImportDialog(QDialog):
         try:
             self.set_table(read_table(path, sheet), path=path)
         except (OSError, ValueError) as e:
-            self.problems.setText(str(e))
+            self.problems.setText(plain(str(e)))
             return False
         return True
 
@@ -487,7 +489,7 @@ class PartImportDialog(QDialog):
         self._fill_rails(data.rails)
         self.rails_box.setVisible(has_rails and bool(data.rails))
         problems = pd.map_problems(cmap)
-        self.problems.setText("\n".join(problems))
+        self.problems.setText(plain("\n".join(problems)))
         self.problems.setVisible(bool(problems))
         self.next_btn.setEnabled(not problems)
 
@@ -549,7 +551,7 @@ class PartImportDialog(QDialog):
         try:
             volts = pd.parse_value(text, pd.VOLTAGE) if text else None
         except ValueError as e:
-            self.problems.setText(str(e))
+            self.problems.setText(plain(str(e)))
             self.problems.setVisible(True)
             return
         self.set_rail(key, voltage=volts, clear_voltage=volts is None)
@@ -748,8 +750,8 @@ class PartImportDialog(QDialog):
         small = [pp for pp in self.plan.parts if pp.to_spread and pp.ticked] \
             if self.plan is not None else []
         w = sum(pp.power_after() or 0.0 for pp in small)
-        self.small_count.setText(f"{du.plural(len(small), 'part')}, {du.watts(w)}"
-                                 if small else "")
+        self.small_count.setText(plain(f"{du.plural(len(small), 'part')}, {du.watts(w)}"
+                                 if small else ""))
 
     def _on_small_parts(self) -> None:
         w = self.small_parts_w()
@@ -806,7 +808,7 @@ class PartImportDialog(QDialog):
             names = ", ".join(f"{d} (row {r})" for d, r in plan.unmatched[:40])
             more = len(plan.unmatched) - 40
             self.unmatched.setText(
-                f"<b>Not in this design ({len(plan.unmatched)}):</b> {names}"
+                f"<b>Not in this design ({len(plan.unmatched)}):</b> {html.escape(names)}"
                 + (f" and {more} more" if more > 0 else "") + ". These rows are not imported.")
         self.unmatched.setVisible(bool(plan.unmatched))
         self.plan_notes.setPlainText("\n".join(plan.notes))
@@ -838,7 +840,7 @@ class PartImportDialog(QDialog):
                             else "."))
         note = " ".join(notes)
         top.setText(self._col["note"], note)
-        top.setToolTip(self._col["note"], note)
+        top.setToolTip(self._col["note"], plain(note))
         self._filling = was
 
     def _style(self, item: QTreeWidgetItem, col: int, status: str, edited: bool) -> None:
@@ -875,13 +877,13 @@ class PartImportDialog(QDialog):
         if c.edited:
             tip = (tip + " " if tip else "") + "Edited here."
         item.setText(col, text)
-        item.setToolTip(col, tip)
+        item.setToolTip(col, plain(tip))
         self._style(item, col, c.status, c.edited)
 
     def _show_sink(self, item: QTreeWidgetItem, k: pd.SinkChange) -> None:
         item.setText(self.V_PART, (k.net or "(no net)") + (" (output)" if k.delivers else ""))
         if k.rail and k.rail.upper() != k.net.upper():
-            item.setToolTip(self.V_PART, f"'{k.rail}' in the sheet")
+            item.setToolTip(self.V_PART, plain(f"'{k.rail}' in the sheet"))
         for which, kind, old in (("voltage", pd.VOLTAGE, k.old.voltage_v if k.old else None),
                                  ("current", pd.CURRENT, k.old.current_a if k.old else None)):
             col = self._col[which]
@@ -897,7 +899,7 @@ class PartImportDialog(QDialog):
         item.setText(self._col[pd.POWER_W], "" if pw is None else pd.format_value(pw, pd.POWER))
         note = "; ".join([*k.notes, *([k.error] if k.error else [])])
         item.setText(self._col["note"], note)
-        item.setToolTip(self._col["note"], note)
+        item.setToolTip(self._col["note"], plain(note))
         colour = _T()["warn_fg"] if k.error or k.voltage is None else _T()["fg_dim"]
         item.setForeground(self._col["note"], QBrush(QColor(colour)))
 

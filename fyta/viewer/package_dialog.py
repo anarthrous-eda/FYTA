@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from fyta import package as pk
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -55,11 +56,11 @@ class PackageDialog(QDialog):
         self.resize(760, 480)
         lay = QVBoxLayout(self)
         head = QLabel(
-            f"A zip with {window.design.name}, its setup ({window._project_file().name}) and "
+            plain(f"A zip with {window.design.name}, its setup ({window._project_file().name}) and "
             "the files they read, for someone without the design: they unzip it anywhere and "
             "open the .fyta. The last run is not in it (a saved run can't safely be opened "
             "from someone else's file): they press Run, and the same setup gives the same "
-            "results.")
+            "results."))
         head.setWordWrap(True)
         lay.addWidget(head)
 
@@ -109,12 +110,12 @@ class PackageDialog(QDialog):
         for r, (name, role, size, tip) in enumerate(rows):
             for c, text in ((self.C_NAME, name), (self.C_ROLE, role), (self.C_SIZE, size)):
                 item = QTableWidgetItem(text)
-                item.setToolTip(tip)
+                item.setToolTip(plain(tip))
                 if c == self.C_SIZE:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight
                                           | Qt.AlignmentFlag.AlignVCenter)
                 t.setItem(r, c, item)
-        self.notes.setText("\n".join(plan.notes))
+        self.notes.setText(plain("\n".join(plan.notes)))
         self.notes.setVisible(bool(plan.notes))
         self.total.setText(f"{len(rows)} files, {_size(plan.total_bytes)} before compression.")
 
@@ -141,7 +142,7 @@ def write_for_window(window, plan: pk.PackagePlan, target: Path) -> Path | None:
     except OSError as e:
         QGuiApplication.restoreOverrideCursor()
         QMessageBox.warning(window, "Save Package",
-                            f"Could not write {target.name}: {e.strerror or e}.")
+                            plain(f"Could not write {target.name}: {e.strerror or e}."))
         return None
     QGuiApplication.restoreOverrideCursor()
     try:

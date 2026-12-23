@@ -26,6 +26,7 @@ import shapely
 from shapely.geometry.base import BaseGeometry
 
 from fyta.coins import Coin
+from fyta.geometry.deep_stack import simplify
 
 log = logging.getLogger(__name__)
 
@@ -306,7 +307,7 @@ def coins_from_shapes(shapes: list[BaseGeometry], origin: str, start: int = 1,
         if rect is not None:
             c.rect = rect
         else:
-            simple = p.simplify(1e-3)
+            simple = simplify(p, 1e-3)
             c.polygon = [[round(x, 4), round(y, 4)] for x, y in
                          list(simple.exterior.coords)[:-1]]
         out.append(c)

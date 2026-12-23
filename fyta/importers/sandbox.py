@@ -736,7 +736,7 @@ def save_sandbox_design(out_path: str | Path, board: SandboxBoard, *,
     pf = None
     if out.is_file():
         try:
-            pf = ProjectFile.load(out)
+            pf = ProjectFile.load(out, allow_shares=True)     # written over
         except (OSError, ValueError):
             pf = None
         if pf is not None and pf.source_kind != SOURCE_KIND:

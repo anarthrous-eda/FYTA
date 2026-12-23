@@ -17,6 +17,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 from fyta.viewer.sort_item import SortItem
 
 PASS = "PASS"
@@ -102,10 +103,10 @@ class KpiStrip(QWidget):
             v.setContentsMargins(10, 4, 12, 4)
             v.setSpacing(0)
             glyph = STATUS_GLYPH.get(_TONE.get(tone, ""), "")
-            val = QLabel(f"{glyph} {value}".strip())
+            val = QLabel(plain(f"{glyph} {value}".strip()))
             val.setStyleSheet(f"QLabel {{ color: {colour}; font-size: 15pt; "
                               "font-weight: 600; }")
-            lab = QLabel(label)
+            lab = QLabel(plain(label))
             lab.setStyleSheet(f"QLabel {{ color: {t['fg_dim']}; }}")
             v.addWidget(val)
             v.addWidget(lab)

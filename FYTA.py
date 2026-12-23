@@ -91,6 +91,15 @@ def _sync_venv_if_stale() -> None:
 
 
 if __name__ == "__main__":
+    # The current folder can be that of a design. Worker processes must not
+    # import modules from it, nor Windows look there for uv. A FYTA started
+    # from this one gets the settings too, so name this folder.
+    os.environ["PYTHONSAFEPATH"] = "1"
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+
     _sync_venv_if_stale()
 
     from fyta.startup import keep_matplotlib_cache, load_behind_splash, opens_a_window

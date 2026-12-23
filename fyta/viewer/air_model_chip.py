@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from fyta.cfd.quality import AIR_QUALITIES
 from fyta.settings import AIR_MODEL_LABELS
+from fyta.viewer.plain_text import plain
 
 #: The icon's side on the chip and in the menu (px), as the board view's buttons.
 ICON_PX = 20
@@ -227,7 +228,7 @@ class AirModelChip(QToolButton):
         if overridden:
             tip += ("\n\nThe 3D model around the board makes the run use the correlations "
                     "instead (see the Checklist).")
-        self.setToolTip(f"{tip}\n\nClick to choose the air model for the next run.")
+        self.setToolTip(plain(f"{tip}\n\nClick to choose the air model for the next run."))
 
     def _set_icon(self) -> None:
         ink = self.palette().color(QPalette.ColorRole.ButtonText)

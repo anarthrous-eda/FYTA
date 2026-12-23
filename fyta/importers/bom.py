@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fyta.importers.placement import (
-    decode_text,
     header_key,
+    read_text,
     refuse_workbook,
     sniff_delimiter,
     split_fields,
@@ -151,7 +151,7 @@ def read_bom(path: str | Path) -> BomRead:
     """Read a BOM file from disk; see :func:`parse_bom`."""
     p = Path(path)
     refuse_workbook(p)
-    return parse_bom(decode_text(p.read_bytes()), name=p.name)
+    return parse_bom(read_text(p), name=p.name)
 
 
 def parse_bom(text: str, *, name: str = "") -> BomRead:

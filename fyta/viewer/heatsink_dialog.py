@@ -41,6 +41,7 @@ from fyta import display_units as du
 from fyta import heatsinks as hsm
 from fyta.heatsinks import Heatsink
 from fyta.settings import ThermalSettings
+from fyta.viewer.plain_text import plain
 from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox
 
 
@@ -50,7 +51,7 @@ def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = "
     chosen units."""
     if suffix in du.KINDS:
         u = UnitSpinBox(suffix, lo, hi, step, dec)
-        u.setToolTip(tip)
+        u.setToolTip(plain(tip))
         u.setKeyboardTracking(False)
         return u
     s = QDoubleSpinBox()
@@ -58,7 +59,7 @@ def _spin(lo: float, hi: float, step: float, dec: int, suffix: str, tip: str = "
     s.setSingleStep(step)
     s.setDecimals(dec)
     s.setSuffix(suffix)
-    s.setToolTip(tip)
+    s.setToolTip(plain(tip))
     s.setKeyboardTracking(False)
     return s
 
@@ -150,8 +151,8 @@ class HeatsinkDialog(QDialog):
         row = QHBoxLayout()
         self.lib_btn = QPushButton("Browse Library…")
         self.lib_btn.setToolTip(
-            f"Heatsinks with their sources ({len(hsm.library())}): find one by maker, style, "
-            "size or rating; add a rated one from its data sheet")
+            plain(f"Heatsinks with their sources ({len(hsm.library())}): find one by maker, style, "
+            "size or rating; add a rated one from its data sheet"))
         self.lib_btn.clicked.connect(self.browse_library)
         self.create_btn = QPushButton("Create…")
         self.create_btn.setToolTip(
@@ -568,7 +569,7 @@ class HeatsinkDialog(QDialog):
             self.model_link.setText(
                 f'<a href="{html.escape(url, quote=True)}">Get the maker’s STEP model</a>, '
                 "then choose it above")
-            self.model_link.setToolTip(url)
+            self.model_link.setToolTip(plain(url))
         else:
             self.model_link.setText("")
 
@@ -638,7 +639,7 @@ class HeatsinkDialog(QDialog):
         hs = self.heatsink()
         probs = hs.problems()
         if probs:
-            return "<b>Not complete</b>: " + "; ".join(probs) + ". Press <i>Edit…</i>."
+            return "<b>Not complete</b>: " + html.escape("; ".join(probs)) + ". Press <i>Edit…</i>."
         st = self.settings
         from fyta.thermal.convection import pressure_ratio
         p = pressure_ratio(st.altitude_m)

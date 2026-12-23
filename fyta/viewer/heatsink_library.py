@@ -42,6 +42,7 @@ from fyta import heatsinks as hsm
 from fyta.heatsinks import LibraryEntry, LibraryFilter
 from fyta.settings import ThermalSettings
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
+from fyta.viewer.plain_text import plain
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.unit_widgets import UnitLineEdit, UnitSpinBox, headers
 
@@ -263,7 +264,7 @@ class HeatsinkLibraryDialog(QDialog):
             lo = UnitLineEdit(du.LENGTH_BIG, "least")
             hi = UnitLineEdit(du.LENGTH_BIG, "most")
             for w in (lo, hi):
-                w.setToolTip(f"{tip}, in {du.unit(du.LENGTH_BIG)} (blank: any)")
+                w.setToolTip(plain(f"{tip}, in {du.unit(du.LENGTH_BIG)} (blank: any)"))
                 w.setFixedWidth(64)
                 w.textChanged.connect(self.refresh)
             self.ranges[key] = (lo, hi)
@@ -284,8 +285,8 @@ class HeatsinkLibraryDialog(QDialog):
             name = part_name or "the part"
             self.near_btn.setText(f"Near {name}'s Size")
             self.near_btn.setToolTip(
-                f"{name} is {du.fmt_dims((a, b))}: show sinks {NEAR_LEAST:g} to "
-                f"{NEAR_MOST:g} times that, either way round")
+                plain(f"{name} is {du.fmt_dims((a, b))}: show sinks {NEAR_LEAST:g} to "
+                f"{NEAR_MOST:g} times that, either way round"))
         else:
             self.near_btn.setEnabled(False)
             self.near_btn.setToolTip("The part's size is not known here")
@@ -592,8 +593,8 @@ class HeatsinkLibraryDialog(QDialog):
         if e is None or not e.user:
             return
         ask = QMessageBox.question(self, "Delete Heatsink",
-                                   f"Take {name} out of the heatsink library? Projects that "
-                                   "use it keep their own copy.")
+                                   plain(f"Take {name} out of the heatsink library? Projects that "
+                                   "use it keep their own copy."))
         if ask == QMessageBox.StandardButton.Yes:
             self.delete_user(name)
 

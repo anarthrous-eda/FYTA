@@ -53,6 +53,7 @@ from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
+from fyta.viewer.plain_text import plain
 
 COLUMNS = ("Time", "Level", "Source", "Message")
 FILTER_LEVELS: tuple[tuple[str, int], ...] = (
@@ -287,7 +288,7 @@ class MessagesTab(QWidget):
         t.setItem(row, 0, ti)
         li = _SortItem(level_glyph(rec.level))
         li.setData(Qt.ItemDataRole.UserRole, int(rec.level))
-        li.setToolTip(rec.level_name)
+        li.setToolTip(plain(rec.level_name))
         li.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         if rec.level >= logging.ERROR:
             li.setForeground(QBrush(QColor(th["err"])))
@@ -297,10 +298,10 @@ class MessagesTab(QWidget):
             li.setForeground(QBrush(QColor(th["fg_dim"])))
         t.setItem(row, 1, li)
         si = QTableWidgetItem(rec.name)
-        si.setToolTip(rec.name)
+        si.setToolTip(plain(rec.name))
         t.setItem(row, 2, si)
         mi = QTableWidgetItem(rec.message.replace("\r\n", " | ").replace("\n", " | "))
-        mi.setToolTip(rec.message)
+        mi.setToolTip(plain(rec.message))
         t.setItem(row, 3, mi)
 
     # --- filters and counts ------------------------------------------------------------

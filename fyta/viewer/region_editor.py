@@ -52,6 +52,7 @@ from fyta.cfd.region import (
     region_for,
     sync_box,
 )
+from fyta.viewer.plain_text import plain
 from fyta.viewer.unit_widgets import UnitSpinBox
 
 log = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ class RegionForm(QWidget):
                          "board's standoff in a box)"}
         for side in SIDES:
             w = UnitSpinBox(du.LENGTH_BIG, 0.0, 10000.0, 1.0, 1)
-            w.setToolTip(tips[side])
+            w.setToolTip(plain(tips[side]))
             w.editingFinished.connect(self._emit)
             self.clear[side] = w
             f.addRow(SIDE_LABELS[side], w)
@@ -172,8 +173,8 @@ class RegionForm(QWidget):
         self.size_fields: dict[int, UnitSpinBox] = {}
         for name, axis in _AXES:
             w = UnitSpinBox(du.LENGTH_BIG, 0.0, 100000.0, 1.0, 1)
-            w.setToolTip(f"The region's extent along {name.lower()}: typing it keeps the "
-                         "two clearances on that axis in their ratio")
+            w.setToolTip(plain(f"The region's extent along {name.lower()}: typing it keeps the "
+                         "two clearances on that axis in their ratio"))
             w.editingFinished.connect(lambda a=axis: self._emit_size(a))
             self.size_fields[axis] = w
             f.addRow(name, w)

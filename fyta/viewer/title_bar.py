@@ -17,6 +17,7 @@ from qframelesswindow import FramelessMainWindow, TitleBar
 from qframelesswindow.utils import startSystemMove, toggleMaxState
 
 from fyta.viewer.assets import native_hwnd, native_windows
+from fyta.viewer.plain_text import plain
 
 
 _HEIGHT = 32
@@ -107,7 +108,7 @@ class FytaTitleBar(TitleBar):
         return super().eventFilter(obj, e)
 
     def _set_title(self, title: str) -> None:
-        self.title_label.setText(title)
+        self.title_label.setText(plain(title))
         self.title_label.adjustSize()
         self._place_title()
 

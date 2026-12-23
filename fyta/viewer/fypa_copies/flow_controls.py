@@ -1,6 +1,8 @@
 # Adapted from FYPA fypa/viewer/flow_controls.py on feature/current-flow, based on commit
 # b06a78f (working tree blob e1bb18a). Use FYTA’s Air speed scale.
 # AGPL-3.0-or-later. See NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Air velocity settings attached to the Board tab's arrows button."""
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
 from fyta.viewer.airflow import FlowStyle
 from fyta.viewer.fypa_copies.theme import current_theme as _T
 from fyta.viewer.bench_style import icon
+from fyta.viewer.plain_text import plain
 
 
 class FlowCog(QToolButton):
@@ -26,7 +29,7 @@ class FlowCog(QToolButton):
         self.arrow = arrow
         self.setObjectName("flowCog")
         self.setAccessibleName("Air velocity settings")
-        self.setToolTip(self.accessibleName())
+        self.setToolTip(plain(self.accessibleName()))
         self.setFocusPolicy(Qt.NoFocus)
         self.setIconSize(QSize(14, 14))
         self.setFixedSize(24, 20)
@@ -113,7 +116,7 @@ class FlowControls(QFrame):
             box.addItems(options)
             box.setCurrentText(default)
             box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            box.setToolTip(tip)
+            box.setToolTip(plain(tip))
             box.setAccessibleName(label)
             layout.addWidget(QLabel(label), row, 0)
             layout.addWidget(box, row, 1, 1, 2)
@@ -125,14 +128,14 @@ class FlowControls(QFrame):
             control.setRange(*limits)
             control.setValue(value)
             control.setMinimumWidth(32)
-            control.setToolTip(tip)
+            control.setToolTip(plain(tip))
             control.setAccessibleName(name)
             readout = QToolButton()
             readout.setObjectName("flowValue")
             readout.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             readout.setIconSize(QSize(12, 12))
             readout.setFixedWidth(readout.fontMetrics().horizontalAdvance("100%") + 34)
-            readout.setToolTip(f"Reset {name.lower()} to {value}{suffix}")
+            readout.setToolTip(plain(f"Reset {name.lower()} to {value}{suffix}"))
             readout.setAccessibleName(readout.toolTip())
             readout.clicked.connect(lambda: control.setValue(value))
 

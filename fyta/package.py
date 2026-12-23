@@ -35,11 +35,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fyta.atomic_write import temporary_beside
 from fyta.project_file import ProjectFile, is_project_design, project_path_for
 
 #: Where the setup's files from outside the design's folder go.
 EXTERNAL_DIR = "external"
+_TABLE_SUFFIXES = (".csv", ".tsv", ".txt", ".pos", ".mnt", ".mnb", ".xy", ".xyrs", ".rpt",
+                   ".asc", ".dat", ".bom", ".xlsx", ".xlsm", ".pnp")
 REPORT_DIR = "report"
+#: The kinds of file each setting can name. A setup from someone else can name
+#: any file on this computer, and the package is made to be sent on.
+_ROLE_SUFFIXES = {"model": (".step", ".stp"), "chassis": (".step", ".stp"),
+                  "placement": _TABLE_SUFFIXES, "bom": _TABLE_SUFFIXES}
 README_NAME = "README.txt"
 #: An Altium project's side files, listed whether or not they exist.
 _ALTIUM_SIDE_SUFFIXES = (".prjpcbstructure", ".annotation", ".prjpcbvariants")
@@ -154,7 +161,10 @@ def plan_package(project: ProjectFile, design: str | Path,
     # The files the setup reads.
     for path, role in _setup_files(project, design):
         p = Path(path)
-        if p.is_file():
+        if p.suffix.lower() not in _ROLE_SUFFIXES[role]:
+            plan.notes.append(f"The setup names {p.name}, which is not a {role} file; it is "
+                              "left out.")
+        elif p.is_file():
             add(p.resolve(), role)
         else:
             plan.notes.append(f"The setup names {p.name}, which is not there ({p.parent}); "
@@ -188,21 +198,13 @@ def write_package(plan: PackagePlan, project: ProjectFile, zip_path: str | Path)
         zip_path = zip_path.with_name(zip_path.name + ".zip")
     top = zip_path.stem
     doc = _project_doc(plan, project)
-    tmp = zip_path.with_name(zip_path.name + ".tmp")
     zip_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
+    with temporary_beside(zip_path) as tmp:
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for f in plan.files:
                 zf.write(f.src, f"{top}/{f.arcname}")
             zf.writestr(f"{top}/{plan.project_arcname}", json.dumps(doc, indent=2))
             zf.writestr(f"{top}/{README_NAME}", _readme(plan))
-        tmp.replace(zip_path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
     return zip_path
 
 

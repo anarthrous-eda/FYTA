@@ -30,6 +30,7 @@ from typing import Any
 
 from fyta import __version__
 from fyta import display_units as du
+from fyta.atomic_write import write_text
 from fyta.importers.part_data import PARAMS, clean_headings
 from fyta.viewer import prefs
 from fyta.viewer import realistic as _rl
@@ -229,7 +230,7 @@ def export_settings(path: str | Path) -> Path:
     doc = {"format": FORMAT, "version": VERSION, "app": f"FYTA {__version__}",
            "exported": datetime.now().isoformat(timespec="seconds"),
            "settings": current_settings()}
-    p.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_text(p, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
     return p
 
 

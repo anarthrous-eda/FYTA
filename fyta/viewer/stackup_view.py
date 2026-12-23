@@ -39,6 +39,7 @@ from fyta.importers.altium.extract import (
     STACK_PLY_SOLDERMASK,
 )
 from fyta.viewer.fypa_copies.theme import _T, current_theme_mode
+from fyta.viewer.plain_text import plain
 
 #: The ply's kind, on every cell of its row.
 KIND_ROLE = Qt.ItemDataRole.UserRole + 60
@@ -421,7 +422,7 @@ class KindKey(QWidget):
         if e.type() == QEvent.Type.ToolTip:
             key = self._entry_at(e.pos())
             if key is not None:
-                QToolTip.showText(e.globalPos(), self.tip(key), self)
+                QToolTip.showText(e.globalPos(), plain(self.tip(key)), self)
             else:
                 QToolTip.hideText()
             return True
@@ -618,8 +619,8 @@ class CrossSection(QWidget):
             i = self._ply_at(e.pos())
             if i >= 0:
                 pl = self._plies[i]
-                QToolTip.showText(e.globalPos(), f"{pl.name} ({pl.kind}), "
-                                  f"{du.fmt(pl.thickness_mm, du.LENGTH, '.4f')}", self)
+                QToolTip.showText(e.globalPos(), plain(f"{pl.name} ({pl.kind}), "
+                                  f"{du.fmt(pl.thickness_mm, du.LENGTH, '.4f')}"), self)
             else:
                 QToolTip.hideText()
             return True

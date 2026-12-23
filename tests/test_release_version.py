@@ -121,7 +121,7 @@ def test_the_download_table_is_only_on_the_release_page():
     """It links the files that are uploaded, and the update prompt, which shows
     the notes in the package, leaves it out."""
     text = _workflow("release.yml")
-    assert "$files/FYTA_$tag.zip" in text and 'upload $tag "FYTA_$tag.zip"' in text
+    assert "$files/FYTA_$tag.zip" in text and 'upload $tag "build/FYTA_$tag.zip"' in text
     assert "$files/Anarthrous.FYTA-win-Setup.exe" in text
     for name in ("release.yml", "latest-commit.yml"):
         text = _workflow(name)

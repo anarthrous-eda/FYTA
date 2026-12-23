@@ -9,6 +9,7 @@ taking in.
 """
 from __future__ import annotations
 
+import html
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from fyta import display_units as du
 from fyta.importers.fyheat import HeatFile
 from fyta.viewer.fypa_copies.widgets import HelpBadge
+from fyta.viewer.plain_text import plain
 
 #: The ⓘ text beside the Copper heating row.
 COPPER_HELP = (
@@ -94,7 +96,7 @@ class CopperHeatRow(QWidget):
         t = entry.get("copper_temperature_c")
         tip.append(f"Copper at {t:g} °C in FYPA's solve" if isinstance(t, (int, float))
                    else "Copper temperature: FYPA's own, per triangle")
-        self.amount.setToolTip("\n".join(tip))
+        self.amount.setToolTip(plain("\n".join(tip)))
 
     def total_w(self, entry: dict[str, Any] | None) -> float:
         """The copper heating *entry* adds while it is on (W)."""
@@ -119,11 +121,11 @@ class FypaHeatDialog(QDialog):
         self.setWindowTitle("Import FYPA Results")
         lay = QVBoxLayout(self)
         name = heat.path.name if heat.path is not None else "the file"
-        head = QLabel(f"<b>{name}</b><br>{heat.describe()}")
+        head = QLabel(f"<b>{html.escape(name)}</b><br>{html.escape(heat.describe())}")
         head.setTextFormat(Qt.TextFormat.RichText)
         lay.addWidget(head)
         for w in warnings or ():
-            lab = QLabel(f"⚠ {w}")
+            lab = QLabel(plain(f"⚠ {w}"))
             lab.setWordWrap(True)
             lab.setObjectName("warning")
             lay.addWidget(lab)

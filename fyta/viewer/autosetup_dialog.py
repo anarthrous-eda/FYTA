@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.autosetup import AutoSetupResult, PartSuggestion, apply_suggestions, run_autosetup
+from fyta.viewer.plain_text import plain
 
 log = logging.getLogger(__name__)
 
@@ -148,7 +149,7 @@ class AutoSetupDialog(QDialog):
             return
         folder = self.folder.text().strip()
         if folder and not Path(folder).is_dir():
-            self.notes.setText(f"{folder} is not a folder.")
+            self.notes.setText(plain(f"{folder} is not a folder."))
             return
         if self.main.project is not None:
             if folder:
@@ -208,7 +209,7 @@ class AutoSetupDialog(QDialog):
         self.run_btn.setText("Go")
         self.run_btn.setEnabled(True)
         if error:
-            self.notes.setText(error)
+            self.notes.setText(plain(error))
             self.bar.setFormat(error)
             return
         self.result = result
@@ -233,10 +234,10 @@ class AutoSetupDialog(QDialog):
             self._set_values(top, s)
             top.setText(self.C_DS, s.datasheet.name if s.datasheet else "")
             if s.datasheet:
-                top.setToolTip(self.C_DS, str(s.datasheet))
+                top.setToolTip(self.C_DS, plain(str(s.datasheet)))
             note = "; ".join(s.notes + s.problems)
             top.setText(self.C_NOTE, note)
-            top.setToolTip(self.C_NOTE, note)
+            top.setToolTip(self.C_NOTE, plain(note))
             for k in s.sinks:
                 ch = QTreeWidgetItem(top)
                 sign = "output" if k.delivers else "rail"
@@ -246,7 +247,7 @@ class AutoSetupDialog(QDialog):
                                         f"{_w(k.current_a, '.4g') or '?'} A")
                 ch.setText(self.C_P, "" if pw is None else f"{-pw if k.delivers else pw:.4g}")
                 ch.setText(self.C_NOTE, k.note)
-                ch.setToolTip(self.C_NOTE, k.note)
+                ch.setToolTip(self.C_NOTE, plain(k.note))
             if len(s.thermal) > 1:
                 combo = QComboBox()
                 for c in s.thermal:
@@ -260,7 +261,7 @@ class AutoSetupDialog(QDialog):
             self._items.append((top, s))
         for c in range(self.C_NOTE):
             self.tree.resizeColumnToContents(c)
-        self.notes.setText(" ".join(res.notes))
+        self.notes.setText(plain(" ".join(res.notes)))
         n_power = sum(1 for s in res.suggestions if s.power_w is not None)
         self.count.setText(f"{len(res.suggestions)} part(s): {n_power} with a power, "
                            f"{res.matched} matched to a data sheet of {res.datasheets}")
@@ -273,7 +274,7 @@ class AutoSetupDialog(QDialog):
                          (self.C_JCB, "theta_jc_bot"), (self.C_TJ, "tj_max_c")):
             got = v.get(key)
             top.setText(col, _w(got[0]) if got else "")
-            top.setToolTip(col, got[1] if got else "not found")
+            top.setToolTip(col, plain(got[1] if got else "not found"))
 
     def _pick_column(self, s: PartSuggestion, top: QTreeWidgetItem, i: int) -> None:
         s.thermal_index = i

@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QToolButton, QWidget
 
 from fyta.viewer.fypa_copies.theme import _T, current_theme_mode
+from fyta.viewer.plain_text import plain
 
 #: The widget's size, px: room round the cube for the X, Y and Z letters.
 SIZE = 136
@@ -163,7 +164,7 @@ class BoardTurnButton(QToolButton):
         self.setChecked(bottom)
         action = "View from top" if bottom else "View from bottom"
         if action != self.toolTip():
-            self.setToolTip(action)
+            self.setToolTip(plain(action))
             self.setAccessibleName(action)
 
     @staticmethod

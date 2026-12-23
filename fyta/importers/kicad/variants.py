@@ -3,6 +3,8 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/kicad/variants.py at commit a2c931c.
 # Changes are limited to import paths, so the file can be diffed against FYPA
 # when the shared import package is extracted. AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """KiCad 10 design (assembly) variants, as FYPA's variant model.
 
 KiCad 10 keeps variants in the design files themselves (board format
@@ -36,6 +38,7 @@ log = logging.getLogger(__name__)
 
 # (resolved board path, mtime, size) -> result: the variant list is read on
 # every reload check, and re-parsing a large board each time is wasteful.
+_MAX_VARIANTS = 500
 _CACHE: dict[tuple[str, float, int], ProjectVariants] = {}
 
 
@@ -91,6 +94,10 @@ def read_kicad_variants(path: str | Path) -> ProjectVariants:
             if over:
                 fields[name][ref] = over
 
+    if len(names) > _MAX_VARIANTS:
+        log.warning("%s has %d variants; FYPA reads the first %d",
+                    board.name, len(names), _MAX_VARIANTS)
+        names = names[:_MAX_VARIANTS]
     out: dict[str, Variant] = {}
     for name in names:
         flags = dnp[name]

@@ -57,10 +57,10 @@ dependencies = [
     # (pulls Pillow, which FYPA's grid model rasterises coverage with).
     "matplotlib==3.10.9",
     # --- Auto setup: reading data sheets (fyta/autosetup), FYPA's pins ---
-    "pypdf==5.4.0",
+    "pypdf==7.4.2",
     # AES decryption for pypdf: many vendor data sheets are encrypted against
     # editing / printing only (readable by anyone).
-    "cryptography==44.0.2",
+    "cryptography==51.0.1",
     # --- STEP models of part bodies (fyta.geometry.step_model) ---
     # OpenCASCADE's STEP reader and mesher, STEP -> GLB, prebuilt wheels.
     "cascadio==0.1.1",

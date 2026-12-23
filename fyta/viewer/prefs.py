@@ -38,6 +38,7 @@ _FIND_ZOOM_QS_KEY = "ui/find_zoom_to"
 _HELP_TIPS_QS_KEY = "ui/help_tips"
 _HIDDEN_TIPS_QS_KEY = "ui/hidden_tips"
 _SIDEBAR_COLLAPSED_QS_PREFIX = "ui/sidebar_collapsed/"
+_ALLOWED_SHARES_QS_KEY = "files/allowed_shares"
 RECENT_MAX = 10
 
 log = logging.getLogger(__name__)
@@ -91,6 +92,20 @@ def _save(key: str, value) -> None:
         _settings().setValue(key, value)
     except Exception as e:  # noqa: BLE001
         log.debug("Could not persist preference %s (%s); ignoring.", key, e)
+
+
+def load_allowed_shares() -> list[str]:
+    """The servers' shares the user let designs name files on."""
+    try:
+        got = _settings().value(_ALLOWED_SHARES_QS_KEY, "")
+        return [s for s in str(got or "").split("\n") if s]
+    except Exception as e:  # noqa: BLE001 - asked again
+        log.debug("Could not read the allowed shares (%s).", e)
+        return []
+
+
+def save_allowed_share(share: str) -> None:
+    _save(_ALLOWED_SHARES_QS_KEY, "\n".join(sorted({*load_allowed_shares(), share})))
 
 
 def _load_choice(key: str, choices: tuple[str, ...]) -> str:

@@ -31,6 +31,7 @@ from fyta.viewer.bench_widgets import (
     ShareBar,
     tool,
 )
+from fyta.viewer.plain_text import plain
 
 
 _RELIEF_NAMES = ("off", "per layer", "ignoring layers")
@@ -211,27 +212,27 @@ class ViewToolbar(QFrame):
         self.bodies_btn.set_state(int(bodies))
         self.ortho_btn.set_state(int(ortho))
         self.view3d_btn.setToolTip(
-            f"View (2 / 3): {'3D' if in_3d else '2D'}. Click for {'2D' if in_3d else '3D'}. "
-            "3D shows every layer stacked and pulled apart.")
+            plain(f"View (2 / 3): {'3D' if in_3d else '2D'}. Click for {'2D' if in_3d else '3D'}. "
+            "3D shows every layer stacked and pulled apart."))
         self.style_btn.setToolTip(
-            f"Board style (R): {'realistic' if realistic else 'layers'}. Click for "
+            plain(f"Board style (R): {'realistic' if realistic else 'layers'}. Click for "
             + ("the layers, each in its own colour." if realistic else
                "the realistic board: solder mask, bare copper in its finish, silkscreen "
                "and holes, as it is made.")
-            + " The realistic board shows before a run and in the Copper view.")
+            + " The realistic board shows before a run and in the Copper view."))
         self.relief_btn.setToolTip(
-            f"Relief (Z): {_RELIEF_NAMES[min(relief, 2)]}. Click for the next: Off, Per layer, "
-            "Ignoring layers. Raises the board by its heatmap value, so a hotspot is a peak.")
+            plain(f"Relief (Z): {_RELIEF_NAMES[min(relief, 2)]}. Click for the next: Off, Per layer, "
+            "Ignoring layers. Raises the board by its heatmap value, so a hotspot is a peak."))
         self.bodies_btn.setToolTip(
-            f"Part bodies in 3D (Shift+Z): {'shown' if bodies else 'hidden'}. Click to "
+            plain(f"Part bodies in 3D (Shift+Z): {'shown' if bodies else 'hidden'}. Click to "
             f"{'hide' if bodies else 'show'} the parts' bodies, coloured by their temperature "
-            "(grey before a run).")
+            "(grey before a run)."))
         self.ortho_btn.setToolTip(
-            f"Projection: {'orthographic' if ortho else 'perspective'}. Click for "
+            plain(f"Projection: {'orthographic' if ortho else 'perspective'}. Click for "
             f"{'perspective' if ortho else 'orthographic'}, which "
             + ("shrinks sizes with distance, as the eye sees them." if ortho else
                "has no perspective, so sizes don't shrink with distance and side views "
-               "read as true elevations."))
+               "read as true elevations.")))
         self.relief_btn.setVisible(in_3d and solved)
         self.bodies_btn.setVisible(in_3d)
         self.ortho_btn.setVisible(in_3d)
@@ -263,7 +264,7 @@ class ViewToolbar(QFrame):
             action.setIconVisibleInMenu(True)
             tip = combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
             if tip:
-                action.setToolTip(tip)
+                action.setToolTip(plain(tip))
             action.setCheckable(True)
             action.setChecked(i == combo.currentIndex())
             action.setEnabled(self.win._mode_enabled(i))
@@ -372,7 +373,7 @@ class ViewToolbar(QFrame):
             how = "Swipe" if w.view.mode == MODE_SWIPE else "Change"
             name = f"{name} · {how} against {w.view.reference_name or 'Base design'}"
         self.mode.setAccessibleName(name)
-        self.mode.setToolTip(f"{name}\nChoose what the board colours show (M / Shift+M)")
+        self.mode.setToolTip(plain(f"{name}\nChoose what the board colours show (M / Shift+M)"))
         self.mode.setEnabled(w.mode_combo.isEnabled())
         self.more.setIcon(icon("more", t["fg_muted"]))
         self.fit.setIcon(icon("fit", t["fg_muted"]))
@@ -509,7 +510,7 @@ class ViewToolbar(QFrame):
                     if w._sidebar_widget.width() >= 310:
                         peak = pair
                 label.setText(peak)
-                label.setToolTip(tip)
+                label.setToolTip(plain(tip))
 
     def key(self):
         w = self.win

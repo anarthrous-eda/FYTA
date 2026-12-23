@@ -69,6 +69,7 @@ from fyta.project_file import (
     is_default_project_path,
     is_setup_file,
     load_beside,
+    project_path_for,
     save_beside,
     set_aside_beside,
 )
@@ -103,6 +104,7 @@ from fyta.viewer.live_theme import (
 from fyta.viewer.fypa_copies.widgets import HelpBadge, SidebarToggleButton
 from fyta.viewer.features_panel import FEATURES_KEY, FeaturesPanel
 from fyta.viewer.layers_panel import LayersPanel
+from fyta.viewer.plain_text import plain
 from fyta.viewer.prefs import add_recent_design
 from fyta.viewer.recent_panel import RecentDialog
 from fyta.viewer.results_tab import TemperaturesTab
@@ -533,7 +535,7 @@ class FytaWindow(TitledWindow):
             ex = m.addMenu("Open &Example")
             for label, path, desc in examples:
                 act = QAction(label, self)
-                act.setToolTip(desc)
+                act.setToolTip(plain(desc))
                 act.triggered.connect(lambda _c=False, p=path: open_example(self, p))
                 ex.addAction(act)
             ex.setToolTipsVisible(True)
@@ -559,7 +561,7 @@ class FytaWindow(TitledWindow):
             act = QAction(text, self)
             if key is not None:
                 act.setShortcut(key)
-            act.setToolTip(tip)
+            act.setToolTip(plain(tip))
             act.triggered.connect(slot)
             act.setEnabled(False)
             m.addAction(act)
@@ -1366,7 +1368,7 @@ class FytaWindow(TitledWindow):
             for key, text, _c in table:
                 combo.addItem(text, key)
             combo.setCurrentIndex(max(0, combo.findData(getattr(look, attr))))
-            combo.setToolTip(tip + " Remembered across launches.")
+            combo.setToolTip(plain(tip + " Remembered across launches."))
             combo.currentIndexChanged.connect(lambda _i: self._on_realistic_look())
             self.realistic_combos[attr] = combo
             f.addRow(label, combo)
@@ -1968,6 +1970,8 @@ class FytaWindow(TitledWindow):
         if reset_setup is None:
             reset_setup = clean
         path = Path(path)
+        if not self._shares_allowed(path, project_path):
+            return
         if project_path is None and path.is_file() and is_setup_file(path):
             design = self._design_for_setup_file(path)
             if design is None:
@@ -1976,7 +1980,7 @@ class FytaWindow(TitledWindow):
         if project_path is not None and is_default_project_path(path, project_path):
             project_path = None
         if not is_design_path(path) or not path.exists():
-            QMessageBox.warning(self, "FYTA", f"Not a design FYTA can open:\n{path}")
+            QMessageBox.warning(self, "FYTA", plain(f"Not a design FYTA can open:\n{path}"))
             return
         if self._thread is not None:
             self.statusBar().showMessage("Still loading the previous design…", 4000)
@@ -1998,6 +2002,34 @@ class FytaWindow(TitledWindow):
         self._open_load_dialog(worker, path, clean)
         thread.start()
 
+    def _shares_allowed(self, path: Path, project_path: Path | None) -> bool:
+        """Ask before a setup's links make Windows sign in to a server, once
+        for each server's share. False: don't open the design."""
+        from fyta.project_file import fallback_path_for, legacy_project_path_for, other_shares
+        from fyta.safe_paths import allow_share
+        from fyta.viewer.prefs import load_allowed_shares, save_allowed_share
+        for share in load_allowed_shares():
+            allow_share(share)
+        if project_path is not None:
+            files = [project_path]
+        else:
+            files = [project_path_for(path), legacy_project_path_for(path),
+                     fallback_path_for(path)]
+        for file in files:
+            for share in other_shares(file):
+                if QMessageBox.question(
+                        self, "Files on another computer",
+                        plain(f"{file.name} names files on this server:\n\n{share}\n\n"
+                              "Windows signs in to it with your account when the design "
+                              "opens. Open the design only if you know this server.\n\n"
+                              "Open it, and don't ask about this server again?"),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return False
+                allow_share(share)
+                save_allowed_share(share)
+        return True
+
     def _design_for_setup_file(self, setup: Path) -> Path | None:
         """The design a project file saved anywhere belongs to. When it is
         not where the file says (a file someone sent), ask where it is and
@@ -2006,14 +2038,14 @@ class FytaWindow(TitledWindow):
         try:
             design = design_of(setup)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "FYTA", f"Could not read {setup.name}: {e}")
+            QMessageBox.warning(self, "FYTA", plain(f"Could not read {setup.name}: {e}"))
             return None
         if design is not None and design.is_file():
             return design
         named = f"names {design.name}, which is not at\n{design.parent}" if design else \
             "doesn't name its design"
         box = QMessageBox(QMessageBox.Icon.Question, "Find the Design",
-                          f"{setup.name} {named}.\n\nFind the design it belongs to?",
+                          plain(f"{setup.name} {named}.\n\nFind the design it belongs to?"),
                           QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel,
                           self)
         if box.exec() != QMessageBox.StandardButton.Open:
@@ -2098,8 +2130,8 @@ class FytaWindow(TitledWindow):
         if self._worker is not None and self._worker.cancel:
             return
         box = QMessageBox(QMessageBox.Icon.Critical, "Loading project",
-                          f"Could not open {path.name if path else 'the design'}.\n\n{msg}"
-                          "\n\nMessages has the details.",
+                          plain(f"Could not open {path.name if path else 'the design'}.\n\n{msg}"
+                          "\n\nMessages has the details."),
                           QMessageBox.StandardButton.Ok, self)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()
@@ -2286,7 +2318,6 @@ class FytaWindow(TitledWindow):
     def _project_file(self) -> Path:
         """The open project file: the version saved elsewhere, else the one
         beside the design (or its per-user copy, when that is where it went)."""
-        from fyta.project_file import project_path_for
         assert self.design is not None, "no design open"
         if self.project_path is not None:
             return self.project_path
@@ -2342,11 +2373,11 @@ class FytaWindow(TitledWindow):
         try:
             written = save_copy(self.project, self.design, target)
         except ValueError as e:
-            QMessageBox.warning(self, title, str(e))
+            QMessageBox.warning(self, title, plain(str(e)))
             return None
         except OSError as e:
-            QMessageBox.warning(self, title, f"Could not write {target.name}: "
-                                             f"{e.strerror or e}.")
+            QMessageBox.warning(self, title, plain(f"Could not write {target.name}: "
+                                             f"{e.strerror or e}."))
             return None
         gerber = is_project_design(self.design)
         same = (written.resolve() == self._project_file().resolve())
@@ -2524,7 +2555,7 @@ class FytaWindow(TitledWindow):
             new = edit_sandbox_board(self, self.project.sandbox, self.project.stackup_overrides,
                                      self.project.placed_parts, self.design.stem)
         except ValueError as e:
-            QMessageBox.warning(self, "Edit Sandbox Board", str(e))
+            QMessageBox.warning(self, "Edit Sandbox Board", plain(str(e)))
             return
         if new is None:
             return
@@ -2566,7 +2597,7 @@ class FytaWindow(TitledWindow):
             read = read_placement(path)
             bom = read_bom(bom_path) if bom_path else None
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Import Pick-and-Place", str(e))
+            QMessageBox.warning(self, "Import Pick-and-Place", plain(str(e)))
             return None
         res = placed_from_placement(self.design_board, self.outline, read, bom,
                                     origin=path.name)
@@ -2610,10 +2641,10 @@ class FytaWindow(TitledWindow):
             try:
                 table = read_table(path)
             except (OSError, ValueError) as e:
-                QMessageBox.warning(self, "Import Part Data", str(e))
+                QMessageBox.warning(self, "Import Part Data", plain(str(e)))
                 return None
             if not table.rows:
-                QMessageBox.warning(self, "Import Part Data", f"{path.name} is empty.")
+                QMessageBox.warning(self, "Import Part Data", plain(f"{path.name} is empty."))
                 return None
         if self.editing_scenario is not None:
             self.scenarios_tab.select(None)
@@ -2796,8 +2827,8 @@ class FytaWindow(TitledWindow):
         title = "Import FYPA Results"
         if error:
             bar.end_progress(self._FYHEAT_TOAST)
-            QMessageBox.warning(self, title, error if kind == "read" else
-                                f"Could not keep a copy of the copper heating: {error}")
+            QMessageBox.warning(self, title, plain(error if kind == "read" else
+                                f"Could not keep a copy of the copper heating: {error}"))
             return
         if kind == "keep":
             heat, written = result
@@ -2820,7 +2851,7 @@ class FytaWindow(TitledWindow):
         if heat.parts_csv is None and heat.copper is None:
             name = heat.path.name if heat.path is not None else "The file"
             QMessageBox.warning(self, title,
-                                f"{name} holds neither part power nor copper heating.")
+                                plain(f"{name} holds neither part power nor copper heating."))
             return
         from fyta.viewer.fypa_heat import FypaHeatDialog
         dlg = FypaHeatDialog(self, heat, warnings)
@@ -3072,10 +3103,10 @@ class FytaWindow(TitledWindow):
         else:
             hint = ""
         if target is not None:
-            self.run_btn.setToolTip(f"Run Scenario · {target.name}\n" +
-                                    (hint if fresh else "Compare with the base design (F5)"))
+            self.run_btn.setToolTip(plain(f"Run Scenario · {target.name}\n" +
+                                    (hint if fresh else "Compare with the base design (F5)")))
             return
-        self.run_btn.setToolTip(f"{self._run_note}\n\n{hint}" if hint else self._run_note)
+        self.run_btn.setToolTip(plain(f"{self._run_note}\n\n{hint}" if hint else self._run_note))
 
     def _refresh_air_chip(self) -> None:
         """The air model chip and the Analysis menu's air items: the air
@@ -3232,7 +3263,7 @@ class FytaWindow(TitledWindow):
         """FYPA's progress dialog: application-modal, barber pole until the
         worker says how many stages, a *button* that calls *on_cancel*, 44 %
         wider than Qt's own size."""
-        dlg = QProgressDialog(text, button, 0, 0, self)
+        dlg = QProgressDialog(plain(text), button, 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
         dlg.setMinimumDuration(0)
@@ -3256,12 +3287,12 @@ class FytaWindow(TitledWindow):
         # so the second line is not clipped once it appears. The second line
         # is blank: the dialog paints during processEvents, and a copy of the
         # text there would show the message twice.
-        dlg.setLabelText(f"{text}\n ")
+        dlg.setLabelText(plain(f"{text}\n "))
         dlg.show()
         QApplication.processEvents()
         size = dlg.sizeHint().expandedTo(dlg.size())
         dlg.setFixedSize(int(size.width() * 1.44), size.height())
-        dlg.setLabelText(text)
+        dlg.setLabelText(plain(text))
         return dlg
 
     def _close_solve_dialog(self) -> None:
@@ -3332,7 +3363,7 @@ class FytaWindow(TitledWindow):
 
     def _show_run_failed(self, msg: str) -> None:
         box = QMessageBox(QMessageBox.Icon.Warning, "Solving",
-                          f"The run failed.\n\n{msg}\n\nMessages has the details.",
+                          plain(f"The run failed.\n\n{msg}\n\nMessages has the details."),
                           QMessageBox.StandardButton.Ok, self)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()

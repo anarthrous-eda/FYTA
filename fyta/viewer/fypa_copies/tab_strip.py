@@ -2,6 +2,8 @@
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/tab_strip.py at commit a2c931c.
 # Changes are limited to import paths. AGPL-3.0-or-later; see NOTICE.
+# Text goes to Qt through plain(), as on FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Grouped navigation strip that stands in for the main window's tab bar.
 
 A plain ``QTabBar`` is one flat row, which left the tabs that set a solve up
@@ -54,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.viewer.fypa_copies.theme import _T
+from fyta.viewer.plain_text import plain
 
 
 @dataclass
@@ -176,7 +179,7 @@ class _GroupCaption(QWidget):
     def _sync_tooltip(self) -> None:
         """FYTA: a caption cut short (``RESULTS (CORRELATIONS) - OU…``)
         gives the whole of it on hover; one shown in full has no tooltip."""
-        self.setToolTip(self._text if self._shown_text() != self._text else "")
+        self.setToolTip(plain(self._text if self._shown_text() != self._text else ""))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt name
         super().resizeEvent(event)
@@ -476,7 +479,7 @@ class TabStrip(QWidget):
         btn = self._buttons.get(index)
         if btn is None:
             return
-        btn.setToolTip(tooltip)
+        btn.setToolTip(plain(tooltip))
         if btn.property("tabState") == state:
             return
         btn.setProperty("tabState", state)

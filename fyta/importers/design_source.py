@@ -4,6 +4,8 @@
 # commit a2c931c: the path tests only. FYPA's solve-metadata helpers and
 # wording are left out until FYTA has saved results to describe.
 # AGPL-3.0-or-later; see NOTICE.
+# The file checks and size limits are from FYPA's fix/security-audit branch (from
+# commit a0b699c).
 """Which CAD tool a design path came from.
 
 Code asks here rather than testing suffixes itself, so the kinds are told
@@ -15,7 +17,6 @@ not a design.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from fyta.importers.allegro import is_allegro_path
@@ -124,8 +125,11 @@ def design_source_files(path: str | Path) -> list[Path]:
             text = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             text = ""
-        for m in re.finditer(r"^\s*DocumentPath\s*=\s*(.+?)\s*$", text, re.MULTILINE):
-            files.add((p.parent / m.group(1)).resolve())
+        from fyta.limits import key_values
+        from fyta.safe_paths import on_other_share
+        for name in key_values(text, "DocumentPath"):
+            if not on_other_share(name, p):
+                files.add((p.parent / name).resolve())
     elif suffix in (".kicad_pcb", ".kicad_pro"):
         board = p.with_suffix(".kicad_pcb")
         files |= {board, p.with_suffix(".kicad_pro")}

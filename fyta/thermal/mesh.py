@@ -54,6 +54,8 @@ import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
 
+from fyta.geometry.deep_stack import simplify
+
 log = logging.getLogger(__name__)
 
 #: Coordinates are snapped to this grid (mm) before noding: 1 um, the grid
@@ -337,7 +339,7 @@ def _clean(geom: BaseGeometry, outline: BaseGeometry, simplify_mm: float) -> Bas
     g = geom if geom.is_valid else shapely.make_valid(geom)
     g = shapely.intersection(g, outline)
     if simplify_mm > 0:
-        g = shapely.simplify(g, simplify_mm, preserve_topology=True)
+        g = simplify(g, simplify_mm)
     g = shapely.set_precision(g, GRID_MM)
     if g.geom_type in ("Polygon", "MultiPolygon") and g.is_valid:
         # Already one valid area (set_precision's output): its parts neither

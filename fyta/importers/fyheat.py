@@ -33,6 +33,7 @@ import numpy as np
 
 from fyta.importers import part_data as pd
 from fyta.importers.tables import Table, parse_text
+from fyta.limits import MAX_HEAT_BYTES, TooLargeError, check_zip
 
 FORMAT = "fyheat"
 VERSION = 1
@@ -247,6 +248,7 @@ def read_bytes(data: bytes, *, name: str = "the file",
     except zipfile.BadZipFile as e:
         raise HeatFileError(f"{name} is not a FYPA heat file (not a zip).") from e
     with zf:
+        _check_unpacked(zf, name)
         names = set(zf.namelist())
         if MANIFEST not in names:
             raise HeatFileError(f"{name} is not a FYPA heat file (no {MANIFEST}).")
@@ -282,6 +284,13 @@ def read_bytes(data: bytes, *, name: str = "the file",
     return HeatFile(None, manifest, parts_csv, copper)
 
 
+def _check_unpacked(zf: zipfile.ZipFile, name: str) -> None:
+    try:
+        check_zip(zf, MAX_HEAT_BYTES, name)
+    except TooLargeError as e:
+        raise HeatFileError(f"{e}.") from None
+
+
 def _layer_table(manifest: dict[str, Any]) -> list[tuple[int, str]]:
     out = []
     for la in manifest.get("layers") or ():
@@ -303,6 +312,7 @@ def _read_copper(blob: bytes, manifest: dict[str, Any], name: str,
     except (ValueError, OSError, zipfile.BadZipFile) as e:
         raise HeatFileError(f"{name}: its {COPPER} does not read ({e}).") from e
     with npz:
+        _check_unpacked(npz.zip, name)
         keys = set(npz.files)
         layers = []
         for k, (lid, lname) in enumerate(table):

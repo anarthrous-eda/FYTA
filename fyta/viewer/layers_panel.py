@@ -40,6 +40,7 @@ from fyta.viewer.fypa_copies.widgets import (
     TransparencyButton,
     _transparency_alpha,
 )
+from fyta.viewer.plain_text import plain
 
 #: FYSA's layer colours (fysa/viewer/model.py, Altium's defaults).
 TOP_COLOUR = "#ff0000"
@@ -176,7 +177,7 @@ class LayersPanel(QWidget):
             self.swatches[k] = button
             self._set_colour(k, self.colours[k])
             h.addWidget(button)
-        name = QLabel(text)
+        name = QLabel(plain(text))
         weight = " font-weight: bold;" if bold else ""
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']};{weight} }}")
         h.addWidget(name)
@@ -198,7 +199,7 @@ class LayersPanel(QWidget):
         self.colours[k] = colour
         button = self.swatches[k]
         button.setIcon(QIcon(swatch(colour)))
-        button.setToolTip(f"Change {self.names[k]} colour ({colour}). Shift+click to reset.")
+        button.setToolTip(plain(f"Change {self.names[k]} colour ({colour}). Shift+click to reset."))
 
     def _pick_colour(self, k: int) -> None:
         if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:

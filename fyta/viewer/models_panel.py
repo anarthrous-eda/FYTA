@@ -14,6 +14,7 @@ Keys: ``model:<path>``, ``body:<designator>``, ``sink:<designator>``.
 """
 from __future__ import annotations
 
+import html
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.fypa_copies.widgets import EyeButton, TransparencyButton, _transparency_alpha
+from fyta.viewer.plain_text import plain
 
 _KEY = Qt.ItemDataRole.UserRole
 _GROUP = Qt.ItemDataRole.UserRole + 1
@@ -52,8 +54,8 @@ class _Row(QWidget):
         self.eye = EyeButton(visible=visible, tip_show="Show", tip_hide="Hide",
                              shift_isolatable=True)
         self.transp = TransparencyButton(step=step)
-        self.label = QLabel(f"<b>{text}</b>" if bold else text)
-        self.label.setToolTip(tip or text)
+        self.label = QLabel(f"<b>{html.escape(text)}</b>" if bold else plain(text))
+        self.label.setToolTip(plain(tip or text))
         lay.addWidget(self.eye)
         lay.addWidget(self.transp)
         lay.addWidget(self.label, 1)

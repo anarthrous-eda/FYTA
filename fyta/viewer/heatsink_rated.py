@@ -41,6 +41,7 @@ from fyta import heatsinks as hsm
 from fyta.heatsinks import Heatsink
 from fyta.settings import ThermalSettings
 from fyta.thermal import materials as mt
+from fyta.viewer.plain_text import plain
 from fyta.viewer.unit_widgets import UnitLineEdit, headers, item_si, unit_item
 
 #: Styles offered (the library's own words); any other can be typed.
@@ -308,7 +309,7 @@ class RatedHeatsinkDialog(QDialog):
         if self.fin_count.value() >= 2 and hsm.fin_gap_mm(hs) <= 0:
             probs.append("its fins fill the whole width")
         if probs:
-            self.readout.setText("<b>Not complete</b>: " + "; ".join(probs) + ".")
+            self.readout.setText("<b>Not complete</b>: " + html.escape("; ".join(probs)) + ".")
         else:
             parts = []
             if hs.theta_sa is not None:
@@ -337,7 +338,7 @@ class RatedHeatsinkDialog(QDialog):
             have = hsm.user_library()
             if name in have and name != self.name_in:
                 ask = QMessageBox.question(self, "Replace Heatsink",
-                                           f"The library already has {name}. Replace it?")
+                                           plain(f"The library already has {name}. Replace it?"))
                 if ask != QMessageBox.StandardButton.Yes:
                     return
             try:
@@ -345,7 +346,7 @@ class RatedHeatsinkDialog(QDialog):
                     hs, self.maker.currentText(), self.part_number.text(), meta=self.meta(),
                     replaces=self.name_in if self.name_in in have else "")
             except ValueError as e:
-                QMessageBox.warning(self, "Rated Heatsink", str(e))
+                QMessageBox.warning(self, "Rated Heatsink", plain(str(e)))
                 return
         super().accept()
 

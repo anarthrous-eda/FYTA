@@ -57,6 +57,7 @@ from fyta.viewer.fypa_copies.widgets import (
     _transparency_alpha,
 )
 from fyta.viewer.layers_panel import _row_item, style_list
+from fyta.viewer.plain_text import plain
 from fyta.viewer.realistic import RealisticLook
 
 #: The project's viewer-settings key for this panel's state.
@@ -336,10 +337,10 @@ class FeaturesPanel(QWidget):
             h.addWidget(_spacer(OverlayColorButton))
         else:
             colour = OverlayColorButton(rgb=self._swatch(key, variant))
-            colour.setToolTip(f"Colour of the {text.lower()}")
+            colour.setToolTip(plain(f"Colour of the {text.lower()}"))
             colour.colorChanged.connect(lambda rgb: self._on_colour(key, variant, rgb))
             h.addWidget(colour)
-        name = QLabel(text)
+        name = QLabel(plain(text))
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
         if key == "vias" and len(self.via_kinds()) > 1:
@@ -396,10 +397,10 @@ class FeaturesPanel(QWidget):
 
         h.addWidget(self._eye(self._kind_vis(kind), what, set_vis))
         colour = OverlayColorButton(rgb=self._kind_colour(kind))
-        colour.setToolTip(f"Colour of {what}")
+        colour.setToolTip(plain(f"Colour of {what}"))
         colour.colorChanged.connect(lambda rgb: self._on_kind_colour(kind, rgb))
         h.addWidget(colour)
-        name = QLabel(f"{label} ({count})")
+        name = QLabel(plain(f"{label} ({count})"))
         themed_style(name, lambda t: f"QLabel {{ color: {t['fg']}; }}")
         h.addWidget(name)
         h.addStretch(1)

@@ -12,6 +12,7 @@ from fyta.viewer.fypa_copies import theme
 from fyta.viewer.fypa_copies.gl_mesh_viewer import _SS_BLIT_VERTEX_SHADER_SRC
 
 from fyta.viewer.board_view import LEGEND_POWER, MODE_SWIPE, MODE_TEMPERATURE
+from fyta.viewer.plain_text import plain
 
 
 class Annotations:
@@ -68,7 +69,7 @@ class Annotations:
             tip = "Turn off Copper only to show isotherms"
         elif limits is None:
             tip = "This layer has no temperature variation to trace"
-        self.iso.setToolTip(tip)
+        self.iso.setToolTip(plain(tip))
         if self.iso.isChecked() and limits is not None:
             v.viewer.set_isotherms(v._wire_z(v.layer_index), limits)
         else:
