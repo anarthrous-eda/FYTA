@@ -746,7 +746,7 @@ Keep the power fixed. Press <kbd>F5</kbd> and switch between runs on
     ("Auto Setup", """
 <p>Choose <b>Base design</b> for Auto Setup. To test an alternative, create a scenario
 after reviewing and applying the base values.</p>
-<p><b>Auto Setup…</b> (Parts tab, or the Analysis menu) proposes each part's supply
+<p><b>Auto Setup…</b> (Parts tab, or the Design menu) proposes each part's supply
 rails and thermal values; you review them and apply the ticked ones. It needs the schematic's pin
 names (an Altium project's compiled netlist, or a KiCad board's pin functions).</p>
 <p><b>From the design:</b> each rail a part has a supply-named pin on is one of its supply rails, its

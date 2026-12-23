@@ -800,6 +800,12 @@ class FytaWindow(TitledWindow):
         self.setup_chooser_act.triggered.connect(self.open_setup_chooser)
         self.setup_chooser_act.setEnabled(False)
         d.addAction(self.setup_chooser_act)
+        self.auto_act = QAction("&Auto Setup…", self)
+        self.auto_act.setToolTip("Each part's supply rails and thermal values from the design "
+                                 "and a folder of data sheets")
+        self.auto_act.triggered.connect(self.open_autosetup)
+        self.auto_act.setEnabled(False)
+        d.addAction(self.auto_act)
 
         a = mb.addMenu("&Analysis")
         self.run_act = QAction("&Run", self)
@@ -843,13 +849,6 @@ class FytaWindow(TitledWindow):
         self.air_check_act.triggered.connect(self._check_air_quality)
         self.air_check_act.setVisible(False)
         a.addAction(self.air_check_act)
-        a.addSeparator()
-        self.auto_act = QAction("&Auto Setup…", self)
-        self.auto_act.setToolTip("Each part's supply rails and thermal values from the design "
-                                 "and a folder of data sheets")
-        self.auto_act.triggered.connect(self.open_autosetup)
-        self.auto_act.setEnabled(False)
-        a.addAction(self.auto_act)
 
         r = mb.addMenu("&Reports")
         self.report_act = QAction("&Generate Report…", self)

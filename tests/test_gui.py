@@ -3455,6 +3455,16 @@ def test_setup_chooser_on_load(window, monkeypatch):
         prefs.save_show_setup_chooser(False)
 
 
+def test_auto_setup_is_in_the_design_menu(window):
+    """Auto Setup sits with the other ways to enter part powers, not under Analysis."""
+    from PySide6.QtWidgets import QMenu
+
+    menus = {m.title(): m for m in window.menuBar().findChildren(QMenu)}
+    assert menus["&Design"].actions() == [window.setup_chooser_act, window.auto_act]
+    assert window.auto_act not in menus["&Analysis"].actions()
+    assert not menus["&Analysis"].actions()[-1].isSeparator()
+
+
 def test_last_solve_reopens(qapp, tmp_path):
     """A run's results come back on opening the design again (not from
     clean), up to date; out of date when the setup changed after the run;
