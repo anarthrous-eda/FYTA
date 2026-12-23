@@ -153,10 +153,14 @@ git tag -a v0.1.0 -m "FYTA v0.1.0"
 git push origin v0.1.0
 ```
 
-Run `uv run ruff check .`, `uv run ty check` and `uv run pytest` **before**
-tagging - the workflow runs the same gate, and a failure there means no
-release is created and the tag has to be deleted locally and on GitHub
-before the version number can be reused:
+Push `main` first, and check that its CI run passes, **before** tagging. The
+release looks for a successful CI run from a push to `main` of exactly the
+tagged commit (`packaging/ci_passed.py`), waiting up to 45 minutes for one
+that is still going, and then builds without repeating the checks. With no
+such run, a failed one or any trouble reading it, the release runs lint, type
+check and all the tests itself. A failure there means no release is created
+and the tag has to be deleted locally and on GitHub before the version number
+can be reused:
 
 ```
 git tag -d v0.1.0

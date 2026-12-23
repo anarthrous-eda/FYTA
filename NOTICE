@@ -26,6 +26,11 @@ Adapted from FYPA's feature/current-flow working tree based on commit b06a78f
   fyta/viewer/airflow.py                   <- fypa/viewer/current_flow.py (settings and arc lengths)
   fyta/viewer/bench_style.py               <- fypa/viewer/viewer_icons.py (three icons)
 
+Adapted from FYPA's faster-tests branch at commit 09d93c1:
+
+  packaging/ci_passed.py                   <- .github/workflows/release.yml
+                                              ("Look for a CI pass on this commit")
+
 Copied directly from FYPA at commit e37b443:
 
   fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py

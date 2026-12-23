@@ -17,6 +17,8 @@ on:
 permissions:
   # Needed to create the release and upload the zip asset.
   contents: write
+  # Needed to see whether CI passed on the tagged commit.
+  actions: read
 
 jobs:
   build-and-release:
@@ -42,18 +44,32 @@ jobs:
         # all tests had passed.
         run: uv sync
 
-      # Tag pushes don't trigger ci.yml (it filters on branches), so run the
-      # same lint + type + test gate here rather than shipping an untested build.
+      - name: Look for a CI pass on this commit
+        # The tagged commit has normally been pushed to main, where ci.yml runs
+        # the same checks and tests: a pass there is used instead of repeating
+        # them. Without one for exactly this commit, or on any trouble, the
+        # steps below run them rather than shipping an untested build.
+        id: ci
+        timeout-minutes: 50
+        continue-on-error: true
+        run: uv run python packaging/ci_passed.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Lint (ruff)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run ruff check .
 
       - name: Type check (ty)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run ty check
 
       - name: Test (pytest)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run pytest -n 4 --dist loadfile
 
       - name: Test the multithreaded solvers
+        if: steps.ci.outputs.passed != 'true'
         # The parallel run above gives each worker one solver thread.
         run: uv run pytest -m threads
 
