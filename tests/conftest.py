@@ -33,17 +33,47 @@ def _delete_qt_windows_at_end():
     open once the tests' dialog patches are gone) the shutdown has nothing
     of Qt's left to destroy."""
     yield
+    _delete_windows()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _delete_qt_windows_of_the_file():
+    """Delete the windows a test file leaves behind once its fixtures are done
+    with them. Every board view filters the whole application's events and a
+    theme change restyles every widget, so each window left alive slows all
+    the tests after it. The input limit notice stays: it is one label that
+    fyta.viewer.input_limits makes once and shows again."""
+    yield
+    limits = sys.modules.get("fyta.viewer.input_limits")
+    _delete_windows(keep=getattr(limits, "_notice", None))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    """Carry out the deleteLater() calls of the test and its fixtures. They
+    wait for an event loop to return to, and most tests never run one."""
+    if "PySide6.QtWidgets" in sys.modules:
+        _delete_now()
+
+
+def _delete_now() -> None:
+    from PySide6.QtCore import QCoreApplication, QEvent
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _delete_windows(keep=None) -> None:
     if "PySide6.QtWidgets" not in sys.modules:
         return
-    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance()
     if app is None:
         return
     for w in app.topLevelWidgets():
-        w.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        if w is not keep:
+            w.deleteLater()
+    _delete_now()
     app.processEvents()
     gc.collect()
 
