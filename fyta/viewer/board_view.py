@@ -1337,9 +1337,8 @@ class BoardView(QWidget):
             self.redraw()
 
     def realistic_face(self) -> str:
-        """2D: the face drawn, the one nearer the active layer."""
-        n = len(self.layers)
-        return BOTTOM if n > 1 and self.layer_index > (n - 1) / 2 else TOP
+        """The physical face presented to the camera."""
+        return BOTTOM if self.viewer.from_bottom else TOP
 
     def _board_depth(self) -> float:
         """3D: the depth of the bottom face below the top (mm)."""
@@ -1446,14 +1445,22 @@ class BoardView(QWidget):
     def layer_index(self) -> int:
         """The layer the view is drawn for (the 2D field, the outlines, the
         star, the readout): the active layer, or with none active the
-        topmost shown layer (the top when every layer is hidden)."""
+        nearest shown layer (the top when every layer is hidden)."""
         if self.active_layer is not None:
             return self.active_layer
-        return next((k for k in range(len(self.layers)) if self.layer_shown(k)), 0)
+        order = range(len(self.layers))
+        if self.viewer.from_bottom:
+            order = order[::-1]
+        return next((k for k in order if self.layer_shown(k)), 0)
 
     @layer_index.setter
     def layer_index(self, k: int | None) -> None:
         self.active_layer = k
+        # Picking a layer on the realistic 2D board has always selected its
+        # nearer face. Keep the camera and the turn button in step with it.
+        if k is not None and not self.three_d and self.realistic_shown() and len(self.layers) > 1:
+            if self.viewer.from_bottom != (k > (len(self.layers) - 1) / 2):
+                self.viewer.flip_board()
 
     def nearest_shown_layer(self, k: int) -> int | None:
         """The shown layer nearest layer *k* in the stackup (the upper one
@@ -1478,7 +1485,8 @@ class BoardView(QWidget):
         as seen looking through the board from the active layer. An opaque
         layer writes its depth there, hiding the outlines behind it; a
         see-through one does not, so they show over it."""
-        return -WIRE_DZ_2D * abs(k - self.layer_index)
+        distance = WIRE_DZ_2D * abs(k - self.layer_index)
+        return distance if self.viewer.from_bottom else -distance
 
     def _far_first_2d(self) -> list[int]:
         """2D: the layers in draw order, farthest from the active one first
@@ -1526,7 +1534,8 @@ class BoardView(QWidget):
     def _board_z_2d(self) -> float:
         """2D: the plain board's plane in the Copper view, behind every wire
         layer so it hides none of them."""
-        return -WIRE_DZ_2D * (len(self.layers) + 1)
+        distance = WIRE_DZ_2D * (len(self.layers) + 1)
+        return distance if self.viewer.from_bottom else -distance
 
     def _layer_rgb(self, k: int, *, faded: bool = False) -> tuple[float, float, float]:
         """The layer's colour; *faded* mixes it toward the background by its
@@ -1581,8 +1590,9 @@ class BoardView(QWidget):
         for k in order:
             if k in self._copper_keys and self._layer_filled(k):
                 r, g, b = self._layer_rgb(k)
-                draws.append(CopperDraw(key=k, z=(-k + lift) * dz if self.three_d
+                draws.append(CopperDraw(key=k, z=-k * dz if self.three_d
                                         else self._plane_z_2d(k),
+                                        lift_3d=lift * dz,
                                         under=False,
                                         passes=[((r, g, b, self._copper_alpha(k)),
                                                  None, None)],
@@ -1676,6 +1686,7 @@ class BoardView(QWidget):
         self.swipe.show_split(swipe)
         self._sync_particle_timer()
         v = self.viewer
+        v.set_board_bottom_z(-self._board_depth() if self.outline is not None else 0.0)
         a = self.analysis
         if self.outline is None:
             v.clear_mesh()
@@ -1754,10 +1765,12 @@ class BoardView(QWidget):
                 first += 3 * len(t)
             v.set_mesh(np.concatenate(xs), np.concatenate(ys), np.concatenate(tris),
                        data_bounds=bounds, zs=np.concatenate(zs))
-            if len(counts) < len(a.model.layers):
-                v.set_mesh_draw_ranges(np.array(firsts, np.int64), np.array(counts, np.int64))
             all_alpha = np.concatenate(alpha)
-            v.set_vertex_alpha(all_alpha if float(all_alpha.min()) < 0.999 else None)
+            transparent = float(all_alpha.min()) < 0.999
+            # Keep the runs separate when orbiting can reverse the blend order.
+            if transparent or len(counts) < len(a.model.layers):
+                v.set_mesh_draw_ranges(np.array(firsts, np.int64), np.array(counts, np.int64))
+            v.set_vertex_alpha(all_alpha if transparent else None)
             shown = np.concatenate(vals)
             z_here = -li * dz
         else:
@@ -2650,12 +2663,10 @@ class BoardView(QWidget):
         return n > 0 and self.layer_shown(0 if side == TOP else n - 1)
 
     def _feature_faces(self) -> list[str]:
-        """The board's two faces in draw order: in 2D the face farther from
-        the active layer first, so the nearer one reads on top."""
-        n = len(self.layers)
-        if self.three_d or n < 2 or self.layer_index <= (n - 1) / 2:
-            return [BOTTOM, TOP]
-        return [TOP, BOTTOM]
+        """Draw the nearer features last in 2D. In 3D depth handles this."""
+        if not self.three_d and self.viewer.from_bottom:
+            return [TOP, BOTTOM]
+        return [BOTTOM, TOP]
 
     def _feature_z(self, side: str) -> float:
         """The plane a feature on *side* is drawn on: 0 in 2D; in 3D just
@@ -3533,7 +3544,7 @@ class BoardView(QWidget):
     def _relief_ray_hit(self, x_px: float, y_px: float, z_base: float,
                         span: float) -> tuple[float, float] | None:
         """Where the cursor ray first meets the shown layer's relief surface
-        ``z = z_base + span * t(value)``, marching down from its top so a
+        ``z = z_base + span * t(value)``, marching from the camera so a
         ridge in front hides the slope behind. (x, y) or None off the mesh."""
         gl = self.viewer
         z_hi = z_base + span
@@ -3560,24 +3571,28 @@ class BoardView(QWidget):
         travel = float(np.hypot(*(b - a))) * (s1 - s0)
         n = int(min(self._RELIEF_PICK_MAX_SAMPLES,
                     max(2, np.ceil(travel / self._RELIEF_PICK_XY_STEP_MM) + 1)))
+        if gl.from_bottom:
+            s0, s1 = s1, s0
+        direction = -1 if gl.from_bottom else 1
         s = np.linspace(s0, s1, n)
         pts = a + s[:, None] * (b - a)
         vals = self._sample(pts[:, 0], pts[:, 1])
         lo, hi = self._levels_now()
         frac = np.clip((np.where(np.isfinite(vals), vals, lo) - lo) / (hi - lo), 0.0, 1.0)
-        under = np.isfinite(vals) & ((z_hi - s * span) - (z_base + span * frac) <= 0.0)
-        if not under.any():
+        gap = direction * (1.0 - s - frac)
+        crossed = np.isfinite(vals) & (gap <= 0.0)
+        if not crossed.any():
             return None
-        i = int(np.argmax(under))
+        i = int(np.argmax(crossed))
         best = (float(pts[i, 0]), float(pts[i, 1]))
         if i == 0:
             return best
-        lo_s, hi_s = s[i - 1], s[i]          # above (or off the mesh) .. below
+        lo_s, hi_s = s[i - 1], s[i]          # before and after the crossing
         for _ in range(self._RELIEF_PICK_BISECT):
             mid = 0.5 * (lo_s + hi_s)
             mx, my = a + mid * (b - a)
             v = self.value_at(mx, my)
-            if v is not None and (z_hi - mid * span) <= z_base + span * self.relief_fraction(v):
+            if v is not None and direction * (1.0 - mid - self.relief_fraction(v)) <= 0:
                 hi_s, best = mid, (float(mx), float(my))
             else:
                 lo_s = mid
@@ -3741,9 +3756,8 @@ class BoardView(QWidget):
         if body is not None:
             self._hit_solid = body[0]
             return body[1]
-        if self.analysis is None:
-            return x, y
-        span = v.relief_z_span()
+        # Even before a solve, the underside is below the z=0 plane.
+        span = v.relief_z_span() if self.analysis is not None else 0.0
         if span > 0.0:
             hit = self._relief_ray_hit(px[0], px[1], v.relief_layer_z(z_here), span)
             if hit is not None:

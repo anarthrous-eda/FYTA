@@ -1,3 +1,4 @@
+# 2D camera orientation from FYPA fypa/navlib_camera.py at 624cefa, unchanged.
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/navlib_camera.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/navlib_camera.py at commit a2c931c.
@@ -87,12 +88,14 @@ def camera_matrix_2d(
     mm_per_pixel: float,
     width_px: int,
     height_px: int,
+    *,
+    bottom: bool = False,
 ) -> Matrix4:
-    """Camera-to-world matrix for the 2D orthographic top-down view."""
+    """Camera-to-world matrix for either side of the 2D board."""
     half_w = max(1, width_px) * mm_per_pixel * 0.5
     half_h = max(1, height_px) * mm_per_pixel * 0.5
-    # Eye above the board centre, looking down −Z with world +Z up.
-    eye = (center_x, center_y, max(half_w, half_h, 1.0))
+    distance = max(half_w, half_h, 1.0)
+    eye = (center_x, center_y, -distance if bottom else distance)
     center = (center_x, center_y, 0.0)
     return _look_at_camera_to_world(eye, center, (0.0, 1.0, 0.0))
 

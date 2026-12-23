@@ -17,6 +17,15 @@ Parts of FYTA are copied from FYPA, the FEM Y-parameter Power Analyser
 Designs and its contributors, and is licensed under the GNU Affero General
 Public License v3.0 or later.
 
+Board turn in 2D and 3D, adapted from FYPA commit 624cefa:
+
+  FYTA-Sandbox.cmd                          <- FYPA-Sandbox.cmd
+  fyta/viewer/fypa_copies/gl_mesh_viewer.py <- fypa/gl_mesh_viewer.py
+  fyta/viewer/fypa_copies/navlib_camera.py  <- fypa/navlib_camera.py
+  fyta/viewer/view_cube.py                  <- fypa/viewer/view_cube.py
+  fyta/viewer/lit_surface.py                <- fypa/viewer/lit_surface.py
+  tests/test_3d_mouse_nav.py                <- tests/test_3d_mouse_nav.py
+
 Adapted from FYPA's feature/current-flow working tree based on commit b06a78f
 (source blob IDs in the file headers), for solved air velocity:
 

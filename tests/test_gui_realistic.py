@@ -116,11 +116,63 @@ def test_bottom_face_in_2d(window):
     assert w.view.wait_realistic()
     v.layer_index = len(v.layers) - 1
     v.redraw()
+    assert w.view_cube.flip.isChecked()
     assert v.realistic_face() == "bottom"
     assert ("copper", len(v.layers) - 1) in _keys(w)
     v.layer_index = 0
     v.redraw()
+    assert not w.view_cube.flip.isChecked()
     w.realistic_act.setChecked(False)
+
+
+def test_board_turn_in_both_dimensions(window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from fyta.viewer.view_cube import _HOME
+
+    w = window
+    v, cube = w.view, w.view_cube
+    gl, turn = v.viewer, cube.flip
+    w.view3d_act.setChecked(False)
+    w._set_layer(0)
+    last = len(v.layers) - 1
+    eyes = list(v.layer_visible)
+    centre = gl.view_center_scale()
+    pos = turn.pos()
+    assert turn.size() == _HOME.size().toSize()
+    assert turn.isVisible() and cube.isHidden()
+    assert turn.toolTip() == "View from bottom"
+    QTest.mouseClick(turn, Qt.MouseButton.LeftButton)
+    assert turn.isChecked() and turn.toolTip() == "View from top"
+    assert v.layer_index == w.layers_panel.active == last
+    assert v.layer_visible == eyes
+    assert v._board_z_2d() > v._plane_z_2d(0) > v._plane_z_2d(last)
+    assert gl.view_center_scale() == centre
+    w.realistic_act.setChecked(True)
+    assert v.wait_realistic() and v.realistic_face() == "bottom"
+    assert ("copper", last) in _keys(w)
+    assert gl._lit._camera(gl)["back"][2] == -1
+    w.view3d_act.setChecked(True)
+    assert gl.from_bottom and cube.isVisible() and turn.pos() == pos
+    assert turn.x() == cube.x() + _HOME.x()
+    monkeypatch.setattr(v, "_body_pick", lambda *_: None)
+    x, y = v.outline.centroid.coords[0]
+    gl.set_last_hover_pixel(*gl.world_to_screen(x, y, -v._board_depth()))
+    assert v.pick(0.0, 0.0) == pytest.approx((x, y), abs=0.01)
+    yaw, pitch = gl.view_angles()
+    distance = gl._cam_distance
+    turn.click()
+    assert gl.view_angles() == pytest.approx((yaw - 180, -pitch))
+    assert gl._cam_distance == distance
+    assert not gl.from_bottom and v.layer_index == w.layers_panel.active == 0
+    gl.set_standard_view("bottom", animate=False)
+    assert turn.isChecked()
+    w.view3d_act.setChecked(False)
+    assert v.layer_index == w.layers_panel.active == last
+    turn.click()
+    assert not turn.isChecked()
+    w.realistic_act.setChecked(False)
+    assert turn.isVisible() and turn.pos() == pos
 
 
 @pytest.fixture()
@@ -258,6 +310,12 @@ def test_after_a_run_copper_view_only(window):
     w.run()
     assert w.wait_solved(300000) and w.analysis is not None
     assert v.mode != "copper" and not v.realistic_shown() and not _keys(w)
+    w.view_cube.flip.click()
+    assert v.layer_index == len(v.layers) - 1
+    assert v._shown_values is not None
+    assert v._shown_values.tolist() == v.field(v.mode)[-1].tolist()
+    w.view_cube.flip.click()
+    assert v.layer_index == 0
     assert not w.realistic_act.isVisible() and not w.realistic_act.isEnabled()
     assert not w.view_toolbar.style_btn.isVisible()
     w.copper_only.setChecked(True)

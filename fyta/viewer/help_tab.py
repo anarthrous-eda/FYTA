@@ -127,6 +127,10 @@ or click <b>×</b> beside the name to return to the original.</p>
 to run it. Swipe needs matching layers in the same order. Different meshes are fine.
 For the change map, FYTA interpolates the reference field onto the active mesh.</p>
 <h3>Layers and board features</h3>
+<p><b>Flip board</b> with the curved arrow at the bottom right, below Home in 3D.
+It turns blue when you look from below. The same side stays in view when you
+switch between 2D and 3D. With both outer layers visible, an outer selection
+follows the face you turn to. An inner layer stays selected.</p>
 <p>The sidebar's <b>Physical layers</b>, <b>Board Features</b>, <b>Surroundings</b> and <b>3D models</b> sections
 collapse and expand when their title is clicked (the arrow beside it shows which); each is
 remembered across launches.</p>

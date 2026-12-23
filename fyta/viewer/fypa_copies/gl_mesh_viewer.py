@@ -1,3 +1,5 @@
+# Board turn adapted from FYPA fypa/gl_mesh_viewer.py at 624cefa. FYTA keeps its
+# tilted initial view, heatmap run order and copper lift. AGPL-3.0-or-later, see NOTICE.
 # Adapted from FYPA fypa/gl_mesh_viewer.py on feature/current-flow, based on commit
 # b06a78f (working tree blob 50ccd46). Air velocity glyphs and motion.
 # AGPL-3.0-or-later. See NOTICE.
@@ -929,6 +931,8 @@ class CopperDraw:
     under: bool
     passes: list = field(default_factory=list)
     depth: bool = False
+    # Clearance from the layer's field, towards the camera in 3D.
+    lift_3d: float = 0.0
 
 
 class GLMeshViewer(OffscreenGLWidget):
@@ -1261,9 +1265,12 @@ class GLMeshViewer(OffscreenGLWidget):
         # just above the copper top and to keep the apparent zoom step
         # constant as the camera approaches the board.
         self._data_z_max: float = 0.0
+        # The stack extends down from zero, even in Copper mode
+        # where there may be no heatmap mesh to supply its extent.
+        self._board_bottom_z = 0.0
 
         # --- View mode ---
-        # "2d" = orthographic top-down (the original/default behaviour).
+        # "2d" = orthographic, looking squarely at either face.
         # "3d" = perspective view of the stacked layers (z carried in the
         # vertex positions). Toggled by :meth:`set_view_mode`.
         self._view_mode: str = "2d"
@@ -1640,7 +1647,11 @@ class GLMeshViewer(OffscreenGLWidget):
         firsts, counts = self._mesh_ranges
 
         def draw(start: int, end: int) -> None:
-            for j in range(start, end):
+            runs = range(start, end)
+            # FYTA stores the heatmap runs in physical top-to-bottom order.
+            if self._view_mode == "3d" and not self.from_bottom:
+                runs = runs[::-1]
+            for j in runs:
                 first, count = firsts[j], counts[j]
                 if first < 0 or count <= 0 or first + count > n:
                     continue
@@ -1658,8 +1669,34 @@ class GLMeshViewer(OffscreenGLWidget):
             if writes is not None:
                 GL.glDepthMask(GL.GL_TRUE)
 
+    @property
+    def from_bottom(self) -> bool:
+        """The orbit camera keeps the viewing side even while in 2D."""
+        return self._cam_pitch_deg < 0.0
+
+    @property
+    def _x_direction(self) -> int:
+        return -1 if self.from_bottom else 1
+
+    def flip_board(self) -> None:
+        """Look from the opposite face, keeping the current framing and tilt."""
+        self._stop_view_animation()
+        if self._cam_pitch_deg == 0.0:
+            # An edge has no facing side. Give the first click a clear underside.
+            self._cam_yaw_deg, self._cam_pitch_deg = self.STANDARD_VIEWS["bottom"]
+        else:
+            self._cam_yaw_deg += 180.0 * self._x_direction
+            self._cam_pitch_deg = -self._cam_pitch_deg
+        if self._view_mode == "3d":
+            # Reflect the focus through the middle of the stack. At high
+            # magnification aiming at the far face could put the eye inside it.
+            x, y, z = self._cam_target
+            self._cam_target = (x, y, self._scene_z_bottom_scaled() - z)
+        self.viewChanged.emit()
+        self.update()
+
     def set_view_mode(self, mode: str) -> None:
-        """Switch between ``"2d"`` (orthographic top-down) and ``"3d"``
+        """Switch between ``"2d"`` (orthographic) and ``"3d"``
         (perspective view of the stacked layers). Triggers a fit on the
         first switch into 3D so the camera frames the data."""
         mode = mode.lower()
@@ -1667,6 +1704,7 @@ class GLMeshViewer(OffscreenGLWidget):
             raise ValueError(f"unknown view mode: {mode!r}")
         if mode == self._view_mode:
             return
+        self._stop_view_animation()
         self._view_mode = mode
         if mode == "3d":
             self._fit_3d_to_data()
@@ -1678,7 +1716,7 @@ class GLMeshViewer(OffscreenGLWidget):
         Unlike :meth:`set_view_mode`, this does NOT re-fit on entering 3D.
 
         2D → 3D: the current 2D centre becomes the 3D look-at point at
-        z=0; the camera goes to the default top-down orientation; the
+        the visible face; the camera looks squarely at that side; the
         camera distance is picked so the world height visible at the
         focal plane matches what 2D was showing.
 
@@ -1694,6 +1732,7 @@ class GLMeshViewer(OffscreenGLWidget):
             raise ValueError(f"unknown view mode: {mode!r}")
         if mode == self._view_mode:
             return
+        self._stop_view_animation()
         h_px = max(1, self.height())
         fov_half = math.radians(self._cam_fov_deg) * 0.5
         tan_half = max(math.tan(fov_half), 1e-9)
@@ -1701,9 +1740,8 @@ class GLMeshViewer(OffscreenGLWidget):
             cx, cy, mpp = (self._view_center_x, self._view_center_y,
                             self._mm_per_pixel)
             half_world_h = h_px * mpp * 0.5
-            self._cam_target = (cx, cy, 0.0)
-            self._cam_yaw_deg = self._CAM_DEFAULT_YAW_DEG
-            self._cam_pitch_deg = self._CAM_DEFAULT_PITCH_DEG
+            self._cam_target = (cx, cy, self._scene_z_bottom_scaled() if self.from_bottom else 0.0)
+            self._face_board()
             self._cam_distance = max(half_world_h / tan_half, 1.0)
         else:
             tx, ty, _ = self._cam_target
@@ -1922,6 +1960,7 @@ class GLMeshViewer(OffscreenGLWidget):
             self._mm_per_pixel,
             w_px,
             h_px,
+            bottom=self.from_bottom,
         )
 
     def navlib_pivot_world(self) -> tuple[float, float, float]:
@@ -2114,16 +2153,13 @@ class GLMeshViewer(OffscreenGLWidget):
         dt = max(dt, 1e-3)
         if self._view_mode == "2d":
             scale = self._SPACEMOUSE_PAN_SPEED_2D * self._mm_per_pixel * dt
-            self._view_center_x -= tx * scale
+            self._view_center_x -= tx * scale * self._x_direction
             self._view_center_y += ty * scale
             if tz:
                 factor = math.exp(-tz * self._SPACEMOUSE_ZOOM_SPEED * dt)
                 hx, hy = self._last_hover_pixel
                 wx, wy = self.screen_to_world(hx, hy)
-                new_mpp = max(min(self._mm_per_pixel * factor, 1e6), 1e-9)
-                new_cx = wx - (hx - self.width() * 0.5) * new_mpp
-                new_cy = wy + (hy - self.height() * 0.5) * new_mpp
-                self.set_view_center_scale(new_cx, new_cy, new_mpp)
+                self._zoom_2d_about(hx, hy, wx, wy, self._mm_per_pixel * factor)
             else:
                 self.viewChanged.emit()
                 self.update()
@@ -2814,7 +2850,12 @@ class GLMeshViewer(OffscreenGLWidget):
     # board (Altium-style hard stop).
     _CAM_MIN_COPPER_CLEARANCE: float = 2.0
 
-    def _fit_3d_to_data(self) -> None:
+    def _face_board(self) -> None:
+        """Use the default angles on the current side of the board."""
+        self._cam_yaw_deg = self._CAM_DEFAULT_YAW_DEG + (180.0 if self.from_bottom else 0.0)
+        self._cam_pitch_deg = self._CAM_DEFAULT_PITCH_DEG * self._x_direction
+
+    def _fit_3d_to_data(self, *, home: bool = False) -> None:
         """Centre the 3D camera target on the data and pick a distance
         that frames the board with a healthy margin."""
         from fyta.viewer.fypa_copies.navlib_camera import perspective_fit_distance_mm
@@ -2829,18 +2870,19 @@ class GLMeshViewer(OffscreenGLWidget):
         board_h = max(y_max - y_min, 1.0)
         w_px = max(1, int(self.width() - self._legend_right_inset))
         h_px = max(1, self.height())
-        self._cam_target = (cx, cy, 0.0)
+        z = self._scene_z_bottom_scaled() if self.from_bottom and not home else 0.0
+        self._cam_target = (cx, cy, z)
         self._cam_distance = perspective_fit_distance_mm(
             board_w, board_h, self._cam_fov_deg, w_px / h_px,
         )
 
     def fit_3d_view(self) -> None:
-        """Frame the board in 3D instantly (top-down, no animation)."""
+        """Frame the current side in 3D instantly."""
         if self._frame_bounds() is None:
             return
+        self._stop_view_animation()
         self._fit_3d_to_data()
-        self._cam_yaw_deg = self._CAM_DEFAULT_YAW_DEG
-        self._cam_pitch_deg = self._CAM_DEFAULT_PITCH_DEG
+        self._face_board()
         self.viewChanged.emit()
         self.update()
 
@@ -2883,9 +2925,7 @@ class GLMeshViewer(OffscreenGLWidget):
         return max(min(new_cam_dist, 1e7), 0.01)
 
     def reset_3d_view(self) -> None:
-        """Reset the 3D camera to its default yaw / pitch and re-fit
-        the target + distance to frame the data. Equivalent to flipping
-        2D → 3D fresh; used by the host's '0' hotkey.
+        """Return to the default top view and frame the data (Home or 0).
 
         Animated over ~0.5 s with smoothstep easing rather than
         snapping, so the user can see where the camera was vs where
@@ -2901,7 +2941,7 @@ class GLMeshViewer(OffscreenGLWidget):
         # live camera - we'll animate towards them.
         saved_target = self._cam_target
         saved_distance = self._cam_distance
-        self._fit_3d_to_data()
+        self._fit_3d_to_data(home=True)
         to_target = self._cam_target
         to_distance = self._cam_distance
         self._cam_target = saved_target
@@ -2947,6 +2987,12 @@ class GLMeshViewer(OffscreenGLWidget):
         self._view_anim_elapsed.start()
         self._view_anim_timer.start()
 
+    def _stop_view_animation(self) -> None:
+        if self._view_anim_timer is not None:
+            self._view_anim_timer.stop()
+        self._view_anim = None
+        self._view_anim_elapsed = None
+
     def _tick_view_animation(self) -> None:
         anim = self._view_anim
         if anim is None or self._view_anim_elapsed is None:
@@ -2972,9 +3018,7 @@ class GLMeshViewer(OffscreenGLWidget):
         self.viewChanged.emit()
         self.update()
         if t >= 1.0:
-            self._view_anim_timer.stop()
-            self._view_anim = None
-            self._view_anim_elapsed = None
+            self._stop_view_animation()
 
     def _camera_position(self) -> tuple[float, float, float]:
         """World-space camera position derived from yaw/pitch/distance
@@ -3058,7 +3102,7 @@ class GLMeshViewer(OffscreenGLWidget):
         bounds = self._frame_bounds()
         if bounds is not None:
             x_min, x_max, y_min, y_max = bounds
-            lo = (x_min, y_min, 0.0)
+            lo = (x_min, y_min, self._scene_z_bottom_scaled())
             hi = (x_max, y_max, max(self._scene_z_top_scaled(), 1e-6))
             t_near, t_far = -math.inf, math.inf
             for i in range(3):
@@ -3143,9 +3187,15 @@ class GLMeshViewer(OffscreenGLWidget):
         self._cam_yaw_deg = yaw
         self._cam_pitch_deg = pitch
 
+    def set_board_bottom_z(self, z: float) -> None:
+        """Bottom face of the board, in unexaggerated world millimetres."""
+        self._board_bottom_z = min(float(z), 0.0)
+
+    def _scene_z_bottom_scaled(self) -> float:
+        return self._board_bottom_z * self._vertical_exaggeration
+
     def _scene_z_top_scaled(self) -> float:
-        """Top of the drawn stack in 3D world units (exaggerated z plus
-        the relief lift). The bottom is z = 0."""
+        """Top of the drawn stack in 3D world units, including relief."""
         return max(0.0, self._data_z_max * self._vertical_exaggeration
                    + self._relief_height_mm)
 
@@ -3162,7 +3212,7 @@ class GLMeshViewer(OffscreenGLWidget):
         # Generous z headroom: part bodies, heatsinks and enclosures can
         # stand well above the copper.
         span = max(x_max - x_min, y_max - y_min, 1.0)
-        z_lo, z_hi = -span, z_top + span
+        z_lo, z_hi = self._scene_z_bottom_scaled() - span, z_top + span
         boxes = [((x_min, y_min, z_lo), (x_max, y_max, z_hi))]
         # FYTA: the air region, which can reach past the board's box; left
         # out, its far corner falls behind the far plane and is cut away.
@@ -3260,7 +3310,8 @@ class GLMeshViewer(OffscreenGLWidget):
             return None
         x_min, x_max, y_min, y_max = bounds
         z_top = self._scene_z_top_scaled()
-        target = ((x_min + x_max) * 0.5, (y_min + y_max) * 0.5, z_top * 0.5)
+        z_bottom = self._scene_z_bottom_scaled()
+        target = ((x_min + x_max) * 0.5, (y_min + y_max) * 0.5, (z_top + z_bottom) * 0.5)
         yaw = math.radians(yaw_deg)
         pitch = math.radians(pitch_deg)
         right = (math.cos(yaw), math.sin(yaw), 0.0)
@@ -3270,7 +3321,7 @@ class GLMeshViewer(OffscreenGLWidget):
         back = (math.cos(pitch) * math.sin(yaw),
                 -math.cos(pitch) * math.cos(yaw),
                 math.sin(pitch))
-        half = ((x_max - x_min) * 0.5, (y_max - y_min) * 0.5, z_top * 0.5)
+        half = ((x_max - x_min) * 0.5, (y_max - y_min) * 0.5, (z_top - z_bottom) * 0.5)
 
         def _half_extent(axis):
             return sum(abs(a) * h for a, h in zip(axis, half))
@@ -3319,9 +3370,7 @@ class GLMeshViewer(OffscreenGLWidget):
                                      target=target, distance=distance,
                                      duration_ms=self._STANDARD_VIEW_ANIM_MS)
             return
-        if self._view_anim_timer is not None:
-            self._view_anim_timer.stop()
-        self._view_anim = None
+        self._stop_view_animation()
         self._cam_yaw_deg, self._cam_pitch_deg = yaw, pitch
         self._cam_target = target
         self._cam_distance = distance
@@ -3367,6 +3416,10 @@ class GLMeshViewer(OffscreenGLWidget):
             mvp.scale(1.0, 1.0, self._vertical_exaggeration)
         else:
             x_min, x_max, y_min, y_max = self.view_range()
+            # Turn about the vertical axis through the view centre. Reversing
+            # depth too lets the near face win the copper/mesh depth test.
+            if self.from_bottom:
+                mvp.scale(-1.0, 1.0, -1.0)
             # Wide z range so any leftover non-zero z's in the buffer
             # still pass the clip test in 2D mode.
             mvp.ortho(x_min, x_max, y_min, y_max, -1e6, 1e6)
@@ -3862,7 +3915,7 @@ class GLMeshViewer(OffscreenGLWidget):
             return self.screen_to_world_at_z(x_px, y_px, 0.0)
         cx, cy = self._view_center_x, self._view_center_y
         mpp = self._mm_per_pixel
-        wx = cx + (x_px - self.width() * 0.5) * mpp
+        wx = cx + (x_px - self.width() * 0.5) * mpp * self._x_direction
         wy = cy - (y_px - self.height() * 0.5) * mpp
         return wx, wy
 
@@ -3880,11 +3933,7 @@ class GLMeshViewer(OffscreenGLWidget):
         far-plane unprojection is returned as a graceful fallback.
         """
         if self._view_mode != "3d":
-            cx, cy = self._view_center_x, self._view_center_y
-            mpp = self._mm_per_pixel
-            wx = cx + (x_px - self.width() * 0.5) * mpp
-            wy = cy - (y_px - self.height() * 0.5) * mpp
-            return wx, wy
+            return self.screen_to_world(x_px, y_px)
         w_px = max(1, self.width())
         h_px = max(1, self.height())
         ndc_x = 2.0 * float(x_px) / w_px - 1.0
@@ -3965,7 +4014,7 @@ class GLMeshViewer(OffscreenGLWidget):
         # 2D orthographic.
         cx, cy = self._view_center_x, self._view_center_y
         mpp = self._mm_per_pixel
-        x_px = self.width() * 0.5 + (wx - cx) / mpp
+        x_px = self.width() * 0.5 + (wx - cx) * self._x_direction / mpp
         y_px = self.height() * 0.5 - (wy - cy) / mpp
         return x_px, y_px
 
@@ -4001,7 +4050,7 @@ class GLMeshViewer(OffscreenGLWidget):
                     np.where(behind, -1e9, y_px))
         cx0, cy0 = self._view_center_x, self._view_center_y
         mpp = self._mm_per_pixel
-        return (w * 0.5 + (xs - cx0) / mpp,
+        return (w * 0.5 + (xs - cx0) / (mpp * self._x_direction),
                 h * 0.5 - (ys - cy0) / mpp)
 
     # ------------------------------------------------------------------
@@ -5390,7 +5439,7 @@ class GLMeshViewer(OffscreenGLWidget):
         prog.bind()
         mvp = self._current_mvp()
         if self._mesh_edges_lift:
-            mvp.translate(0.0, 0.0, self._mesh_edges_lift)
+            mvp.translate(0.0, 0.0, self._mesh_edges_lift * self._x_direction)
         prog.setUniformValue(self._line_u_mvp_loc, mvp)
         self._vao.bind()
         self._pos_vbo.bind()
@@ -5638,7 +5687,8 @@ class GLMeshViewer(OffscreenGLWidget):
             buf["vbo"].release()
             # Raw glUniform*: PySide6's scalar setUniformValue overload
             # resolves to the int path (see _draw_lines).
-            GL.glUniform1f(self._copper_u_z_loc, float(d.z))
+            z = d.z if in_2d else d.z + self._x_direction * d.lift_3d
+            GL.glUniform1f(self._copper_u_z_loc, float(z))
             # In 2D the after-mesh pass is not depth-tested; a ``depth``
             # layer writes its z there anyway (GL_ALWAYS needs the test on).
             write_z = (in_2d and d.depth and not d.under
@@ -5675,8 +5725,7 @@ class GLMeshViewer(OffscreenGLWidget):
         depth then turns away every layer behind it. Drawn near side first,
         only the nearest layer would cover the far side's parts, so from
         below the top layer goes first."""
-        below = self._cam_pitch_deg < 0.0
-        return sorted(draws, key=lambda d: -d.z if below else d.z)
+        return sorted(draws, key=lambda d: d.z, reverse=self.from_bottom)
 
     def _draw_series_bars(self, first: int, count: int) -> None:
         """Draw a slice of the series-bar triangle batch via the line
@@ -7183,7 +7232,7 @@ class GLMeshViewer(OffscreenGLWidget):
             if self._right_is_dragging and self._view_mode == "2d":
                 cx0, cy0 = self._right_press_center
                 mpp = self._right_press_mpp
-                new_cx = cx0 - dx_px * mpp
+                new_cx = cx0 - dx_px * mpp * self._x_direction
                 new_cy = cy0 + dy_px * mpp
                 self.set_view_center_scale(new_cx, new_cy, mpp)
             elif self._right_is_dragging and self._view_mode == "3d":
@@ -7236,14 +7285,9 @@ class GLMeshViewer(OffscreenGLWidget):
                          dy_px / self._MIDDLE_ZOOM_PIXELS_PER_DOUBLING)
             if self._view_mode == "2d":
                 # Pivot around the world point under the press cursor.
-                new_mpp = self._middle_press_mpp * factor
-                new_mpp = max(min(new_mpp, 1e6), 1e-9)
-                wx0, wy0 = self._middle_press_world
-                anchor_px = self._middle_press_origin.x()
-                anchor_py = self._middle_press_origin.y()
-                new_cx = wx0 - (anchor_px - self.width() * 0.5) * new_mpp
-                new_cy = wy0 + (anchor_py - self.height() * 0.5) * new_mpp
-                self.set_view_center_scale(new_cx, new_cy, new_mpp)
+                anchor = self._middle_press_origin
+                self._zoom_2d_about(anchor.x(), anchor.y(), *self._middle_press_world,
+                                    self._middle_press_mpp * factor)
             else:  # 3D
                 self._zoom_3d_about(self._middle_press_pivot,
                                     self._middle_press_target,
@@ -7324,6 +7368,13 @@ class GLMeshViewer(OffscreenGLWidget):
         # would only get in the way.
         ev.accept()
 
+    def _zoom_2d_about(self, px, py, wx, wy, mpp) -> None:
+        """Keep (wx, wy) under the same pixel on either side of the board."""
+        mpp = max(min(mpp, 1e6), 1e-9)
+        cx = wx - (px - self.width() * 0.5) * mpp * self._x_direction
+        cy = wy + (py - self.height() * 0.5) * mpp
+        self.set_view_center_scale(cx, cy, mpp)
+
     def wheelEvent(self, ev) -> None:
         delta = ev.angleDelta().y()
         if delta == 0:
@@ -7346,9 +7397,5 @@ class GLMeshViewer(OffscreenGLWidget):
         # mouse fixed across the scale change.
         pos = ev.position()
         wx_before, wy_before = self.screen_to_world(pos.x(), pos.y())
-        new_mpp = self._mm_per_pixel * factor
-        new_mpp = max(min(new_mpp, 1e6), 1e-9)
-        new_cx = wx_before - (pos.x() - self.width() * 0.5) * new_mpp
-        new_cy = wy_before + (pos.y() - self.height() * 0.5) * new_mpp
-        self.set_view_center_scale(new_cx, new_cy, new_mpp)
+        self._zoom_2d_about(pos.x(), pos.y(), wx_before, wy_before, self._mm_per_pixel * factor)
         ev.accept()

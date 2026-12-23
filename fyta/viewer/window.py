@@ -915,6 +915,7 @@ class FytaWindow(TitledWindow):
         from fyta.viewer.design_watch import DesignWatch
         self.design_watch = DesignWatch(self, lambda: self._reload(clean=False))
         self.view = BoardView()
+        self._last_board_side = self.view.viewer.from_bottom
         self.view.clicked.connect(self._on_board_click)
         self.view.barrelsChanged.connect(self._on_barrels_changed)
         self.view.viewer.mouseHoveredAt.connect(self._on_hover_tip)
@@ -3929,7 +3930,7 @@ class FytaWindow(TitledWindow):
         before = self.view.layer_index
         self._push_layer_style()
         if self.view.layer_index != before:
-            # No active layer: the view follows the topmost shown layer,
+            # No active layer: the view follows the nearest shown layer,
             # which an eye just changed.
             self.view.levels = None
             self.view.redraw()
@@ -4038,6 +4039,27 @@ class FytaWindow(TitledWindow):
         self.view.copper_only = on
         self.view.redraw()
 
+    def flip_board(self) -> None:
+        """Turn over the board without changing layer visibility or zoom."""
+        self.view.viewer.flip_board()
+        self._follow_board_face()
+        self.view.redraw()
+        self._update_scale()
+
+    def _follow_board_face(self) -> None:
+        view = self.view
+        self._last_board_side = view.viewer.from_bottom
+        # The outer layer supplies the parts, field and hover readout on
+        # that face. Keep an inner selection and never open a hidden eye.
+        last = len(view.layers) - 1
+        near = last if view.viewer.from_bottom else 0
+        if (last > 0 and view.active_layer in (0, last)
+                and view.layer_shown(near) and view.layer_shown(last - near)):
+            self.layers_panel.set_active(near)
+            view.active_layer = near
+        view.readout.clear()
+        view._last_pick = None
+
     def _on_3d(self, on: bool) -> None:
         if on and self.view.mode == MODE_SWIPE:
             self.mode_combo.setCurrentIndex(self.mode_combo.findData(self.view.field_mode))
@@ -4047,6 +4069,11 @@ class FytaWindow(TitledWindow):
         self._update_preview_bodies(redraw=False)
         # The view mode first: the relief (and the star on it) is only in 3D.
         self.view.viewer.set_view_mode("3d" if on else "2d")
+        if on:
+            self._last_board_side = self.view.viewer.from_bottom
+        elif self.view.viewer.from_bottom != self._last_board_side:
+            # Orbiting or clicking the cube can also change the viewed face.
+            self._follow_board_face()
         self.view.redraw()
         if on:
             # Open at the board view's tilted default (BoardView), not
