@@ -73,6 +73,7 @@ from fyta.project_file import (
     set_aside_beside,
 )
 from fyta.viewer.setup_chooser import needs_setup
+from fyta.viewer.about import add_website_actions
 from fyta.viewer.assets import apply_window_icon
 from fyta.viewer.board_view import (
     CHANGE_CMAP,
@@ -863,6 +864,7 @@ class FytaWindow(TitledWindow):
         act.setShortcut("F1")
         act.triggered.connect(lambda: self.tabs.setCurrentWidget(self.help_tab))
         h.addAction(act)
+        add_website_actions(h, self)
         act = QAction("Check for &updates…", self)
         act.setToolTip("See whether a newer version of FYTA is available")
         act.triggered.connect(self._on_check_updates)
