@@ -206,6 +206,11 @@ C++ and checks that FYTA accepts both libraries. Their own tests then run,
 even when CI's result was used. After PyInstaller, `packaging/native_libraries.py bundle dist/FYTA`
 checks that both are in the build. If any of this fails, nothing is published.
 
+Both workflows start the release page with a download table (*Write the release
+page*), so people can tell the installer and the zip from the updater's files.
+Don't delete or rename those files: installed copies read them. The update
+prompt shows only the notes below the table.
+
 Users follow the [Download](../README.md#download) instructions in the
 README.
 
