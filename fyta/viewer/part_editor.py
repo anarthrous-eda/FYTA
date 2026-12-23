@@ -125,8 +125,8 @@ _BTN_QSS = (
 
 def _editmode_icon() -> QIcon:
     """FYPA's editor toggle icon, tinted light (off) and dark (on)."""
-    from fyta.viewer.assets import _ASSETS
-    path = Path(_ASSETS) / "icon_editmode.svg"
+    from fyta.viewer.assets import ASSETS
+    path = Path(ASSETS) / "icon_editmode.svg"
     icon = QIcon()
     try:
         from PySide6.QtSvg import QSvgRenderer

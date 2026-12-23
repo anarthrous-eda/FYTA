@@ -3,6 +3,8 @@
 # The Win32 icon functions below are copied from FYPA
 # (github.com/anarthrous-eda/FYPA) fypa/viewer/assets.py at commit a2c931c;
 # only the AppUserModelID, the icon path and the log prefix differ.
+# The mode cards' pictures are adapted from FYPA fypa/viewer/product_mode.py at
+# commit e56d595.
 # AGPL-3.0-or-later; see NOTICE.
 """App icon and logo images.
 
@@ -24,11 +26,11 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPixmap
 
-_ASSETS = Path(__file__).resolve().parents[2] / "assets"
-_ICON_PATH_ICO: Path = _ASSETS / "icon.ico"
-_ICON_PATH_ICO_TITLE: Path = _ASSETS / "icon.ico"
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
+_ICON_PATH_ICO: Path = ASSETS / "icon.ico"
+_ICON_PATH_ICO_TITLE: Path = ASSETS / "icon.ico"
 _AUMID: str = "cutreedesigns.fyta.viewer"
 _HICONS: dict[tuple[str, int], int] = {}
 
@@ -60,32 +62,63 @@ def native_hwnd(widget) -> int | None:
     return hwnd if is_window(hwnd) else None
 
 
-def svg_pixmap(name: str, width: int) -> QPixmap | None:
-    """``assets/<name>`` (an SVG) rendered *width* px wide, aspect kept and
-    sharp on high-DPI screens; ``None`` when the file or Qt's SVG module is
-    missing. FYPA's ``fypa.viewer.product_mode.svg_pixmap``, for the
-    launcher's mode cards."""
-    from PySide6.QtCore import QRectF, QSize
-    from PySide6.QtGui import QGuiApplication, QPainter
+# Each picture's width on the card, in px.
+CARD_ART_WIDTHS = {"modes/mark_board.svg": 40, "modes/mark_sandbox.svg": 40,
+                   "modes/hero_board.svg": 260, "modes/hero_sandbox.svg": 260}
+# The PNGs are this many times larger, so they stay sharp on a 400 % display.
+CARD_ART_SCALE = 4
+CARD_ART_HASH_KEY = "Source SHA-256"
+
+
+def card_art_hash(svg: Path) -> str:
+    """The hash of *svg* that its PNG carries, whatever its line endings."""
+    import hashlib
+    return hashlib.sha256(svg.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def draw_svg(path: Path, width: int) -> QImage | None:
+    """*path* drawn ``width`` px wide (aspect kept) as a QImage, or ``None``
+    when the file or the SVG module is missing. The mode artwork is plain SVG
+    (no clip paths), which QSvgRenderer draws faithfully."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QPainter
+
     try:
         from PySide6.QtSvg import QSvgRenderer
     except ImportError:
         return None
-    path = _ASSETS / name
     if not path.is_file():
         return None
     r = QSvgRenderer(str(path))
-    if not r.isValid() or r.defaultSize().width() <= 0:
-        return None
     size = r.defaultSize()
+    if not r.isValid() or size.width() <= 0:
+        return None
     h = round(width * size.height() / size.width())
+    image = QImage(width, h, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    r.render(p, QRectF(0, 0, width, h))
+    p.end()
+    return image
+
+
+def card_pixmap(name: str) -> QPixmap | None:
+    """The mode-card picture ``assets/<name>`` at its width on the card,
+    high-DPI sharp. Read from the PNG ``tools/build_card_art.py`` drew, which
+    is far quicker than drawing the SVG; from the SVG if that is missing."""
+    from PySide6.QtGui import QGuiApplication
+
     app = QGuiApplication.instance()
     dpr = app.devicePixelRatio() if isinstance(app, QGuiApplication) else 1.0
-    pm = QPixmap(QSize(round(width * dpr), round(h * dpr)))
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    r.render(p, QRectF(0, 0, width * dpr, h * dpr))
-    p.end()
+    width = round(CARD_ART_WIDTHS[name] * dpr)
+    image = QImage(str(ASSETS / name.replace(".svg", ".png")))
+    if image.isNull():
+        image = draw_svg(ASSETS / name, width)
+        if image is None:
+            return None
+    else:
+        image = image.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
+    pm = QPixmap.fromImage(image)
     pm.setDevicePixelRatio(dpr)
     return pm
 

@@ -65,7 +65,7 @@ _assets = [(os.path.join(_REPO_ROOT, 'assets', 'icon.ico'), 'assets'),
 ] + [
     # The launcher's mode cards (marks and hero images).
     (p, os.path.join('assets', 'modes'))
-    for p in glob.glob(os.path.join(_REPO_ROOT, 'assets', 'modes', '*.svg'))
+    for p in glob.glob(os.path.join(_REPO_ROOT, 'assets', 'modes', '*'))
 ] + [
     # The material, package, heatsink, sandbox stackup and chassis material libraries
     # (fyta/thermal/materials.py and fyta/chassis/setup.py read them from fyta/data,

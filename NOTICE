@@ -44,6 +44,17 @@ Copied or adapted from FYPA at commit 3b5aaeb, for the Windows installer:
   tests/test_update_ui.py                  <- tests/test_update_ui.py
   tests/test_release_version.py            <- tests/test_release_version.py
 
+Copied or adapted from FYPA at commit e56d595 (startup.py and test_startup.py at
+db028e9), for a quicker start:
+
+  fyta/startup.py                          <- fypa/startup.py
+  fyta/surface_format.py                   <- fypa/surface_format.py
+  fyta/viewer/app.py                       <- fypa/viewer/app.py (_load_behind)
+  fyta/viewer/assets.py                    <- fypa/viewer/product_mode.py (the mode
+                                              cards' pictures)
+  tools/build_card_art.py                  <- tools/build_card_art.py
+  tests/test_startup.py                    <- tests/test_startup.py
+
 Adapted from FYPA's faster-tests branch at commit 09d93c1:
 
   packaging/ci_passed.py                   <- .github/workflows/release.yml

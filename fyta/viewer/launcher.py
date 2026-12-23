@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fyta import startup
 from fyta.viewer.title_bar import TitledWindow
 from fyta.viewer.assets import apply_window_icon, mark_pixmap, wordmark_pixmap
 from fyta.viewer.fypa_copies.theme import (
@@ -50,6 +51,7 @@ DESIGN_FILTER = ("Designs (*.PrjPcb *.PcbDoc *.kicad_pcb *.kicad_pro *.brd *.fyt
 
 
 def _main_windows(app) -> list:
+    startup.finish_loading()
     from fyta.viewer.window import FytaWindow
     return [w for w in app.topLevelWidgets()
             if isinstance(w, (FytaWindow, LauncherWindow)) and w.isVisible()]
@@ -269,7 +271,7 @@ class LauncherWindow(TitledWindow):
         a hero image, one line on what it is for, and its actions. Clicking
         the image does the first action. *more* (label, tip, slot) is a
         quieter action on a row of its own."""
-        from fyta.viewer.assets import svg_pixmap
+        from fyta.viewer.assets import card_pixmap
         t = _T()
         card = QFrame()
         card.setObjectName("modeCard")
@@ -283,7 +285,7 @@ class LauncherWindow(TitledWindow):
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(8)
         head = QHBoxLayout()
-        pm = svg_pixmap(mark, 40)
+        pm = card_pixmap(mark)
         if pm is not None:
             ml = QLabel()
             ml.setPixmap(pm)
@@ -292,7 +294,7 @@ class LauncherWindow(TitledWindow):
         name.setStyleSheet(f"QLabel {{ color: {t['fg_strong']}; font-size: 14pt; }}")
         head.addWidget(name, 1)
         v.addLayout(head)
-        hp = svg_pixmap(hero, 260)
+        hp = card_pixmap(hero)
         if hp is not None:
             hl = _ClickLabel(lambda: buttons[0][2](None))
             hl.setPixmap(hp)
@@ -380,6 +382,7 @@ class LauncherWindow(TitledWindow):
     def import_gerber(self) -> None:
         """File > Open Gerber Design…: the import window; the saved Gerber
         design opens in the main window."""
+        startup.finish_loading()
         from fyta.viewer.gerber_import import import_gerber_dialog
         path = import_gerber_dialog(self)
         if path is not None:
@@ -388,6 +391,7 @@ class LauncherWindow(TitledWindow):
     def new_sandbox(self) -> None:
         """File > New Sandbox Board… (and the Sandbox card): the board's size
         and stackup, saved where the user says; it opens in the main window."""
+        startup.finish_loading()
         from fyta.viewer.sandbox_dialog import new_sandbox_dialog
         path = new_sandbox_dialog(self)
         if path is not None:
@@ -407,6 +411,7 @@ class LauncherWindow(TitledWindow):
                                 "copy of FYTA.")
 
     def open_design(self, path: Path, clean: bool = False) -> None:
+        startup.finish_loading()
         from fyta.viewer.window import FytaWindow
         win = FytaWindow()
         win.show()
