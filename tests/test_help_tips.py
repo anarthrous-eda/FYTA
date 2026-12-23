@@ -87,6 +87,28 @@ def _answer_hide_all(monkeypatch, button_text: str | None) -> list:
     return asked
 
 
+def test_a_collected_toast_bar_ignores_its_windows_events(win):
+    """Garbage collection can take a closed window's toast bar's attributes
+    while Qt is still sending the window events: the bar lets them pass."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    bar = win.bar
+    kept = dict(vars(bar))
+    vars(bar).clear()
+    try:
+        for kind in (QEvent.Type.LayoutRequest, QEvent.Type.ChildRemoved):
+            assert bar.eventFilter(win, QEvent(kind)) is False
+        QApplication.sendEvent(win, QEvent(QEvent.Type.LayoutRequest))
+    finally:
+        vars(bar).update(kept)
+    # With them back, a resize still moves the card to the corner.
+    bar.showMessage("Saved")
+    x = bar._status.x()
+    win.resize(win.width() + 200, win.height())
+    QApplication.processEvents()
+    assert bar._status.x() == x + 200
+
+
 # --- the card --------------------------------------------------------------------
 
 def test_tip_card_as_wide_as_a_status_card(win):
