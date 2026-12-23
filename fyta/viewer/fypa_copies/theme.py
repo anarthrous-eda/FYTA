@@ -1,7 +1,8 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/fypa_copies/theme.py at commit
 # 4999f4b, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/theme.py at commit a2c931c.
-# FYTA uses its own settings store and adds a colour scheme independent of brightness.
+# FYTA uses its own settings store, adds a colour scheme independent of brightness and
+# darkens the light theme's warn and ok so they read as text.
 # AGPL-3.0-or-later; see NOTICE.
 """Dark / light theme presets, the app palette and stylesheet."""
 from __future__ import annotations
@@ -112,9 +113,9 @@ _THEME_PRESETS: dict[str, dict[str, str]] = {
         "accent_btn":      "#3a80c0",
         "accent_btn_hov":  "#5aa0e0",
         "code":            "#8a5a00",
-        "warn":            "#c47a00",
+        "warn":            "#955c00",
         "err":             "#c0392b",
-        "ok":              "#2e8b57",
+        "ok":              "#217346",
         "ok_pastel":       "#3f9a5f",   # a true pastel would vanish on light grey
         "warn_bg":         "#ffd6d6",
         "warn_fg":         "#a31010",

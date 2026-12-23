@@ -1141,6 +1141,7 @@ def test_stackup_figures_and_cross_section_heights():
 
 
 def test_setup_change_marks_results_stale(window):
+    from fyta.viewer.fypa_copies.theme import _T
     w = window
     assert w.analysis is not None and not w._stale
     before = w.conditions_tab.ambient.value()
@@ -1148,12 +1149,20 @@ def test_setup_change_marks_results_stale(window):
     assert w._stale
     assert w.project.thermal_settings["ambient_c"] == 40.0
     assert "out of date" in w.run_btn.toolTip()
+    # Temperatures says so on its page too, and its verdicts go grey.
+    temps, grey = w.temps_tab, _T()["fg_dim"]
+    assert "Out of date" in temps.headline.text()
+    assert temps.parts.item(0, 1).foreground().color().name() == grey
+    temps.show_analysis(w.view.analysis)            # as a change of units or theme does
+    assert "Out of date" in temps.headline.text()
+    assert temps.parts.item(0, 1).foreground().color().name() == grey
     # Run is green again: a plain run and F5 are back.
     assert not w.run_btn.up_to_date and w.run_act.isEnabled()
     # Set back as it was (the run's settings were sparse, the tab now
     # writes them all): the results are the setup's again.
     w.conditions_tab.ambient.setValue(before)
     assert not w._stale and w.run_btn.up_to_date and "out of date" not in w.run_btn.toolTip()
+    assert "Out of date" not in temps.headline.text()
     assert w._tab_strip.group_caption("results")[0] == "RESULTS (CORRELATIONS)"
     w.conditions_tab.ambient.setValue(40.0)     # the tests after this one run at 40 °C
     assert w._stale

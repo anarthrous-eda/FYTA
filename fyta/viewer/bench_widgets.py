@@ -132,9 +132,10 @@ def margin_text(row):
 class ShareBar(QStyledItemDelegate):
     """Read the table's numeric sort role without touching filtering or exports."""
 
-    def __init__(self, table, budget):
+    def __init__(self, table, budget, stale=lambda: False):
         super().__init__(table)
         self.budget = budget
+        self.stale = stale
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -152,6 +153,8 @@ class ShareBar(QStyledItemDelegate):
         tone = "accent"
         if self.budget:
             tone = "err" if percent > 100 else "warn" if percent > 85 else "ok"
+        if self.stale():
+            tone = "fg_dim"
         track = option.rect.adjusted(8, 0, -62, 0)
         track.setTop(option.rect.center().y() - 2)
         track.setHeight(5)
