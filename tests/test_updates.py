@@ -1,6 +1,5 @@
-# Copied from FYPA (github.com/anarthrous-eda/FYPA) tests/test_updates.py, from
-# the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), with names changed for FYTA.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) tests/test_updates.py at
+# commit 3b5aaeb, with names changed for FYTA.
 # AGPL-3.0-or-later; see NOTICE.
 """The Velopack wrapper: silent unless FYTA was installed by it, one fixed
 source, and never applying an update by itself. Nothing is contacted."""

@@ -132,10 +132,14 @@ read Gerber files and [cascadio](https://github.com/trimesh/cascadio)
 
 ## Download
 
-Windows, no Python needed. Get `Anarthrous.FYTA-win-Setup.exe` from the
-[latest release](https://github.com/anarthrous-eda/FYTA/releases/latest)
-(earlier ones are on the [releases page](https://github.com/anarthrous-eda/FYTA/releases))
-and run it. It installs FYTA for your user account, without administrator
+Windows, no Python needed. Every release is on the
+[releases page](https://github.com/anarthrous-eda/FYTA/releases), the
+[latest](https://github.com/anarthrous-eda/FYTA/releases/latest) first. Releases
+after v1.6.0 have an installer; v1.6.0 and earlier have only the zip (see
+*Without installing* below).
+
+**Installing.** Download `Anarthrous.FYTA-win-Setup.exe` from the release and
+run it. It installs FYTA for your user account, without administrator
 rights, and adds shortcuts to the desktop and Start menu. It needs about 2 GB,
 and about 3 GB while it updates.
 
@@ -158,7 +162,7 @@ off and picks the channel:
 FYTA won't update while a run or another task is going, or while another FYTA
 window or command is open.
 
-**Without installing.** `FYTA_v<version>.zip`, from the same page, is the whole
+**Without installing.** `FYTA_v<version>.zip`, in every release, is the whole
 program: extract it somewhere permanent and double-click `FYTA.exe`. It doesn't
 update itself. Or run FYTA from source (below).
 
@@ -309,7 +313,8 @@ Day-to-day commands:
 ```sh
 uv run python FYTA.py                                 # the launcher
 uv run python FYTA.py gui path\to\YourBoard.PrjPcb   # open a design
-uv run pytest                                         # tests
+uv run pytest -n 4 --dist loadfile                    # tests, four files at a time
+uv run pytest -m threads                              # the multithreaded solver tests again, with every thread
 uv run ruff check .                                   # lint
 uv run ty check                                       # type check
 ```

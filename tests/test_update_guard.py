@@ -1,6 +1,5 @@
-# Copied from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_guard.py,
-# from the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), with names changed for FYTA.
+# Copied from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_guard.py
+# at commit 3b5aaeb, with names changed for FYTA.
 # AGPL-3.0-or-later; see NOTICE.
 """Which processes hold an update back."""
 import os

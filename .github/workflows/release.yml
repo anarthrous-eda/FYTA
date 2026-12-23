@@ -1,6 +1,5 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/release.yml, from
-# the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), for FYTA's extras and test environment.
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/release.yml at
+# commit 3b5aaeb, for FYTA's extras, compiled libraries and test environment.
 # AGPL-3.0-or-later; see NOTICE.
 name: Release
 
@@ -27,6 +26,8 @@ on:
 # publish runs none of it.
 permissions:
   contents: read
+  # Needed to see whether CI passed on the tagged commit.
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -61,18 +62,36 @@ jobs:
         # all tests had passed.
         run: uv sync
 
-      # Tag pushes don't trigger ci.yml (it filters on branches), so run the
-      # same lint + type + test gate here rather than shipping an untested build.
+      - name: Look for a CI pass on this commit
+        # The tagged commit has normally been pushed to main, where ci.yml runs
+        # the same checks and tests: a pass there is used instead of repeating
+        # them. Without one for exactly this commit, or on any trouble, the
+        # steps below run them rather than shipping an untested build.
+        id: ci
+        timeout-minutes: 50
+        continue-on-error: true
+        run: uv run python packaging/ci_passed.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Lint (ruff)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run ruff check .
 
       - name: Type check (ty)
+        if: steps.ci.outputs.passed != 'true'
         run: uv run ty check
 
       - name: Test (pytest)
+        if: steps.ci.outputs.passed != 'true'
         # Without the compiled libraries, as in ci.yml: this is where the
         # portable code they stand in for is tested.
-        run: uv run pytest
+        run: uv run pytest -n 4 --dist loadfile
+
+      - name: Test the multithreaded solvers
+        if: steps.ci.outputs.passed != 'true'
+        # The parallel run above gives each worker one solver thread.
+        run: uv run pytest -m threads
 
       - name: Build the compiled libraries
         # Optional when running from source, so FYTA and PyInstaller both carry
@@ -81,8 +100,8 @@ jobs:
         run: uv run python packaging/native_libraries.py build
 
       - name: Test the compiled libraries
-        # They must give the portable code's results. Before the next step, for
-        # the reason given at the first sync.
+        # They must give the portable code's results. Always, because CI doesn't
+        # build them. Before the next step, for the reason given at the first sync.
         run: >-
           uv run pytest tests/test_native_board.py tests/test_board_upper.py
           tests/test_native_product.py tests/test_native_radiation.py

@@ -6,7 +6,8 @@
 #
 # Day-to-day commands:
 #   uv sync                  # runtime + dev deps (default)
-#   uv run pytest
+#   uv run pytest -n 4 --dist loadfile
+#   uv run pytest -m threads
 #   uv run ruff check .
 #   uv run ty check
 #
@@ -90,6 +91,7 @@ gpu = [
 # Installed by default with `uv sync`. Test + lint tooling, FYPA's pins.
 dev = [
     "pytest==9.0.3",
+    "pytest-xdist==3.9.0",   # pytest -n 4: test files in parallel
     "ruff==0.15.13",
     "ty==0.0.79",
 ]
@@ -115,6 +117,7 @@ testpaths = ["tests"]
 filterwarnings = ["default"]
 markers = [
     "private: needs a design that is not shipped (skipped when absent)",
+    "threads: multithreaded Numba or PARDISO work (also run without -n, whose workers have one thread)",
 ]
 
 [tool.ruff]

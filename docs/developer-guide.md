@@ -151,18 +151,23 @@ is automated - pushing a version tag runs
 type-checks, tests, builds the compiled libraries, stamps the tag into
 `__version__` (`fyta/__init__.py`), builds the PyInstaller bundle, packs it
 with [Velopack](https://velopack.io), and uploads the installer, the update
-packages and `FYTA_v<version>.zip` with auto-generated release notes. The second of its two jobs, which publishes,
-is the only one that may write to the repository, and runs none of its code:
+packages and `FYTA_v<version>.zip` with auto-generated release notes. The
+second of its two jobs, which publishes, is the only one that may write to the
+repository, and runs none of its code:
 
 ```
 git tag -a v0.1.0 -m "FYTA v0.1.0"
 git push origin v0.1.0
 ```
 
-Run `uv run ruff check .`, `uv run ty check` and `uv run pytest` **before**
-tagging - the workflow runs the same gate, and a failure there means no
-release is created and the tag has to be deleted locally and on GitHub
-before the version number can be reused:
+Push `main` first, and check that its CI run passes, **before** tagging. The
+release looks for a successful CI run from a push to `main` of exactly the
+tagged commit (`packaging/ci_passed.py`), waiting up to 45 minutes for one
+that is still going, and then builds without repeating the checks. With no
+such run, a failed one or any trouble reading it, the release runs lint, type
+check and all the tests itself. A failure there means no release is created
+and the tag has to be deleted locally and on GitHub before the version number
+can be reused:
 
 ```
 git tag -d v0.1.0
@@ -183,17 +188,22 @@ Don't delete or rename a release's `.nupkg`, `.json` and `RELEASES` files:
 installed copies read them.
 
 [`.github/workflows/latest-commit.yml`](../.github/workflows/latest-commit.yml)
-does the same for every push to `main`, for the Latest commit channel. There
-is only ever one such release, the pre-release tagged `latest-commit`, which
-each build replaces: Velopack looks through the ten newest releases only.
+does the same for every push to `main`, for the Latest commit channel, unless
+only documentation or screenshots changed. There is only ever one such release,
+the pre-release tagged `latest-commit`, which each build replaces: Velopack
+looks through the ten newest releases only. This workflow doesn't repeat CI's
+checks and tests. It builds while CI runs, then publishes only if CI passed on
+the same commit (`ci_passed.py --required`). If CI fails and passes when run
+again, run this workflow's failed jobs again too. A newer push cancels an
+unfinished build, and a build never replaces one of a newer commit.
 
 Both workflows include the compiled [board](#optional-native-board-calculations)
-and [copper union](#optional-parallel-copper-union) libraries. After the full
-test run, which is without them and so tests the portable code,
+and [copper union](#optional-parallel-copper-union) libraries. CI and a
+release's own full test run are without them, and so test the portable code. Then
 `packaging/native_libraries.py build` downloads the pyclipr source archive
 listed in `uv.lock`, runs the two scripts in `tools/` with the runner's Visual
-C++ and checks that FYTA accepts both libraries. Their own tests then run
-again. After PyInstaller, `packaging/native_libraries.py bundle dist/FYTA`
+C++ and checks that FYTA accepts both libraries. Their own tests then run,
+even when CI's result was used. After PyInstaller, `packaging/native_libraries.py bundle dist/FYTA`
 checks that both are in the build. If any of this fails, nothing is published.
 
 Users follow the [Download](../README.md#download) instructions in the
@@ -1178,7 +1188,17 @@ board built in code, the decoder's public test boards when downloaded
 and a private board named by `ALLEGRO_BRD_PRIVATE` (copied to a temporary
 folder; nothing about it is asserted or printed).
 
-**Tests.** `uv run pytest` runs everything on the internal test designs and on
-synthetic cases (about 15 s). The GUI tests run off screen
+**Tests.** `uv run pytest -n 4 --dist loadfile` runs everything on the internal
+test designs and on synthetic cases, four files at a time. Keep `loadfile`:
+some tests build on earlier ones in their file, and with `worksteal` they can
+hang. Each of the four workers has one solver thread (`tests/conftest.py`),
+because their threads would otherwise compete for the cores, so
+`uv run pytest -m threads` runs the tests of the multithreaded Numba and
+PARDISO code again with every thread. Mark a new test file of such code with
+`pytestmark = pytest.mark.threads`. CI runs both commands. Plain
+`uv run pytest` still runs everything one test at a time, with every thread,
+and is the quickest way to run a single file. `tests/conftest.py` deletes the
+windows a file leaves behind, so a test can't use a window made in another
+file. The GUI tests run off screen
 (`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad internal test design, so no
 project file is written into the repository.

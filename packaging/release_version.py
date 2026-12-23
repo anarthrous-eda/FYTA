@@ -1,6 +1,5 @@
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA)
-# packaging/release_version.py and stamp_version.py, from the feature/velopack-
-# installer working tree based on commit 31298a6 (not committed there yet),
+# packaging/release_version.py and stamp_version.py at commit 3b5aaeb,
 # with the version in fyta/__init__.py.
 # AGPL-3.0-or-later; see NOTICE.
 """The version of a release or of a latest-commit build, for the workflows.

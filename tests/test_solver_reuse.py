@@ -17,6 +17,8 @@ from fyta.thermal.convection import FACE_VERTICAL
 from fyta.thermal.fem import H_FIXED, H_NATURAL, Face, SheetLayer, ThermalModel
 from fyta.thermal.mesh import build_mesh
 
+pytestmark = pytest.mark.threads
+
 K_CU = 390.0
 
 

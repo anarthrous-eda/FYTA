@@ -8,6 +8,8 @@ import pytest
 
 from fyta.cfd import fv3d, linsolve as ls, radiation
 
+pytestmark = pytest.mark.threads
+
 
 def test_exchange_change_includes_every_layer_body_and_sink():
     from fyta.cfd.coupling import _exchange_change

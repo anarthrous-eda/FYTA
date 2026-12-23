@@ -1,11 +1,11 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_ui.py,
-# from the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), for FYTA's windows, background work and Settings
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_ui.py
+# at commit 3b5aaeb, for FYTA's windows, background work and Settings
 # layout.
 # AGPL-3.0-or-later; see NOTICE.
 """The update prompt, its choices, and what holds an update back."""
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -35,6 +35,21 @@ def _own_settings(qapp, tmp_path):
                       str(tmp_path / "settings"))
     yield
     QSettings.setDefaultFormat(before)
+
+
+@pytest.fixture(autouse=True)
+def _without_the_test_runners_threads(monkeypatch):
+    """Hide the thread through which pytest -n talks to each of its workers. It
+    never ends and FYTA has none like it, so it would count as work."""
+    def of_the_runner(frame):
+        while frame is not None:
+            if frame.f_globals.get("__name__", "").startswith("execnet."):
+                return True
+            frame = frame.f_back
+        return False
+    real = sys._current_frames
+    monkeypatch.setattr(sys, "_current_frames", lambda: {
+        ident: frame for ident, frame in real().items() if not of_the_runner(frame)})
 
 
 class Window:

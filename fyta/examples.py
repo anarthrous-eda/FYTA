@@ -1,8 +1,7 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/examples.py at commit
 # 4999f4b, with names changed for FYTA. working_copy() and _hashes() are from
-# FYPA (github.com/anarthrous-eda/FYPA) fypa/examples.py, from the
-# feature/velopack-installer working tree based on commit 31298a6, with names
-# changed for FYTA. AGPL-3.0-or-later; see NOTICE.
+# FYPA (github.com/anarthrous-eda/FYPA) fypa/examples.py at commit
+# 3b5aaeb, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 """The example designs that ship with FYTA.
 
 ``ExampleDesigns/`` holds the QFN 10 W board as an Altium project and its

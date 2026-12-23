@@ -1,5 +1,5 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_packaged_paths.py, from the
-# feature/velopack-installer working tree based on commit 31298a6, with names
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_packaged_paths.py at
+# commit 3b5aaeb, with names
 # and cache folder changed for FYTA.
 # AGPL-3.0-or-later; see NOTICE.
 """A packaged FYTA writes nothing into its own program folder.

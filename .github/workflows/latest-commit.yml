@@ -1,6 +1,6 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/latest-commit.yml, from
-# the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), for FYTA's extras and test environment.
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) .github/workflows/latest-commit.yml at
+# commit 3b5aaeb, for FYTA's extras, compiled libraries and test environment. CI's
+# result is used instead of testing twice, and an older commit is not published.
 # AGPL-3.0-or-later; see NOTICE.
 name: Latest commit
 
@@ -16,12 +16,14 @@ on:
   push:
     branches: [main]
     # Nothing in these changes the program.
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "docs/**", "screenshots/**"]
 
 # The job that runs the repository's code can only read; the one that can
 # publish runs none of it.
 permissions:
   contents: read
+  # Needed to see whether CI passed on this commit.
+  actions: read
 
 jobs:
   build:
@@ -50,23 +52,10 @@ jobs:
           enable-cache: true
 
       - name: Sync dependencies (runtime + dev)
-        # The same environment as ci.yml, so the gate below tests exactly what
-        # CI tests. With pynavlib installed, every GUI test window starts a
+        # The same environment as ci.yml. With pynavlib installed, every GUI test window starts a
         # native NavLib client, and on the runner pytest then exited 1 after
         # all tests had passed.
         run: uv sync
-
-      # The same checks as ci.yml, whose result this workflow can't wait for.
-      - name: Lint (ruff)
-        run: uv run ruff check .
-
-      - name: Type check (ty)
-        run: uv run ty check
-
-      - name: Test (pytest)
-        # Without the compiled libraries, as in ci.yml: this is where the
-        # portable code they stand in for is tested.
-        run: uv run pytest
 
       - name: Build the compiled libraries
         # Optional when running from source, so FYTA and PyInstaller both carry
@@ -75,8 +64,8 @@ jobs:
         run: uv run python packaging/native_libraries.py build
 
       - name: Test the compiled libraries
-        # They must give the portable code's results. Before the next step, for
-        # the reason given at the first sync.
+        # They must give the portable code's results; CI doesn't build them.
+        # Before the next step, for the reason given at the first sync.
         run: >-
           uv run pytest tests/test_native_board.py tests/test_board_upper.py
           tests/test_native_product.py tests/test_native_radiation.py
@@ -104,6 +93,15 @@ jobs:
 
       - name: Create zip
         run: Compress-Archive -Path dist/FYTA -DestinationPath dist/FYTA.zip
+
+      - name: Wait for CI to pass on this commit
+        # ci.yml started on the same push and runs the checks and tests, so they
+        # are not repeated here. Anything but a pass fails this job, and then
+        # nothing is published. Last, so that the build is made meanwhile.
+        timeout-minutes: 50
+        run: uv run python packaging/ci_passed.py --required
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Hand the build to the publish job
         uses: actions/upload-artifact@v4
@@ -155,6 +153,13 @@ jobs:
           $old = gh release list --limit 100 --json tagName --jq '.[] | select(.tagName == "latest-commit") | .tagName'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($old) {
+            # Re-running an old build must not put it in place of a newer one.
+            $status = gh api "repos/$env:GH_REPO/compare/latest-commit...$env:GITHUB_SHA" --jq .status
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($status -eq 'behind') {
+              "::error::The published build is of a newer commit, so it stays."
+              exit 1
+            }
             gh release delete latest-commit --cleanup-tag --yes
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

@@ -1,6 +1,5 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/app_dirs.py, from the
-# feature/velopack-installer working tree based on commit 31298a6, with
-# FYTA's folder names.
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/app_dirs.py at
+# commit 3b5aaeb, with FYTA's folder names.
 # AGPL-3.0-or-later; see NOTICE.
 """Where FYTA keeps the files it writes for itself.
 

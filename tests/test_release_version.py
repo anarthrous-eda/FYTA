@@ -1,6 +1,5 @@
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA)
-# tests/test_release_version.py, from the feature/velopack-installer working
-# tree based on commit 31298a6 (not committed there yet), for where FYTA keeps
+# tests/test_release_version.py at commit 3b5aaeb, for where FYTA keeps
 # its version.
 # AGPL-3.0-or-later; see NOTICE.
 """How release and latest-commit builds are numbered."""

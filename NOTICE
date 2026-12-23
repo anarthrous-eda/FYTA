@@ -26,8 +26,7 @@ Adapted from FYPA's feature/current-flow working tree based on commit b06a78f
   fyta/viewer/airflow.py                   <- fypa/viewer/current_flow.py (settings and arc lengths)
   fyta/viewer/bench_style.py               <- fypa/viewer/viewer_icons.py (three icons)
 
-Copied or adapted from FYPA's feature/velopack-installer working tree based on
-commit 31298a6 (not committed there yet), for the Windows installer:
+Copied or adapted from FYPA at commit 3b5aaeb, for the Windows installer:
 
   fyta/app_dirs.py                         <- fypa/app_dirs.py
   fyta/updates.py                          <- fypa/updates.py
@@ -44,6 +43,11 @@ commit 31298a6 (not committed there yet), for the Windows installer:
   tests/test_update_guard.py               <- tests/test_update_guard.py
   tests/test_update_ui.py                  <- tests/test_update_ui.py
   tests/test_release_version.py            <- tests/test_release_version.py
+
+Adapted from FYPA's faster-tests branch at commit 09d93c1:
+
+  packaging/ci_passed.py                   <- .github/workflows/release.yml
+                                              ("Look for a CI pass on this commit")
 
 Copied directly from FYPA at commit e37b443:
 

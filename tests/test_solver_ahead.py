@@ -19,6 +19,8 @@ from fyta.thermal import fem
 from fyta.thermal import mesh as M
 from fyta.thermal.fem import Barrel, Face, PartThermal, SheetLayer, ThermalModel
 
+pytestmark = pytest.mark.threads
+
 
 @pytest.fixture(autouse=True)
 def _nothing_kept():

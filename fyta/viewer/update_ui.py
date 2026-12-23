@@ -1,6 +1,5 @@
-# Adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/update_ui.py,
-# from the feature/velopack-installer working tree based on commit 31298a6 (not
-# committed there yet), for FYTA's windows, background work and Settings
+# Adapted from FYPA (github.com/anarthrous-eda/FYPA) fypa/viewer/update_ui.py
+# at commit 3b5aaeb, for FYTA's windows, background work and Settings
 # layout.
 # AGPL-3.0-or-later; see NOTICE.
 """The user interface of :mod:`fyta.updates`: the automatic check, Help >

@@ -782,7 +782,9 @@ class ToastBar(QObject):
             y -= _STACK_GAP_PX
 
     def eventFilter(self, obj, event):  # noqa: N802 (Qt override)
-        if obj is self._window and event.type() in (
+        # A closed window's attributes can be garbage collected before Qt
+        # has finished sending it events, so ``_window`` may be gone.
+        if obj is getattr(self, "_window", None) and event.type() in (
                 QEvent.Type.Resize, QEvent.Type.LayoutRequest):
             self._place()
         return False
