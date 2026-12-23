@@ -572,6 +572,14 @@ box is first shown, so a new form gets it by calling `setRange` alone. A limit
 checked by hand, as in a table cell or a text field, needs its own message:
 `show_notice`, or the window's status toast.
 
+**Tab key in tables.** The same filter turns off `tabKeyNavigation` on every
+table, which would otherwise keep the Tab key to itself. The arrow keys move
+between cells, and Tab while editing one still opens the next.
+
+**Number and drop-down box arrows.** `bench_style.sheet` gives these boxes a
+border, and Qt then stops drawing their arrows, so the sheet draws them itself
+(`_arrows`). A box with a border from any other sheet needs the same.
+
 **Toasts and help tips.** `window.statusBar()` is a `ToastBar`
 (`viewer/fypa_copies/toast.py`): status messages and `notify` cards stack in
 the board view's bottom-right corner. `ToastBar.tip(key, text, ...)` adds a

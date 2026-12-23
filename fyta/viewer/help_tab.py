@@ -1139,7 +1139,8 @@ If you see <i>Run Scenario (F5)</i> here and copper on Board, press <kbd>F5</kbd
 A change to the base setup can invalidate all comparisons. FYTA recalculates the base
 if needed when you run a scenario.</p>
 <p><b>Base design.</b> After an edit, the previous base result can stay visible with
-an amber <i>out of date</i> caption. The results caption identifies the air model
+an amber <i>out of date</i> caption, and <i>Temperatures</i> greys its pass and fail
+colours. The results caption identifies the air model
 used for those numbers. The icon beside Run shows what the next run will use.</p>
 <p>When you reopen a project, FYTA selects the base design. It can restore the last
 base run for each assembly variant. Changed inputs or STEP models can mark it out of date.

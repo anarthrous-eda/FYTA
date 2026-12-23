@@ -16,7 +16,7 @@ from PySide6.QtCore import (  # noqa: E402
     QSettings,
     Qt,
 )
-from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
@@ -521,3 +521,102 @@ def test_arrow_spacing_axes_and_cancel(window):
     x.setValue(8.5)
     QTest.keyClick(x, Qt.Key.Key_Return)
     assert not button.popup.isVisible() and x.value() == 8.5
+
+
+def _contrast(a, b):
+    """WCAG 2.2 contrast ratio of two colours."""
+    def luminance(c):
+        parts = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+                 for x in (c.redF(), c.greenF(), c.blueF())]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+    hi, lo = sorted((luminance(QColor(a)), luminance(QColor(b))), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("scheme", ["original", "blue"])
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_verdict_text_reads_on_every_theme(mode, scheme):
+    t = theme.palette_for(mode, scheme)
+    for key in ("ok", "warn", "err"):
+        for ground in ("bg_input", "bg", "bg_alt"):
+            assert _contrast(t[key], t[ground]) >= 4.5, (key, ground)
+
+
+def test_checklist_priorities_follow_the_theme(window):
+    app = QApplication.instance()
+    table = window.checklist.table
+    window.checklist.refresh()
+    assert table.rowCount()
+    try:
+        for mode in ("light", "dark"):
+            theme.apply_app_theme(app, mode, scheme="original")
+            window.checklist.apply_theme()
+            t = theme.current_theme()
+            colours = {t["err"], t["warn"], t["ok"], t["fg_dim"]}
+            for row in range(table.rowCount()):
+                assert table.item(row, 0).foreground().color().name() in colours
+    finally:
+        theme.apply_app_theme(app, "dark", scheme="original")
+        window.checklist.apply_theme()
+
+
+def test_old_verdicts_go_grey(window):
+    w, t = window, theme.current_theme()
+    if w.analysis is None:
+        w.run()
+        assert w.wait_solved(60000)
+    temps = w.temps_tab
+
+    def colours():
+        return {temps.parts.item(r, 1).foreground().color().name()
+                for r in range(temps.parts.rowCount())}
+
+    assert not w._stale and colours() == {t["err"], t["ok"]}
+    ambient = w.conditions_tab.ambient
+    before = ambient.value()
+    ambient.setValue(before + 15)
+    assert w._stale and colours() == {t["fg_dim"]}
+    ambient.setValue(before)
+    assert not w._stale and colours() == {t["err"], t["ok"]}
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_number_boxes_show_arrows(qapp_styled, mode):
+    """The sheet gives the boxes a border, so it has to draw the arrows too."""
+    from fyta.viewer.bench_style import sheet
+
+    t = theme.palette_for(mode, "original")
+    page, box = qapp_styled(sheet(t))
+    image = box.grab().toImage()
+    for top in (0, image.height() // 2):
+        corner = [image.pixelColor(x, y)
+                  for x in range(image.width() - 15, image.width() - 4)
+                  for y in range(top + 4, top + image.height() // 2 - 3)]
+        assert max(_contrast(c, t["bg_input"]) for c in corner) >= 3
+    page.close()
+
+
+@pytest.fixture
+def qapp_styled(window):
+    from PySide6.QtWidgets import QDoubleSpinBox, QVBoxLayout, QWidget
+
+    def make(style):
+        page = QWidget()
+        page.setStyleSheet(style)
+        box = QDoubleSpinBox()
+        box.setValue(5)
+        QVBoxLayout(page).addWidget(box)
+        page.resize(200, 60)
+        page.show()
+        QApplication.processEvents()
+        return page, box
+    return make
+
+
+def test_focused_buttons_are_outlined(window):
+    from fyta.viewer.bench_style import sheet
+
+    t = theme.current_theme()
+    style = "".join(sheet(t).split())
+    assert f"QPushButton:focus{{border-color:{t['accent']};}}" in style
+    assert _contrast(t["accent"], t["border"]) >= 3

@@ -13,7 +13,11 @@ Click a control (or Tab to it) and the wheel steps it as before. Scroll bars
 are not value controls here: they still scroll under the pointer.
 
 Being the one filter that meets every spin box before it is shown, it also has
-:mod:`fyta.viewer.input_limits` watch each for an entry outside its limits.
+:mod:`fyta.viewer.input_limits` watch each for an entry outside its limits. For
+the same reason it lets the Tab key leave every table: Qt's tables keep it for
+moving between cells, which traps anyone working from the keyboard. The arrow
+keys still move between cells, and Tab while typing in a cell still goes on to
+the next one.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QScrollBar,
+    QTableView,
     QWidget,
 )
 
@@ -60,6 +65,8 @@ class WheelGuard(QObject):
                 _no_wheel_focus(obj)
                 if isinstance(obj, QAbstractSpinBox):
                     watch(obj)
+            elif isinstance(obj, QTableView):
+                obj.setTabKeyNavigation(False)
         return False
 
 
@@ -82,4 +89,6 @@ def install_wheel_guard(app: QCoreApplication | None = None) -> WheelGuard | Non
             _no_wheel_focus(w)
             if isinstance(w, QAbstractSpinBox):
                 watch(w)
+        elif isinstance(w, QTableView):
+            w.setTabKeyNavigation(False)
     return _guard

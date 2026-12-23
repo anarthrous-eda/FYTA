@@ -132,8 +132,10 @@ class ViewToolbar(QFrame):
 
         self.pin = Pin(win)
         self.results = ResultStrip(win)
-        for table in (win.temps_tab.parts, win.temps_tab.routes):
-            table.setItemDelegateForColumn(2, ShareBar(table, budget=table is win.temps_tab.parts))
+        temps = win.temps_tab
+        for table in (temps.parts, temps.routes):
+            table.setItemDelegateForColumn(2, ShareBar(
+                table, budget=table is temps.parts, stale=lambda: temps.stale))
         win.view.layout().addWidget(self.results)
         self.labels = QCheckBox("Show toolbar captions")
         self.labels.setChecked(prefs.load_toolbar_captions())
@@ -463,9 +465,6 @@ class ViewToolbar(QFrame):
     def restyle(self):
         w = self.win
         t = theme.current_theme()
-        from fyta.viewer import kpi
-
-        kpi.STATUS_COLOUR.update({kpi.PASS: t["ok"], kpi.WARN: t["warn"], kpi.FAIL: t["err"]})
         w.setStyleSheet(sheet(t))
         self.flow_cog.apply_theme()
         self.mode.menu().setStyleSheet(f"QMenu::item:disabled {{ color: {t['fg_dim']}; }}")

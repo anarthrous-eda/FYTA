@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -27,6 +28,7 @@ from fyta import display_units as du
 from fyta.viewer import kpi
 from fyta.viewer.fypa_copies.table_export import TableCsvExport
 from fyta.viewer.fypa_copies.table_filter import TableColumnFilter
+from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
 from fyta.viewer.sort_item import SortItem
 from fyta.viewer.unit_widgets import headers
@@ -148,6 +150,8 @@ class TemperaturesTab(QWidget):
         super().__init__(parent)
         self.main = window
         self.analysis: an.Analysis | None = None
+        self.stale = False
+        self._summary = ""
         lay = QVBoxLayout(self)
         self.headline = QLabel("Not run yet. Press Run on the Board tab (F5).")
         self.headline.setWordWrap(True)
@@ -259,6 +263,29 @@ class TemperaturesTab(QWidget):
                                     "passing through mixes in." if col in self.ROUTE_TIPS
                                     else "."))
 
+    def set_stale(self, stale: bool) -> None:
+        """Mark the figures as from before a setup change: the summary line says so and
+        the verdict colours go grey, so an old pass isn't read as a current one."""
+        if stale != self.stale:
+            self.stale = stale
+            self._show_stale()
+
+    def _show_stale(self) -> None:
+        a = self.analysis
+        if a is None:
+            return
+        old = (f"<b style='color:{_T()['warn']}'>Out of date</b> · " if self.stale else "")
+        self.headline.setText(old + self._summary)
+        self.kpi.set_dimmed(self.stale)
+        status = {p.designator: _STATUS[p.status] for p in a.part_rows}
+        for row in range(self.parts.rowCount()):
+            name, cell = self.parts.item(row, 0), self.parts.item(row, 1)
+            if name is not None and cell is not None:
+                cell.setForeground(QColor(_T()["fg_dim"] if self.stale
+                                          else kpi.status_colour(status[name.text()])))
+        for table in (self.parts, self.routes):
+            table.viewport().update()       # the budget and share bars
+
     def clear(self) -> None:
         self.analysis = None
         self.headline.setText("Not run yet. Press Run on the Board tab (F5).")
@@ -273,7 +300,7 @@ class TemperaturesTab(QWidget):
         r = a.result
         c = a.counts
         self._set_headers()
-        self.headline.setText(
+        self._summary = (
             f"Hottest point <b>{du.fmt(r.t_max_c, du.TEMP)}</b> with {r.power_in_w:.3g} W in "
             f"{du.fmt_g(r.ambient_c, du.TEMP)} air. {c[an.FAIL]} part(s) over their limit, {c[an.WARN]} "
             f"over {an.WARN_BUDGET:.0%} of their budget, {c[an.UNCHECKED]} without a "
@@ -327,6 +354,7 @@ class TemperaturesTab(QWidget):
         t.setSortingEnabled(True)
         t.resizeColumnsToContents()
         self._apply_filter()
+        self._show_stale()
 
         lt = self.layers
         lt.setRowCount(len(a.layer_rows))

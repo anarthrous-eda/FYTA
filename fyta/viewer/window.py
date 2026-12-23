@@ -1874,6 +1874,7 @@ class FytaWindow(TitledWindow):
         strip.set_group_caption("results", *caption)
         strip.set_group_caption("views", "VIEWS", "accent", caption[1])
         strip.set_tab_pending(self._tab_temps, analysis is None)
+        self.temps_tab.set_stale(analysis is not None and self._stale)
         if analysis is None:
             strip.set_tab_state(self._tab_temps, "", "Not run yet: press Run (F5).")
         elif self._stale:

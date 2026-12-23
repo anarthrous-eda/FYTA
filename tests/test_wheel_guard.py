@@ -103,3 +103,40 @@ def test_scroll_bars_still_scroll_under_the_pointer(qapp):
     _wheel(bar)
     assert bar.value() != 50
     bar.close()
+
+
+def test_tab_leaves_a_table_and_still_moves_on_while_typing(qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    before, table, after = QLineEdit(), QTableWidget(3, 3), QLineEdit()
+    for r in range(3):
+        for c in range(3):
+            table.setItem(r, c, QTableWidgetItem("x"))
+    for w in (before, table, after):
+        lay.addWidget(w)
+    page.show()
+    page.activateWindow()
+    qapp.processEvents()
+    table.setFocus()
+    if not table.hasFocus():
+        pytest.skip("no keyboard focus on this platform")
+    table.setCurrentCell(0, 0)
+    QTest.keyClick(table, Qt.Key.Key_Tab)
+    assert after.hasFocus()
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key.Key_Backtab)
+    assert before.hasFocus()
+
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key.Key_Right)
+    assert table.currentColumn() == 1
+    table.editItem(table.item(0, 1))
+    editor = table.viewport().findChild(QLineEdit)
+    QTest.keyClicks(editor, "7")
+    QTest.keyClick(editor, Qt.Key.Key_Tab)
+    qapp.processEvents()
+    assert table.item(0, 1).text() == "7" and table.currentColumn() == 2
+    page.close()

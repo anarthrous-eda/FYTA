@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTemporaryDir
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -121,6 +121,51 @@ def swatch(colour):
     return pix
 
 
+_arrow_dir: QTemporaryDir | None = None
+
+
+@lru_cache(maxsize=32)
+def _arrow_url(name, colour):
+    """An arrow as a picture file: a stylesheet takes its images only from files."""
+    global _arrow_dir
+    if _arrow_dir is None:
+        _arrow_dir = QTemporaryDir()        # removed when FYTA closes
+    path = _arrow_dir.filePath(f"{name}-{colour.lstrip('#')}.png")
+    icon(name, colour).pixmap(36, 36).save(path)
+    return path
+
+
+def _arrows(t):
+    """The arrows of number boxes and drop-down boxes. Giving either box a border
+    stops Qt drawing its own, so the sheet has to supply them."""
+    rules = """
+        QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+            subcontrol-origin: border; width: 18px; border: 0; background: transparent;
+        }
+        QAbstractSpinBox::up-button {subcontrol-position: top right;}
+        QAbstractSpinBox::down-button {subcontrol-position: bottom right;}
+        QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow {width: 9px; height: 9px;}
+        QComboBox::drop-down {
+            subcontrol-origin: border; subcontrol-position: center right;
+            width: 20px; border: 0; background: transparent;
+        }
+        QComboBox::down-arrow {width: 10px; height: 10px;}
+    """
+    for name in ("up", "down"):
+        rules += f"""
+        QAbstractSpinBox::{name}-button:hover {{background: {t["bg_hover_strong"]};}}
+        QAbstractSpinBox::{name}-button:pressed {{background: {t["bg_selection"]};}}
+        QAbstractSpinBox::{name}-arrow {{image: url("{_arrow_url(name, t["fg"])}");}}
+        QAbstractSpinBox::{name}-arrow:disabled, QAbstractSpinBox::{name}-arrow:off {{
+            image: url("{_arrow_url(name, t["fg_dim"])}");
+        }}
+        """
+    return rules + f"""
+        QComboBox::down-arrow {{image: url("{_arrow_url("down", t["fg"])}");}}
+        QComboBox::down-arrow:disabled {{image: url("{_arrow_url("down", t["fg_dim"])}");}}
+    """
+
+
 def sheet(t):
     pad = 4
     return f"""
@@ -131,6 +176,11 @@ def sheet(t):
         QPushButton:hover {{ background: {t["bg_hover_strong"]}; }}
         QPushButton:pressed, QPushButton:checked {{background:{t["bg_selection"]};}}
         QPushButton:disabled {{color:{t["fg_dim"]}; background:{t["bg_alt"]};}}
+        QPushButton:focus {{border-color:{t["accent"]};}}
+        QCheckBox, QRadioButton {{
+            border:1px solid transparent; border-radius:4px; padding-right:3px;
+        }}
+        QCheckBox:focus, QRadioButton:focus {{border-color:{t["accent"]};}}
         QLineEdit, QAbstractSpinBox, QComboBox {{
             border: 1px solid {t["border"]}; border-radius: 4px;
             background: {t["bg_input"]}; color:{t["fg"]};
@@ -202,7 +252,7 @@ def sheet(t):
         QPushButton#benchSummary QLabel {{background:transparent;}}
         QLabel#benchNumber {{font: 13px Consolas; color:{t["fg_strong"]};}}
         QLabel#benchDim {{color:{t["fg_muted"]};}}
-    """
+    """ + _arrows(t)
 
 
 def style_tabs(win):

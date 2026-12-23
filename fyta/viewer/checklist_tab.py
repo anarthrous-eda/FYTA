@@ -33,13 +33,12 @@ from PySide6.QtWidgets import (
 from fyta import checklist as rd
 from fyta.viewer.fypa_copies.theme import _T
 from fyta.viewer.live_theme import themed_style
-from fyta.viewer.kpi import FAIL, PASS, STATUS_COLOUR, WARN, KpiStrip
+from fyta.viewer.kpi import FAIL, PASS, WARN, KpiStrip, status_colour
 
 log = logging.getLogger(__name__)
 
 COLUMNS = ["Priority", "Item", "Affects", "Fix on", ""]
-_PRIORITY_COLOUR = {rd.HIGH: STATUS_COLOUR[FAIL], rd.MEDIUM: STATUS_COLOUR[WARN],
-                    rd.LOW: STATUS_COLOUR[PASS]}
+_PRIORITY_STATUS = {rd.HIGH: FAIL, rd.MEDIUM: WARN, rd.LOW: PASS}
 _PRIORITY_GLYPH = {rd.HIGH: "●●●", rd.MEDIUM: "●●", rd.LOW: "●"}
 
 
@@ -156,7 +155,8 @@ class ChecklistTab(QWidget):
             pr = _ro(f"{_PRIORITY_GLYPH[g.priority]} {g.priority}"
                      + (" (dismissed)" if g.dismissed else ""))
             pr.setForeground(QBrush(QColor(
-                _T()["fg_dim"] if g.dismissed else _PRIORITY_COLOUR[g.priority])))
+                _T()["fg_dim"] if g.dismissed
+                else status_colour(_PRIORITY_STATUS[g.priority]))))
             pr.setData(Qt.ItemDataRole.UserRole + 1, g.id)
             t.setItem(i, 0, pr)
             t.setItem(i, 1, _ro(g.title))
