@@ -107,7 +107,11 @@ def main() -> None:
                         help="cl (the default, from a Native Tools prompt) or the path to zig.exe")
     args = parser.parse_args()
     target = _SOURCE.with_name("_clipper_native" + sysconfig.get_config_var("EXT_SUFFIX"))
-    with tempfile.TemporaryDirectory(prefix="fyta-clipper-") as tmp:
+    # Not the system's temporary folder: it can be on another drive, and a file
+    # cannot be renamed across drives.
+    build = _ROOT / "build"
+    build.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="fyta-clipper-", dir=build) as tmp:
         work = Path(tmp)
         try:
             _extract_engine(args.sdist.resolve(), work / "clipper2")
