@@ -1,6 +1,6 @@
 # Copied from FYSA (github.com/anarthrous-eda/FYSA) fysa/viewer/launcher.py at commit
 # 4999f4b, with names changed for FYTA, What-if removed, shared appearance controls and
-# a Help menu with updates and About only. AGPL-3.0-or-later; see NOTICE.
+# a Help menu with the website, updates and About only. AGPL-3.0-or-later; see NOTICE.
 """The launcher window, shown when FYTA starts with no design.
 
 Laid out like FYPA's (:mod:`fypa.viewer.launcher`): a Home tab with the
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from fyta.viewer.title_bar import TitledWindow
+from fyta.viewer.about import add_website_actions
 from fyta.viewer.assets import apply_window_icon, mark_pixmap, wordmark_pixmap
 from fyta.viewer.fypa_copies.theme import (
     _T,
@@ -179,6 +180,7 @@ class LauncherWindow(TitledWindow):
         m.addAction(act)
 
         h = self.menuBar().addMenu("&Help")
+        add_website_actions(h, self)
         act = QAction("Check for &updates…", self)
         act.setToolTip("See whether a newer version of FYTA is available")
         act.triggered.connect(self._on_check_updates)

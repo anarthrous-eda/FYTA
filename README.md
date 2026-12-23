@@ -229,6 +229,7 @@ Cadence Design Systems.
 | [Quick-start tutorial](docs/quick-start.md) | A first run step by step, with screenshots: open a design, enter the heat, set the cooling, read the results |
 | [Validation](docs/validation.md) | FYTA against closed-form answers and FYPA's grid solver; what is not validated yet |
 | [Developer guide](docs/developer-guide.md) | Architecture, building the executable, releases |
+| [FYTA website](https://anarthrous-eda.github.io/fyta/) | Tutorials, user guide and verification results; *Help > FYTA website* and *Help > Online documentation* open it |
 | Help tab | In the application: every tab, the model and its accuracy |
 
 ## Setting up in the schematic instead
