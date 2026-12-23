@@ -253,7 +253,11 @@ added, unless it is a thread that may be stopped at any time
 (`_HARMLESS` in `update_ui.py`).
 
 Velopack can't stop a download once it has started, so the download runs in a
-process of its own, which Cancel ends.
+process of its own, which Cancel ends. Its own progress is coarse (steps of 5 %,
+and for deltas nothing until each one is complete), so `updates._Meter` reads the
+size of the `.partial` file it writes in the install's `packages` folder. That
+gives the amount, speed and time left in the window. The window says *Preparing*
+once everything has arrived and Velopack rebuilds the package from the deltas.
 
 The Velopack package ID is `Anarthrous.FYTA`. **Never change it to `FYTA`**:
 the package is installed in `%LOCALAPPDATA%\<package ID>` and uninstalling
