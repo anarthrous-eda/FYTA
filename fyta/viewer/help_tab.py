@@ -1266,7 +1266,8 @@ Settings &gt; Updates turns the automatic check off and picks the <b>Update chan
 <b>Stable</b> for finished releases, <b>Pre-release</b> for test versions of the next one too, or
 <b>Latest commit</b> for the newest code that passed the tests, which can be unfinished. FYTA
 won't update while a run, report, import or other task is going, or while another FYTA window
-or command is open. The version in the zip, and FYTA run from source, don't update themselves.</p>
+or command is open: the message says which one, and <b>Show that window</b> brings its window
+to the front. The version in the zip, and FYTA run from source, don't update themselves.</p>
 <p>Settings &gt; Units picks what numbers are shown and typed in, for FYTA as a whole;
 project files keep SI values (mm, °C) whatever is chosen, so a project opens the same for
 everyone.</p>

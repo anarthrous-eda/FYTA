@@ -160,7 +160,8 @@ off and picks the channel:
 | Latest commit | The newest code that passed the tests; it can be unfinished |
 
 FYTA won't update while a run or another task is going, or while another FYTA
-window or command is open.
+window or command is open. The message says which one and when it started, and
+*Show that window* brings its window to the front.
 
 **Without installing.** `FYTA_v<version>.zip`, in every release, is the whole
 program: extract it somewhere permanent and double-click `FYTA.exe`. It doesn't

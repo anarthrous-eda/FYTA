@@ -1,6 +1,6 @@
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA) tests/test_update_ui.py
 # at commit 3b5aaeb, for FYTA's windows, background work and Settings
-# layout.
+# layout. The tests of the message about other windows are from commit 0c7b011.
 # AGPL-3.0-or-later; see NOTICE.
 """The update prompt, its choices, and what holds an update back."""
 from __future__ import annotations
@@ -353,6 +353,125 @@ def test_blockers_explain_themselves(ui, monkeypatch):
     assert "Custom Heatsink" in ui.blockers()
     monkeypatch.setattr(ui, "_own_work", lambda: "a report")
     assert "busy with a report" in ui.blockers()
+
+
+def _ticks(when):
+    """A local time in Windows' units."""
+    return round((when.timestamp() + 11_644_473_600) * 1e7)
+
+
+def _process(pid=20, command="FYTA.exe", hour=8, day=24):
+    from datetime import datetime
+    return update_guard.Process(pid, 1, "FYTA.exe", "x", command,
+                                _ticks(datetime(2026, 12, day, hour, 36)))
+
+
+@pytest.mark.parametrize("process, titles, text", [
+    (_process(), ["FYTA"], '"FYTA" (a window with no design open), opened at 08:36'),
+    (_process(day=9), ["FYTA -- Mezz"],
+     '"FYTA -- Mezz", opened on 9 December 2026 at 08:36'),
+    (_process(), ["FYTA -- a\n b", "Plot", "Plot"], '"FYTA -- a b", "Plot", opened at 08:36'),
+    (_process(), [""], "a window without a title, opened at 08:36"),
+    (_process(), ["x" * 300], '"' + "x" * 100 + '…", opened at 08:36'),
+    (_process(command=r'"C:\my dir\FYTA.exe" run C:\secret\a.PrjPcb'), [],
+     'FYTA.exe, command "run", running in the background with no window, '
+     "started at 08:36 (process ID 20 in Task Manager)"),
+    (_process(), None, "FYTA.exe, started at 08:36 (process ID 20 in Task Manager)"),
+    (update_guard.Process(20, 1, "FYTA.exe"), ["FYTA -- Mezz"], '"FYTA -- Mezz"'),
+    (update_guard.Process(20, 1, "FYTA.exe"), None,
+     "FYTA.exe (process ID 20 in Task Manager)")])
+def test_what_holds_the_update_back_is_named(ui, process, titles, text):
+    from datetime import datetime
+    assert ui._describe(process, titles, datetime(2026, 12, 24, 9)) == text
+
+
+def test_a_long_list_is_cut_short(ui, monkeypatch):
+    monkeypatch.setattr(update_guard, "windows_of", lambda pids: [])
+    text = ui._others_text([_process(pid) for pid in range(20, 27)])
+    assert text.count("process ID") == 5 and "- and 2 more" in text
+    assert text.window is None
+
+
+def test_windows_that_cannot_be_listed_still_block(ui, monkeypatch):
+    def fail(pids):
+        raise OSError("no")
+    monkeypatch.setattr(update_guard, "windows_of", fail)
+    monkeypatch.setattr(update_guard, "other_processes", lambda root: [_process()])
+    text = ui.blockers()
+    assert "process ID 20" in text and "no window" not in text
+    assert text.window is None
+
+
+@pytest.fixture
+def held_back(ui, monkeypatch):
+    """One other process, whose window has HTML in its title."""
+    window = update_guard.Window(7, 20, "<b>FYTA</b>")
+    others = [_process()]
+    monkeypatch.setattr(update_guard, "other_processes", lambda root: list(others))
+    monkeypatch.setattr(update_guard, "windows_of", lambda pids: [window])
+    return others
+
+
+def _click(monkeypatch, steps):
+    """Run a message box for real, clicking the buttons in *steps*; returns
+    the text shown, before each click."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    real = QMessageBox.exec
+
+    def run(box):
+        def step():
+            shown.append((box.text(), box.informativeText()))
+            name = steps.pop(0)
+            next(b for b in box.buttons() if b.text() == name).click()
+            if box.isVisible():
+                QTimer.singleShot(0, step)
+        QTimer.singleShot(0, step)
+        return real(box)
+
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    return shown
+
+
+def test_show_that_window_leaves_the_dialog_open(ui, session, held_back, monkeypatch):
+    from PySide6.QtGui import Qt
+    showed = []
+    monkeypatch.setattr(update_guard, "show_window",
+                        lambda w: showed.append(w.handle) or len(showed) == 1)
+    steps = ["Show that window", "Show that window", "Cancel update"]
+    shown = _click(monkeypatch, steps)
+    assert session._clear(None) is False
+    assert showed == [7, 7] and steps == []
+    # Shown as text, not as HTML.
+    assert "<b>FYTA</b>" in shown[0][0] and not Qt.mightBeRichText(shown[0][0])
+    assert shown[1][1] == "" and "couldn't show" in shown[2][1]
+
+
+def test_try_again_says_that_it_looked_again(ui, session, held_back, monkeypatch):
+    steps = ["Try again", "Cancel update"]
+    shown = _click(monkeypatch, steps)
+    assert session._clear(None) is False
+    assert "Checked again" not in shown[0][0]
+    assert "Checked again at" in shown[1][0] and "opened at 08:36" in shown[1][0]
+
+
+def test_try_again_goes_on_once_the_window_is_closed(ui, session, held_back, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = _click(monkeypatch, ["Try again"])
+    run = QMessageBox.exec
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: (run(box), held_back.clear()))
+    assert session._clear(None) is True and len(shown) == 1
+
+
+def test_no_show_button_without_a_window(ui, session, held_back, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(update_guard, "windows_of", lambda pids: [])
+    names = []
+    monkeypatch.setattr(QMessageBox, "exec",
+                        lambda box: names.extend(b.text() for b in box.buttons()))
+    assert session._clear(None) is False
+    assert sorted(names) == ["Cancel update", "Try again"]
 
 
 @pytest.mark.parametrize("busy, what", [
