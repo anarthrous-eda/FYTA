@@ -98,6 +98,14 @@ def test_board_style_icons(window):
         w.mode_combo.setCurrentIndex(previous[0])
 
 
+def test_board_starts_with_fyta_thermal_first_in_the_list(window):
+    from fyta.viewer.colours import HEATMAP_COLORMAPS, THERMAL_CMAP
+
+    assert HEATMAP_COLORMAPS[0] == ("FYTA thermal", THERMAL_CMAP)
+    assert window._cmaps["abs"] == THERMAL_CMAP
+    assert window.scale.cmap_combo.itemText(0) == "FYTA thermal"
+
+
 def test_theme_and_colour_scheme(window):
     from PySide6.QtGui import QColor, QPalette
 

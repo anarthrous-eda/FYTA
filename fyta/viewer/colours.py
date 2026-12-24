@@ -1,7 +1,6 @@
 """The heatmap colour schemes and their lookup tables.
 
-Ember is the default for the interactive board. The original FYTA thermal
-ramp is available in the same menu and remains the report palette.
+FYTA thermal is the default for the interactive board and the report palette.
 """
 from __future__ import annotations
 
@@ -10,11 +9,12 @@ import numpy as np
 
 THERMAL_STOPS: tuple[str, ...] = ("#1b2a8c", "#00a6d6", "#ffe14d", "#ff7a1a", "#e8261b")
 THERMAL_CMAP = "fyta_thermal"
-BOARD_CMAP = "bench_ember"
+#: The scheme the interactive board starts with.
+BOARD_CMAP = THERMAL_CMAP
 _RAMPS = {
     THERMAL_CMAP: THERMAL_STOPS,
-    BOARD_CMAP: ("#13224d", "#3449a5", "#643ea0", "#a0398a", "#d9405d",
-                 "#f76836", "#ffab3f", "#ffe277", "#fff8db"),
+    "bench_ember": ("#13224d", "#3449a5", "#643ea0", "#a0398a", "#d9405d",
+                    "#f76836", "#ffab3f", "#ffe277", "#fff8db"),
     "bench_lagoon": ("#092c3a", "#075874", "#078a99", "#2eb5a4", "#91d581", "#fff68b"),
 }
 
@@ -31,9 +31,9 @@ _register()
 #: ``(display name, matplotlib name)`` for the colour-scale menu; index 0 is
 #: the default.
 HEATMAP_COLORMAPS: tuple[tuple[str, str], ...] = (
-    ("Ember", BOARD_CMAP),
-    ("Lagoon", "bench_lagoon"),
     ("FYTA thermal", THERMAL_CMAP),
+    ("Ember", "bench_ember"),
+    ("Lagoon", "bench_lagoon"),
     ("Inferno", "inferno"),
     ("Turbo", "turbo"),
     ("Viridis", "viridis"),

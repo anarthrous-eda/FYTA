@@ -711,8 +711,8 @@ so motion and path visibility can change without another trace.
 `viewer/bench_overlay.py` draws the background before the board. In Edit
 the grid is projected onto the board plane in either view. Isotherms use
 the same shader and field range in 2D and 3D, so they follow relief without
-building another mesh. The interactive board starts with Ember. Reports
-retain the FYTA thermal ramp.
+building another mesh. The interactive board starts with the FYTA
+thermal ramp, which reports also use.
 
 The Board Features panel keeps its layer rows in `viewer_settings.board_features`
 and its Realistic Board rows in the optional `realistic` entry alongside them.
