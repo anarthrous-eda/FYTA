@@ -1258,8 +1258,8 @@ again</b> hides that tip for good (the card offers <b>Undo</b> for a few seconds
 all tips</b> turns them all off, after asking. Settings &gt; Help tips turns them back on,
 and lists the hidden tips, each with <b>Show again</b>. A tip stays while the mouse is over
 it. Status messages and errors are never tips, and always show.</p>
-<p>A FYTA set up with its Windows installer looks for a new version on GitHub at most once a
-day. It asks before it downloads or installs anything, and shows the release notes and the
+<p>A FYTA set up with its Windows installer looks for a new version on GitHub each time
+it starts. It asks before it downloads or installs anything, and shows the release notes and the
 download size. <b>Later</b> asks again another day; <b>Skip this version</b> waits for the next
 one. <i>Help &gt; Check for updates</i> looks straight away, and offers a skipped version again.
 Settings &gt; Updates turns the automatic check off and picks the <b>Update channel</b>:

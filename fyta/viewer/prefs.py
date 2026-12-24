@@ -809,7 +809,8 @@ def save_tag_colour(tag: str, colour: str) -> None:
 
 _UPDATE_CHANNEL_QS_KEY = "updates/channel"
 _UPDATE_AUTO_CHECK_QS_KEY = "updates/check_automatically"
-_UPDATE_LAST_CHECK_QS_KEY = "updates/last_check"
+_UPDATE_OFFERED_QS_KEY = "updates/offered_version"
+_UPDATE_OFFERED_AT_QS_KEY = "updates/offered_at"
 _UPDATE_SKIPPED_QS_KEY = "updates/skipped_version"
 
 
@@ -832,17 +833,20 @@ def save_update_auto_check(enabled: bool) -> None:
     _save(_UPDATE_AUTO_CHECK_QS_KEY, bool(enabled))
 
 
-def load_update_last_check() -> float:
-    """When FYTA last looked by itself (seconds since 1970); 0 for never."""
+def load_offered_update() -> tuple[str, float]:
+    """The version last offered, and when (seconds since 1970); 0 for never."""
     try:
-        return float(str(_settings().value(_UPDATE_LAST_CHECK_QS_KEY, 0)))
+        settings = _settings()
+        return (str(settings.value(_UPDATE_OFFERED_QS_KEY, "") or ""),
+                float(str(settings.value(_UPDATE_OFFERED_AT_QS_KEY, 0))))
     except Exception as e:  # noqa: BLE001 - a bad setting must not stop the app
-        log.debug("Could not read the last update check (%s); taken as never.", e)
-        return 0.0
+        log.debug("Could not read the last update offer (%s); taken as never.", e)
+        return "", 0.0
 
 
-def save_update_last_check(when: float) -> None:
-    _save(_UPDATE_LAST_CHECK_QS_KEY, float(when))
+def save_offered_update(version: str, when: float) -> None:
+    _save(_UPDATE_OFFERED_QS_KEY, version)
+    _save(_UPDATE_OFFERED_AT_QS_KEY, float(when))
 
 
 def load_skipped_update() -> str:
