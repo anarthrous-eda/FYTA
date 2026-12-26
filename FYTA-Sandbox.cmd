@@ -5,6 +5,7 @@ setlocal
 rem Launch this copy of FYTA with the bundled four-layer Sandbox.
 set "PYTHONW=%~dp0.venv\Scripts\pythonw.exe"
 if not exist "%PYTHONW%" set "PYTHONW=%~dp0..\FYTA\.venv\Scripts\pythonw.exe"
+if not exist "%PYTHONW%" set "PYTHONW=%~dp0..\..\FYTA\.venv\Scripts\pythonw.exe"
 set "SANDBOX=%~dp0ExampleDesigns\Sandbox_Board\Sandbox_Board.fyta"
 
 if not exist "%PYTHONW%" (
