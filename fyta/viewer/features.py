@@ -269,9 +269,15 @@ def _edges(g: BaseGeometry) -> np.ndarray:
 
 def pad_polygon(p: RawPad) -> BaseGeometry:
     """A pad's outline: round (circle or obround), rectangle (with its corner
-    radius), or octagon; rotated to the pad's angle."""
+    radius), or octagon; rotated to the pad's angle. A custom pad's is its
+    own: the size it is stored with is only its anchor's."""
     import shapely.affinity
 
+    if p.custom_outlines:
+        from fyta.geometry.altium_geometry import _pad_polygon
+        own = _pad_polygon(p)
+        if own is not None and not own.is_empty:
+            return own
     w, h = max(p.width_mm, 1e-4), max(p.height_mm, 1e-4)
     cx, cy = p.center.x, p.center.y
     if p.shape == 1:                          # round / obround
