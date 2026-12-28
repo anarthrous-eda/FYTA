@@ -14,7 +14,7 @@ wheels = [
 [[package]]
 name = "allegro-brd-decoder"
 version = "0.1.0"
-source = { git = "https://github.com/anarthrous-eda/allegro-brd-decoder?tag=v0.1.0#99373de56dc628df64b3a689a03e83269bac2cf2" }
+source = { git = "https://github.com/anarthrous-eda/allegro-brd-decoder?tag=v0.1.0#2023e6005735d6658754975e63f97f662f00c53a" }
 
 [[package]]
 name = "altgraph"
