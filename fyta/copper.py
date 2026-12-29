@@ -372,8 +372,8 @@ def board_bounds(board: Board, shapes: dict | None = None
 COPPER_CACHE_NAME = "copper.pkl"
 # 3: the shape-based region vertex-count correction; 4: triangles from Triangle
 # (fyta.geometry.copper_tris) instead of shapely's constrained Delaunay; 5: the
-# layers of mirrored Allegro vias.
-_COPPER_CACHE_SCHEMA = 5
+# layers of mirrored Allegro vias; 6: the end pads of Allegro microvias on planes.
+_COPPER_CACHE_SCHEMA = 6
 
 
 def _copper_fingerprint(board: Board) -> dict | None:
