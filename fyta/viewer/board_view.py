@@ -1549,25 +1549,11 @@ class BoardView(QWidget):
         return (rgb[0] * a + bg[0] * (1 - a), rgb[1] * a + bg[1] * (1 - a),
                 rgb[2] * a + bg[2] * (1 - a))
 
-    def _copper_alpha(self, k: int) -> float:
-        """2D: FYSA's base copper opacity (fysa/viewer/canvas.py
-        layer_alpha): the active layer strongest, the others half (all alike
-        when no layer is active); times the layer's transparency. 3D: the
-        layer's transparency alone, so a board with none set is solid and
-        hides the far side's parts, as the field views do."""
-        if self.three_d:
-            return self._layer_alpha(k)
-        if self.active_layer is None:
-            a = 0.65
-        else:
-            a = 0.85 if k == self.active_layer else 0.45
-        return a * self._layer_alpha(k)
-
     def _push_copper_draws(self) -> None:
         """Before a run, and in the Copper view after one: each shown, solid
-        layer's copper filled in its colour and transparency (FYSA's look in
-        2D, solid in 3D); in 2D the active layer last, on top. The other
-        views draw the field instead."""
+        layer's copper filled in its colour, solid but for the transparency
+        set for it; in 2D the active layer last, on top. The other views draw
+        the field instead."""
         v = self.viewer
         if self.outline is None or self.realistic_shown():
             v.set_copper_draws([])
@@ -1595,7 +1581,7 @@ class BoardView(QWidget):
                                         else self._plane_z_2d(k),
                                         lift_3d=lift * dz,
                                         under=False,
-                                        passes=[((r, g, b, self._copper_alpha(k)),
+                                        passes=[((r, g, b, self._layer_alpha(k)),
                                                  None, None)],
                                         depth=not self.three_d
                                         and self._layer_alpha(k) >= 0.999))

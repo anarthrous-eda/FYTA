@@ -1,5 +1,5 @@
-"""3D copper: solid unless a transparency is set, and see-through alike from
-above and from below when one is."""
+"""The copper: solid unless a transparency is set, in 2D and 3D, and in 3D
+see-through alike from above and from below when one is."""
 
 import os
 
@@ -73,21 +73,29 @@ def test_below_mirrors_above(viewer):
     assert abs(below[2] - above[0]) <= 3
 
 
-def test_3d_copper_solid_unless_faded(viewer):
-    """In 3D a layer's copper is as opaque as its own transparency setting:
-    solid when none is set, whichever layer is active; 2D keeps FYSA's look."""
+@pytest.mark.parametrize("three_d", [False, True])
+@pytest.mark.parametrize("active", [0, 1, None])
+def test_copper_solid_unless_faded(viewer, three_d, active):
+    """A layer's copper is as opaque as its own transparency setting: solid
+    when none is set, whichever layer is active."""
+    from shapely import box
+
     from fyta.viewer.board_view import BoardView
 
     view = BoardView()
     try:
         view.layers = [(1, "Top"), (32, "Bottom")]
-        view.active_layer = 0
-        view.three_d = True
-        assert view._copper_alpha(0) == view._copper_alpha(1) == 1.0
+        view.active_layer = active
+        view.outline = box(0, 0, 40, 30)
+        view._copper_keys = {0, 1}
+        view.three_d = three_d
+
+        def alphas():
+            view._push_copper_draws()
+            return {d.key: d.passes[0][0][3] for d in view.viewer._copper_draws}
+
+        assert alphas() == {0: 1.0, 1: 1.0}
         view.layer_alpha = [1.0, 0.5]
-        assert view._copper_alpha(1) == 0.5
-        view.three_d = False
-        view.layer_alpha = []
-        assert view._copper_alpha(0) < 1.0 and view._copper_alpha(1) < 1.0
+        assert alphas() == {0: 1.0, 1: 0.5}
     finally:
         view.deleteLater()
