@@ -1,9 +1,11 @@
 # Copied from FYPA (github.com/anarthrous-eda/FYPA) fypa/surface_format.py at commit
-# e56d595, unchanged. AGPL-3.0-or-later; see NOTICE.
+# 57146ee, with names changed for FYTA. AGPL-3.0-or-later; see NOTICE.
 """The OpenGL format of the board view, set before the first window opens."""
 from __future__ import annotations
 
 from PySide6.QtGui import QSurfaceFormat
+
+from fyta.gpu_preference import prefer_fast_card
 
 _installed = False
 
@@ -16,6 +18,7 @@ def _install_default_surface_format() -> None:
     if _installed:
         return
     _installed = True
+    prefer_fast_card()
     fmt = QSurfaceFormat()
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
