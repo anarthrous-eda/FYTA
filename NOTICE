@@ -304,6 +304,9 @@ allegro-brd-decoder - Cadence Allegro .brd reader
             The KiCad Developers, GPL-3.0-or-later) and carries the same
             licence. Combined with FYTA under section 13 of the GPL and AGPL.
 * Used by:  fyta/importers/allegro/ (git dependency pinned to a tag, unmodified)
+* turn_flipped_vias in fyta/importers/allegro/extract.py is from FYSA's
+  fysa/importers/allegro/extract.py at 063238e (CuTree Designs,
+  AGPL-3.0-or-later).
 * Not affiliated with or endorsed by Cadence. Allegro is a trademark of
   Cadence Design Systems.
 
