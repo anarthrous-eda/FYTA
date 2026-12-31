@@ -1,3 +1,5 @@
+# Preview and publishing checks adapted from anarthrous-eda/FYSA
+# tests/test_release_version.py at commit 51a942d, retaining FYTA's native build checks.
 # Adapted from FYPA (github.com/anarthrous-eda/FYPA)
 # tests/test_release_version.py at commit 3b5aaeb, for where FYTA keeps
 # its version. The download table's test is from commit 8b33a67.
@@ -129,7 +131,7 @@ def test_the_download_table_is_only_on_the_release_page():
         assert "--notes-file page.md" in text
 
 
-@pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml"])
+@pytest.mark.parametrize("name", ["release.yml", "latest-commit.yml", "regenerate-release-notes.yml"])
 def test_scripts_take_no_interpolated_input(name):
     """``${{ }}`` inside a run script is a way in for whoever names a tag."""
     script, depth = False, 0
@@ -174,4 +176,24 @@ def test_only_the_publishing_job_may_write(name):
     assert "contents: write" not in build and "contents: read" in build
     assert "contents: write" in publish and "actions/checkout" not in publish
     assert build.index("uv run pytest") < build.index("pyinstaller")
-    assert "needs: build" in publish and "concurrency:" in build
+    if name == "release.yml":
+        assert "needs: [build, notes]" in publish
+        assert "!cancelled() && github.event_name == 'push' && needs.build.result == 'success'" in publish
+    else:
+        assert "ci_passed.py --required" in build
+        assert "needs: build" in publish
+    assert "concurrency:" in build
+
+
+def test_release_preview_is_read_only_and_never_builds():
+    before, rest = _workflow("release.yml").split("\n  build:\n")
+    build, publish = rest.split("\n  publish:\n")
+    assert "workflow_dispatch:" in before and "fetch-depth: 0" in before
+    assert "packaging/release_notes.py" in before and "persist-credentials: false" in before
+    assert "secrets.RELEASE_NOTES_OPENAI_API_KEY" in before
+    assert "OPENAI_API_KEY" not in rest
+    assert "if: github.event_name == 'push'" in build
+    assert "github.event_name == 'push'" in publish
+    assert "name: release-notes" in before and "name: release-notes" in publish
+    assert "summaries/updater.txt" in publish and "Get-Content github.md" in publish
+    assert "releases/generate-notes" in publish

@@ -151,9 +151,9 @@ is automated - pushing a version tag runs
 type-checks, tests, builds the compiled libraries, stamps the tag into
 `__version__` (`fyta/__init__.py`), builds the PyInstaller bundle, packs it
 with [Velopack](https://velopack.io), and uploads the installer, the update
-packages and `FYTA_v<version>.zip` with auto-generated release notes. The
-second of its two jobs, which publishes, is the only one that may write to the
-repository, and runs none of its code:
+packages and `FYTA_v<version>.zip` with [release notes](#release-notes).
+The build and release notes jobs have read access. Only the publishing job
+can write to the repository. It runs no code from the checkout.
 
 ```
 git tag -a v0.1.0 -m "FYTA v0.1.0"
@@ -208,8 +208,8 @@ checks that both are in the build. If any of this fails, nothing is published.
 
 Both workflows start the release page with a download table (*Write the release
 page*), so people can tell the installer and the zip from the updater's files.
-Don't delete or rename those files: installed copies read them. The update
-prompt shows only the notes below the table.
+Keep the table out of the update prompt. Installed copies get their notes
+from the package and have no need for download links.
 
 Users follow the [Download](../README.md#download) instructions in the
 README.
@@ -225,6 +225,96 @@ never overwritten once the user has changed it. A new release's version is
 part of each cache's fingerprint, so a cache from an older release is
 rebuilt rather than reused. Numba stamps its compiled loops with a hash of
 `FYTA.exe`, so an update never runs loops compiled for another version.
+
+### Release notes
+
+Pushing a version tag starts the release notes job alongside the Windows
+build. The release page gets a summary by subject and a link to the full
+comparison. The Latest commit channel keeps its existing build notice.
+
+GitHub and the update window use the same emoji headings. The generator
+asks for British English, short labels and a single warning for each shared
+limitation. The update window shows every upgrade step, then up to four
+highlights from different areas. It omits empty sections and Markdown.
+
+#### Preview a tag
+
+In GitHub, open **Actions → Release → Run workflow**. Enter the **target**
+tag, for example `v2.1.0`. Use **previous** to pick a starting tag, or leave
+it blank for the highest earlier stable version in that tag's history.
+The first release covers the whole project. A pre-release can be either
+the target or an explicit starting tag. For `v1.5.0`, the job compares
+the two released trees directly and counts commits after the replay of
+`v1.4.0`, so that those earlier changes appear only once.
+
+A manual run skips building and publishing. Read both previews in the run
+summary or download the **release-notes** artifact within three days. To
+preview locally without a network request, run this in a full checkout with
+the version tags.
+
+```sh
+python packaging/release_notes.py v2.1.0 --previous v2.0.1 --offline
+```
+
+The job writes `build/release-notes/github.md` and
+`build/release-notes/updater.txt` locally. It reads tagged history, including
+merged branches. Later commits and uncommitted changes stay out of the notes.
+
+#### Choose how to generate the summary
+
+For grouped summaries, add an OpenAI API key as the repository secret
+`RELEASE_NOTES_OPENAI_API_KEY` under **Settings → Secrets and variables →
+Actions**. The optional `RELEASE_NOTES_MODEL` variable selects a model with
+structured outputs. The default is `gpt-5-mini`. A release or preview using
+the key makes a billable Responses API request.
+
+The request includes up to 60,000 characters from commit messages, file
+names and added Markdown in the README, docs and example designs. It
+excludes archived release pages, binary file contents and program code.
+The request sets `store` to `false`. The generator checks the structure
+and evidence references of each item. Review the wording, particularly
+any actions people need to take before upgrading.
+
+Without the key, or if the request fails, the generator selects up to
+five commit subjects and the publisher adds GitHub's own notes in a
+collapsible section. If the whole notes job fails, the publisher asks
+GitHub for notes and points the updater to the release page. A failed or
+cancelled build still prevents publication.
+
+#### Update published descriptions
+
+Open **Actions → Regenerate release notes → Run workflow** on the default
+branch. This [workflow](../.github/workflows/regenerate-release-notes.yml)
+changes only the release description. It leaves tags, labels, downloads
+and text embedded in installed packages unchanged.
+
+1. Choose **preview** or **backup**. Set the scope to **single** with a
+   tag in **first**, **range** with both **first** and **last** inclusive,
+   or **all** with both fields blank. Only published stable releases count.
+2. For a preview, **reviewed** uses the [saved Markdown](release-notes/)
+   for the nine releases from `v1.0.0` to `v2.1.0`. For a later release, add
+   its file or choose **ai** to generate new notes. That option needs the
+   secret and makes one billable request per selected release. A missing
+   reviewed page or failed generation stops the preview.
+3. Download **release-note-plan** within 30 days. It includes a `backup/`
+   directory with the original descriptions. A successful preview also
+   includes complete proposed pages in `preview/` and a plan for applying
+   or reversing those exact changes. A backup alone cannot be applied.
+4. After review, run **apply** and enter the preview's numeric run ID in
+   **preview_run**. Use **restore** with that same preview ID to undo the
+   changes. Keep a local copy of the artifact if you may need to paste the
+   original Markdown into GitHub after it expires.
+
+The workflow checks every page before making the first change, then checks
+each page immediately before and after saving it. Retry an interrupted
+batch with the same preview ID. Pages already in the requested state are
+skipped. If someone has edited a description independently, review that
+edit and run a fresh preview.
+
+Keep permanent text such as installation instructions outside
+`<!-- FYTA release notes -->` and `<!-- /FYTA release notes -->`. On older
+pages without these markers, the workflow replaces only the recognised
+**Full Changelog** line. If the boundary is unclear, it stops.
 
 ### Updates
 

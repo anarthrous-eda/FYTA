@@ -235,6 +235,17 @@ licensed under the GNU Affero General Public License v3.0 or later.
   (helpers; the sections are FYTA's), tests/conftest.py,
   tests/design_builder.py, packaging/, .github/workflows/
 
+Release automation adapted from FYSA at commit 51a942d (same licence).
+FYTA keeps its own build steps, version history and reviewed release notes.
+
+  .github/workflows/release.yml (release notes and preview steps),
+  .github/workflows/regenerate-release-notes.yml,
+  packaging/release_history.py, packaging/release_notes.py,
+  packaging/regenerate_notes.py, tests/test_release_history.py,
+  tests/test_release_notes.py, tests/test_release_publish.py,
+  tests/test_release_version.py (workflow checks), tests/test_regenerate_notes.py,
+  tests/test_regenerate_workflow.py
+
 Copied from FYSA at commit 8a00653 (each header names its changes):
 
   fyta/viewer/features.py        <- fysa/viewer/features.py (adapted: no
