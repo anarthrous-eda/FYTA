@@ -51,7 +51,19 @@ def _delete_qt_windows_of_the_file():
     fyta.viewer.input_limits makes once and shows again."""
     yield
     limits = sys.modules.get("fyta.viewer.input_limits")
-    _delete_windows(keep=getattr(limits, "_notice", None))
+    _delete_windows([getattr(limits, "_notice", None)])
+
+
+@pytest.fixture(autouse=True)
+def _delete_qt_windows_of_the_test():
+    """The same after each test, for the windows opened during it. Those of
+    the file's shared fixtures are there before this one starts, so they stay."""
+    before = _windows()
+    yield
+    limits = sys.modules.get("fyta.viewer.input_limits")
+    keep = [*before, getattr(limits, "_notice", None)]
+    if any(w not in keep for w in _windows()):
+        _delete_windows(keep)
 
 
 @pytest.hookimpl(trylast=True)
@@ -68,7 +80,19 @@ def _delete_now() -> None:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def _delete_windows(keep=None) -> None:
+def _windows() -> list:
+    """The windows there are now."""
+    if "PySide6.QtWidgets" not in sys.modules:
+        return []
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance() is None:
+        return []
+    # Qt also lists owned popups as top-level widgets. Let their owners
+    # destroy them, since deleting a tool button's menu first can crash Qt.
+    return [w for w in QApplication.topLevelWidgets() if w.parentWidget() is None]
+
+
+def _delete_windows(keep=()) -> None:
     if "PySide6.QtWidgets" not in sys.modules:
         return
     from PySide6.QtWidgets import QApplication
@@ -76,8 +100,8 @@ def _delete_windows(keep=None) -> None:
     app = QApplication.instance()
     if app is None:
         return
-    for w in app.topLevelWidgets():
-        if w is not keep:
+    for w in _windows():
+        if w not in keep:
             w.deleteLater()
     _delete_now()
     app.processEvents()

@@ -246,6 +246,11 @@ FYTA keeps its own build steps, version history and reviewed release notes.
   tests/test_release_version.py (workflow checks), tests/test_regenerate_notes.py,
   tests/test_regenerate_workflow.py
 
+Sharing the tests out over parallel CI jobs, copied from FYSA at commit 0468bec
+(same licence): packaging/ci_part.py, tests/test_ci_part.py and the test step in
+.github/workflows/ci.yml. Deleting the windows of each test in tests/conftest.py
+is from the same commit.
+
 Copied from FYSA at commit 8a00653 (each header names its changes):
 
   fyta/viewer/features.py        <- fysa/viewer/features.py (adapted: no

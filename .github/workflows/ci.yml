@@ -12,6 +12,14 @@ permissions:
 
 jobs:
   lint-and-test:
+    # The test files are shared out over three jobs that run at the same time
+    # (packaging/ci_part.py); every test runs once.
+    name: lint-and-test (part ${{ matrix.part }} of 3)
+    strategy:
+      # A failure in one part does not hide the results of the others.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     # Windows matches FYTA's target platform.
     runs-on: windows-latest
 
@@ -41,18 +49,30 @@ jobs:
         run: uv sync
 
       - name: Lint (ruff)
+        # Once is enough, as for the type check.
+        if: matrix.part == 1
         run: uv run ruff check .
 
       - name: Type check (ty)
+        if: matrix.part == 1
         run: uv run ty check
 
       - name: Test (pytest)
         # Tests marked `private` need a design that is not in the repository
         # and skip themselves.
         timeout-minutes: 30
-        run: uv run pytest -n 4 --dist loadfile
+        run: |
+          $files = @(uv run python packaging/ci_part.py ${{ matrix.part }} 3)
+          # Without file names pytest would run every test.
+          if ($LASTEXITCODE -or -not $files) { throw 'No test files for this part.' }
+          uv run pytest -n 4 --dist loadfile --no-loadscope-reorder --junitxml=times.xml @files
+          $code = $LASTEXITCODE
+          # For SECONDS in packaging/ci_part.py.
+          uv run python packaging/ci_part.py times times.xml
+          exit $code
 
       - name: Test the multithreaded solvers
         # The parallel run above gives each worker one solver thread.
+        if: matrix.part == 1
         timeout-minutes: 30
         run: uv run pytest -m threads

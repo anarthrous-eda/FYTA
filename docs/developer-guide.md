@@ -360,7 +360,11 @@ caches are kept per version, so two builds must never share one.
 ### Continuous integration
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same lint,
-type check and tests on every push to `main` and every pull request. Tests
+type check and tests on every push to `main` and every pull request. The test
+files are shared out over three jobs that run at the same time
+([`packaging/ci_part.py`](../packaging/ci_part.py)). A new test file is picked up
+by itself, and every test runs once. Each job prints how long its files took, for
+the table in `ci_part.py` that keeps the jobs about equally long. Tests
 marked `private` need a design that is not in the repository and skip
 themselves there.
 
@@ -1315,7 +1319,7 @@ PARDISO code again with every thread. Mark a new test file of such code with
 `pytestmark = pytest.mark.threads`. CI runs both commands. Plain
 `uv run pytest` still runs everything one test at a time, with every thread,
 and is the quickest way to run a single file. `tests/conftest.py` deletes the
-windows a file leaves behind, so a test can't use a window made in another
-file. The GUI tests run off screen
+windows a test leaves behind, so a test can't use a window that another test
+made, only one from a shared fixture. The GUI tests run off screen
 (`QT_QPA_PLATFORM=offscreen`) on a private copy of the KiCad internal test design, so no
 project file is written into the repository.
